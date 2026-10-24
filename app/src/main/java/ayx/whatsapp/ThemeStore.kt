@@ -15,10 +15,19 @@ import androidx.compose.ui.graphics.Color
  * UiStyleStore.
  */
 object ThemeStore {
-    // system | light | dark | amoled
+    // system | light | amoled  ("dark" was removed — stored values migrate to amoled in init)
     val mode = mutableStateOf("system")
     // key into [accents]
     val accent = mutableStateOf("purple")
+    // status viewer top progress style: default | wavy | squiggly
+    // (Settings → Appearance → Status style). Default stays "squiggly" so
+    // the shipped look never changes unless the user switches it.
+    val statusProgressStyle = mutableStateOf("squiggly")
+    // voice-note progress line style: default | wavy
+    // (Settings → Appearance → Voice note style, next to Status style).
+    // Default stays "default" so the shipped straight line is unchanged
+    // until the user switches it.
+    val voiceNoteStyle = mutableStateOf("default")
 
     /**
      * Legacy: delegates to UiStyleStore.uiStyle.
@@ -57,7 +66,18 @@ object ThemeStore {
         if (prefs != null) return
         prefs = ctx.getSharedPreferences("theme", Context.MODE_PRIVATE)
         mode.value = prefs!!.getString("mode", "system") ?: "system"
+        // The standalone "Dark" theme option was removed (user request,
+        // 2026-10-21): a stored "dark" now means AMOLED. Migrate the stored
+        // value itself so no selector ever has to display a mode that no
+        // longer exists; rendering of any leftover "dark" is also mapped
+        // to AMOLED at the theme-resolution site as a safety net.
+        if (mode.value == "dark") {
+            mode.value = "amoled"
+            prefs!!.edit().putString("mode", "amoled").apply()
+        }
         accent.value = prefs!!.getString("accent", "purple") ?: "purple"
+        statusProgressStyle.value = prefs!!.getString("status_progress_style", "squiggly") ?: "squiggly"
+        voiceNoteStyle.value = prefs!!.getString("voice_note_style", "default") ?: "default"
         // Migrate legacy appearance_style to UiStyleStore if present
         val legacy = prefs!!.getString("appearance_style", null)
         if (legacy != null && UiStyleStore.uiStyle.value == "default") {
@@ -77,5 +97,15 @@ object ThemeStore {
     fun setAccent(a: String) {
         accent.value = a
         prefs?.edit()?.putString("accent", a)?.apply()
+    }
+
+    fun setStatusProgressStyle(s: String) {
+        statusProgressStyle.value = s
+        prefs?.edit()?.putString("status_progress_style", s)?.apply()
+    }
+
+    fun setVoiceNoteStyle(s: String) {
+        voiceNoteStyle.value = s
+        prefs?.edit()?.putString("voice_note_style", s)?.apply()
     }
 }

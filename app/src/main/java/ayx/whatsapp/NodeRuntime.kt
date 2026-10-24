@@ -22,7 +22,19 @@ object NodeRuntime {
     fun isStarted(): Boolean = started.get()
 
     fun ensureStarted(ctx: Context) {
+        // Integrity gate: the gateway engine never starts on a failed
+        // verdict (re-signed/modded build), no matter which entry point
+        // asks — service, receiver or UI retry.
+        if (!AyxIntegrity.ok(ctx)) return
         if (!started.compareAndSet(false, true)) return
+
+        // v148 session privacy: BEFORE node reads the auth dir, run the
+        // one-time migration/purge of the legacy public session backup
+        // (Download/WhatsAyX/session). A stranded backup is imported into
+        // the private auth dir only when no private session exists, and
+        // the public copy is then deleted for good. Synchronous on
+        // purpose — extractIfNeeded() below already does blocking IO here.
+        SessionMigration.runBlockingOnce(ctx)
 
         // SECURITY: Generate per-installation gateway auth token BEFORE starting Node,
         // so it can be passed via environment (process-private, not on command line).
@@ -31,6 +43,17 @@ object NodeRuntime {
         // Smart AI reminders: static app context for the reminder store/scheduler.
         // (Chat composer and .vv are frozen — this init lives at app startup.)
         Reschedule.init(ctx.applicationContext)
+
+        // v168: cache the app context for AiKeyStore (app-side encrypted copy
+        // of the real aiApiKey) so context-less callers (GatewayClient) can
+        // read it. Runs before the gateway serves any settings.
+        AiKeyStore.init(ctx)
+
+        // v170: same early init for the settings mirror (Drive backup's
+        // encrypted source of real key/prompt values, fed by the
+        // GatewayClient.patchSettings choke point) and DriveBackup itself.
+        SettingsMirror.init(ctx)
+        DriveBackup.init(ctx)
 
         val projectDir = File(ctx.filesDir, "nodejs-project")
         extractIfNeeded(ctx, projectDir)

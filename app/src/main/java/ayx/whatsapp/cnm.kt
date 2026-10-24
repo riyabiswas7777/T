@@ -204,7 +204,7 @@ private fun MemCard(c: GatewayClient.MemContact, expanded: Boolean, onToggle: ()
                     }
                     Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                Icon(Icons.Filled.KeyboardArrowDown, "expand", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.rotate(arrow))
+                AyxIcon(Icons.Filled.KeyboardArrowDown, "expand", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.rotate(arrow))
             }
             AnimatedVisibility(expanded, enter = fadeIn(tween(180)) + expandVertically(tween(200)), exit = fadeOut(tween(140)) + shrinkVertically(tween(180))) {
                 Column {
@@ -313,7 +313,11 @@ internal fun VoicePickerScreen(settings: GatewayClient.Settings, onToggle: (JSON
                 AudioAttributes.Builder().setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).setUsage(AudioAttributes.USAGE_MEDIA).build()
             )
             loading = v; playing = null
-            player.setDataSource(GatewayClient.ttsDemoUrl(v))
+            // v167: the gateway now verifies X-Api-Token — the plain-URL
+            // setDataSource sent no header and would 401.
+            val demoHeaders = HashMap<String, String>()
+            GatewayAuth.token()?.let { demoHeaders["X-Api-Token"] = it }
+            player.setDataSource(ctx, android.net.Uri.parse(GatewayClient.ttsDemoUrl(v)), demoHeaders)
             player.setOnPreparedListener { loading = null; playing = v; it.start() }
             player.setOnCompletionListener { playing = null }
             player.setOnErrorListener { _, _, _ -> loading = null; playing = null; Toast.makeText(ctx, "Demo didn't play, try again", Toast.LENGTH_SHORT).show(); true }
@@ -454,12 +458,12 @@ private fun VoiceRow(v: VoiceOpt, isSelected: Boolean, isPlaying: Boolean, isLoa
                 Text(v.sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (isSelected) {
-                Icon(Icons.Filled.Check, "selected", tint = MaterialTheme.colorScheme.primary)
+                AyxIcon(Icons.Filled.Check, "selected", tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(4.dp))
             }
             IconButton(onClick = onPlay) {
                 if (isLoading) CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
-                else Icon(if (isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow, "demo", tint = MaterialTheme.colorScheme.primary)
+                else AyxIcon(if (isPlaying) Icons.Filled.Stop else Icons.Filled.PlayArrow, "demo", tint = MaterialTheme.colorScheme.primary)
             }
         }
     }

@@ -30,9 +30,50 @@ const MEDIA_DIR = process.env.WAGW_MEDIA_DIR || path.join(path.dirname(AUTH_DIR)
 const MESSAGES_FILE = path.join(path.dirname(AUTH_DIR), 'messages.json')
 const NAMES_FILE = path.join(path.dirname(AUTH_DIR), 'names.json')
 const STATUS_FILE = path.join(path.dirname(AUTH_DIR), 'statuses.json')
+const STATUS_DELETED_FILE = path.join(path.dirname(AUTH_DIR), 'status-deleted.json')
+const STATUS_VIEWERS_FILE = path.join(path.dirname(AUTH_DIR), 'status-viewers.json')
 const AIMEM_FILE = path.join(path.dirname(AUTH_DIR), 'aimemory.json')
 
 const logger = pino({ level: 'warn' })
+
+// v139: Baileys DESTROYS the real reason a media upload fails. Inside
+// getWAUploadToServer, every per-host failure is caught and only
+// logged — logger.warn({ trace, uploadResult }, 'Error in uploading
+// to <host>') — and the caller gets a generic Boom('Media upload
+// failed on all hosts'). The warn goes to this process's stdout as
+// pino JSON; nothing ever reached the gateway log, the /status/post
+// diag, or the app's error banner, so a failed status send was
+// undiagnosable. Capture those warns in a small ring buffer so the
+// routes can surface the LAST real per-host reason (the server's own
+// error body, or the network error's first line). Passive only: the
+// original pino call always runs unchanged.
+const _uploadFailures = []
+function _noteUploadFailure(o, msg) {
+  try {
+    let reason = ''
+    if (o && typeof o === 'object') {
+      if (o.uploadResult !== undefined && o.uploadResult !== null) reason = JSON.stringify(o.uploadResult) || ''
+      else if (o.trace) reason = String(o.trace).split('\n')[0].replace(/^Error:\s*/, '')
+      else if (o.err) reason = String((o.err && o.err.message) || o.err)
+    }
+    _uploadFailures.push({ ts: Date.now(), msg: String(msg || '').slice(0, 140), reason: String(reason).slice(0, 220) })
+    if (_uploadFailures.length > 8) _uploadFailures.shift()
+  } catch (_) {}
+}
+function lastUploadFailure(maxAgeMs = 180000) {
+  const now = Date.now()
+  for (let i = _uploadFailures.length - 1; i >= 0; i--) {
+    if (now - _uploadFailures[i].ts <= maxAgeMs) return _uploadFailures[i]
+  }
+  return null
+}
+for (const _lvl of ['warn', 'error']) {
+  const _orig = logger[_lvl].bind(logger)
+  logger[_lvl] = (...a) => {
+    try { if (typeof a[1] === 'string' && /upload/i.test(a[1])) _noteUploadFailure(a[0], a[1]) } catch (_) {}
+    return _orig(...a)
+  }
+}
 
 let sock = null
 let state = null
@@ -43,6 +84,13 @@ let pairingNumber = null
 let presenceTimer = null
 
 let status = { connection: 'close', registered: false, me: null, lastError: null, needRelogin: false }
+
+// v149: the paired identity in modern Baileys is creds.me — creds.registered
+// stays false even for a fully paired, working login (proven against a real
+// creds.json: registered:false with me/account present). NEVER use
+// creds.registered as the paired signal: that single misread made the
+// gateway report every real user as unlinked (v148 Link-screen lockup).
+const isPaired = () => { try { return !!(state && state.creds && state.creds.me && state.creds.me.id) } catch (_) { return false } }
 
 let settings = {
   alwaysOnline: false,
@@ -206,13 +254,63 @@ const chatHistory = new Map()  // jid -> [{ role:'user'|'assistant', content }] 
 const dpCache = new Map()      // jid -> profile picture url (or null)
 const contacts = new Map()     // jid -> { name, notify }
 const presences = new Map()
-const statusViewers = {}  // statusId -> { viewerJid: lastViewMs }    // jid -> { presence, lastSeen }
+let statusViewers = {}  // statusId -> { viewerJid: lastViewMs }    // jid -> { presence, lastSeen }
+// v146: statusViewers is PERSISTED (status-viewers.json) like every
+// other dataset here. It used to live in RAM only — the one dataset
+// that did — so every gateway restart (service lifecycle, reconnect,
+// app update) silently wiped every recorded status view, and WhatsApp
+// never re-delivers status receipts to a companion that missed them.
+// The app then showed "No views yet" for statuses the primary phone
+// correctly showed as viewed. Load at boot, 24h prune like statuses.
+try {
+  const loadedV = JSON.parse(fs.readFileSync(STATUS_VIEWERS_FILE, 'utf8'))
+  const cutoffV = Date.now() - 24 * 3600 * 1000
+  if (loadedV && typeof loadedV === 'object') {
+    for (const [sid, vmap] of Object.entries(loadedV)) {
+      if (!vmap || typeof vmap !== 'object') continue
+      const kept = {}
+      for (const [vj, vt] of Object.entries(vmap)) if (Number(vt) > cutoffV) kept[vj] = Number(vt)
+      if (Object.keys(kept).length) statusViewers[sid] = kept
+    }
+  }
+} catch (_) { statusViewers = {} }
+let _statusViewersTimer = null
+function saveStatusViewersDebounced() {
+  if (_statusViewersTimer) return
+  _statusViewersTimer = setTimeout(() => {
+    _statusViewersTimer = null
+    try {
+      const cutoffV = Date.now() - 24 * 3600 * 1000
+      const out = {}
+      for (const [sid, vmap] of Object.entries(statusViewers)) {
+        const kept = {}
+        for (const [vj, vt] of Object.entries(vmap || {})) if (Number(vt) > cutoffV) kept[vj] = Number(vt)
+        if (Object.keys(kept).length) out[sid] = kept
+      }
+      // keep the newest 200 status ids only (statuses themselves cap at 120)
+      const ids = Object.keys(out).sort((a, b) => Math.max(...Object.values(out[b])) - Math.max(...Object.values(out[a]))).slice(0, 200)
+      const trimmed = {}
+      for (const sid of ids) trimmed[sid] = out[sid]
+      fs.writeFileSync(STATUS_VIEWERS_FILE, JSON.stringify(trimmed))
+    } catch (_) {}
+  }, 1500)
+}
 let statuses = []              // status@broadcast items (newest first)
 try {
   const loaded = JSON.parse(fs.readFileSync(STATUS_FILE, 'utf8'))
   const cutoff = Date.now() - 24 * 3600 * 1000
   if (Array.isArray(loaded)) statuses = loaded.filter(x => x && x.ts && x.ts > cutoff)
 } catch (_) { statuses = [] }
+// SD2: tombstones for statuses deleted on WhatsApp (by the contact, or by me on
+// another device). Sender + name + ts survive; media does not. Persisted so a
+// gateway restart can't resurrect the deleted status as if it were alive, and
+// expired with the same 24h rule as live statuses.
+let statusDeleted = []         // [{ id, sender, name, ts, mine }]
+try {
+  const loadedD = JSON.parse(fs.readFileSync(STATUS_DELETED_FILE, 'utf8'))
+  const cutoffD = Date.now() - 24 * 3600 * 1000
+  if (Array.isArray(loadedD)) statusDeleted = loadedD.filter(x => x && x.id && x.ts && x.ts > cutoffD)
+} catch (_) { statusDeleted = [] }
 
 // FULL CHAT LIST (BUG FIX: chat list showed only chats that had a message
 // in the 500-entry msgLog / 200-item /messages page — chats with no recent
@@ -271,6 +369,20 @@ let _statusTimer = null
 function saveStatusesDebounced() {
   if (_statusTimer) return
   _statusTimer = setTimeout(() => { _statusTimer = null; try { fs.writeFileSync(STATUS_FILE, JSON.stringify(statuses.slice(0, 120))) } catch (_) {} }, 1500)
+}
+let _statusDelTimer = null
+function saveStatusDeletedDebounced() {
+  if (_statusDelTimer) return
+  _statusDelTimer = setTimeout(() => { _statusDelTimer = null; try { fs.writeFileSync(STATUS_DELETED_FILE, JSON.stringify(statusDeleted.slice(0, 120))) } catch (_) {} }, 1500)
+}
+// SD2: record a deleted status as a tombstone (idempotent by id).
+function tombstoneStatus(entry) {
+  if (!entry || !entry.id) return
+  if (!statusDeleted.find(x => x.id === entry.id)) {
+    statusDeleted.unshift({ id: entry.id, sender: entry.sender, name: entry.name || '', ts: entry.ts, mine: !!entry.mine })
+    if (statusDeleted.length > 120) statusDeleted.length = 120
+  }
+  saveStatusDeletedDebounced()
 }
 
 // BUG FIX (double-send): the gateway used to queue unsent messages in its
@@ -405,7 +517,7 @@ function rememberName(jid, name) {
 // message entry carries chatName (the Baileys group subject), and the app
 // can also fetch it on demand via GET /groupname.
 const GROUP_SUBJECTS_FILE = path.join(path.dirname(AUTH_DIR), 'group-subjects.json')
-let groupSubjects = {}   // group jid -> { subject, ts }
+let groupSubjects = {}   // group jid -> { subject, participants, ts } (participants added v164)
 try { groupSubjects = JSON.parse(fs.readFileSync(GROUP_SUBJECTS_FILE, 'utf8')) || {} } catch (_) { groupSubjects = {} }
 let _groupSubjTimer = null
 function saveGroupSubjectsDebounced() {
@@ -415,6 +527,13 @@ function saveGroupSubjectsDebounced() {
 function cachedGroupSubject(jid) {
   const e = groupSubjects[jid]
   return (e && e.subject) ? e.subject : ''
+}
+// v164: member count captured from the SAME groupMetadata call as the
+// subject and cached in the same entry (same 24h TTL / persistence).
+// 0 = unknown (never fetched, or entry predates v164).
+function cachedGroupParticipants(jid) {
+  const e = groupSubjects[jid]
+  return (e && e.participants) ? e.participants : 0
 }
 const _groupSubjectInflight = new Map()   // jid -> Promise, so concurrent callers share one fetch
 // Baileys group subject for a group jid. Cached (24h); stale cache is
@@ -431,8 +550,9 @@ async function fetchGroupSubject(jid) {
       if (!sock || status.connection !== 'open') return cached
       const meta = await sock.groupMetadata(jid)
       const subject = (meta && meta.subject) || ''
+      const participants = (meta && Array.isArray(meta.participants)) ? meta.participants.length : 0
       if (subject) {
-        groupSubjects[jid] = { subject, ts: Date.now() }
+        groupSubjects[jid] = { subject, participants, ts: Date.now() }
         saveGroupSubjectsDebounced()
         return subject
       }
@@ -472,8 +592,9 @@ async function loadAuth() {
   const auth = await useMultiFileAuthState(AUTH_DIR)
   state = auth.state
   saveCreds = auth.saveCreds
-  status.registered = !!state.creds.registered
-  log('auth loaded from', AUTH_DIR, 'registered=', status.registered)
+  status.registered = isPaired()
+  if (status.registered) status.me = state.creds.me.id
+  log('auth loaded from', AUTH_DIR, 'paired=', status.registered, 'me=', status.me)
 }
 
 // last-resort: dig through nested message objects for any readable text field
@@ -1441,6 +1562,7 @@ function handleConnUpdate(u) {
     currentQr = null; pairingCode = null; pairingNumber = null
     log('CONNECTED as', status.me)
     _retry = 0
+    _closeStreak = 0   // v175: a live open breaks any dead-session close streak
     // No gateway-side outbox flush: the app's SendQueue owns the queue
     // (see note above) and flushes on its own poll loop.
     setTimeout(async () => { try { const ls = new Set(); for (const e of msgLog) if (e && String(e.chat).endsWith('@lid')) ls.add(e.chat); for (const st of statuses) if (st && !st.mine && String(st.sender).endsWith('@lid')) ls.add(baseJid(st.sender)); for (const l of ls) await resolveLid(l) } catch (_) {} }, 4000)
@@ -1450,8 +1572,23 @@ function handleConnUpdate(u) {
   if (connection === 'close') {
     const code = lastDisconnect?.error?.output?.statusCode
     status.lastError = code || (lastDisconnect?.error?.message ?? 'closed')
-    const alreadyLinked = !!state?.creds?.registered
+    const alreadyLinked = isPaired()
     log('closed. code=', code, 'alreadyLinked=', alreadyLinked)
+
+    // v175 dead-session detection: a paired session (creds.me on disk)
+    // whose socket closes again and again WITHOUT an 'open' in between is
+    // a zombie — WhatsApp no longer honours the creds, yet Baileys never
+    // emits loggedOut for it, so nothing ever declared it dead and the app
+    // restored forever. Five closes in a row earn the same verdict the
+    // loggedOut path gives: needRelogin, and the app's existing escape.
+    // Reconnect/backoff behaviour is untouched.
+    if (alreadyLinked) {
+      _closeStreak++
+      if (_closeStreak >= 5 && !status.needRelogin) {
+        status.needRelogin = true
+        log('close streak', _closeStreak, 'with no open -> needRelogin (dead session)')
+      }
+    }
 
     if (code === DisconnectReason.loggedOut) {
       currentQr = null; pairingCode = null; pairingNumber = null
@@ -1480,6 +1617,7 @@ function handleConnUpdate(u) {
 }
 
 let _retry = 0
+let _closeStreak = 0   // v175: consecutive 'close' events with no 'open' between (paired sessions only)
 let _reconnTimer = null
 function scheduleReconnect(wait) {
   if (_reconnTimer) return                      // one pending reconnect at a time (no parallel sockets)
@@ -1513,12 +1651,19 @@ function captureDelete(delId) {
     saveMessagesDebounced()
     log('marked deleted:', JSON.stringify(orig.text))
   }
-  // a REVOKE can also be for a STATUS — drop it from the status list so a status deleted
-  // on the real WhatsApp app (or elsewhere) also disappears from AyX.
+  // a REVOKE can also be for a STATUS — SD2: TOMBSTONE it instead of silently
+  // dropping it. The entry leaves the live list (media is gone for good) but a
+  // { id, sender, name, ts } shell stays, so the app renders "Status Deleted"
+  // next to the time instead of its union-merge resurrecting the cached copy
+  // as if the status were still alive (the user's re-report).
   if (delId) {
-    const before = statuses.length
-    statuses = statuses.filter(x => x.id !== delId)
-    if (statuses.length !== before) { saveStatusesDebounced(); log('status revoked → removed from AyX:', delId) }
+    const stEntry = statuses.find(x => x.id === delId)
+    if (stEntry) {
+      statuses = statuses.filter(x => x.id !== delId)
+      tombstoneStatus(stEntry)
+      saveStatusesDebounced()
+      log('status revoked → tombstoned in AyX:', delId)
+    }
   }
 }
 
@@ -1556,7 +1701,7 @@ function quotedOf(message) {
   if (!message) return null
   for (const k of Object.keys(message)) {
     const ci = message[k] && message[k].contextInfo
-    if (ci && ci.quotedMessage) return { text: extractText(ci.quotedMessage) || '[media]', sender: ci.participant || '' }
+    if (ci && ci.quotedMessage) return { text: extractText(ci.quotedMessage) || '[media]', sender: ci.participant || '', id: ci.stanzaId || ci.stanzaID || '' }
   }
   return null
 }
@@ -1725,6 +1870,16 @@ async function handleMessagesBatch({ messages, type }) {
       if (isForwarded(msg.message)) entry.forwarded = true
       entry.quoted = quotedOf(msg.message)
       await enrichMedia(msg, entry)
+      // Album tag: consume one slot of this chat's active album session
+      // (registered by /sendmedia) so the upsert echo of a batch item
+      // carries the shared albumId even if it landed before the send call
+      // returned. Authoritative for own batch sends; no-op otherwise.
+      if (fromMe && entry.media && !entry.albumId) {
+        for (const [aid, s] of albumSessions) {
+          if (Date.now() > s.expires) { albumSessions.delete(aid); continue }
+          if (s.chat === entry.chat && s.remaining > 0) { entry.albumId = aid; s.remaining--; if (s.remaining <= 0) albumSessions.delete(aid); break }
+        }
+      }
       const text = entry.text
 
       // safety net: never show blank incoming bubbles (stray edit/protocol/system messages)
@@ -2005,7 +2160,7 @@ async function startSocket() {
   sock.ev.on('messages.delete', (item) => {
     try {
       if (item && Array.isArray(item.keys)) { for (const k of item.keys) captureDelete(k && k.id) }
-      else if (item && item.all && item.jid === 'status@broadcast') { statuses = []; saveStatusesDebounced(); log('all statuses cleared on primary') }
+      else if (item && item.all && item.jid === 'status@broadcast') { for (const s of statuses) tombstoneStatus(s); statuses = []; saveStatusesDebounced(); log('all statuses cleared on primary') }
     } catch (_) {}
   })
   const addContacts = (list) => { for (const c of list || []) { learnContactIds(c); if (c.id) { const nm = c.name || c.notify || ''; contacts.set(c.id, { name: nm, notify: c.notify || '' }); rememberName(c.id, nm) } } }
@@ -2039,7 +2194,7 @@ async function startSocket() {
             if (t) {
               if (!statusViewers[id]) statusViewers[id] = {}
               const b = baseJid(viewer)
-              if (!(statusViewers[id][b] >= t)) statusViewers[id][b] = t
+              if (!(statusViewers[id][b] >= t)) { statusViewers[id][b] = t; saveStatusViewersDebounced() }
             }
           }
         } else if (k.fromMe && k.id) {
@@ -2062,6 +2217,29 @@ async function startSocket() {
 }
 
 const app = express()
+
+// SECURITY (v167): gateway API authentication. The app generates a
+// per-installation 256-bit token (GatewayAuth.kt, EncryptedSharedPreferences)
+// and delivers it to this process via the WAGW_API_TOKEN env var when it
+// spawns Node; every app request carries it as the X-Api-Token header.
+// Before this guard the token was SENT but never CHECKED here — all routes
+// were open to any app on the phone via 127.0.0.1:PORT. Fail closed: a
+// missing/empty env token rejects everything. Only GET /health is exempt
+// (liveness probe; it carries no data). Registered BEFORE express.json so
+// unauthenticated request bodies are never parsed.
+const API_TOKEN = process.env.WAGW_API_TOKEN || ''
+function apiTokenOk(given) {
+  if (!API_TOKEN || typeof given !== 'string' || given.length === 0) return false
+  const a = Buffer.from(given)
+  const b = Buffer.from(API_TOKEN)
+  if (a.length !== b.length) return false
+  try { return crypto.timingSafeEqual(a, b) } catch (_) { return false }
+}
+app.use((req, res, next) => {
+  if (req.method === 'GET' && req.path === '/health') return next()
+  if (apiTokenOk(req.headers['x-api-token'])) return next()
+  return res.status(401).json({ error: 'unauthorized' })
+})
 app.use(express.json({ limit: '256mb' }))
 
 app.get('/health', (req, res) => res.json({ ok: true, node: process.version }))
@@ -2087,7 +2265,7 @@ app.get('/qr.png', async (req, res) => {
 app.post('/pair', async (req, res) => {
   try {
     const number = String(req.body?.number || '').replace(/\D/g, '')
-    if (state?.creds?.registered) return res.json({ registered: true })
+    if (isPaired()) return res.json({ registered: true })
     if (!number) return res.status(400).json({ error: 'number required' })
     if (pairingCode && pairingNumber === number && sock) return res.json({ code: pairingCode })
     try { await sock?.ws?.close() } catch (_) {}
@@ -2149,37 +2327,19 @@ app.get('/presence', async (req, res) => {
 // Group subject (group name) for a group jid — the app's group rows and
 // chat header use this, never the sender's pushName. Returns { name: '' }
 // when unknown (not a group / socket down / fetch failed).
+// v164: additive `participants` field (member count from the same
+// groupMetadata fetch, cached with the subject); 0 when unknown.
 app.get('/groupname', async (req, res) => {
   const jid = String(req.query.jid || '')
-  if (!jid) return res.json({ name: '' })
-  try { res.json({ name: await fetchGroupSubject(jid) }) }
-  catch (_) { res.json({ name: cachedGroupSubject(jid) }) }
+  if (!jid) return res.json({ name: '', participants: 0 })
+  try { res.json({ name: await fetchGroupSubject(jid), participants: cachedGroupParticipants(jid) }) }
+  catch (_) { res.json({ name: cachedGroupSubject(jid), participants: cachedGroupParticipants(jid) }) }
 })
 
-app.get('/session/export', (req, res) => {
-  try {
-    const out = { auth: {}, messages: null, settings: null }
-    try { for (const f of fs.readdirSync(AUTH_DIR)) out.auth[f] = fs.readFileSync(path.join(AUTH_DIR, f), 'utf8') } catch (_) {}
-    try { out.messages = fs.readFileSync(MESSAGES_FILE, 'utf8') } catch (_) {}
-    try { out.settings = fs.readFileSync(SETTINGS_FILE, 'utf8') } catch (_) {}
-    res.json(out)
-  } catch (e) { res.status(500).json({ error: e?.message }) }
-})
-
-app.post('/session/import', async (req, res) => {
-  try {
-    const b = req.body || {}
-    try { await sock?.ws?.close() } catch (_) {}
-    fs.mkdirSync(AUTH_DIR, { recursive: true })
-    if (b.auth) for (const [f, content] of Object.entries(b.auth)) fs.writeFileSync(path.join(AUTH_DIR, path.basename(f)), content)
-    if (b.messages) fs.writeFileSync(MESSAGES_FILE, b.messages)
-    if (b.settings) fs.writeFileSync(SETTINGS_FILE, b.settings)
-    state = null; sock = null; msgStore.clear(); rawStore.clear(); msgLog = []
-    _outgoingRawIds.length = 0; try { fs.rmSync(RAWSTORE_FILE, { force: true }) } catch (_) {}  // A+: imported session replaces local state
-    loadSettings(); loadMessages(); await loadAuth(); await startSocket()
-    res.json({ ok: true, registered: status.registered })
-  } catch (e) { res.status(500).json({ error: e?.message }) }
-})
+// v148 session privacy: /session/export and /session/import are GONE.
+// The Baileys auth state never leaves the app-private AUTH_DIR — no
+// endpoint may read it out or write foreign creds into it. A logged-in
+// session survives app updates in place; logout/uninstall end it for good.
 
 app.get('/contacts', (req, res) => {
   const items = []
@@ -2282,6 +2442,10 @@ app.post('/profile/picture', async (req, res) => {
 // background (large videos were timing out the HTTP request with no retry).
 // The app polls /sendmedia/status/:id for completion.
 const mediaUploads = new Map()
+// Album batches (multi-select send): albumId -> { chat, remaining, expires }.
+// The app sends a batch as sequential /sendmedia calls sharing one albumId;
+// each stored message of the batch gets tagged so the app renders ONE album.
+const albumSessions = new Map()
 let _uploadSeq = 0
 app.post('/sendmedia', async (req, res) => {
   try {
@@ -2290,12 +2454,15 @@ app.post('/sendmedia', async (req, res) => {
     const b64 = String(req.body?.data || '')
     const filename = String(req.body?.filename || 'file')
     const caption = String(req.body?.caption || '')
+    const albumId = String(req.body?.albumId || '')
+    const albumCount = parseInt(req.body?.albumCount || 0) || 0
     if (!jid || !b64) return res.status(400).json({ ok: false, error: 'jid and data required' })
     const buf = Buffer.from(b64, 'base64')
     if (!buf || buf.length === 0) return res.status(400).json({ ok: false, error: 'empty media' })
     const uploadId = 'up' + (++_uploadSeq) + '_' + Date.now()
     mediaUploads.set(uploadId, { state: 'pending', jid, type })
     if (mediaUploads.size > 20) { const k = mediaUploads.keys().next().value; mediaUploads.delete(k) }
+    if (albumId && albumCount > 1) albumSessions.set(albumId, { chat: canon(jid), remaining: albumCount, expires: Date.now() + 180000 })
     // Background upload — the HTTP request returns immediately so large
     // videos can't time out. B+: zombie-safe probe; kicks a reconnect and
     // waits for it. On failure the upload is marked error and the app
@@ -2316,16 +2483,23 @@ app.post('/sendmedia', async (req, res) => {
         const id = r?.key?.id || null
         markSocketActive()  // F3: successful send proves the socket is alive
         if (id) storeRawSent(id, r.key, r.message)  // A+: unified 2000 cap + disk backup
+        // Album: if the upsert echo stored this message before its id was
+        // known here, tag that entry now (our own entry below carries it too).
+        if (id && albumId) { const ex = msgStore.get(id); if (ex && !ex.albumId) { ex.albumId = albumId; saveMessagesDebounced() } }
         // S2: add to msgStore immediately with status=2 so receipts update the tick.
         if (id && !msgStore.has(id)) {
-          const entry = { chat: canon(jid), fromMe: true, text: caption || '', ts: Date.now(), id, status: 2, mediaType: type }
+          const entry = { chat: canon(jid), fromMe: true, text: caption || '', ts: Date.now(), id, status: 2, mediaType: type, ...(albumId ? { albumId } : {}) }
           adoptPendingStatus(entry); msgStore.set(id, entry); msgLog.unshift(entry); saveMessagesDebounced()
         }
         mediaUploads.set(uploadId, { state: 'done', jid, type, id })
         log('sendmedia done', uploadId, 'id=' + id)
       } catch (e) {
-        log('sendmedia bg error', uploadId, e?.message)
-        mediaUploads.set(uploadId, { state: 'error', jid, type, error: e?.message || 'send failed' })
+        // v139: same capture as /status/post — if this was a media
+        // upload failure, carry Baileys' swallowed per-host reason.
+        const f = /upload/i.test(String(e?.message || '')) ? lastUploadFailure() : null
+        const reason = f ? ' [' + (f.reason || f.msg).slice(0, 160) + ']' : ''
+        log('sendmedia bg error', uploadId, e?.message, reason)
+        mediaUploads.set(uploadId, { state: 'error', jid, type, error: (e?.message || 'send failed') + reason })
       }
     })()
     res.json({ ok: true, accepted: true, uploadId })
@@ -2446,7 +2620,7 @@ app.get('/music/search', async (req, res) => {
         if (!audio) { noDec++; continue }
         let artist = ''
         try { artist = (mi.artistMap && mi.artistMap.primary_artists ? mi.artistMap.primary_artists.map(a => a.name).join(', ') : '') || it.primary_artists || it.subtitle || '' } catch (_) {}
-        items.push({ title: deEnt(it.title || it.song || ''), artist: deEnt(artist), image: String(it.image || '').replace('150x150', '500x500'), url: audio })
+        items.push({ title: deEnt(it.title || it.song || ''), artist: deEnt(artist), image: String(it.image || '').replace('150x150', '500x500'), url: audio, duration: parseInt(mi.duration || it.duration || '0', 10) || 0 })
       }
       diag.push('playable=' + items.length + (noMedia ? ' noMedia=' + noMedia : '') + (noDec ? ' noDec=' + noDec : ''))
     } catch (e) { diag.push('jio_err=' + (e && e.message)) }
@@ -2459,19 +2633,65 @@ app.get('/music/lyrics', async (req, res) => {
   try {
     const rawTitle = String(req.query.title || '').trim()
     const artist = String(req.query.artist || '').trim()
-    if (!rawTitle) return res.json({ synced: '', plain: '' })
+    // LYRICS LOCK (2026-10-20): do not modify without user approval.
+    // Duration-matched fetch: without a duration, lrclib happily returns synced lyrics for a
+    // DIFFERENT release of the song (album vs single vs edit) whose timestamps drift against
+    // the real audio — the recurring "lyrics mismatch". wantDur is the actual track duration
+    // (seconds, JioSaavn metadata); it is passed to lrclib /api/get and used to rank search
+    // fallbacks by closest duration. The matched track's own duration goes back as
+    // lyricsDuration so the client can proportionally rescale any remaining drift.
+    const wantDur = parseInt(req.query.duration || '0', 10) || 0
+    if (!rawTitle) return res.json({ synced: '', plain: '', lyricsDuration: 0 })
     const title = rawTitle.replace(/\(.*?\)/g, '').replace(/\[.*?\]/g, '').replace(/\bfrom\b.*$/i, '').replace(/\s*-\s*.*$/, '').trim() || rawTitle
     const firstArtist = artist.split(',')[0].trim()
+    // v176 (user-approved 2026-10-24): artist+duration gate. lrclib search is
+    // fuzzy text search, so a title match can be a DIFFERENT artist's song
+    // with the same title (proven: "Nakhre" by Zack Knight returned Satyum's
+    // "Nakhre (Lofi Remix)" lines). A synced set from another artist is
+    // worse than no synced set: wrong lines AND wrong timings. pick() only
+    // ever returns an entry whose artist agrees with the request AND (when
+    // a duration is known) whose duration is within 10s. Anything else
+    // falls through to a matching artist's plain lyrics, or to empty
+    // ("Lyrics not found") — never to a stranger's synced lines.
+    const normArtist = (s) => String(s || '').toLowerCase()
+      .replace(/\(.*?\)|\[.*?\]/g, '')
+      .replace(/\b(feat\.?|ft\.?|featuring)\b.*$/i, '')
+      .replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').replace(/^the\s+/, '').trim()
+    const artistAgrees = (entryArtist) => {
+      const want = normArtist(firstArtist); const got = normArtist(entryArtist)
+      if (!want) return true // no artist supplied: nothing to check against
+      if (!got) return false
+      return got === want || got.startsWith(want + ' ') || want.startsWith(got + ' ')
+    }
+    const pick = (arr) => {
+      if (!Array.isArray(arr) || !arr.length) return null
+      // Artist gate first: drop every entry that is not this artist's song.
+      const own = arr.filter(x => x && artistAgrees(x.artistName))
+      if (!own.length) return null
+      // Duration gate (only when the real duration is known): same song,
+      // different cut still has wrong timings — reject beyond ±10s.
+      const pool = wantDur > 0 ? own.filter(x => Math.abs((x.duration || 0) - wantDur) <= 10) : own
+      if (!pool.length) return null
+      const synced = pool.filter(x => x && x.syncedLyrics)
+      const cand = synced.length ? synced : pool
+      if (wantDur > 0) return cand.slice().sort((a, b) => Math.abs((a.duration || 0) - wantDur) - Math.abs((b.duration || 0) - wantDur))[0] || null
+      return cand[0] || null
+    }
     let data = {}
     try {
-      const body = await httpGet('https://lrclib.net/api/get?track_name=' + encodeURIComponent(title) + '&artist_name=' + encodeURIComponent(firstArtist), { 'User-Agent': 'AyXWhatsApp/1.0', 'Accept': 'application/json' })
+      const body = await httpGet('https://lrclib.net/api/get?track_name=' + encodeURIComponent(title) + '&artist_name=' + encodeURIComponent(firstArtist) + (wantDur > 0 ? '&duration=' + wantDur : ''), { 'User-Agent': 'AyXWhatsApp/1.0', 'Accept': 'application/json' })
       data = JSON.parse(body)
+      // v176: /api/get can also return an approximate match — verify it
+      // against the same gates before trusting it, else fall through to
+      // the gated search fallbacks below.
+      if (data && data.artistName && !artistAgrees(data.artistName)) data = {}
+      else if (data && wantDur > 0 && data.duration && Math.abs(data.duration - wantDur) > 10) data = {}
     } catch (_) {}
     if (!data || (!data.syncedLyrics && !data.plainLyrics)) {
       try {
         const sbody = await httpGet('https://lrclib.net/api/search?q=' + encodeURIComponent((title + ' ' + firstArtist).trim()), { 'User-Agent': 'AyXWhatsApp/1.0', 'Accept': 'application/json' })
         const arr = JSON.parse(sbody)
-        if (Array.isArray(arr) && arr.length) data = arr.find(x => x.syncedLyrics) || arr[0]
+        if (Array.isArray(arr) && arr.length) data = pick(arr) || data
       } catch (_) {}
     }
     // last resort: title-only search (artist spelling mismatches are common)
@@ -2479,11 +2699,11 @@ app.get('/music/lyrics', async (req, res) => {
       try {
         const sbody2 = await httpGet('https://lrclib.net/api/search?q=' + encodeURIComponent(title), { 'User-Agent': 'AyXWhatsApp/1.0', 'Accept': 'application/json' })
         const arr2 = JSON.parse(sbody2)
-        if (Array.isArray(arr2) && arr2.length) data = arr2.find(x => x.syncedLyrics) || arr2[0]
+        if (Array.isArray(arr2) && arr2.length) data = pick(arr2) || data
       } catch (_) {}
     }
-    res.json({ synced: (data && data.syncedLyrics) || '', plain: (data && data.plainLyrics) || '' })
-  } catch (e) { res.json({ synced: '', plain: '' }) }
+    res.json({ synced: (data && data.syncedLyrics) || '', plain: (data && data.plainLyrics) || '', lyricsDuration: (data && data.duration) || 0 })
+  } catch (e) { res.json({ synced: '', plain: '', lyricsDuration: 0 }) }
 })
 
 // B+/B10: ensureLive() — upgrade of the batch-9 (F3) staleness check.
@@ -2549,6 +2769,41 @@ async function waitForOpen(ms = 15000) {
   return status.connection === 'open'
 }
 
+// v139: send a media status with ONE fresh-mediaConn retry.
+//
+// Why this exists (all provable in the bundled Baileys 7.0.0-rc14
+// source, Utils/messages-media.js + Socket/messages-send.js):
+// getWAUploadToServer starts from refreshMediaConn(false), which
+// returns the CACHED media conn for its whole TTL without asking the
+// server, and snapshots the upload HOST LIST once from that cache.
+// When WhatsApp has rotated the media hosts (or the phone changed
+// networks since the conn was fetched), every POST in the loop goes
+// to a dead hostname while the chat websocket stays perfectly open
+// — the send dies as "Media upload failed on all hosts" with
+// conn=open. The loop DOES call refreshMediaConn(true) after the
+// first host fails, but that only replaces the auth/hosts on its
+// internal state — the loop keeps iterating the STALE snapshot's
+// hostnames, so the current attempt can never heal itself. (The
+// NEXT send would re-snapshot and usually succeed.) Cure at our
+// level: on that exact error, force a fresh media conn via the
+// socket's public refreshMediaConn(true) and retry the whole send
+// once, so the retry snapshots the NEW hosts. An upload-stage
+// failure means no message stanza was ever sent, so the retry
+// cannot duplicate the status. Also passes an explicit per-host
+// upload timeout — nothing in this gateway set one before, so a
+// hung host attempt had no HTTP-layer bound at all.
+async function sendStatusWithUploadRetry(content, opts, onRetry) {
+  const fullOpts = { mediaUploadTimeoutMs: 120000, ...(opts || {}) }
+  try {
+    return await sock.sendMessage('status@broadcast', content, fullOpts)
+  } catch (e1) {
+    if (!/media upload failed/i.test(String((e1 && e1.message) || ''))) throw e1
+    try { if (onRetry) onRetry() } catch (_) {}
+    try { await sock.refreshMediaConn(true) } catch (_) {}
+    return await sock.sendMessage('status@broadcast', content, fullOpts)
+  }
+}
+
 // B+: background zombie check — every 30s, run the same probe WITHOUT
 // blocking any request; a dead socket just kicks a reconnect.
 // Guards: unref'd so it never keeps the process alive on its own; skips
@@ -2606,7 +2861,7 @@ app.post('/status/post', async (req, res) => {
     try { const meJid = sock?.user?.id?.split(':')[0] + '@s.whatsapp.net'; if (meJid && !jids.includes(meJid)) jids.push(meJid) } catch (_) {}
     diag.push('recipients=' + jids.length)
     if (jids.length === 0) { diag.push('WARN:no-recipients'); }
-    const r = await sock.sendMessage('status@broadcast', content, { statusJidList: jids, broadcast: true, backgroundColor: '#000000', font: 3 })
+    const r = await sendStatusWithUploadRetry(content, { statusJidList: jids, broadcast: true, backgroundColor: '#000000', font: 3 }, () => diag.push('upload-retry=fresh-mediaconn'))
     const id = (r && r.key && r.key.id) || null
     diag.push('id=' + id)
     // B3: keep the raw message so "Forward status to anyone" works for my own media statuses
@@ -2626,6 +2881,13 @@ app.post('/status/post', async (req, res) => {
     log('status post ' + diag.join(' '))
     res.json({ ok: !!id, id, recipients: jids.length, diag: diag.join(' ') })
   } catch (e) {
+    // v139: if Baileys' upload loop died, attach the REAL per-host
+    // reason it swallowed (captured from its warns) — the app's
+    // banner shows error + diag, so the user finally sees WHY.
+    const f = lastUploadFailure()
+    if (f && /upload/i.test(String((e && e.message) || '')) && !diag.some(d => d.indexOf('uploadfail=') === 0)) {
+      diag.push('uploadfail=' + (f.reason || f.msg).slice(0, 220))
+    }
     log('status post ERR ' + (e && e.message) + ' | ' + diag.join(' '))
     res.status(500).json({ ok: false, error: (e && e.message) || 'send failed', diag: diag.join(' ') })
   }
@@ -2821,7 +3083,7 @@ app.post('/cleardata', async (req, res) => {
     groupSubjects = {}
     for (const k of Object.keys(statusViewers)) delete statusViewers[k]
     wipeDirContents(MEDIA_DIR)
-    for (const F of [MESSAGES_FILE, STATUS_FILE, NAMES_FILE, SETTINGS_FILE, GROUP_SUBJECTS_FILE, CHATS_FILE, RAWSTORE_FILE]) { try { fs.rmSync(F, { force: true }) } catch (_) {} }
+    for (const F of [MESSAGES_FILE, STATUS_FILE, NAMES_FILE, SETTINGS_FILE, GROUP_SUBJECTS_FILE, CHATS_FILE, RAWSTORE_FILE, STATUS_VIEWERS_FILE, STATUS_DELETED_FILE]) { try { fs.rmSync(F, { force: true }) } catch (_) {} }
     wipeDirContents(AUTH_DIR)
     status.registered = false
     res.json({ ok: true })
@@ -2860,7 +3122,28 @@ app.post('/sendraw', async (req, res) => {
   }
 })
 
-app.get('/settings', (req, res) => res.json(settings))
+// SECURITY (v167): API keys never leave the gateway in a /settings
+// response. Each key field is replaced by a bullet mask + last-4 — the
+// app still sees a non-blank value (its "key is set" presence checks keep
+// working and the settings fields render as a masked key), but the real
+// key material stays in settings.json on this side only. POST /settings
+// treats an incoming value equal to the mask of the stored key (or blank)
+// as "keep the stored value", so a normal open -> save cycle in the app
+// can never wipe or corrupt a key with its own mask.
+const SETTINGS_KEY_FIELDS = ['aiApiKey', 'aiVisionApiKey', 'aiVisionApiKey2', 'aiSarvamKey']
+function maskKey(v) {
+  const s = typeof v === 'string' ? v : ''
+  if (!s) return ''
+  return '••••••••' + (s.length >= 4 ? s.slice(-4) : '')
+}
+function redactedSettings() {
+  const out = { ...settings }
+  for (const f of SETTINGS_KEY_FIELDS) out[f] = maskKey(settings[f])
+  return out
+}
+function isMaskOrBlank(f, v) { return v === '' || v === maskKey(settings[f]) }
+
+app.get('/settings', (req, res) => res.json(redactedSettings()))
 app.get('/visiontest', async (req, res) => {
   try { res.json(await visionSelfTest()) }
   catch (e) { res.json({ ok: false, error: e?.message || 'test failed', report: [] }) }
@@ -3083,7 +3366,11 @@ app.post('/settings', (req, res) => {
   if (Array.isArray(b.autoReplyRules)) settings.autoReplyRules = b.autoReplyRules
   if (typeof b.aiReplyEnabled === 'boolean') settings.aiReplyEnabled = b.aiReplyEnabled
   if (typeof b.aiApiUrl === 'string') settings.aiApiUrl = b.aiApiUrl
-  if (typeof b.aiApiKey === 'string') settings.aiApiKey = b.aiApiKey
+  // v168: explicit key removal. Blank/mask still means "keep the stored key"
+  // (v167), so the app's Remove action sends aiApiKeyClear: true — wipe the
+  // stored key. The flag is consumed here only; it is never persisted.
+  if (b.aiApiKeyClear === true) settings.aiApiKey = ''
+  else if (typeof b.aiApiKey === 'string' && !isMaskOrBlank('aiApiKey', b.aiApiKey)) settings.aiApiKey = b.aiApiKey
   if (typeof b.aiModel === 'string') settings.aiModel = b.aiModel
   if (typeof b.groupAiEnabled === 'boolean') settings.groupAiEnabled = b.groupAiEnabled
   if (typeof b.aiSystemPrompt === 'string') settings.aiSystemPrompt = b.aiSystemPrompt
@@ -3095,9 +3382,9 @@ app.post('/settings', (req, res) => {
   if (typeof b.aiReplyImage === 'boolean') settings.aiReplyImage = b.aiReplyImage
   if (typeof b.aiVisionModel === 'string') settings.aiVisionModel = b.aiVisionModel
   if (typeof b.aiVisionApiUrl === 'string') settings.aiVisionApiUrl = b.aiVisionApiUrl
-  if (typeof b.aiVisionApiKey === 'string') settings.aiVisionApiKey = b.aiVisionApiKey
+  if (typeof b.aiVisionApiKey === 'string' && !isMaskOrBlank('aiVisionApiKey', b.aiVisionApiKey)) settings.aiVisionApiKey = b.aiVisionApiKey
   if (typeof b.aiVisionApiUrl2 === 'string') settings.aiVisionApiUrl2 = b.aiVisionApiUrl2
-  if (typeof b.aiVisionApiKey2 === 'string') settings.aiVisionApiKey2 = b.aiVisionApiKey2
+  if (typeof b.aiVisionApiKey2 === 'string' && !isMaskOrBlank('aiVisionApiKey2', b.aiVisionApiKey2)) settings.aiVisionApiKey2 = b.aiVisionApiKey2
   if (typeof b.aiVisionModel2 === 'string') settings.aiVisionModel2 = b.aiVisionModel2
   if (typeof b.aiImageOcr === 'boolean') settings.aiImageOcr = b.aiImageOcr
   if (typeof b.aiImageFree === 'boolean') settings.aiImageFree = b.aiImageFree
@@ -3105,7 +3392,7 @@ app.post('/settings', (req, res) => {
   if (typeof b.aiVoiceNoteReply === 'boolean') settings.aiVoiceNoteReply = b.aiVoiceNoteReply
   if (typeof b.aiTtsVoice === 'string') settings.aiTtsVoice = b.aiTtsVoice
   if (typeof b.aiTtsModel === 'string') settings.aiTtsModel = b.aiTtsModel
-  if (typeof b.aiSarvamKey === 'string') settings.aiSarvamKey = b.aiSarvamKey
+  if (typeof b.aiSarvamKey === 'string' && !isMaskOrBlank('aiSarvamKey', b.aiSarvamKey)) settings.aiSarvamKey = b.aiSarvamKey
   if (typeof b.aiFullContext === 'boolean') settings.aiFullContext = b.aiFullContext
   if (typeof b.aiLangMode === 'string') settings.aiLangMode = b.aiLangMode
   if (typeof b.aiReplyLang === 'string') settings.aiReplyLang = b.aiReplyLang
@@ -3116,7 +3403,7 @@ app.post('/settings', (req, res) => {
   if (typeof b.ayxDownloadUrl === 'string' && b.ayxDownloadUrl.trim()) settings.ayxDownloadUrl = b.ayxDownloadUrl.trim()
   if (typeof b.ayxShareMsg === 'string' && b.ayxShareMsg.trim()) settings.ayxShareMsg = b.ayxShareMsg.trim()
   saveSettings(); applyPresence()
-  res.json(settings)
+  res.json(redactedSettings())
 })
 
 app.post('/onwhatsapp', async (req, res) => {
@@ -3162,7 +3449,7 @@ app.post('/status/voice', async (req, res) => {
     else jids = Array.from(new Set([...all, ...selJids]))
     try { const meJid = sock?.user?.id?.split(':')[0] + '@s.whatsapp.net'; if (meJid && !jids.includes(meJid)) jids.push(meJid) } catch (_) {}
     const content = { audio: v.buf, mimetype: v.mime, ptt: v.ptt !== false, seconds: estSeconds(text) }
-    const r = await sock.sendMessage('status@broadcast', content, { statusJidList: jids, broadcast: true })
+    const r = await sendStatusWithUploadRetry(content, { statusJidList: jids, broadcast: true })
     const id = (r && r.key && r.key.id) || null
     // B3: keep raw so voice statuses can be forwarded too.
     if (id) storeRawSent(id, r.key, r.message)   // A+: unified 2000 cap + disk backup
@@ -3222,26 +3509,54 @@ app.post('/markread', async (req, res) => {
 
 app.post('/status/delete', async (req, res) => {
   try {
-    if (!sock) return res.status(409).json({ error: 'not connected' })
+    if (!sock) return res.status(409).json({ ok: false, error: 'not connected' })
     const id = String(req.body?.id || '')
-    if (!id) return res.status(400).json({ error: 'id required' })
+    if (!id) return res.status(400).json({ ok: false, error: 'id required' })
+    // SD1: probe/reconnect first, like every other send route — this route used to fire the
+    // revoke into a possibly-zombie socket, where it never actually reached WhatsApp.
+    if (!(await ensureLive())) return res.status(409).json({ ok: false, error: 'connection reconnecting — try again in a moment' })
     // Prefer the EXACT key we stored when the status was posted/received — a reconstructed key often
-    // doesn't match what WhatsApp has, so the revoke silently no-ops. Fall back to a minimal own key.
+    // doesn't match what WhatsApp has, so the revoke silently no-ops. Fall back to a built key.
     const raw = rawStore.get(id)
     // S3: also look up the status to get the sender (needed for the participant field on others' statuses).
     const st = statuses.find(x => x.id === id)
-    let key = (raw && raw.key) ? raw.key : null
-    if (!key) {
-      key = { remoteJid: 'status@broadcast', id, fromMe: true }
-      // If it's someone else's status, we need their JID as participant.
-      if (st && !st.mine && st.sender) { key.fromMe = false; key.participant = st.sender }
+    const mine = st ? !!st.mine : true
+    let key = (raw && raw.key) ? { ...raw.key } : null
+    if (!key) key = { remoteJid: 'status@broadcast', id, fromMe: mine }
+    // SD1: WhatsApp keys every status message by (remoteJid, id, participant = author). A DELETE
+    // protocol message WITHOUT participant matches nothing on the server and is silently dropped.
+    // The old fallback key had no participant, so deleting a status whose raw key was missing
+    // (posted from the primary phone, or evicted from rawStore) never deleted anything server-side.
+    key.remoteJid = 'status@broadcast'
+    key.id = id
+    if (mine) {
+      key.fromMe = true
+      // SD2: WhatsApp keys statuses by the author's LID identity now (incoming
+      // statuses arrive with @lid participants — see resolveLid usage above, and
+      // /status/viewers treating user.lid as a first-class identity). A built key
+      // whose participant is only the phone-number jid matches nothing on the
+      // server, so the revoke silently no-ops. Prefer the account's LID; PN is
+      // only the fallback for accounts that have no LID yet.
+      if (!key.participant) { const me = baseJid(sock.user && sock.user.lid) || baseJid(sock.user && sock.user.id); if (me) key.participant = me }
+    } else if (st && st.sender) {
+      key.fromMe = false
+      key.participant = st.sender
     }
     let ok = false, err = ''
     try { await sock.sendMessage('status@broadcast', { delete: key }); ok = true; log('status delete sent → WhatsApp:', id, raw ? '(stored key)' : '(built key)') }
     catch (e) { err = (e && e.message) || 'delete failed'; log('status delete err:', err) }
-    statuses = statuses.filter(x => x.id !== id); saveStatusesDebounced()
+    // SD2: prune ONLY on success. The old code dropped the status entry AND the
+    // stored raw key even when the send failed, so a retry had lost the exact
+    // key it needed — and the app (old StatusDl) removed its local copy too,
+    // so a failed delete looked successful everywhere except WhatsApp itself.
+    if (ok) {
+      const gone = statuses.find(x => x.id === id)
+      statuses = statuses.filter(x => x.id !== id); saveStatusesDebounced()
+      if (gone) tombstoneStatus(gone)
+      try { rawStore.delete(id) } catch (_) {}
+    }
     res.json({ ok, error: err })
-  } catch (e) { res.status(500).json({ error: e && e.message }) }
+  } catch (e) { res.status(500).json({ ok: false, error: e && e.message }) }
 })
 
 app.get('/status/viewers', async (req, res) => {
@@ -3284,6 +3599,15 @@ app.get('/statuses', (req, res) => {
     if (s.bg) out.bg = s.bg   // coloured text status background
     return out
   })
+  // SD2: deleted statuses ride along as tombstones (deleted:true, NO media) so
+  // the app can render "Status Deleted" next to the time. Without this the
+  // gateway going silent about an id made the app's union-merge keep its
+  // cached copy alive for the full 24h.
+  const liveIds = new Set(items.map(x => x.id))
+  for (const d of statusDeleted) {
+    if (!d || !d.id || liveIds.has(d.id) || !(d.ts > cutoff)) continue
+    items.push({ sender: d.sender, name: d.name || '', text: '', ts: d.ts, mine: !!d.mine, id: d.id, deleted: true })
+  }
   res.json({ items })
 })
 app.get('/messages', (req, res) => {

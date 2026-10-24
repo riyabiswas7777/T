@@ -32,24 +32,108 @@ import java.nio.FloatBuffer
 object MediaTools {
 
     // ---------- public: PHOTO(S) -> silent MP4 ----------
-    // animStyle: 0=None, 1=Pop (scale+fade), 2=Slide up, 3=Typewriter, 4=Fade
-    fun photosToVideo(ctx: Context, uris: List<Uri>, out: File, durationMs: Long, lyrics: List<Pair<Long, String>>, lyricY: Float = 0.80f, lyricScale: Float = 1f, animStyle: Int = 0, onProgress: (Float) -> Unit): Boolean {
-        val W = 720; val H = 1280; val FPS = 30; val BITRATE = 6_000_000
-        val bmps = uris.mapNotNull { runCatching { loadScaledFit(ctx, it, W, H) }.getOrNull() }
-        if (bmps.isEmpty()) return false
+    // animStyle (= LyricsStyleStore ids): 0=Plain, 1=Reveal, 2=Pop, 3=Slide up, 4=Typewriter, 5=Fade, 6=Blur, 7=Rotate, 8=Text Motion (settled), 9=Letters (settled)
+    // [font]: the typeface lyrics are baked in — the caller passes the
+    // app-selected font (FontStore.appTypeface) so the posted status uses
+    // the SAME font as the editor preview. Null keeps the historical
+    // DEFAULT_BOLD behaviour.
+    fun photosToVideo(ctx: Context, uris: List<Uri>, out: File, durationMs: Long, lyrics: List<Pair<Long, String>>, lyricY: Float = 0.80f, lyricScale: Float = 1f, animStyle: Int = 0, font: android.graphics.Typeface? = null, lyricStartMs: Long = 0L, onProgress: (Float) -> Unit): Boolean {
+        // HIGH QUALITY (user: a photo must post "same [as] video" —
+        // no quality drop once lyrics are added). VIDEO statuses are
+        // sample-copied at the source's own resolution and bitrate;
+        // the bake now follows the same policy: the canvas is the
+        // FIRST photo's NATIVE resolution (even-rounded for the
+        // encoder) instead of the old fixed 720-wide frame, which
+        // threw away ~2.8x of a 1080x2400 photo's pixels before a
+        // single lyric was drawn. A screenshot IS device-screen
+        // sized, so native canvas == device screen size for it —
+        // permanently the source's own size, never a hardcoded
+        // canvas and never a clamp that changes it.
+        // Failure ladder (a post must not die on encoder quirks,
+        // but size/quality is surrendered only one rung at a time):
+        //  1) native size, explicit Baseline profile + size level
+        //  2) native size, profile/level left to the encoder — the
+        //     usual refusal is a vendor encoder rejecting the
+        //     PINNED profile/level combo, not the dimensions; the
+        //     encoder's own choice (often High profile) is pure
+        //     signalling, not a quality loss
+        //  3) the legacy 720-wide canvas — last-resort net only,
+        //     reached only if the device refuses the native size
+        //     outright (level / memory limits)
+        val nat = photoNativeDims(ctx, uris)
+        if (encodePhotos(ctx, uris, out, durationMs, lyrics, lyricY, lyricScale, animStyle, font, lyricStartMs, nat.first, nat.second, true, onProgress)) return true
+        if (encodePhotos(ctx, uris, out, durationMs, lyrics, lyricY, lyricScale, animStyle, font, lyricStartMs, nat.first, nat.second, false, onProgress)) return true
+        val leg = legacyCanvasDims(ctx, uris)
+        if (leg.first == nat.first && leg.second == nat.second) return false
+        return encodePhotos(ctx, uris, out, durationMs, lyrics, lyricY, lyricScale, animStyle, font, lyricStartMs, leg.first, leg.second, true, onProgress)
+    }
+
+    /** The first photo's own pixel size, even-rounded for the encoder; 720x1280 when unreadable. */
+    private fun photoNativeDims(ctx: Context, uris: List<Uri>): Pair<Int, Int> {
+        val b = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        val first = uris.firstOrNull()
+        if (first != null) runCatching { ctx.contentResolver.openInputStream(first)?.use { android.graphics.BitmapFactory.decodeStream(it, null, b) } }
+        if (b.outWidth <= 0 || b.outHeight <= 0) return 720 to 1280
+        return (b.outWidth / 2 * 2).coerceAtLeast(2) to (b.outHeight / 2 * 2).coerceAtLeast(2)
+    }
+
+    /** The pre-v137 canvas (720 wide at the first photo's aspect, height clamped 720..1600). Encoder-failure fallback only. */
+    private fun legacyCanvasDims(ctx: Context, uris: List<Uri>): Pair<Int, Int> {
+        val (nw, nh) = photoNativeDims(ctx, uris)
+        val raw = (720 * nh) / nw
+        return 720 to (raw / 2 * 2).coerceIn(720, 1600)
+    }
+
+    private fun encodePhotos(ctx: Context, uris: List<Uri>, out: File, durationMs: Long, lyrics: List<Pair<Long, String>>, lyricY: Float, lyricScale: Float, animStyle: Int, font: android.graphics.Typeface?, lyricStartMs: Long, W: Int, H: Int, pinProfile: Boolean, onProgress: (Float) -> Unit): Boolean {
+        // Lyric size, WYSIWYG: the fraction of frame WIDTH the editor's
+        // base text occupies on this device (see LyricsStyleStore) —
+        // the bake takes the same fraction of the canvas width, so the
+        // posted status renders lyrics at exactly the relative size the
+        // editor preview showed for the same lyricScale. The fraction
+        // is resolution-independent, so it stays correct at the native
+        // canvas size too.
+        val lyricFrac = LyricsStyleStore.baseFractionOfWidth(ctx)
+        // Lyrics colour, same WYSIWYG deal as the size: the pick from
+        // the double-tap dialog (LyricsStyleStore — Default = the
+        // #FF4848 accent), read once per encode and handed to every
+        // drawComposite call, so the bake matches the editor preview.
+        val lyricColor = LyricsStyleStore.activeColorArgb()
+        val FPS = 30
+        // Bitrate scales with pixel count at the SAME bits-per-pixel
+        // the 720-wide bake used (6 Mbps at 720x1280 = ~0.217 bpp at
+        // 30 fps): a 1080x2400 photo gets ~16.9 Mbps, so the extra
+        // resolution is not starved back into softness. The 48 Mbps
+        // cap stays inside Baseline Level 5.1 bitrate limits.
+        val BITRATE = (6_000_000L * W.toLong() * H.toLong() / (720L * 1280L)).coerceIn(6_000_000L, 48_000_000L).toInt()
+        var bmps: List<Bitmap> = emptyList()
         var encoder: MediaCodec? = null
         var muxer: MediaMuxer? = null
         var egl: EglBase? = null
         var quad: GlQuad? = null
         try {
+            bmps = uris.mapNotNull { runCatching { loadScaledFit(ctx, it, W, H) }.getOrNull() }
+            if (bmps.isEmpty()) return false
             val format = MediaFormat.createVideoFormat("video/avc", W, H).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
                 setInteger(MediaFormat.KEY_BIT_RATE, BITRATE)
                 setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-                try {
+                // pinProfile=false (ladder rung 2): leave profile +
+                // level unset so the device encoder picks its own —
+                // same W/H/bitrate, only the signalling differs.
+                if (pinProfile) try {
                     setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
-                    setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel31)
+                    // Level by frame size: up to 720x1280 Level 3.1
+                    // (exactly its frame-size ceiling, as before); up
+                    // to ~1080x1920 Level 4.1 (8192-macroblock frame
+                    // ceiling); anything bigger — a native 1080x2400
+                    // screenshot is 10200 macroblocks — needs 5.1.
+                    val px = W.toLong() * H.toLong()
+                    setInteger(MediaFormat.KEY_LEVEL, when {
+                        px <= 720L * 1280L -> MediaCodecInfo.CodecProfileLevel.AVCLevel31
+                        px <= 1920L * 1088L -> MediaCodecInfo.CodecProfileLevel.AVCLevel41
+                        else -> MediaCodecInfo.CodecProfileLevel.AVCLevel51
+                    })
                 } catch (_: Exception) {}
             }
             encoder = MediaCodec.createEncoderByType("video/avc")
@@ -94,17 +178,44 @@ object MediaTools {
                 drain(false)
                 val tMs = frame.toLong() * 1000L / FPS
                 val imgIdx = (frame / perImage).coerceIn(0, bmps.size - 1)
-                val active = lyrics.lastOrNull { it.first <= tMs }
-                val lyric = active?.second ?: ""
-                val lineStart = active?.first ?: 0L
+                // Lyric state EXACTLY as the editor preview computes it
+                // at the same song position. The preview reads the FULL
+                // lyric list against the ABSOLUTE song position
+                // (lyricStartMs + elapsed) and picks the last line at
+                // or before pos + 200 ms. The old bake was fed a
+                // different list — pre-filtered to lines STARTING
+                // inside the window, rebased and pre-shifted -450 ms —
+                // so a line already current when the window opened
+                // vanished (seconds of opening silence the preview
+                // never showed), every boundary landed ~650 ms off
+                // the preview, and the phase math ran on the truncated
+                // list. Same list, same position, same formulas now:
+                // bake == preview by construction.
+                val pos = lyricStartMs + tMs
+                val active = lyrics.lastOrNull { it.first <= pos + 200L }
+                val lyric: String
+                val lineStart: Long
+                if (active != null) { lyric = active.second; lineStart = active.first }
+                else {
+                    // Preview parity: with no line started yet, the
+                    // preview still shows the window's first line,
+                    // settled (its phase runs off lineStart 0). The
+                    // bake shows the same line the same way — never a
+                    // blank the preview didn't have.
+                    lyric = lyrics.firstOrNull { it.first in lyricStartMs..(lyricStartMs + durationMs) }?.second ?: ""
+                    lineStart = 0L
+                }
                 val nextStart = lyrics.firstOrNull { it.first > lineStart }?.first ?: (lineStart + 3000L)
                 val lineDur = (nextStart - lineStart).coerceIn(700L, 6000L)
-                val elapsed = (tMs - lineStart).coerceAtLeast(0L)
-                // Reveal (Instagram) plays across the whole line; typewriter mid-line; others quick entrances
+                val elapsed = (pos - lineStart).coerceAtLeast(0L)
+                // Reveal plays across the whole line at the preview's
+                // own rate (dur x 0.82, no extra coerce); typewriter
+                // mid-line; whole-line styles take the preview's
+                // 450 ms entrance (StyledLyricLine) — was 420 ms here.
                 val window = when (animStyle) {
-                    1 -> (lineDur * 0.82f).toLong().coerceIn(900L, 5000L)
+                    1 -> (lineDur * 0.82f).toLong().coerceAtLeast(1L)
                     4 -> (lineDur * 0.55f).toLong().coerceIn(700L, 2000L)
-                    else -> 420L
+                    else -> 450L
                 }
                 val phase = if (animStyle == 0) 1f else (elapsed.toFloat() / window.toFloat()).coerceIn(0f, 1f)
                 // redraw per word for Reveal, else quantize the phase to a handful of redraws
@@ -113,7 +224,7 @@ object MediaTools {
                 val key = "$imgIdx|$lyric|$pq"
                 if (key != lastKey) {
                     composite?.recycle()
-                    composite = drawComposite(bmps[imgIdx], lyric, W, H, lyricY, lyricScale, animStyle, phase)
+                    composite = drawComposite(bmps[imgIdx], lyric, W, H, lyricY, lyricScale, animStyle, phase, font, lyricFrac, lyricColor)
                     quad!!.uploadBitmap(composite!!)
                     lastKey = key
                 }
@@ -128,7 +239,10 @@ object MediaTools {
             drain(true)
             onProgress(1f)
             return true
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
+            // Throwable, not Exception: a native-size attempt can also
+            // fail with an Error (bitmap OOM on a very large photo) —
+            // the caller's legacy-size retry must still get its chance.
             return false
         } finally {
             try { quad?.release() } catch (_: Exception) {}
@@ -139,12 +253,40 @@ object MediaTools {
         }
     }
 
+    // Sample-copy buffer for the muxers below. readSampleData THROWS
+    // (BufferTooSmallException) when one encoded sample is larger than
+    // the buffer — the old fixed 1 MB died on native-res bakes (v137:
+    // ~16.9 Mbps, up to 48 Mbps), whose keyframes can exceed 1 MB, so
+    // muxVideoAudio returned false and the whole image+song upload
+    // collapsed into "video processing failed". Size from the track
+    // formats' own max-input-size, floored at 8 MB.
+    private fun sampleBufferSize(vararg fmts: MediaFormat?): Int {
+        var cap = 8 * 1024 * 1024
+        for (f in fmts) {
+            if (f != null && f.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                val m = f.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+                if (m * 2 > cap) cap = m * 2
+            }
+        }
+        return cap
+    }
+
     // ---------- public: download song URL + trim to [startMs,endMs] -> AAC .m4a ----------
     fun downloadAndTrimAudio(url: String, out: File, startMs: Long, endMs: Long): Boolean {
         val tmp = File(out.parentFile, "song_dl_${System.currentTimeMillis()}.m4a")
         try {
-            // download
-            URL(url).openStream().use { input -> FileOutputStream(tmp).use { input.copyTo(it) } }
+            // download — with REAL timeouts and a browser UA. The old
+            // URL.openStream() had NO connect/read timeout at all: a
+            // stalled song CDN hung the status upload forever (spinner
+            // that never resolves), and some CDNs 403 the default Java
+            // UA, silently swapping the song for the silent track.
+            val conn = (URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 15000
+                readTimeout = 60000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+            }
+            conn.inputStream.use { input -> FileOutputStream(tmp).use { input.copyTo(it) } }
             return trimAudioFile(tmp.absolutePath, out, startMs, endMs)
         } catch (e: Exception) {
             return false
@@ -349,7 +491,7 @@ object MediaTools {
             val outA = if (aTrack >= 0 && aFmt != null) muxer.addTrack(aFmt) else -1
             if (aTrack >= 0) aEx.selectTrack(aTrack)
             muxer.start()
-            val buf = ByteBuffer.allocate(1024 * 1024)
+            val buf = ByteBuffer.allocate(sampleBufferSize(vFmt, aFmt))
             val info = MediaCodec.BufferInfo()
             // video (defines final duration)
             var videoDurUs = 0L
@@ -423,7 +565,7 @@ object MediaTools {
             ex.selectTrack(vTrack)
             if (outA >= 0) ex.selectTrack(aTrack)
             muxer.start()
-            val buf = ByteBuffer.allocate(1024 * 1024)
+            val buf = ByteBuffer.allocate(sampleBufferSize(vFmt, aFmt))
             val info = MediaCodec.BufferInfo()
             // Seek to the closest sync sample at/after the trim start so the
             // output begins with a key frame (required for playback).
@@ -456,9 +598,14 @@ object MediaTools {
     private fun loadScaledFit(ctx: Context, uri: Uri, w: Int, h: Int): Bitmap {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        // Decode at (or just above) the target size: keep halving only
+        // while BOTH dimensions stay >= the canvas, so the source is
+        // never decoded BELOW the bake's resolution (the old fixed
+        // 2000px ceiling silently downscaled tall photos before the
+        // native-resolution bake ever saw them) and never wastefully
+        // above the next power of two either.
         var sample = 1
-        val big = maxOf(opts.outWidth, opts.outHeight)
-        while (big / sample > 2000) sample *= 2
+        while (opts.outWidth / (sample * 2) >= w && opts.outHeight / (sample * 2) >= h) sample *= 2
         val o2 = BitmapFactory.Options().apply { inSampleSize = sample }
         val src = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, o2) }
             ?: throw RuntimeException("decode failed")
@@ -478,12 +625,24 @@ object MediaTools {
 
     private val LYRIC_ACCENT = android.graphics.Color.rgb(255, 72, 72)   // highlight word (#FF4848), like the AM template
 
-    // animStyle: 0=None, 1=Reveal (word-by-word + two-tone + pop, the good one), 2=Pop, 3=Slide, 4=Type, 5=Fade
-    private fun drawComposite(base: Bitmap, lyric: String, w: Int, h: Int, yFrac: Float, scale: Float, animStyle: Int = 0, phase: Float = 1f): Bitmap {
+    // animStyle: 0=Plain, 1=Reveal (word-by-word + two-tone + pop, the good one), 2=Pop, 3=Slide, 4=Type, 5=Fade, 6=Blur, 7=Rotate, 8=Text Motion (baked settled — see the when below), 9=Letters (baked settled, same treatment)
+    // [font]: the app-selected typeface the editor preview renders lyrics
+    // with. This bake used to ignore it entirely (DEFAULT_BOLD for the
+    // whole-line styles, SANS_SERIF bold for Reveal), so the uploaded
+    // status silently lost the selected TTF the preview showed. Null =
+    // the old faces, for any caller that doesn't pass one.
+    // [baseFrac]: the editor's lyric base size as a fraction of frame
+    // WIDTH (LyricsStyleStore.baseFractionOfWidth, measured on the
+    // editing device). Text is sized w * baseFrac * scale in BOTH paint
+    // branches — the same fraction the editor preview showed, so the
+    // baked size is locked to the preview at every lyricScale. (Before,
+    // size keyed off canvas height: h * 0.052 whole-line, h * 0.056
+    // Reveal — 1.4–1.9× the preview's relative size.)
+    private fun drawComposite(base: Bitmap, lyric: String, w: Int, h: Int, yFrac: Float, scale: Float, animStyle: Int = 0, phase: Float = 1f, font: android.graphics.Typeface? = null, baseFrac: Float, lyricColor: Int = LYRIC_ACCENT): Bitmap {
         val bmp = base.copy(Bitmap.Config.ARGB_8888, true)
         if (lyric.isBlank()) return bmp
         val canvas = Canvas(bmp)
-        val baseSize = h * 0.052f * scale.coerceIn(0.5f, 2.5f)
+        val baseSize = w * baseFrac * scale.coerceIn(0.5f, 2.5f)
         val p = phase.coerceIn(0f, 1f)
         val cx = w / 2f
         val maxW = w * 0.9f
@@ -491,12 +650,17 @@ object MediaTools {
 
         if (animStyle == 1) {
             // Instagram-style karaoke: words build up LEFT-aligned, wrapping + stacking downward.
-            // The newest word is grey, the rest white, UPPERCASE heavy. Works with any script.
+            // The newest word is the accent color (v169; was grey), the rest white, UPPERCASE heavy. Works with any script.
             val words = lyric.trim().uppercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
             if (words.isEmpty()) return bmp
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                textSize = h * 0.056f * scale.coerceIn(0.5f, 2.0f)
-                typeface = android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD)
+                // Same width fraction as the whole-line branch (and the
+                // editor) — and the editor's full 0.5–2.5 pinch range;
+                // Reveal used to key off height (h * 0.056) AND silently
+                // cap the scale at 2.0, so a 2.5× pinch posted smaller
+                // than the preview on top of the height inflation.
+                textSize = w * baseFrac * scale.coerceIn(0.5f, 2.5f)
+                typeface = font ?: android.graphics.Typeface.create(android.graphics.Typeface.SANS_SERIF, android.graphics.Typeface.BOLD)
                 textAlign = Paint.Align.LEFT
             }
             val spaceW = paint.measureText(" ")
@@ -514,12 +678,15 @@ object MediaTools {
                 curX += wW + spaceW
             }
             val topY = (h * yFrac.coerceIn(0.05f, 0.9f)) + paint.textSize
-            paint.setShadowLayer(16f, 0f, 3f, android.graphics.Color.argb(185, 0, 0, 0))
+            // v169 (user): NO black shadow behind the lyrics, and the
+            // active (newest) word is COLORED — the picked lyric colour
+            // (v173: LyricsStyleStore, Default = LYRIC_ACCENT), the same
+            // treatment the editor preview now uses. (Was: a 16f black
+            // shadowLayer under white/grey words.)
             for (i in 0 until shown) {
-                paint.color = if (i == shown - 1) android.graphics.Color.rgb(170, 170, 170) else android.graphics.Color.WHITE
+                paint.color = if (i == shown - 1) lyricColor else android.graphics.Color.WHITE
                 canvas.drawText(words[i], xs[i], topY + rowOf[i] * lineH, paint)
             }
-            paint.clearShadowLayer()
             return bmp
         }
 
@@ -531,18 +698,31 @@ object MediaTools {
             3 -> { alpha = ease; dy = (1f - ease) * baseSize * 1.1f }
             4 -> { charFrac = p }
             5 -> { alpha = ease }
+            6 -> { alpha = ease }   // Blur: softness via the white shadowLayer below (sharpens as the phase completes — and the phase always completes within its 420 ms window, so the baked line ends sharp exactly like the fixed editor renderer)
+            7 -> { alpha = ease }   // Rotate: tilt applied at draw time below
+            8 -> { }   // Text Motion: baked as its SETTLED end-state. The per-character glide is a live-preview motion (StyledLyricLine, TextAnimEasing); a baked frame has no per-character timeline, so the full line is drawn at once, sharp — the same end-state the preview settles into.
+            9 -> { }   // Letters: baked settled, same as Text Motion — the letter-by-letter build is a live-preview motion driven by the line window; a frame render draws the full line.
         }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.WHITE; textSize = baseSize * sc; textAlign = Paint.Align.CENTER
-            typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setShadowLayer(10f, 0f, 3f, android.graphics.Color.argb((200 * alpha).toInt().coerceIn(0, 255), 0, 0, 0))
+            // v169 (user): the active line is COLORED (the picked lyric
+            // colour — v173: LyricsStyleStore, Default = LYRIC_ACCENT;
+            // the editor preview matches) and carries NO black shadow.
+            // (Was: white text over a 10f black shadowLayer.)
+            color = lyricColor; textSize = baseSize * sc; textAlign = Paint.Align.CENTER
+            typeface = font ?: android.graphics.Typeface.DEFAULT_BOLD
             this.alpha = (255 * alpha).toInt().coerceIn(0, 255)
         }
+        // Blur (6): while the line is still entering, a wide white glow
+        // shadow makes the text read as out-of-focus; it sharpens into
+        // clean shadowless text as the phase completes.
+        if (animStyle == 6 && p < 0.98f) paint.setShadowLayer(((1f - p) * 26f).coerceAtLeast(1f), 0f, 0f, android.graphics.Color.argb((225 * alpha).toInt().coerceIn(0, 255), 255, 255, 255))
         val showTxt = if (animStyle == 4) lyric.take((lyric.length * charFrac).toInt().coerceIn(0, lyric.length)) else lyric
         if (showTxt.isNotBlank()) {
             val lines = wrapText(showTxt, paint, maxW)
+            if (animStyle == 7) { canvas.save(); canvas.rotate((1f - ease) * -6f, cx, y) }
             var yy = y + dy
             for (line in lines.takeLast(3)) { canvas.drawText(line, cx, yy, paint); yy += paint.textSize * 1.3f }
+            if (animStyle == 7) canvas.restore()
         }
         return bmp
     }

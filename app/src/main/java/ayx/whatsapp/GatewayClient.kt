@@ -65,7 +65,8 @@ object GatewayClient {
     )
     data class Contact(val jid: String, val name: String, val number: String)
     data class Msg(val chat: String, val name: String, val fromMe: Boolean, val text: String, val ts: Long,
-                   val mediaName: String? = null, val mediaType: String? = null, val thumb: String? = null, val deleted: Boolean = false, val id: String? = null, val reaction: String? = null, val sender: String? = null, val quotedText: String? = null, val edited: Boolean = false, val status: Int = 0, val forwarded: Boolean = false,
+                   val mediaName: String? = null, val mediaType: String? = null, val thumb: String? = null, val deleted: Boolean = false, val id: String? = null, val reaction: String? = null, val sender: String? = null, val quotedText: String? = null, val quotedId: String? = null, val edited: Boolean = false, val status: Int = 0, val forwarded: Boolean = false,
+                   val albumId: String? = null,
                    // Group chats only: the Baileys group subject (group name) from the
                    // gateway. NOTE: `name` on a group message is the SENDER's pushName,
                    // never the group name — use chatName for group titles.
@@ -253,6 +254,7 @@ object GatewayClient {
         try {
             val c = (URL("$base/voicecheck?voice=" + java.net.URLEncoder.encode(voice, "UTF-8")).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"; connectTimeout = 4000; readTimeout = 40000
+                GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
             }
             readJson(c)
         } catch (e: Exception) { JSONObject().put("ok", false).put("message", e.message ?: "error") }
@@ -264,8 +266,11 @@ object GatewayClient {
      * background. This polls /sendmedia/status/:id for completion so the UI
      * reports the REAL outcome instead of faking "sent".
      */
-    suspend fun sendMedia(jid: String, dataB64: String, type: String, filename: String, caption: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun sendMedia(jid: String, dataB64: String, type: String, filename: String, caption: String, albumId: String = "", albumCount: Int = 0): Boolean = withContext(Dispatchers.IO) {
         val body = JSONObject().put("jid", jid).put("type", type).put("data", dataB64).put("filename", filename).put("caption", caption)
+        // Album batch (multi-select send): one shared albumId per batch so
+        // the gateway tags every stored item and the chat renders ONE album.
+        if (albumId.isNotBlank()) { body.put("albumId", albumId); body.put("albumCount", albumCount) }
         val o = post("/sendmedia", body, readTimeoutMs = 60000)
         if (!o.optBoolean("ok", false)) throw RuntimeException(o.optString("error", "send failed"))
         val uploadId = o.optString("uploadId", "")
@@ -320,12 +325,22 @@ object GatewayClient {
     /** AI Lyrics API configs in failover order. Migrates the old single key (GroqKeyDialog / API configuration) as the first "Groq" entry so nothing is lost. */
     private suspend fun lyricApis(): List<LyricApi> {
         val s = runCatching { getSettings() }.getOrNull() ?: return emptyList()
-        val list = s.aiLyricsApis.filter { it.url.isNotBlank() && it.key.isNotBlank() }
+        // v168: never use a v167 mask ("••••••••…") as a key — it would 401.
+        // (The gateway list itself is not redacted, but a mask can land in it
+        // via the settings-screen migration of the single key.)
+        val list = s.aiLyricsApis.filter { it.url.isNotBlank() && it.key.isNotBlank() && !AiKeyStore.isMask(it.key.trim()) }
         if (list.isNotEmpty()) return list
-        if (s.aiApiKey.isNotBlank()) return listOf(LyricApi(
+        // Legacy single-key fallback: since v167, settings.aiApiKey is only a
+        // mask, so prefer the real key from the app-side encrypted copy
+        // (AiKeyStore); fall back to the settings value only if it is a real
+        // (non-mask) key.
+        val legacyKey = AiKeyStore.getCached().ifBlank {
+            s.aiApiKey.trim().takeUnless { AiKeyStore.isMask(it) } ?: ""
+        }
+        if (legacyKey.isNotBlank()) return listOf(LyricApi(
             name = "Groq",
             url = s.aiApiUrl.ifBlank { "https://api.groq.com/openai/v1/chat/completions" },
-            key = s.aiApiKey,
+            key = legacyKey,
             model = s.aiModel.ifBlank { "openai/gpt-oss-20b" }))
         return emptyList()
     }
@@ -366,17 +381,25 @@ object GatewayClient {
         }
         lines to failures.joinToString(" · ")
     }
-    data class Song(val title: String, val artist: String, val image: String?, val url: String)
+    data class Song(val title: String, val artist: String, val image: String?, val url: String, val durationSec: Int = 0)
     // returns synced lyrics as (timeMs, line); falls back to PLAIN (untimed) lyrics with
     // sequential timestamps when the provider has no synced lines; empty if none at all
-    suspend fun getLyrics(title: String, artist: String): List<Pair<Long, String>> = withContext(Dispatchers.IO) {
+    // LYRICS LOCK (2026-10-20): do not modify without user approval.
+    // Root cause of the recurring "lyrics mismatch": lrclib synced lyrics can belong to a
+    // DIFFERENT release of the song (different total length). Their timestamps are on that
+    // release's timeline, so they drift progressively against the real audio — no constant
+    // offset (trim anchor etc.) can ever fix that. durationSec (the actual track duration from
+    // JioSaavn metadata) is passed to the gateway so it picks the same cut, and if the
+    // returned lyrics' own duration (lyricsDuration) still differs materially, timestamps are
+    // rescaled proportionally onto the real audio's timeline.
+    suspend fun getLyrics(title: String, artist: String, durationSec: Int = 0): List<Pair<Long, String>> = withContext(Dispatchers.IO) {
         try {
             val t = java.net.URLEncoder.encode(title, "UTF-8"); val a = java.net.URLEncoder.encode(artist, "UTF-8")
-            val o = get("/music/lyrics?title=$t&artist=$a")
+            val o = get("/music/lyrics?title=$t&artist=$a" + if (durationSec > 0) "&duration=$durationSec" else "")
             val synced = o.optString("synced")
             if (synced.isNotBlank()) {
                 val rx = Regex("\\[(\\d+):(\\d+)(?:\\.(\\d+))?\\](.*)")
-                return@withContext synced.lines().mapNotNull { line ->
+                val parsed = synced.lines().mapNotNull { line ->
                     val m = rx.find(line) ?: return@mapNotNull null
                     val min = m.groupValues[1].toLong(); val sec = m.groupValues[2].toLong()
                     val cs = m.groupValues[3].ifEmpty { "0" }.take(2).padEnd(2, '0').toLong()
@@ -384,6 +407,24 @@ object GatewayClient {
                     val text = m.groupValues[4].trim()
                     if (text.isEmpty()) null else ms to text
                 }.sortedBy { it.first }
+                val lyrDur = o.optInt("lyricsDuration", 0)
+                if (durationSec > 0 && lyrDur > 0) {
+                    val diffSec = kotlin.math.abs(durationSec - lyrDur)
+                    val ratio = durationSec.toDouble() / lyrDur.toDouble()
+                    // Only rescale a plausible same-song drift; a wildly different ratio means a
+                    // different cut entirely, where stretching would make things worse.
+                    // v176 (user-approved 2026-10-24): NO dead zone. The old
+                    // `diffSec >= 3` left 1–2s of drift uncorrected (the v166
+                    // chimera case); with the gateway's artist+duration gate,
+                    // a same-band ratio is a same-song drift, so every
+                    // difference is now rescaled. App-pipeline timing error
+                    // target: under 1s (poll 80–90ms + 170ms smoothing tween
+                    // + 200ms editor lookahead ≈ ±0.1s worst case).
+                    if (diffSec > 0 && ratio in 0.85..1.18) {
+                        return@withContext parsed.map { (it.first * ratio).toLong() to it.second }
+                    }
+                }
+                return@withContext parsed
             }
             // provider has only plain (untimed) lyrics — spread them sequentially so karaoke still works
             val plain = o.optString("plain")
@@ -397,13 +438,13 @@ object GatewayClient {
     suspend fun searchMusic(q: String): Pair<List<Song>, String> = withContext(Dispatchers.IO) {
         try {
             val enc = java.net.URLEncoder.encode(q, "UTF-8")
-            val c = (URL("$base/music/search?q=$enc").openConnection() as HttpURLConnection).apply { connectTimeout = 4000; readTimeout = 30000 }
+            val c = (URL("$base/music/search?q=$enc").openConnection() as HttpURLConnection).apply { connectTimeout = 4000; readTimeout = 30000; GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) } }
             val txt = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
             val obj = JSONObject(txt)
             val arr = obj.optJSONArray("items")
             val songs = if (arr == null) emptyList() else (0 until arr.length()).mapNotNull { i ->
                 val o = arr.getJSONObject(i); val url = o.optString("url")
-                if (url.isBlank()) null else Song(o.optString("title"), o.optString("artist"), o.optString("image").ifEmpty { null }, url)
+                if (url.isBlank()) null else Song(o.optString("title"), o.optString("artist"), o.optString("image").ifEmpty { null }, url, o.optInt("duration", 0))
             }
             songs to obj.optString("error")
         } catch (e: Exception) { emptyList<Song>() to (e.message ?: "connection error") }
@@ -414,8 +455,16 @@ object GatewayClient {
             val arr = org.json.JSONArray(); jids.forEach { arr.put(it) }
             val body = JSONObject().put("type", type).put("data", dataB64).put("caption", caption).put("audience", audience).put("jids", arr).toString()
             val c = (URL("$base/status/post").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"; doOutput = true; connectTimeout = 4000; readTimeout = 180000
+                requestMethod = "POST"; doOutput = true; connectTimeout = 4000
+                // 7 min, NOT the old 3: the gateway's worst case is a
+                // reconnect wait (~15s) + TWO upload attempts at a
+                // 120s per-host media timeout (v139 fresh-conn retry).
+                // A 180s client timeout cut off sends the gateway went
+                // on to complete — the user was told "failed" for a
+                // status that then posted (or never learned it had).
+                readTimeout = 420000
                 setRequestProperty("Content-Type", "application/json")
+                GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
             }
             c.outputStream.use { it.write(body.toByteArray()) }
             val txt = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
@@ -432,6 +481,7 @@ object GatewayClient {
             val c = (URL("$base/status/voice").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"; doOutput = true; connectTimeout = 4000; readTimeout = 120000
                 setRequestProperty("Content-Type", "application/json")
+                GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
             }
             c.outputStream.use { it.write(body.toByteArray()) }
             val txt = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
@@ -448,6 +498,7 @@ object GatewayClient {
             val c = (URL("$base/status/text").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"; doOutput = true; connectTimeout = 4000; readTimeout = 60000
                 setRequestProperty("Content-Type", "application/json")
+                GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
             }
             c.outputStream.use { it.write(body.toByteArray()) }
             val txt = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
@@ -463,6 +514,7 @@ object GatewayClient {
             val c = (URL("$base/onwhatsapp").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"; doOutput = true; connectTimeout = 4000; readTimeout = 120000
                 setRequestProperty("Content-Type", "application/json")
+                GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
             }
             c.outputStream.use { it.write(body.toByteArray()) }
             val txt = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
@@ -507,15 +559,8 @@ object GatewayClient {
             out
         } catch (e: Exception) { emptyList() }
     }
-    suspend fun exportSession(): String = withContext(Dispatchers.IO) { get("/session/export").toString() }
-    suspend fun importSession(json: String) = withContext(Dispatchers.IO) {
-        val c = (java.net.URL("$base/session/import").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"; doOutput = true; connectTimeout = 4000; readTimeout = 30000
-            setRequestProperty("Content-Type", "application/json")
-        }
-        c.outputStream.use { it.write(json.toByteArray()) }
-        readJson(c).optBoolean("ok", false)
-    }
+    // v148: no session export/import — the WhatsApp login never leaves the
+    // app-private auth dir (see SessionMigration for the one-time cleanup).
     suspend fun blockChat(jid: String, block: Boolean) = withContext(Dispatchers.IO) {
         val o = post("/block", JSONObject().put("jid", jid).put("action", if (block) "block" else "unblock"))
         if (!o.optBoolean("ok", false)) throw RuntimeException(o.optString("error", "failed"))
@@ -531,7 +576,16 @@ object GatewayClient {
 
     /** Post a partial settings patch; returns the updated settings. */
     suspend fun patchSettings(patch: JSONObject): Settings = withContext(Dispatchers.IO) {
-        parseSettings(post("/settings", patch))
+        val updated = parseSettings(post("/settings", patch))
+        // v170: THE settings-write choke point — every settings write in
+        // the app flows through this one function (the only other
+        // /settings POST is setRules, which carries no key/prompt fields).
+        // Mirror the whitelisted key/prompt fields app-side (encrypted) so
+        // DriveBackup has real values to back up: since v167 the gateway
+        // only ever returns masks. mirrorPatch itself ignores blanks and
+        // masks; a change offers DriveBackup an auto-sync.
+        if (SettingsMirror.mirrorPatch(patch)) DriveBackup.onMirrorUpdated()
+        updated
     }
 
     /** Run the Image-AI self-test against a built-in test image (may take a while — tries each provider). */
@@ -539,6 +593,7 @@ object GatewayClient {
         try {
             val c = (URL("$base/visiontest").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"; connectTimeout = 4000; readTimeout = 90000
+                GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
             }
             readJson(c)
         } catch (e: Exception) {
@@ -661,14 +716,36 @@ object GatewayClient {
             val o = get("/groupname?jid=$enc")
             val name = o.optString("name").ifEmpty { null }
             if (name != null) GroupNameStore.putSubject(jid, name)
+            // v164: the same response carries the member count
+            // (gateway captured it from the same groupMetadata call).
+            val pc = o.optInt("participants", 0)
+            if (pc > 0) GroupNameStore.putCount(jid, pc)
             name
         } catch (e: Exception) { null }
     }
 
+    /**
+     * v164: group member count for the chat info page. Served from
+     * [GroupNameStore] when a previous /groupname fetch already stored
+     * it; otherwise triggers one fetch via [getGroupName] (same 60s
+     * throttle) and reads the stored value back. 0 = unknown — the
+     * info page then keeps its plain "Group" subtitle.
+     */
+    suspend fun getGroupMemberCount(jid: String): Int = withContext(Dispatchers.IO) {
+        GroupNameStore.countFor(jid).takeIf { it > 0 }?.let { return@withContext it }
+        runCatching { getGroupName(jid) }
+        GroupNameStore.countFor(jid)
+    }
+
     data class StatusItem(val sender: String, val name: String, val text: String,
-        val mediaName: String? = null, val mediaType: String? = null, val thumb: String? = null, val ts: Long = 0L, val mine: Boolean = false, val id: String? = null, val bg: String? = null)
-    suspend fun deleteStatus(id: String): Boolean = withContext(Dispatchers.IO) {
-        post("/status/delete", JSONObject().put("id", id)).optBoolean("ok", false)
+        val mediaName: String? = null, val mediaType: String? = null, val thumb: String? = null, val ts: Long = 0L, val mine: Boolean = false, val id: String? = null, val bg: String? = null,
+        // SD2: tombstone — this status was deleted on WhatsApp (gateway sends
+        // sender + ts but no media). Rendered as "Status Deleted", never played.
+        val deleted: Boolean = false)
+    /** (ok, error) — ok=true ONLY when the gateway confirms the revoke was sent to WhatsApp. */
+    suspend fun deleteStatus(id: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val o = post("/status/delete", JSONObject().put("id", id))
+        o.optBoolean("ok", false) to o.optString("error", "")
     }
     // who viewed my status (jid to display name)
     data class StatusViewer(val jid: String, val lid: String, val name: String, val ts: Long)
@@ -700,6 +777,7 @@ object GatewayClient {
                     mine = o.optBoolean("mine", false),
                     id = o.optString("id").ifEmpty { null },
                     bg = o.optString("bg").ifEmpty { null },
+                    deleted = o.optBoolean("deleted", false),
                 )
             }
         } catch (e: Exception) { emptyList() }
@@ -801,10 +879,12 @@ object GatewayClient {
                     reaction = m.optString("reaction").ifEmpty { null },
                     sender = m.optString("sender").ifEmpty { null },
                     quotedText = m.optJSONObject("quoted")?.optString("text")?.ifEmpty { null },
+                    quotedId = m.optJSONObject("quoted")?.optString("id")?.ifEmpty { null },
                     edited = m.optBoolean("edited", false),
                     status = m.optInt("status", 0),
                     forwarded = m.optBoolean("forwarded", false),
                     chatName = m.optString("chatName").ifEmpty { null },
+                    albumId = m.optString("albumId").ifEmpty { null },
                 ))
             }
         }
