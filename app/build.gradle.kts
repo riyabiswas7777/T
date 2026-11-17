@@ -11,8 +11,8 @@ android {
         applicationId = "ayx.whatsapp"
         minSdk = 24
         targetSdk = 34
-        versionCode = 295
-        versionName = "8.31"
+        versionCode = 296
+        versionName = "8.32"
 
         ndk {
             // Ship arm64 only for the spike (covers essentially all modern phones).
@@ -99,6 +99,9 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
+    // v297: system splash is made invisible (transparent icon, dark bg) so
+    // only the Compose splash shows — core-splashscreen drives it.
+    implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
     implementation("androidx.activity:activity-compose:1.9.1")

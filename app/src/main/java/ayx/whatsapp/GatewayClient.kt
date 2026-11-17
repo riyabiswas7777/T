@@ -828,18 +828,23 @@ object GatewayClient {
     suspend fun getChats(): List<ChatInfo> = withContext(Dispatchers.IO) {
         try {
             val arr = get("/chats").optJSONArray("items") ?: return@withContext emptyList()
-            (0 until arr.length()).map { i ->
-                val o = arr.getJSONObject(i)
-                ChatInfo(
-                    o.optString("jid"), o.optString("name"), o.optString("chatName"),
-                    o.optLong("ts", o.optLong("lastTs", 0L)), o.optString("lastText"),
-                    o.optBoolean("lastFromMe", false), o.optString("lastMediaType"),
-                    o.optBoolean("archived", false), o.optBoolean("muted", false),
-                    o.optInt("unreadCount", 0),
-                )
-            }
+            parseChats(arr)
         } catch (e: Exception) { emptyList() }
     }
+
+    /** Parse a /chats `items` array (gateway shape) — also used by
+     *  ChatCache to read the disk cache. */
+    internal fun parseChats(arr: JSONArray): List<ChatInfo> =
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            ChatInfo(
+                o.optString("jid"), o.optString("name"), o.optString("chatName"),
+                o.optLong("ts", o.optLong("lastTs", 0L)), o.optString("lastText"),
+                o.optBoolean("lastFromMe", false), o.optString("lastMediaType"),
+                o.optBoolean("archived", false), o.optBoolean("muted", false),
+                o.optInt("unreadCount", 0),
+            )
+        }
 
     /**
      * Mark a chat read (home unread badge clears): zeroes the gateway's
@@ -1068,7 +1073,9 @@ object GatewayClient {
         )
     }
 
-    private fun parseMsgs(o: JSONObject): List<Msg> {
+    // v297: internal (not private) so ChatCache can parse the disk cache
+    // with the exact same shape as the gateway's /messages feed.
+    internal fun parseMsgs(o: JSONObject): List<Msg> {
         val out = mutableListOf<Msg>()
         o.optJSONArray("items")?.let { a ->
             for (i in 0 until a.length()) {
@@ -1141,4 +1148,61 @@ object GatewayClient {
             JSONObject().put("ok", false).put("error", text.take(180))
         }
     }
+}
+
+// v297: file-level (not member) extensions so ChatCache can call them
+// without a GatewayClient receiver. The JSON shapes are the gateway's
+// own /messages and /chats shapes, so parseMsgs / parseChats read the
+// disk cache back byte-for-byte.
+
+/** Serialize a message to the gateway's /messages JSON shape. (`deleted`
+ *  is deliberately not written — parseMsgs forces it false per the v288
+ *  anti-delete rule.) */
+internal fun GatewayClient.Msg.toJson(): JSONObject {
+    val o = JSONObject()
+    o.put("chat", chat); o.put("name", name); o.put("fromMe", fromMe)
+    o.put("text", text); o.put("ts", ts)
+    if (mediaName != null || mediaType != null || thumb != null) {
+        val md = JSONObject()
+        mediaName?.let { md.put("name", it) }
+        mediaType?.let { md.put("type", it) }
+        thumb?.let { md.put("thumb", it) }
+        o.put("media", md)
+    }
+    id?.let { o.put("id", it) }
+    reaction?.let { o.put("reaction", it) }
+    sender?.let { o.put("sender", it) }
+    if (quotedText != null || quotedId != null) {
+        val q = JSONObject()
+        quotedText?.let { q.put("text", it) }
+        quotedId?.let { q.put("id", it) }
+        o.put("quoted", q)
+    }
+    o.put("edited", edited); o.put("status", status); o.put("forwarded", forwarded)
+    chatName?.let { o.put("chatName", it) }
+    albumId?.let { o.put("albumId", it) }
+    if (buttons.isNotEmpty()) {
+        val ba = JSONArray()
+        for (b in buttons) {
+            val bo = JSONObject().put("type", b.type).put("text", b.text)
+            b.url?.let { bo.put("url", it) }
+            b.phone?.let { bo.put("phone", it) }
+            ba.put(bo)
+        }
+        o.put("buttons", ba)
+    }
+    return o
+}
+
+/** Serialize a chat to the gateway's /chats JSON shape. Both `ts` and
+ *  `lastTs` are written — getChats reads `ts` first with `lastTs` as
+ *  fallback — so parseChats reads it back exactly. */
+internal fun GatewayClient.ChatInfo.toJson(): JSONObject {
+    val o = JSONObject()
+    o.put("jid", jid); o.put("name", name); o.put("chatName", chatName)
+    o.put("lastTs", lastTs); o.put("ts", lastTs)
+    o.put("lastText", lastText); o.put("lastFromMe", lastFromMe)
+    o.put("lastMediaType", lastMediaType)
+    o.put("archived", archived); o.put("muted", muted); o.put("unreadCount", unreadCount)
+    return o
 }

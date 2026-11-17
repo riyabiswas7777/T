@@ -36,6 +36,7 @@ import android.app.KeyguardManager
 import android.app.NotificationManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
@@ -618,6 +619,22 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // v297: the system splash is invisible (transparent icon, dark bg
+        // in Theme.WhatsAyX.Starting) — installSplashScreen() BEFORE
+        // super.onCreate() so the OS hands over at the first frame.
+        // setKeepOnScreenCondition { false }: the system splash leaves
+        // immediately (no hold). setOnExitAnimationListener { it.remove() }:
+        // no system exit animation — the Compose splash (C) is the only
+        // splash the user ever sees, on the same dark background, so
+        // there is no black gap and no white/icon flash.
+        installSplashScreen().apply {
+            setKeepOnScreenCondition { false }
+            setOnExitAnimationListener { it.remove() }
+        }
+        // v297: splash clock — the Compose splash exits at max(700ms,
+        // local chat cache ready), never on network/Node. Recorded here
+        // so the gate below measures from process start.
+        ayxSplashStartMs = android.os.SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
         // v147: from here on, any crash is saved as a report file and the
         // user is offered a one-tap email report on the next launch.
@@ -719,6 +736,23 @@ class MainActivity : ComponentActivity() {
         // (account 1 → 8765 main process, account 2 → 8766 :gateway2).
         // The client is re-pointed again on every in-process switch.
         GatewayClient.setGatewayPort(GatewayClient.portForAccount(AccountStore.activeId()))
+        // v297: load the local chat cache on a background thread DURING the
+        // splash (never the main thread, never the network). The first
+        // frame already shows the cached chats; the poll later replaces
+        // them with live data and re-saves the cache. The splash exits
+        // at max(700ms, cache ready) — the Node/gateway poll NEVER gates
+        // it. Runs here (not in GatewayApp) so it also runs when the
+        // PrivacyGate shows first and GatewayApp never composes.
+        Thread {
+            val (msgs, ch) = ChatCache.load(applicationContext, AccountStore.activeId())
+            ayxCachedMessages.value = msgs
+            ayxCachedChats.value = ch
+            if (msgs.isNotEmpty() || ch.isNotEmpty()) ayxChatsFirstLoadDone.value = true
+            ayxChatsCacheReady.value = true
+            val elapsed = android.os.SystemClock.elapsedRealtime() - ayxSplashStartMs
+            if (elapsed < 700L) Thread.sleep(700L - elapsed)
+            ayxSplashReady.value = true
+        }.start()
         setContent {
             val sysDark = isSystemInDarkTheme()
             val mode = ThemeStore.mode.value
@@ -777,12 +811,16 @@ class MainActivity : ComponentActivity() {
                 // Smooth handoff: the chats fade+settle in as the splash
                 // crossfades out (instead of appearing abruptly underneath).
                 var splashDone by remember { mutableStateOf(false) }
-                val contentAlpha by animateFloatAsState(if (splashDone) 1f else 0.92f,
-                    animationSpec = tween(600, easing = FastOutSlowInEasing), label = "contentIn")
-                val contentScale by animateFloatAsState(if (splashDone) 1f else 0.995f,
-                    animationSpec = tween(600, easing = FastOutSlowInEasing), label = "contentScaleIn")
+                // v297: TRUE 250ms crossfade — the content fades in at the
+                // same moment the splash fades out (both driven by
+                // ayxSplashReady), instead of the old sequential 600ms
+                // fade+settle after the splash had already left. Plain
+                // alpha only, no scale. splashDone only removes the
+                // splash from composition (onDone, after its 250ms).
+                val contentAlpha by animateFloatAsState(if (ayxSplashReady.value) 1f else 0f,
+                    animationSpec = tween(250), label = "contentIn")
                 Box(Modifier.fillMaxSize()) {
-                    Surface(Modifier.fillMaxSize().graphicsLayer { alpha = contentAlpha; scaleX = contentScale; scaleY = contentScale }) {
+                    Surface(Modifier.fillMaxSize().graphicsLayer { alpha = contentAlpha }) {
                         val ctx = LocalContext.current
                         val prefs = remember { ctx.getSharedPreferences("wagw", Context.MODE_PRIVATE) }
                         var agreed by remember { mutableStateOf(prefs.getBoolean("privacy_agreed", false)) }
@@ -1478,12 +1516,25 @@ private fun SplashScreen(ready: Boolean, onDone: () -> Unit) {
         animationSpec = if (calm) tween(0) else overshoot, label = "splashDot1")
     val dot2 by animateFloatAsState(if (popDot2) 1f else if (calm) 1f else 0f,
         animationSpec = if (calm) tween(0) else overshoot, label = "splashDot2")
-    // Orion exit: everything grows to 1.6x as the view fades, 320ms.
-    val exitEase = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
+    // v297 (D fix): the exit is a PLAIN 250ms alpha fade — no grow, no
+    // scale. The old exit grew everything to 1.6x while fading over
+    // 320ms, so in slow motion the blob logo re-appeared and "ghosted"
+    // over the chat list as it left. The splash now crossfades out
+    // while the chat list crossfades in (same 250ms, see setContent),
+    // then onDone() removes it from composition entirely.
     val out by animateFloatAsState(if (gone) 0f else 1f,
-        animationSpec = tween(if (calm) 160 else 320, easing = if (calm) LinearEasing else exitEase), label = "splashOut")
-    val exitScale by animateFloatAsState(if (gone) 1.6f else 1f,
-        animationSpec = tween(if (calm) 160 else 320, easing = if (calm) LinearEasing else exitEase), label = "splashExitScale")
+        animationSpec = tween(250), label = "splashOut")
+    // Dots: continuous loading pulse via ONE infinite transition
+    // (recomposition-free, graphicsLayer only). The staged entrance
+    // pops below still play; the pulse multiplies their alpha so the
+    // dots keep breathing while the splash is up.
+    val dotsPulse = rememberInfiniteTransition(label = "splashDotsPulse")
+    val pulse0 by dotsPulse.animateFloat(0.4f, 1f,
+        infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "dotPulse0")
+    val pulse1 by dotsPulse.animateFloat(0.4f, 1f,
+        infiniteRepeatable(tween(900, delayMillis = 150, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "dotPulse1")
+    val pulse2 by dotsPulse.animateFloat(0.4f, 1f,
+        infiniteRepeatable(tween(900, delayMillis = 300, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "dotPulse2")
     // Entrance: staged pops (v273: logo pops WITH the blob at launch —
     // no 270ms lag where the blob shows alone). Entrance staging only;
     // it never gates the exit.
@@ -1498,17 +1549,17 @@ private fun SplashScreen(ready: Boolean, onDone: () -> Unit) {
             delay(108); popDot2 = true
         }
     }
-    // Exit: fires the moment `ready` flips — no fixed hold. The 160/320ms
+    // Exit: fires the moment `ready` flips — no fixed hold. The 250ms
     // is the exit fade itself, not a wait.
     LaunchedEffect(ready) {
         if (ready) {
             gone = true
-            delay(if (calm) 160 else 320)
+            delay(250)
             onDone()
         }
     }
     val bg = cs.background
-    Box(Modifier.fillMaxSize().graphicsLayer { alpha = out; scaleX = exitScale; scaleY = exitScale }.background(bg), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize().graphicsLayer { alpha = out }.background(bg), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(contentAlignment = Alignment.Center) {
                 // Cookie blob in the palette primary — springs open while
@@ -1531,8 +1582,8 @@ private fun SplashScreen(ready: Boolean, onDone: () -> Unit) {
                 color = cs.onBackground, modifier = Modifier.graphicsLayer { scaleX = namePop; scaleY = namePop; alpha = namePop })
             Spacer(Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                listOf(dot0, dot1, dot2).forEach { d ->
-                    Box(Modifier.size(8.dp).graphicsLayer { scaleX = d; scaleY = d; alpha = d }.clip(CircleShape).background(cs.primary))
+                listOf(dot0 to pulse0, dot1 to pulse1, dot2 to pulse2).forEach { (d, p) ->
+                    Box(Modifier.size(8.dp).graphicsLayer { scaleX = d; scaleY = d; alpha = d * p }.clip(CircleShape).background(cs.primary))
                 }
             }
         }
@@ -1581,6 +1632,21 @@ private var ayxAppOpenSendDone = false
 private val ayxSplashReady = mutableStateOf(false)
 private val ayxChatsFirstLoadDone = mutableStateOf(false)
 
+// v297: instant chat list from the local disk cache (ChatCache) — the
+// chats NO LONGER reload from the network on every launch.
+// ayxSplashStartMs: elapsedRealtime at onCreate — the Compose splash
+// exits at max(700ms from here, cache ready), never on network/Node.
+// ayxChatsCacheReady: the disk-cache read finished (empty or not).
+// ayxCachedMessages / ayxCachedChats: the last good lists from disk;
+// GatewayApp seeds its lists from these so the first frame already
+// shows chats. ayxPollLoaded: the first live poll fetch finished —
+// the cache must never overwrite live data that arrived first.
+private var ayxSplashStartMs: Long = 0L
+private val ayxChatsCacheReady = mutableStateOf(false)
+private val ayxCachedMessages = mutableStateOf(listOf<GatewayClient.Msg>())
+private val ayxCachedChats = mutableStateOf(listOf<GatewayClient.ChatInfo>())
+private var ayxPollLoaded = false
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun GatewayApp(updateBlur: Boolean = false) {
@@ -1609,12 +1675,23 @@ fun GatewayApp(updateBlur: Boolean = false) {
     var gatewayDownLong by remember { mutableStateOf(false) }
     var lastQrHash by remember { mutableStateOf(0) }
     var settings by remember { mutableStateOf(GatewayClient.Settings()) }
-    var messages by remember { mutableStateOf(listOf<GatewayClient.Msg>()) }
+    // v297: seed from the disk cache (loaded on a background thread in
+    // onCreate) so the first frame already shows chats — no reload on
+    // every launch. The effect below applies the cache when it lands
+    // (it usually lands ~100ms after the first composition) and never
+    // overwrites live poll data (ayxPollLoaded guard).
+    var messages by remember { mutableStateOf(ayxCachedMessages.value) }
     // FULL CHAT LIST (BUG FIX): the chat list was built ONLY from messages,
     // so chats with no recent messages never appeared. The gateway now
     // returns every chat Baileys knows via /chats — merged with messages
     // in ChatList, never a replacement for it.
-    var chats by remember { mutableStateOf(listOf<GatewayClient.ChatInfo>()) }
+    var chats by remember { mutableStateOf(ayxCachedChats.value) }
+    LaunchedEffect(ayxChatsCacheReady.value) {
+        if (ayxChatsCacheReady.value && !ayxPollLoaded) {
+            messages = ayxCachedMessages.value
+            chats = ayxCachedChats.value
+        }
+    }
     var settingsLoaded by remember { mutableStateOf(false) }
 
     var screen by remember { mutableStateOf("chats") }
@@ -2069,6 +2146,23 @@ fun GatewayApp(updateBlur: Boolean = false) {
             // v296: the new account's chats have not loaded yet — the
             // home list must not flash "No chats yet" while they load.
             ayxChatsFirstLoadDone.value = false
+            // v297: the new account has its OWN disk cache — drop the old
+            // account's cached lists (never show account 1's chats for
+            // account 2) and load the new account's cache on a background
+            // thread. ayxChatsCacheReady flips false->true, which re-fires
+            // the LaunchedEffect that seeds messages/chats from the cache;
+            // the poll then refills live data within ~1s.
+            ayxPollLoaded = false
+            ayxChatsCacheReady.value = false
+            ayxCachedMessages.value = emptyList()
+            ayxCachedChats.value = emptyList()
+            Thread {
+                val (msgs, ch) = ChatCache.load(ctx.applicationContext, id)
+                ayxCachedMessages.value = msgs
+                ayxCachedChats.value = ch
+                if (msgs.isNotEmpty() || ch.isNotEmpty()) ayxChatsFirstLoadDone.value = true
+                ayxChatsCacheReady.value = true
+            }.start()
             statuses = StatusData.load()
             qr = null; lastQrHash = 0
             status = GatewayClient.Status()
@@ -2208,8 +2302,15 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 chatsDeferred.await().onSuccess { chats = it }
                 // v296: first chats fetch done — the home list is now
                 // loaded for real, so "No chats yet" may show if it is
-                // genuinely empty, and the launch splash may exit.
+                // genuinely empty.
                 ayxChatsFirstLoadDone.value = true
+                // v297: first LIVE fetch done — the disk cache must never
+                // overwrite this from now on. Persist the fresh lists
+                // to the disk cache (throttled + off-main-thread inside
+                // ChatCache.save) so the next cold start renders
+                // instantly from disk instead of re-fetching.
+                ayxPollLoaded = true
+                ChatCache.save(ctx, AccountStore.activeId(), messages, chats)
                 optimistic.removeAll { opt -> messages.any { it.fromMe && it.chat == opt.chat && it.text == opt.text && it.ts >= opt.ts - 8000 } }
                 // Flush locally queued sends now that the socket is open.
                 if (status.connection == "open") {
@@ -2227,11 +2328,11 @@ fun GatewayApp(updateBlur: Boolean = false) {
                         }
                 }
             }
-            // v296: first poll iteration done — the app knows its slot
-            // (restoring / link / main, and the first chats fetch with
-            // it when registered), so the launch splash may exit. Set
-            // here, not in the branches: both paths reach this line.
-            ayxSplashReady.value = true
+            // v297: the launch splash is NO LONGER gated on this poll —
+            // it exits at max(700ms, disk-cache ready) from the onCreate
+            // thread, so a slow Node boot or a dead network never holds
+            // the splash up. (The old v296 line `ayxSplashReady = true`
+            // lived here and is deleted on purpose.)
             delay(1000)
         }
     }
@@ -3040,7 +3141,14 @@ fun GatewayApp(updateBlur: Boolean = false) {
             // draws only its own screen, so exactly one ChatList is ever
             // attached. The key also carries the link state, so the
             // restoring/link -> home flip gets its own slot too.
+            // v297: cached home — a locally paired session WITH cached
+            // chats shows the home list immediately, before the first
+            // poll reports registered. The poll corrects this within ~1s
+            // if the session is actually dead (needRelogin -> "link").
+            // Without a cache the restoring/link states are unchanged.
             val linkState = when {
+                status.registered -> "main"
+                localPaired && !status.needRelogin && ayxCachedChats.value.isNotEmpty() -> "main"
                 !status.registered && localPaired && !status.needRelogin && !restoreTimedOut -> "restoring"
                 !status.registered -> "link"
                 else -> "main"
@@ -3061,7 +3169,9 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 // session is a zombie (restoreTimedOut) and the link screen
                 // below is the honest outcome after all.
                 slotLink == "restoring" -> Box(Modifier.padding(pad)) { RestoringScreen(
-                    onReset = { scope.launch { GatewayClient.logout(); SessionMigration.purgePublic(ctx); notify("reset") } },
+                    // v297: a reset also wipes the local chat cache — a
+                    // fresh login must never see the old account's chats.
+                    onReset = { scope.launch { GatewayClient.logout(); ChatCache.clear(ctx); SessionMigration.purgePublic(ctx); notify("reset") } },
                     gatewayDown = gatewayDownLong,
                     lastError = status.lastError,
                     onRestart = { SessionBackup.restartApp(ctx) }) }
@@ -3080,7 +3190,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     notify = { s -> notify(s) },
                     onBack = { webPairOpen = false }) } else Box(Modifier.padding(pad)) { LinkScreen(qr, status.pairingCode, zombieGateway = restoreTimedOut && !status.reachable,
                     onPair = { n -> scope.launch { try { notify("code: " + GatewayClient.pair(n)) } catch (e: Exception) { notify("pair error: ${e.message}") } } },
-                    onReset = { scope.launch { GatewayClient.logout(); SessionMigration.purgePublic(ctx); notify("reset") } },
+                    onReset = { scope.launch { GatewayClient.logout(); ChatCache.clear(ctx); SessionMigration.purgePublic(ctx); notify("reset") } },
                     onWebsitePair = { webPairOpen = true },
                     // v292: second-account link screen only — account 1 is
                     // linked (saved number), so there is an original account
@@ -3090,7 +3200,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 slotScreen == "settings" -> Box(Modifier.padding(pad)) { SettingsScreen(status, settings, page = slotPage, onPage = { settingsPage = it }, wallpaperVersion = wallpaperVersion,
                     onToggle = { patch -> scope.launch { settings = GatewayClient.patchSettings(patch) } },
                     onRules = { r -> scope.launch { settings = GatewayClient.setRules(r) } },
-                    onLogout = { scope.launch { GatewayClient.logout(); SessionMigration.purgePublic(ctx); notify("logged out") } }, ctx = ctx,
+                    onLogout = { scope.launch { GatewayClient.logout(); ChatCache.clear(ctx); SessionMigration.purgePublic(ctx); notify("logged out") } }, ctx = ctx,
                     onPickWallpaper = { wallpaperPicker.launch("image/*") },
                     onRemoveWallpaper = { File(ctx.filesDir, "wallpaper.jpg").delete(); loadWallpaper(); wallpaperVersion++; notify("wallpaper removed") },
                     onPickPhoto = { profilePicPicker.launch("image/*") },

@@ -45,6 +45,8 @@ object AppStorage {
     /** local part of a full reset: wallpaper + prefs + cache. Node side is /cleardata. */
     fun clearDataLocal(ctx: Context) {
         runCatching { wallpaperFile(ctx).delete() }
+        // v297: a full reset also wipes the local chat cache.
+        runCatching { ChatCache.clear(ctx) }
         PREF_NAMES.forEach { runCatching { ctx.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().apply() } }
         runCatching { ctx.cacheDir.listFiles()?.forEach { it.deleteRecursively() } }
     }

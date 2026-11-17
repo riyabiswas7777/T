@@ -352,6 +352,25 @@ try {
 // Persisted to chats.json so the list survives restarts. Contacts are
 // NEVER turned into chat rows (address book != chat list).
 const CHATS_FILE = path.join(DATA_DIR, 'chats.json')
+// v297: initial-sync flag — the first messaging-history.set after pairing
+// is the ONLY bulk history apply. On later restarts the history payload
+// is NOT re-applied in bulk: the dedupe in handleHistory already skips
+// every message already in msgStore, so only genuinely-new messages are
+// added, and the sort below is skipped when nothing new arrived. New
+// messages otherwise arrive via the live messages.upsert / chats.update
+// events. (The loop is deliberately NOT skipped outright — messages that
+// arrived while the app was dead live in the history payload and would
+// be lost if it were ignored.) syncFullHistory:false in the socket
+// config already means the app never REQUESTS a full history.
+// Cleared on logout / cleardata.
+const INITIAL_SYNC_FILE = path.join(DATA_DIR, 'initial-sync.json')
+let initialSyncDone = false
+function loadInitialSyncFlag() {
+  try { initialSyncDone = !!JSON.parse(fs.readFileSync(INITIAL_SYNC_FILE, 'utf8')).done } catch (_) { initialSyncDone = false }
+}
+function saveInitialSyncFlag() {
+  try { fs.writeFileSync(INITIAL_SYNC_FILE, JSON.stringify({ done: true })) } catch (_) {}
+}
 const chatMap = new Map()
 function loadChats() {
   try {
@@ -2257,8 +2276,16 @@ async function handleHistory({ messages, contacts: cts }) {
       n++
     } catch (_) {}
   }
-  msgLog.sort((a, b) => b.ts - a.ts)
-  if (msgLog.length > 3000) msgLog = msgLog.slice(0, 3000)
+  // v297: only re-sort when something new actually arrived — on a
+  // restart the payload is almost entirely already-known ids (skipped
+  // by the dedupe above), so the sort + slice is pure churn.
+  if (n > 0) {
+    msgLog.sort((a, b) => b.ts - a.ts)
+    if (msgLog.length > 3000) msgLog = msgLog.slice(0, 3000)
+  }
+  // v297: the first history sync is done — persist the flag so later
+  // restarts know the bulk history was already applied once.
+  if (!initialSyncDone) { initialSyncDone = true; saveInitialSyncFlag() }
   log('history.set added', n)
 }
 
@@ -3293,7 +3320,7 @@ app.post('/cleardata', async (req, res) => {
     groupSubjects = {}
     for (const k of Object.keys(statusViewers)) delete statusViewers[k]
     wipeDirContents(MEDIA_DIR)
-    for (const F of [MESSAGES_FILE, STATUS_FILE, NAMES_FILE, SETTINGS_FILE, GROUP_SUBJECTS_FILE, CHATS_FILE, RAWSTORE_FILE, STATUS_VIEWERS_FILE, STATUS_DELETED_FILE]) { try { fs.rmSync(F, { force: true }) } catch (_) {} }
+    for (const F of [MESSAGES_FILE, STATUS_FILE, NAMES_FILE, SETTINGS_FILE, GROUP_SUBJECTS_FILE, CHATS_FILE, RAWSTORE_FILE, STATUS_VIEWERS_FILE, STATUS_DELETED_FILE, INITIAL_SYNC_FILE]) { try { fs.rmSync(F, { force: true }) } catch (_) {} }
     wipeDirContents(AUTH_DIR)
     status.registered = false
     res.json({ ok: true })
@@ -3907,8 +3934,10 @@ app.post('/logout', async (req, res) => {
     msgStore.clear(); rawStore.clear(); deletedList = []; msgLog = []; chatHistory.clear(); dpCache.clear(); presences.clear(); statuses = []
     _outgoingRawIds.length = 0
     chatMap.clear()
+    initialSyncDone = false // v297: logout → next pairing re-does the one bulk history sync
     try { fs.rmSync(MESSAGES_FILE, { force: true }) } catch (_) {}
     try { fs.rmSync(CHATS_FILE, { force: true }) } catch (_) {}
+    try { fs.rmSync(INITIAL_SYNC_FILE, { force: true }) } catch (_) {} // v297: logout → next pairing re-does the one bulk history sync
     try { fs.rmSync(RAWSTORE_FILE, { force: true }) } catch (_) {}  // A+: auth wiped → persisted outgoing msgs are stale
     status = { connection: 'close', registered: false, me: null, lastError: null }
     await loadAuth(); await startSocket()
@@ -3921,7 +3950,7 @@ app.use((err, req, res, next) => { log('http err', err?.message); res.status(500
 
 app.listen(PORT, '127.0.0.1', async () => {
   log('server on 127.0.0.1:' + PORT, 'auth=', AUTH_DIR)
-  loadSettings(); loadChats(); loadMessages(); loadAiMem(); loadRawStoreDisk(); await loadAuth()
+  loadSettings(); loadChats(); loadMessages(); loadInitialSyncFlag(); loadAiMem(); loadRawStoreDisk(); await loadAuth()
   startSocket().catch(e => log('initial start err', e?.message))
 })
 
