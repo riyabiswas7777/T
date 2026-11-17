@@ -1,0 +1,34 @@
+{
+  "configuration": {
+    "app_verification_enabled": false,
+    "config_version": 1,
+    "connection_timeout_seconds": 15,
+    "max_retry_attempts": 4,
+    "read_timeout_seconds": 15,
+    "remote_config_enabled": true,
+    "retry_backoff_ms": [
+      2000,
+      4000,
+      8000
+    ],
+    "schema_version": 1
+  },
+  "features": {
+    "admin_bootstrap": true,
+    "announcements": true,
+    "health_status": true,
+    "remote_settings": false,
+    "statuses": true,
+    "user_messages": true
+  },
+  "project_info": {
+    "application_id": "ayx.whatsapp",
+    "project_id": "ayx-whatsapp",
+    "project_name": "AyX WhatsApp"
+  },
+  "sync": {
+    "foreground_debounce_ms": 300000,
+    "media_cache_max_bytes": 26214400,
+    "worker_interval_minutes": 15
+  }
+}
