@@ -673,27 +673,48 @@ class MainActivity : ComponentActivity() {
             }
         }, 1500)
 
-        StatusData.init(applicationContext)
-        StatusFlags.init(applicationContext)
-        SetName.init(applicationContext)
-        GroupNameStore.init(applicationContext)
-        GroupReadStore.init(applicationContext)
+        // v295: launch must be FAST — the first frame is the chat list,
+        // not a splash. Only the stores the first frame actually reads
+        // (theme / look & feel / font / UI style / chat style / emoji /
+        // lyrics style / account / icon style / animation style) init
+        // here on the main thread. The rest used to init here too — ~9
+        // more SharedPreferences files read + parsed on the main thread
+        // before setContent, which is a real chunk of the black freeze
+        // between the system splash and the first frame (video 1: the
+        // ~0.5s black frame after the logo). They now init on a
+        // background thread below: all of them read from in-memory maps
+        // / state with safe defaults, so the first composition is
+        // correct and they fill in within milliseconds. (LyricsStyle,
+        // ChatStyle, EmojiStore and AccountStore stay on the main thread
+        // on purpose — lyrics is LOCKED, chat style drives the LOCKED
+        // header, emoji drives message rendering, and the gateway port
+        // below is picked from the account store.)
         ThemeStore.init(applicationContext)
-        TextAnimSettings.init(applicationContext)
-        MessageMotionSettings.init(applicationContext)
-        IconStyleSettings.init(applicationContext)
-        IosSelectionSettings.init(applicationContext)
-        LyricsStyleStore.init(applicationContext)
-        UiStyleStore.init(applicationContext)
-        ayx.whatsapp.ui.UiAnimationSettings.init(applicationContext)
-        ChatStyle.init(applicationContext)
-        TranslateStore.init(applicationContext)
-        FontStore.init(applicationContext)
-        EmojiStore.init(applicationContext)
         LookFeelStore.init(applicationContext)
+        FontStore.init(applicationContext)
+        UiStyleStore.init(applicationContext)
+        ChatStyle.init(applicationContext)
+        EmojiStore.init(applicationContext)
+        LyricsStyleStore.init(applicationContext)
+        IconStyleSettings.init(applicationContext)
+        ayx.whatsapp.ui.UiAnimationSettings.init(applicationContext)
         // v290 (Feature 4/5): multi-account store — which WhatsApp account
         // is active (auth dir / data dir) + the saved number per account.
         AccountStore.init(applicationContext)
+        // v295: the non-first-frame stores init off the main thread (see
+        // above). Order inside the thread is irrelevant — each init is
+        // idempotent and none of them is read before it lands.
+        Thread {
+            StatusData.init(applicationContext)
+            StatusFlags.init(applicationContext)
+            SetName.init(applicationContext)
+            GroupNameStore.init(applicationContext)
+            GroupReadStore.init(applicationContext)
+            TextAnimSettings.init(applicationContext)
+            MessageMotionSettings.init(applicationContext)
+            IosSelectionSettings.init(applicationContext)
+            TranslateStore.init(applicationContext)
+        }.start()
         // v291: point the gateway client at the ACTIVE account's port
         // (account 1 → 8765 main process, account 2 → 8766 :gateway2).
         // The client is re-pointed again on every in-process switch.
@@ -745,22 +766,20 @@ class MainActivity : ComponentActivity() {
                         window.attributes = attrs
                     } catch (_: Exception) { }
                 }
-                // Smooth handoff: the main screen gently fades+settles in as the
-                // splash crossfades out (instead of appearing abruptly underneath).
-                var splashDone by remember { mutableStateOf(false) }
-                val contentAlpha by animateFloatAsState(if (splashDone) 1f else 0.92f,
-                    animationSpec = tween(600, easing = FastOutSlowInEasing), label = "contentIn")
-                val contentScale by animateFloatAsState(if (splashDone) 1f else 0.995f,
-                    animationSpec = tween(600, easing = FastOutSlowInEasing), label = "contentScaleIn")
+                // v295 (user order 2026-11-17): NO splash — the first
+                // frame is the chat list itself, like Telegram. The old
+                // SplashScreen overlay (logo + "WhatsAyX" + dots, fixed
+                // ~860–1400ms timeline + 320ms exit) sat on top of the
+                // chats and, while exiting, read as the logo "watermark"
+                // behind the list (Images 2 & 3). Deleted, not hidden.
                 Box(Modifier.fillMaxSize()) {
-                    Surface(Modifier.fillMaxSize().graphicsLayer { alpha = contentAlpha; scaleX = contentScale; scaleY = contentScale }) {
+                    Surface(Modifier.fillMaxSize()) {
                         val ctx = LocalContext.current
                         val prefs = remember { ctx.getSharedPreferences("wagw", Context.MODE_PRIVATE) }
                         var agreed by remember { mutableStateOf(prefs.getBoolean("privacy_agreed", false)) }
                         if (!agreed) PrivacyGate { prefs.edit().putBoolean("privacy_agreed", true).apply(); agreed = true }
                         else GatewayApp(updateBlur = pendingUpdateInfo.value != null)
                     }
-                    if (!splashDone) SplashScreen { splashDone = true }
                     // v271 Orion ThemeReveal — washes the new theme in from
                     // the tap point on theme / palette changes.
                     AyxThemeRevealOverlay()
@@ -1349,20 +1368,6 @@ fun PrivacyGate(onAgree: () -> Unit) {
     }
 }
 
-// Smooth launch splash: gradient logo scales in over a soft breathing glow, name + three-dot pulse, then fades out.
-// v270 Look & feel (Orion-style splash, AX mark): staged pop-in — the
-// logo springs in with overshoot, name + dots fade a beat later — then a
-// 320ms exit where the logo scales to 1.6x while the whole splash fades
-// (emphasized-accelerate easing, same curve Orion uses). Calm mode
-// (Lite / Disable animations) skips the glow and snaps in/out.
-// v271 NEW splash (user: old splash hatao, Orion ka animation A to Z
-// copy karo). Orion's splash mark is 5 elements popping in staggered
-// with overshoot over 900ms — the cookie blob springs open while turning
-// (-120°), then the logo, the name and the dots pop one after another.
-// Same fractions as Orion's animated vector (0 / .30 / .42 / .54 of
-// 900ms), same 320ms exit (whole splash grows 1.6x + fades, emphasized
-// accelerate). The old splash (logo spring + name/dots fade + infinite
-// glow pulse) is gone — no infinite motion here at all.
 /** v271 Orion ThemeReveal (original code): tapping a theme card or a
  *  palette swatch grows a circle of the NEW theme's background from the
  *  tap point, washing the new theme over the old one. The theme change
@@ -1423,90 +1428,11 @@ private fun rememberAyxTapCenter(): Pair<Modifier, () -> Offset> {
     return modifier to { center }
 }
 
-@Composable
-private fun SplashScreen(onDone: () -> Unit) {
-    val ctx = LocalContext.current
-    val calm = LookFeelStore.isCalm(ctx)
-    val cs = MaterialTheme.colorScheme
-    var popBlob by remember { mutableStateOf(false) }
-    var popLogo by remember { mutableStateOf(false) }
-    var popName by remember { mutableStateOf(false) }
-    var popDot0 by remember { mutableStateOf(false) }
-    var popDot1 by remember { mutableStateOf(false) }
-    var popDot2 by remember { mutableStateOf(false) }
-    var gone by remember { mutableStateOf(false) }
-    val overshoot = spring<Float>(dampingRatio = 0.55f, stiffness = 320f)
-    // Blob: springs open 0.2 -> 1 (overshoot) while turning -120° -> 0.
-    val blobScale by animateFloatAsState(if (popBlob) 1f else if (calm) 1f else 0.2f,
-        animationSpec = if (calm) tween(0) else overshoot, label = "splashBlobScale")
-    // v274: the blob spins continuously while the splash is up. The old
-    // -120°→0 turn was invisible — the 9-lobed cookie maps onto itself
-    // every 120°, so start and end looked identical.
-    val blobSpin by rememberInfiniteTransition(label = "splashBlobSpin")
-        .animateFloat(0f, 360f, infiniteRepeatable(tween(1800, easing = LinearEasing)), label = "splashBlobSpinAngle")
-    val logoPop by animateFloatAsState(if (popLogo) 1f else if (calm) 1f else 0f,
-        animationSpec = if (calm) tween(0) else overshoot, label = "splashLogoPop")
-    val namePop by animateFloatAsState(if (popName) 1f else if (calm) 1f else 0f,
-        animationSpec = if (calm) tween(0) else overshoot, label = "splashNamePop")
-    val dot0 by animateFloatAsState(if (popDot0) 1f else if (calm) 1f else 0f,
-        animationSpec = if (calm) tween(0) else overshoot, label = "splashDot0")
-    val dot1 by animateFloatAsState(if (popDot1) 1f else if (calm) 1f else 0f,
-        animationSpec = if (calm) tween(0) else overshoot, label = "splashDot1")
-    val dot2 by animateFloatAsState(if (popDot2) 1f else if (calm) 1f else 0f,
-        animationSpec = if (calm) tween(0) else overshoot, label = "splashDot2")
-    // Orion exit: everything grows to 1.6x as the view fades, 320ms.
-    val exitEase = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
-    val out by animateFloatAsState(if (gone) 0f else 1f,
-        animationSpec = tween(if (calm) 160 else 320, easing = if (calm) LinearEasing else exitEase), label = "splashOut")
-    val exitScale by animateFloatAsState(if (gone) 1.6f else 1f,
-        animationSpec = tween(if (calm) 160 else 320, easing = if (calm) LinearEasing else exitEase), label = "splashExitScale")
-    LaunchedEffect(Unit) {
-        if (calm) {
-            popBlob = true; popLogo = true; popName = true; popDot0 = true; popDot1 = true; popDot2 = true
-            delay(700); gone = true; delay(160); onDone()
-        } else {
-            // v273: logo pops WITH the blob at launch — no 270ms lag where
-            // the blob shows alone.
-            popBlob = true; popLogo = true
-            delay(108); popName = true
-            delay(108); popDot0 = true
-            delay(99); popDot1 = true
-            delay(108); popDot2 = true
-            delay(457); gone = true; delay(320); onDone()
-        }
-    }
-    val bg = cs.background
-    Box(Modifier.fillMaxSize().graphicsLayer { alpha = out; scaleX = exitScale; scaleY = exitScale }.background(bg), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(contentAlignment = Alignment.Center) {
-                // Cookie blob in the palette primary — springs open while
-                // spinning. Path built once per size (drawWithCache) so
-                // the splash doesn't rebuild it every frame.
-                Box(Modifier.size(190.dp).graphicsLayer { scaleX = blobScale; scaleY = blobScale; rotationZ = if (calm) 0f else blobSpin; alpha = blobScale }
-                    .drawWithCache {
-                        val path = ayxCookiePath(size.minDimension)
-                        val fill = cs.primary.copy(alpha = 0.22f)
-                        onDrawBehind { drawPath(path, fill) }
-                    })
-                // v273: the user's new teal AX emblem (black background
-                // removed to transparent locally) as the splash logo.
-                Image(painterResource(R.drawable.ic_splash_logo), "AyX",
-                    Modifier.size(110.dp).graphicsLayer { scaleX = logoPop; scaleY = logoPop; alpha = logoPop },
-                    contentScale = ContentScale.Fit)
-            }
-            Spacer(Modifier.height(24.dp))
-            Text(APP_NAME, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                color = cs.onBackground, modifier = Modifier.graphicsLayer { scaleX = namePop; scaleY = namePop; alpha = namePop })
-            Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                listOf(dot0, dot1, dot2).forEach { d ->
-                    Box(Modifier.size(8.dp).graphicsLayer { scaleX = d; scaleY = d; alpha = d }.clip(CircleShape).background(cs.primary))
-                }
-            }
-        }
-    }
-}
-
+// v295 (user order 2026-11-17): the launch SplashScreen composable is
+// DELETED — logo + "WhatsAyX" + dots overlay, fixed ~860–1400ms timeline
+// and 320ms exit. It was the "watermark" over the chats (Images 2 & 3)
+// and the biggest single launch delay. The first frame is now the chat
+// list; the system splash is a plain black screen (themes.xml).
 class OptMsg(
     val chat: String,
     val text: String,
