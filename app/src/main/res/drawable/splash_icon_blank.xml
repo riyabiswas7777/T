@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v295 (user order 2026-11-17): NO launch logo — the app opens straight
+     to the chats like Telegram. The system splash icon is a fully
+     transparent vector, so Android 12+ shows only the plain black
+     background (no AyX mark); on older Android the windowBackground
+     below is the same plain black. The Compose splash overlay is gone
+     too (MainActivity no longer composes it), so the first frame drawn
+     is the chat list itself. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M0,0h108v108H0z" />
+</vector>
