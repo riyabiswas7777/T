@@ -766,20 +766,30 @@ class MainActivity : ComponentActivity() {
                         window.attributes = attrs
                     } catch (_: Exception) { }
                 }
-                // v295 (user order 2026-11-17): NO splash — the first
-                // frame is the chat list itself, like Telegram. The old
-                // SplashScreen overlay (logo + "WhatsAyX" + dots, fixed
-                // ~860–1400ms timeline + 320ms exit) sat on top of the
-                // chats and, while exiting, read as the logo "watermark"
-                // behind the list (Images 2 & 3). Deleted, not hidden.
+                // v296 (user order 2026-11-17, reversing v295): the Orion
+                // Store splash is back — after a restart ONLY the splash
+                // shows, then the chats. The overlay dismisses the moment
+                // the app is ready (ayxSplashReady: first poll done, and
+                // the first chats fetch with it when registered) — NO
+                // fixed hold. The old v294 timeline (~860–1400ms hold +
+                // 320ms exit) is gone: the entrance pops play while the
+                // app loads, and the exit starts as soon as ready flips.
+                // Smooth handoff: the chats fade+settle in as the splash
+                // crossfades out (instead of appearing abruptly underneath).
+                var splashDone by remember { mutableStateOf(false) }
+                val contentAlpha by animateFloatAsState(if (splashDone) 1f else 0.92f,
+                    animationSpec = tween(600, easing = FastOutSlowInEasing), label = "contentIn")
+                val contentScale by animateFloatAsState(if (splashDone) 1f else 0.995f,
+                    animationSpec = tween(600, easing = FastOutSlowInEasing), label = "contentScaleIn")
                 Box(Modifier.fillMaxSize()) {
-                    Surface(Modifier.fillMaxSize()) {
+                    Surface(Modifier.fillMaxSize().graphicsLayer { alpha = contentAlpha; scaleX = contentScale; scaleY = contentScale }) {
                         val ctx = LocalContext.current
                         val prefs = remember { ctx.getSharedPreferences("wagw", Context.MODE_PRIVATE) }
                         var agreed by remember { mutableStateOf(prefs.getBoolean("privacy_agreed", false)) }
                         if (!agreed) PrivacyGate { prefs.edit().putBoolean("privacy_agreed", true).apply(); agreed = true }
                         else GatewayApp(updateBlur = pendingUpdateInfo.value != null)
                     }
+                    if (!splashDone) SplashScreen(ready = ayxSplashReady.value) { splashDone = true }
                     // v271 Orion ThemeReveal — washes the new theme in from
                     // the tap point on theme / palette changes.
                     AyxThemeRevealOverlay()
@@ -1428,11 +1438,106 @@ private fun rememberAyxTapCenter(): Pair<Modifier, () -> Offset> {
     return modifier to { center }
 }
 
-// v295 (user order 2026-11-17): the launch SplashScreen composable is
-// DELETED — logo + "WhatsAyX" + dots overlay, fixed ~860–1400ms timeline
-// and 320ms exit. It was the "watermark" over the chats (Images 2 & 3)
-// and the biggest single launch delay. The first frame is now the chat
-// list; the system splash is a plain black screen (themes.xml).
+// v296 (user order 2026-11-17, reversing the v295 removal): the Orion
+// Store launch splash is back — logo + "WhatsAyX" + dots, same look as
+// v294. NO fixed timeline: the old version held the screen ~860–1400ms
+// (staged pops + a 457ms hold) before its 320ms exit. Here the entrance
+// pops play while the app loads and the exit starts the moment `ready`
+// flips (first poll done / first chats fetch) — the splash never holds
+// for a fixed time. If ready is already true (warm start), it exits at
+// once. The v295 fast launch is kept: no store init was moved back onto
+// the main thread for this.
+@Composable
+private fun SplashScreen(ready: Boolean, onDone: () -> Unit) {
+    val ctx = LocalContext.current
+    val calm = LookFeelStore.isCalm(ctx)
+    val cs = MaterialTheme.colorScheme
+    var popBlob by remember { mutableStateOf(false) }
+    var popLogo by remember { mutableStateOf(false) }
+    var popName by remember { mutableStateOf(false) }
+    var popDot0 by remember { mutableStateOf(false) }
+    var popDot1 by remember { mutableStateOf(false) }
+    var popDot2 by remember { mutableStateOf(false) }
+    var gone by remember { mutableStateOf(false) }
+    val overshoot = spring<Float>(dampingRatio = 0.55f, stiffness = 320f)
+    // Blob: springs open 0.2 -> 1 (overshoot) while turning -120° -> 0.
+    val blobScale by animateFloatAsState(if (popBlob) 1f else if (calm) 1f else 0.2f,
+        animationSpec = if (calm) tween(0) else overshoot, label = "splashBlobScale")
+    // v274: the blob spins continuously while the splash is up. The old
+    // -120°→0 turn was invisible — the 9-lobed cookie maps onto itself
+    // every 120°, so start and end looked identical.
+    val blobSpin by rememberInfiniteTransition(label = "splashBlobSpin")
+        .animateFloat(0f, 360f, infiniteRepeatable(tween(1800, easing = LinearEasing)), label = "splashBlobSpinAngle")
+    val logoPop by animateFloatAsState(if (popLogo) 1f else if (calm) 1f else 0f,
+        animationSpec = if (calm) tween(0) else overshoot, label = "splashLogoPop")
+    val namePop by animateFloatAsState(if (popName) 1f else if (calm) 1f else 0f,
+        animationSpec = if (calm) tween(0) else overshoot, label = "splashNamePop")
+    val dot0 by animateFloatAsState(if (popDot0) 1f else if (calm) 1f else 0f,
+        animationSpec = if (calm) tween(0) else overshoot, label = "splashDot0")
+    val dot1 by animateFloatAsState(if (popDot1) 1f else if (calm) 1f else 0f,
+        animationSpec = if (calm) tween(0) else overshoot, label = "splashDot1")
+    val dot2 by animateFloatAsState(if (popDot2) 1f else if (calm) 1f else 0f,
+        animationSpec = if (calm) tween(0) else overshoot, label = "splashDot2")
+    // Orion exit: everything grows to 1.6x as the view fades, 320ms.
+    val exitEase = CubicBezierEasing(0.3f, 0f, 0.8f, 0.15f)
+    val out by animateFloatAsState(if (gone) 0f else 1f,
+        animationSpec = tween(if (calm) 160 else 320, easing = if (calm) LinearEasing else exitEase), label = "splashOut")
+    val exitScale by animateFloatAsState(if (gone) 1.6f else 1f,
+        animationSpec = tween(if (calm) 160 else 320, easing = if (calm) LinearEasing else exitEase), label = "splashExitScale")
+    // Entrance: staged pops (v273: logo pops WITH the blob at launch —
+    // no 270ms lag where the blob shows alone). Entrance staging only;
+    // it never gates the exit.
+    LaunchedEffect(Unit) {
+        if (calm) {
+            popBlob = true; popLogo = true; popName = true; popDot0 = true; popDot1 = true; popDot2 = true
+        } else {
+            popBlob = true; popLogo = true
+            delay(108); popName = true
+            delay(108); popDot0 = true
+            delay(99); popDot1 = true
+            delay(108); popDot2 = true
+        }
+    }
+    // Exit: fires the moment `ready` flips — no fixed hold. The 160/320ms
+    // is the exit fade itself, not a wait.
+    LaunchedEffect(ready) {
+        if (ready) {
+            gone = true
+            delay(if (calm) 160 else 320)
+            onDone()
+        }
+    }
+    val bg = cs.background
+    Box(Modifier.fillMaxSize().graphicsLayer { alpha = out; scaleX = exitScale; scaleY = exitScale }.background(bg), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(contentAlignment = Alignment.Center) {
+                // Cookie blob in the palette primary — springs open while
+                // spinning. Path built once per size (drawWithCache) so
+                // the splash doesn't rebuild it every frame.
+                Box(Modifier.size(190.dp).graphicsLayer { scaleX = blobScale; scaleY = blobScale; rotationZ = if (calm) 0f else blobSpin; alpha = blobScale }
+                    .drawWithCache {
+                        val path = ayxCookiePath(size.minDimension)
+                        val fill = cs.primary.copy(alpha = 0.22f)
+                        onDrawBehind { drawPath(path, fill) }
+                    })
+                // v273: the user's new teal AX emblem (black background
+                // removed to transparent locally) as the splash logo.
+                Image(painterResource(R.drawable.ic_splash_logo), "AyX",
+                    Modifier.size(110.dp).graphicsLayer { scaleX = logoPop; scaleY = logoPop; alpha = logoPop },
+                    contentScale = ContentScale.Fit)
+            }
+            Spacer(Modifier.height(24.dp))
+            Text(APP_NAME, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
+                color = cs.onBackground, modifier = Modifier.graphicsLayer { scaleX = namePop; scaleY = namePop; alpha = namePop })
+            Spacer(Modifier.height(18.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                listOf(dot0, dot1, dot2).forEach { d ->
+                    Box(Modifier.size(8.dp).graphicsLayer { scaleX = d; scaleY = d; alpha = d }.clip(CircleShape).background(cs.primary))
+                }
+            }
+        }
+    }
+}
 class OptMsg(
     val chat: String,
     val text: String,
@@ -1460,6 +1565,21 @@ class UploadingMedia(
 // on the next effect run instead of being lost.
 @Volatile
 private var ayxAppOpenSendDone = false
+
+// v296: splash / empty-state readiness — process-level State (NOT
+// remember) so the setContent splash and the home ChatList can both read
+// them while GatewayApp owns the poll that sets them. Fresh process =
+// both false; they flip true once and never go back, except
+// ayxChatsFirstLoadDone which resets on account switch (the new
+// account's chats have not loaded yet).
+// ayxSplashReady: the first status poll has finished (and, when the
+// session is registered, the first messages/chats fetch with it) — the
+// app knows which screen to show, so the splash may exit.
+// ayxChatsFirstLoadDone: the first messages/chats fetch completed —
+// only then may the home list say "No chats yet" (before that the list
+// is genuinely unloaded, not empty).
+private val ayxSplashReady = mutableStateOf(false)
+private val ayxChatsFirstLoadDone = mutableStateOf(false)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -1946,6 +2066,9 @@ fun GatewayApp(updateBlur: Boolean = false) {
             settingsLoaded = false
             messages = emptyList()
             chats = emptyList()
+            // v296: the new account's chats have not loaded yet — the
+            // home list must not flash "No chats yet" while they load.
+            ayxChatsFirstLoadDone.value = false
             statuses = StatusData.load()
             qr = null; lastQrHash = 0
             status = GatewayClient.Status()
@@ -2083,6 +2206,10 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 val chatsDeferred = async(Dispatchers.IO) { runCatching { GatewayClient.getChats() } }
                 messages = msgDeferred.await()
                 chatsDeferred.await().onSuccess { chats = it }
+                // v296: first chats fetch done — the home list is now
+                // loaded for real, so "No chats yet" may show if it is
+                // genuinely empty, and the launch splash may exit.
+                ayxChatsFirstLoadDone.value = true
                 optimistic.removeAll { opt -> messages.any { it.fromMe && it.chat == opt.chat && it.text == opt.text && it.ts >= opt.ts - 8000 } }
                 // Flush locally queued sends now that the socket is open.
                 if (status.connection == "open") {
@@ -2100,6 +2227,11 @@ fun GatewayApp(updateBlur: Boolean = false) {
                         }
                 }
             }
+            // v296: first poll iteration done — the app knows its slot
+            // (restoring / link / main, and the first chats fetch with
+            // it when registered), so the launch splash may exit. Set
+            // here, not in the branches: both paths reach this line.
+            ayxSplashReady.value = true
             delay(1000)
         }
     }
@@ -3406,7 +3538,13 @@ private fun ChatList(messages: List<GatewayClient.Msg>, chats: List<GatewayClien
     // through the blur render path on every remount — cheap insurance
     // against the remount scroll stutter/lock after Settings/Profile back.
     LazyColumn(state = listState, modifier = Modifier.fillMaxSize().then(if (blurDp > 0.dp) Modifier.blur(blurDp) else Modifier), contentPadding = contentPad) {
-        if (groups.isEmpty() && hiddenCount == 0) {
+        // v296: show "No chats yet" ONLY after the first chats fetch has
+        // completed (ayxChatsFirstLoadDone). During restore / first load
+        // groups is empty because nothing has loaded yet — the empty text
+        // would flash over the loading state (screenshot 2: an account
+        // WITH chats showing the empty screen). While loading this slot
+        // stays blank; once chats load, the list shows them.
+        if (groups.isEmpty() && hiddenCount == 0 && ayxChatsFirstLoadDone.value) {
             item {
                 Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
                     Text("No chats yet.\nIncoming messages will appear here.", style = MaterialTheme.typography.bodyMedium)
@@ -8722,7 +8860,12 @@ private fun localPairedSession(ctx: Context, authDir: String = "auth"): Boolean 
  */
 @Composable
 private fun RestoringScreen(onReset: () -> Unit, gatewayDown: Boolean = false, lastError: String? = null, onRestart: () -> Unit = {}) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    // v296: solid background — without it the chat list behind shows
+    // through during the restoring -> home AnimatedContent flip and the
+    // "Restoring your session…" text overlaps the "No chats yet" empty
+    // state (screenshot 1). The restoring text and the empty-state text
+    // must never be visible at the same time.
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(44.dp))
         Text(APP_NAME, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
