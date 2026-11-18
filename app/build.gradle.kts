@@ -101,7 +101,12 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     // v297: system splash is made invisible (transparent icon, dark bg) so
     // only the Compose splash shows — core-splashscreen drives it.
-    implementation("androidx.core:core-splashscreen:1.2.0")
+    // v304: 1.2.0 REVERTED to 1.0.1 — 1.2.0 pins kotlin-stdlib 2.0.21
+    // (metadata 2.0), which the Kotlin 1.9.24 compiler cannot read
+    // ("Incompatible classes", CI run 44362281349 failed). 1.0.1 pins
+    // kotlin-stdlib 1.6.21 and still defines every unprefixed
+    // windowSplashScreen* attr used by the themes, so Patch 1 is unaffected.
+    implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
     implementation("androidx.activity:activity-compose:1.9.1")
