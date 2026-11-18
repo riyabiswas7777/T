@@ -5,6 +5,21 @@ Implemented against the copy at `~/workspace/ayxwa-work/impl/AyXwhatsapp`
 Follows `docs/ANDROID_CONTRACT.md` **except FCM** (this app has no Firebase;
 delivery is polling + local notifications — see "Deliberate deviations").
 
+## v300 (8.35, versionCode 299)
+
+- **CRASH FIX — Appearance screen crashed on open (v299).**
+  `IllegalArgumentException: Only VectorDrawables and rasterized asset
+  types are supported` from `painterResource()` in the App Icon picker.
+  Root cause: the Default icon's preview was `R.mipmap.ic_launcher`,
+  which resolves to the `<adaptive-icon>` XML in `mipmap-anydpi-v26`
+  (not a raster image), and Compose `painterResource()` cannot load
+  adaptive-icon XML. v298 never crashed because the picker lived in the
+  orphaned screen (never rendered); v299 made it reachable, so opening
+  Appearance crashed. Fix: Default preview is now the adaptive icon's
+  foreground raster PNG (`R.drawable.ic_launcher_teal`). One-line change
+  in `AppIconManager.kt`; no change to the picker UI, the toggle, the
+  manifest, or the other 6 icons (their previews were already PNGs).
+
 ## v299 (8.34, versionCode 298)
 
 - **App Icon picker now reachable — Settings → Appearance → App Icon.**

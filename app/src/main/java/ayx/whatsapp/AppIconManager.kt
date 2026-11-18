@@ -33,7 +33,13 @@ object AppIconManager {
             id = DEFAULT_ID,
             name = "Default",
             mipmapRes = R.mipmap.ic_launcher,
-            previewRes = R.mipmap.ic_launcher,
+            // v300 fix: R.mipmap.ic_launcher is an <adaptive-icon> XML
+            // (mipmap-anydpi-v26), NOT a raster image — Compose
+            // painterResource() throws IllegalArgumentException on it
+            // ("Only VectorDrawables and rasterized asset types are
+            // supported"). The adaptive icon's foreground IS a raster
+            // PNG (ic_launcher_teal), so use that as the preview.
+            previewRes = R.drawable.ic_launcher_teal,
             aliasClassName = null,
         ),
         AppIcon(
