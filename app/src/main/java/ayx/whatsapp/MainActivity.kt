@@ -7845,15 +7845,6 @@ private fun LookFeelScreen(onOpenFont: () -> Unit) {
                     Toast.makeText(ctx, "Material You needs Android 12+", Toast.LENGTH_SHORT).show()
                 } else LookFeelStore.setMaterialYou(it)
             }
-            UiDivider()
-            UiNavRow(
-                icon = Icons.Filled.FontDownload,
-                tint = Color(0xFF82AAFF),
-                title = "Font",
-                desc = "Applies across the whole app",
-                value = if (FontStore.appFont == SpaceGroteskFont.NAME && SpaceGroteskFont.state.value == "downloading") "Downloading…" else FontStore.appFont,
-                onClick = onOpenFont,
-            )
         }
 
         SettingsGroup("Performance") {
@@ -8048,6 +8039,13 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             value = IconPackRegistry.nameOf(IconStyleSettings.style.value),
             onClick = onOpenIconStyle,
         )
+    }
+
+    // v299: App Icon picker — the v298 picker lived in the orphaned
+    // AyxAppearanceScreen (never called), so it never appeared in the app.
+    // Now reachable here, right after the in-app icon style.
+    SettingsGroup("App Icon") {
+        AppIconPicker()
     }
 
     SettingsGroup("Status") {

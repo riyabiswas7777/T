@@ -5,6 +5,25 @@ Implemented against the copy at `~/workspace/ayxwa-work/impl/AyXwhatsapp`
 Follows `docs/ANDROID_CONTRACT.md` **except FCM** (this app has no Firebase;
 delivery is polling + local notifications — see "Deliberate deviations").
 
+## v299 (8.34, versionCode 298)
+
+- **App Icon picker now reachable — Settings → Appearance → App Icon.**
+  v298 put the picker in `AyxAppearanceScreen.kt`, but that screen is
+  orphaned (defined, never called), so the picker never appeared in the
+  app. Fixed: the picker is now a public Material-themed composable
+  (`AppIconPicker()` in `AyxAppearanceScreen.kt`, using
+  `MaterialTheme.colorScheme` like the rest of the Appearance hub) and is
+  shown in `AppearanceSettings` as a new `SettingsGroup("App Icon")`,
+  right after the "Icons" (Icon Style) group and before "Status". Same
+  7 icons (Default + 6), same `AppIconManager` toggle — no change to the
+  manager, the manifest aliases, or the icon resources.
+- **Duplicate Font row removed from Look & feel.** Two rows opened the
+  identical font picker (`.ttf` select): "Font" under Look & feel →
+  Color & type, and "App font" under Appearance → Font & Emoji. The
+  Look & feel duplicate is gone (Material You stays in that group);
+  "App font" in Appearance is now the only font entry. No change to
+  `FontStore`, the font picker page, or any font behaviour.
+
 ## v298 (8.33, versionCode 297)
 
 - **App icons — Settings → Appearance → App Icon.** 6 new launcher icons

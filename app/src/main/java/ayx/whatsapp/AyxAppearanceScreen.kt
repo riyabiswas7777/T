@@ -372,3 +372,117 @@ private fun AppIconCell(
         )
     }
 }
+
+/**
+ * v299: Public, Material-themed App Icon picker — the v298 picker lived in
+ * the orphaned [AyxAppearanceScreen] (defined but never called), so it never
+ * appeared in the app. This is the same picker (subtitle + 3-column grid of
+ * [AppIconCellMaterial]) rebuilt on MaterialTheme.colorScheme so it renders
+ * correctly inside MainActivity's Appearance hub (which is Material-themed,
+ * not AyxTheme). The "App Icon" section title comes from the wrapping
+ * SettingsGroup("App Icon"), so it is not rendered again here (the Settings
+ * "Status" group follows the same pattern: group title outside, description
+ * + grid inside).
+ *
+ * Reuses [AppIconManager] (ICONS, getCurrentIcon, setIcon) — no change to
+ * the manager or the manifest aliases.
+ */
+@Composable
+fun AppIconPicker() {
+    val ctx = LocalContext.current
+    var currentIconId by remember { mutableStateOf(AppIconManager.getCurrentIcon(ctx).id) }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            "Changes the launcher icon",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        for (row in AppIconManager.ICONS.chunked(3)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                row.forEach { icon ->
+                    AppIconCellMaterial(
+                        icon = icon,
+                        selected = currentIconId == icon.id,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            currentIconId = icon.id
+                            AppIconManager.setIcon(ctx, icon.id)
+                        },
+                    )
+                }
+                // keep the last row's cells the same width as a full row
+                repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+/**
+ * One cell of the App Icon picker grid (Material-themed twin of [AppIconCell]):
+ * preview image + name below. Selected cell gets the primary border + check
+ * badge. Uses MaterialTheme.colorScheme — the AyxTheme version is for the
+ * orphaned AyxAppearanceScreen only.
+ */
+@Composable
+private fun AppIconCellMaterial(
+    icon: AppIcon,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val borderWidth by animateDpAsState(
+        if (selected) 2.dp else 0.dp, tween(200), label = "icon-sel-border"
+    )
+    Column(
+        modifier
+            .clip(RoundedCornerShape(16.dp))
+            .border(
+                borderWidth,
+                MaterialTheme.colorScheme.primary,
+                RoundedCornerShape(16.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.size(64.dp)) {
+            Image(
+                painter = painterResource(icon.previewRes),
+                contentDescription = icon.name,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(16.dp)),
+                contentScale = ContentScale.Crop,
+            )
+            if (selected) {
+                Box(
+                    Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary)
+                        .align(Alignment.TopEnd),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AyxIcon(
+                        Icons.Default.Check, "Selected",
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            icon.name,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
