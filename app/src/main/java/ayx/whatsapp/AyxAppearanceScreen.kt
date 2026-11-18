@@ -2,6 +2,7 @@ package ayx.whatsapp
 
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,7 +41,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 /**
@@ -55,6 +61,8 @@ import androidx.compose.ui.unit.dp
 fun AyxAppearanceScreen(onBack: () -> Unit) {
     var previewId by remember { mutableStateOf(ThemeStore.appearanceStyle) }
     val activeTheme = ayxThemeById(ThemeStore.appearanceStyle)
+    val ctx = LocalContext.current
+    var currentIconId by remember { mutableStateOf(AppIconManager.getCurrentIcon(ctx).id) }
 
     Scaffold(
         topBar = {
@@ -80,6 +88,43 @@ fun AyxAppearanceScreen(onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item { Spacer(Modifier.height(4.dp)) }
+            // v298: App Icon picker — 3-column grid above the theme cards.
+            item {
+                Text(
+                    "App Icon",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = activeTheme.colors.onSurface,
+                )
+                Text(
+                    "Changes the launcher icon",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = activeTheme.colors.textSecondary,
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+            items(AppIconManager.ICONS.chunked(3)) { row ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    row.forEach { icon ->
+                        AppIconCell(
+                            icon = icon,
+                            selected = currentIconId == icon.id,
+                            activeTheme = activeTheme,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                currentIconId = icon.id
+                                AppIconManager.setIcon(ctx, icon.id)
+                            },
+                        )
+                    }
+                    // keep the last row's cells the same width as a full row
+                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+            item { Spacer(Modifier.height(8.dp)) }
             items(AyxThemes) { theme ->
                 val selected = previewId == theme.id
                 val borderWidth by animateDpAsState(
@@ -259,5 +304,71 @@ private fun ThemeMiniPreview(theme: AyxTheme, modifier: Modifier = Modifier) {
                 )
             }
         }
+    }
+}
+
+/**
+ * One cell of the App Icon picker grid: preview image + name below.
+ * Selected cell gets the primary border + check badge, like the theme cards.
+ */
+@Composable
+private fun AppIconCell(
+    icon: AppIcon,
+    selected: Boolean,
+    activeTheme: AyxTheme,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val borderWidth by animateDpAsState(
+        if (selected) 2.dp else 0.dp, tween(200), label = "icon-sel-border"
+    )
+    Column(
+        modifier
+            .clip(RoundedCornerShape(16.dp))
+            .border(
+                borderWidth,
+                activeTheme.colors.primary,
+                RoundedCornerShape(16.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.size(64.dp)) {
+            Image(
+                painter = painterResource(icon.previewRes),
+                contentDescription = icon.name,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(16.dp)),
+                contentScale = ContentScale.Crop,
+            )
+            if (selected) {
+                Box(
+                    Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(activeTheme.colors.primary)
+                        .align(Alignment.TopEnd),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AyxIcon(
+                        Icons.Default.Check, "Selected",
+                        tint = activeTheme.colors.onPrimary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            icon.name,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = activeTheme.colors.onSurface,
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }

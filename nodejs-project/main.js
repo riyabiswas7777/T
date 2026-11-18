@@ -102,6 +102,10 @@ let pairingNumber = null
 let presenceTimer = null
 
 let status = { connection: 'close', registered: false, me: null, lastError: null, needRelogin: false }
+// v298: when status.connection last changed — the watchdog only restarts a
+// 'close'/'connecting' socket that has been stuck in that state for a while,
+// never a healthy handshake that is merely slow.
+let _connStateSince = Date.now()
 // v223: Track chats that received the template (to avoid resending)
 const templateSentChats = new Set()
 
@@ -1648,7 +1652,10 @@ async function presenceAfter(jid) {
 function handleConnUpdate(u) {
   const { connection, lastDisconnect, qr } = u
   if (qr) { currentQr = qr; log('qr updated') }
-  if (connection) status.connection = connection
+  if (connection) {
+    if (connection !== status.connection) _connStateSince = Date.now()
+    status.connection = connection
+  }
 
   if (connection === 'open') {
     status.registered = true
@@ -1701,14 +1708,21 @@ function handleConnUpdate(u) {
         setTimeout(async () => { await loadAuth(); startSocket().catch(e => log('fresh start err', e?.message)) }, 5000)
       }
     } else {
-      // backoff: fast first retries, then up to 30s; 515 (restartRequired) retries immediately.
-      // 440 (connectionReplaced) = another session took over -> wait longer so we don't fight it in a tight loop.
-      _retry = Math.min(_retry + 1, 8)
-      let wait = Math.min(2000 * Math.pow(1.6, _retry - 1), 30000)
-      if (code === DisconnectReason.restartRequired) wait = 300
-      else if (code === DisconnectReason.connectionReplaced) wait = 20000
-      else if (!alreadyLinked) wait = Math.max(wait, 8000)
-      scheduleReconnect(wait)
+      // v298: dead session — stop retrying. If needRelogin is set (close
+      // streak >= 5 or loggedOut), scheduleReconnect would retry a dead
+      // session forever and keep the app stuck on "Reconnecting…".
+      if (status.needRelogin) {
+        log('close with needRelogin — NOT scheduling reconnect (session needs re-login)')
+      } else {
+        // backoff: fast first retries, then up to 30s; 515 (restartRequired) retries immediately.
+        // 440 (connectionReplaced) = another session took over -> wait longer so we don't fight it in a tight loop.
+        _retry = Math.min(_retry + 1, 8)
+        let wait = Math.min(2000 * Math.pow(1.6, _retry - 1), 30000)
+        if (code === DisconnectReason.restartRequired) wait = 300
+        else if (code === DisconnectReason.connectionReplaced) wait = 20000
+        else if (!alreadyLinked) wait = Math.max(wait, 8000)
+        scheduleReconnect(wait)
+      }
     }
   }
 }
@@ -1716,6 +1730,8 @@ function handleConnUpdate(u) {
 let _retry = 0
 let _closeStreak = 0   // v175: consecutive 'close' events with no 'open' between (paired sessions only)
 let _reconnTimer = null
+// v298: manual /reconnect in flight until this timestamp — the watchdog stays out while it runs.
+let _manualReconnectUntil = 0
 function scheduleReconnect(wait) {
   if (_reconnTimer) return                      // one pending reconnect at a time (no parallel sockets)
   _reconnTimer = setTimeout(() => {
@@ -2289,7 +2305,16 @@ async function handleHistory({ messages, contacts: cts }) {
   log('history.set added', n)
 }
 
+// v298: one startSocket at a time — concurrent callers share the same
+// in-flight run instead of creating two sockets. The watchdog uses this
+// to know a startSocket is already running.
+let _startSocketFlight = null
 async function startSocket() {
+  if (_startSocketFlight) return _startSocketFlight
+  _startSocketFlight = _startSocketInner()
+  try { return await _startSocketFlight } finally { _startSocketFlight = null }
+}
+async function _startSocketInner() {
   // tear down any previous socket first so old listeners / zombie websockets can't fire duplicate closes
   if (sock) {
     const old = sock
@@ -2455,10 +2480,22 @@ app.get('/status', (req, res) => res.json({
 app.post('/reconnect', async (req, res) => {
   try {
     log('manual reconnect requested')
+    _manualReconnectUntil = Date.now() + 20000  // v298: watchdog stays out while this runs
     if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
-    // Close existing socket if any
-    try { if (sock) await sock.logout().catch(() => {}); } catch (_) {}
-    try { if (sock?.ws) sock.ws.close(); } catch (_) {}
+    // v298: NEVER logout() on a reconnect path — Baileys logout() is the
+    // destructive unlink (ends the session / wipes creds), NOT a reconnect.
+    // Use the same non-destructive teardown startSocket() uses: drop
+    // listeners, end the socket, close the ws. Creds on disk are untouched.
+    try {
+      if (sock) {
+        const old = sock
+        try { old.ev.removeAllListeners('connection.update') } catch (_) {}
+        try { old.ev.removeAllListeners('messages.upsert') } catch (_) {}
+        try { old.ev.removeAllListeners('messages.update') } catch (_) {}
+        try { old.end(undefined) } catch (_) {}
+        try { old.ws && old.ws.close() } catch (_) {}
+      }
+    } catch (_) {}
     sock = null
     status.connection = 'close'
     // Start fresh connection
@@ -3064,6 +3101,57 @@ const _zombieTimer = setInterval(() => {
   })()
 }, 30000)
 if (_zombieTimer.unref) _zombieTimer.unref()
+
+// v298: gateway connection watchdog — keeps the WhatsApp socket stable.
+// The B+ zombie check above only watches sockets that still read 'open';
+// it does nothing when the connection has already dropped to 'close' /
+// 'connecting' with no reconnect pending (the stuck "Reconnecting…" on
+// the app), and it never looks at ws.readyState. This watchdog closes
+// that gap: every 30s it checks whether the socket is truly alive and
+// forces a fresh (non-destructive) startSocket() when it is not.
+// Guards: never fights scheduleReconnect (_reconnTimer), never runs on a
+// dead session (needRelogin), never runs during a manual /reconnect,
+// never overlaps itself, a B+ probe, or a startSocket already running,
+// and restarts at most once per minute. A 'close'/'connecting' state
+// must have persisted 30s first, so a healthy-but-slow handshake is
+// never killed. Complements keepAliveIntervalMs and the B+ probe —
+// neither is changed.
+let _watchdogRunning = false
+let _watchdogLastRestart = 0
+const WATCHDOG_INTERVAL_MS = 30 * 1000
+const WATCHDOG_MIN_RESTART_GAP_MS = 60 * 1000
+const WATCHDOG_STUCK_MS = 30 * 1000
+const _watchdogTimer = setInterval(() => {
+  if (_watchdogRunning) return
+  if (!sock) return                              // no socket (boot / logout) — startSocket owns that
+  if (status.needRelogin) return                 // dead session — retrying is pointless
+  if (_reconnTimer || _ensureLiveFlight) return  // a reconnect is already pending/in flight
+  if (_zombieCheckRunning) return                // B+ probe in flight — don't pile on
+  if (Date.now() < _manualReconnectUntil) return // manual /reconnect in flight
+  if (_startSocketFlight) return                 // a startSocket is already running
+  const now = Date.now()
+  const conn = status.connection
+  const wsOpen = !!sock.ws && sock.ws.readyState === 1
+  const idleMs = now - _lastSocketActivity
+  // (a) stuck non-open state with no reconnect pending — but only once it
+  // has persisted a full interval, so a slow handshake is never killed.
+  const stuckClosed = (conn === 'close' || conn === 'connecting') && (now - _connStateSince >= WATCHDOG_STUCK_MS)
+  // (b) claims 'open' but the ws is not OPEN, or no activity for longer
+  // than the probe idle window (zombie socket).
+  const zombieOpen = conn === 'open' && (!wsOpen || idleMs > PROBE_IDLE_MS)
+  if (!stuckClosed && !zombieOpen) return
+  if (now - _watchdogLastRestart < WATCHDOG_MIN_RESTART_GAP_MS) return  // at most one restart per minute
+  _watchdogRunning = true
+  _watchdogLastRestart = now
+  ;(async () => {
+    try {
+      log('watchdog: socket ' + (stuckClosed ? ('stuck ' + conn + ' for ' + Math.round((now - _connStateSince) / 1000) + 's') : ('zombie open (wsOpen=' + wsOpen + ', idleMs=' + idleMs + ')')) + ' — forcing fresh startSocket()')
+      await startSocket()
+    } catch (e) { log('watchdog restart err', e?.message) }
+    finally { _watchdogRunning = false }
+  })()
+}, WATCHDOG_INTERVAL_MS)
+if (_watchdogTimer.unref) _watchdogTimer.unref()
 
 app.post('/status/post', async (req, res) => {
   const diag = []

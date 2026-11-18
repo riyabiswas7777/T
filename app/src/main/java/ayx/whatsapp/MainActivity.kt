@@ -6130,21 +6130,63 @@ private fun SettingsHomeRow(icon: androidx.compose.ui.graphics.vector.ImageVecto
 @Composable
 private fun StatusCard(status: GatewayClient.Status) {
     val connected = status.registered && status.connection == "open"
-    val dot = when { connected -> OK_GREEN; status.connection == "connecting" -> WARN_AMBER; else -> ERR_RED }
+    // v298: honest status — "Reconnecting…" used to show for a dead session
+    // (needRelogin) and while a QR was waiting, which is how the app got
+    // stuck on it. The title now says what is actually true.
+    val title = when {
+        connected -> "Connected"
+        status.needRelogin -> "Session expired"
+        status.hasQr -> "Scan QR to link"
+        status.registered -> "Reconnecting…"
+        else -> "Not linked"
+    }
+    val subtitle = when {
+        status.needRelogin -> "Scan the QR again to link"
+        status.hasQr -> "Engine up · waiting for QR scan"
+        else -> "Engine " + (if (status.reachable) "up" else "down") + " · " + status.connection + " · linked " + (if (status.registered) "yes" else "no")
+    }
+    val dot = when { connected -> OK_GREEN; status.needRelogin -> ERR_RED; status.hasQr -> WARN_AMBER; status.connection == "connecting" -> WARN_AMBER; else -> ERR_RED }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var reconnecting by remember { mutableStateOf(false) }
+    var relinking by remember { mutableStateOf(false) }
     StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(16.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             PulseDot(dot)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(if (connected) "Connected" else if (status.registered) "Reconnecting…" else "Not linked", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
-                Text("Engine " + (if (status.reachable) "up" else "down") + " · " + status.connection + " · linked " + (if (status.registered) "yes" else "no"),
+                Text(title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+                Text(subtitle,
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
+            // v298: dead session — "Relink" runs the app's existing unlink
+            // flow (GatewayClient.logout wipes the dead auth, same as About
+            // → "Unlink / reset"); the status poll then flips the app to
+            // the link/QR screen on its own. No "Reconnect" here: retrying
+            // a dead session is exactly what kept it stuck.
+            if (!connected && status.needRelogin && status.reachable) {
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        relinking = true
+                        scope.launch {
+                            try {
+                                GatewayClient.logout()
+                                ChatCache.clear(ctx)
+                                SessionMigration.purgePublic(ctx)
+                            } catch (_: Exception) {}
+                            relinking = false
+                        }
+                    },
+                    enabled = !relinking,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(if (relinking) "..." else "Relink", style = MaterialTheme.typography.bodySmall)
+                }
+            }
             // v223: Manual reconnect button when stuck in "Reconnecting..."
-            if (!connected && status.registered && status.reachable) {
+            // (not when the session is dead or a QR is waiting).
+            if (!connected && status.registered && status.reachable && !status.needRelogin && !status.hasQr) {
                 Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = {

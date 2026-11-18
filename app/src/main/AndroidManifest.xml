@@ -76,6 +76,90 @@
             </intent-filter>
         </activity>
 
+        <!-- v298: alternate app icons (Settings → Appearance → App Icon).
+             Each alias is a separate launcher entry pointing at MainActivity;
+             only one component (MainActivity or one alias) is enabled at a
+             time — AppIconManager toggles them. All start disabled except
+             MainActivity itself. -->
+        <activity-alias
+            android:name=".IconAxAurora"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ax_aurora"
+            android:roundIcon="@mipmap/ic_launcher_ax_aurora"
+            android:label="WhatsAyX">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconAyxAurora"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ayx_aurora"
+            android:roundIcon="@mipmap/ic_launcher_ayx_aurora"
+            android:label="WhatsAyX">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconAyxGreen"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ayx_green"
+            android:roundIcon="@mipmap/ic_launcher_ayx_green"
+            android:label="WhatsAyX">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconAxPeri"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ax_peri"
+            android:roundIcon="@mipmap/ic_launcher_ax_peri"
+            android:label="WhatsAyX">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconAyxPeri"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ayx_peri"
+            android:roundIcon="@mipmap/ic_launcher_ayx_peri"
+            android:label="WhatsAyX">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconAxGreen"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ax_green"
+            android:roundIcon="@mipmap/ic_launcher_ax_green"
+            android:label="WhatsAyX">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
         <service
             android:name=".NodeService"
             android:exported="false" />

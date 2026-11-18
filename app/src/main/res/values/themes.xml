@@ -28,4 +28,10 @@
              Theme.WhatsAyX.Starting above. -->
         <item name="android:windowBackground">@android:color/black</item>
     </style>
+
+    <!-- v298: AppTheme (platform parent) — required in BOTH values/ and
+         values-night/ so AAPT never fails on a Theme.Material3 reference
+         (see values-night/themes.xml). Not referenced by the manifest
+         (Theme.WAGateway is the app theme); kept for the build checklist. -->
+    <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar" />
 </resources>

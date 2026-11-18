@@ -5,6 +5,37 @@ Implemented against the copy at `~/workspace/ayxwa-work/impl/AyXwhatsapp`
 Follows `docs/ANDROID_CONTRACT.md` **except FCM** (this app has no Firebase;
 delivery is polling + local notifications — see "Deliberate deviations").
 
+## v298 (8.33, versionCode 297)
+
+- **App icons — Settings → Appearance → App Icon.** 6 new launcher icons
+  plus the current Default (7 total): AX Aurora, AyX Aurora, AyX Green Glow,
+  AX Periwinkle, AyX Periwinkle, AX Green Glow. Picking one swaps the
+  launcher icon via a manifest `<activity-alias>` toggle
+  (`PackageManager.setComponentEnabledSetting`, DONT_KILL_APP — no restart);
+  the choice persists in SharedPreferences (`ayx_prefs` / `app_icon`).
+  New: `AppIconManager.kt`, `ic_launcher_<id>.png` in every mipmap density,
+  `ic_preview_<id>.png` (512px) in drawable, 6 alias entries in
+  `AndroidManifest.xml`, App Icon grid in `AyxAppearanceScreen.kt`.
+- **Reconnect fix — no more stuck "Reconnecting…".**
+  Gateway `POST /reconnect` no longer calls `sock.logout()` (Baileys
+  logout is the destructive unlink, not a reconnect); it now uses the same
+  non-destructive teardown `startSocket()` uses (drop listeners, `end()`,
+  close ws). `handleConnUpdate` no longer retries a dead session: once
+  `needRelogin` is set, `scheduleReconnect` is skipped. The Settings
+  status card is honest now: dead session → "Session expired / Scan the QR
+  again to link" with a Relink button (existing unlink flow → QR screen);
+  QR waiting → "Scan QR to link / Engine up · waiting for QR scan".
+  `startSocket()` is now single-flight (concurrent callers share one run).
+- **Gateway connection watchdog keeps the WhatsApp socket stable**
+  (`nodejs-project/main.js`, every 30s): restarts a socket stuck on
+  'close'/'connecting' with no reconnect pending, or an 'open' socket whose
+  ws is not OPEN / idle past `PROBE_IDLE_MS` (zombie). Guards: never fights
+  `scheduleReconnect`, never runs on `needRelogin`, never during a manual
+  `/reconnect`, at most one restart per minute, and never kills a
+  healthy-but-slow handshake (stuck state must persist 30s first).
+  `keepAliveIntervalMs` and the B+ probe are unchanged — the watchdog
+  complements them.
+
 ## New files
 
 - `app/src/main/java/ayx/whatsapp/group/AyxModels.kt`
