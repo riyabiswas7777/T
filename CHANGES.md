@@ -5,6 +5,22 @@ Implemented against the copy at `~/workspace/ayxwa-work/impl/AyXwhatsapp`
 Follows `docs/ANDROID_CONTRACT.md` **except FCM** (this app has no Firebase;
 delivery is polling + local notifications — see "Deliberate deviations").
 
+## v301 (8.36, versionCode 300)
+
+- **Launcher icon white-circle fix (user report 2026-11-18 13:05 IST).**
+  The 6 new launcher icons (v298) are legacy PNGs; the Nothing launcher
+  puts a legacy icon on a white circular background, so the black-square
+  icon showed inside a big white circle on the home screen. Fix: each
+  icon is now an **adaptive icon** (`mipmap-anydpi-v26/
+  ic_launcher_<id>.xml`, 6 files) — background black, foreground the
+  512px preview PNG (`@drawable/ic_preview_<id>`). All 6 previews are
+  black squares with a circular logo (corner pixel #000000, verified),
+  so the launcher's circular mask now shows a clean circle with the
+  logo and no white ring. The manifest aliases (`@mipmap/
+  ic_launcher_<id>`) resolve to the adaptive XML on API 26+ and fall
+  back to the PNG on older APIs; no change to `AppIconManager`, the
+  picker, or the icon resources themselves.
+
 ## v300 (8.35, versionCode 299)
 
 - **CRASH FIX — Appearance screen crashed on open (v299).**

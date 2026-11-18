@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v301: adaptive icon for AyX Green Glow. See ic_launcher_ax_aurora.xml. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@android:color/black" />
+    <foreground android:drawable="@drawable/ic_preview_ayx_green" />
+</adaptive-icon>

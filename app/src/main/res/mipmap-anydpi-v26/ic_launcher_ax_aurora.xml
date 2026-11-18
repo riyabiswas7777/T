@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v301: adaptive icon for AX Aurora. The launcher (Nothing OS) puts
+     legacy PNG icons on a white circular background; an adaptive icon
+     fixes that. Foreground is the 512px preview PNG (black square with
+     the circular chrome logo); background is black to match, so the
+     launcher's circular mask shows a clean black circle with the logo. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@android:color/black" />
+    <foreground android:drawable="@drawable/ic_preview_ax_aurora" />
+</adaptive-icon>
