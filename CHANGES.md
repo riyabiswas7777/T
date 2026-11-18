@@ -5,6 +5,23 @@ Implemented against the copy at `~/workspace/ayxwa-work/impl/AyXwhatsapp`
 Follows `docs/ANDROID_CONTRACT.md` **except FCM** (this app has no Firebase;
 delivery is polling + local notifications — see "Deliberate deviations").
 
+## v305 (8.40, versionCode 304)
+
+- **STARTUP CRASH FIX (user-reported 2026-11-19 00:23 IST, Nothing Phone / Android 17, v304).**
+  `java.lang.NullPointerException` in the v304 Orion M3 splash exit listener
+  (`MainActivity.onCreate$lambda$25$lambda$24`, `S.d.onSplashScreenExit`).
+  Root cause: `SplashScreenViewProvider.iconView` is NULLABLE — the OS returns
+  null when the splash has no icon view — and the v304 listener called
+  `p.iconView.animate()` with no null check and no try-catch at all (the
+  `runCatching` in the fix doc was never actually in the code), so the NPE
+  crashed the app on splash exit. Fix: `p.iconView?.animate()?.let { ... }`
+  (icon scale only when the icon view exists), the whole listener body in an
+  explicit `try { ... } catch (t: Throwable) { runCatching { p.remove() } }`,
+  and `withEndAction { runCatching { p.remove() } }` — `p.remove()` is now
+  always called even if animation setup throws. Orion M3 behaviour unchanged
+  when the icon view exists (1.6x scale, 320ms, PathInterpolator
+  0.3/0/0.8/0.15, view alpha fade). Nothing else changed.
+
 ## v303 (8.38, versionCode 302)
 
 - **v8.30 home header RESTORED verbatim (user order 2026-11-18 21:04 IST — v302 got it WRONG).**

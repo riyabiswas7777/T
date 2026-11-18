@@ -640,11 +640,24 @@ class MainActivity : ComponentActivity() {
                 (!ayxChatsCacheReady.value && elapsed < 950) || elapsed < 650
             }
             setOnExitAnimationListener { p ->
-                val interp = PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
-                p.iconView.animate().scaleX(1.6f).scaleY(1.6f)
-                    .setDuration(320).setInterpolator(interp).start()
-                p.view.animate().alpha(0f).setDuration(320).setInterpolator(interp)
-                    .withEndAction(p::remove).start()
+                // v305 CRASH FIX: SplashScreenViewProvider.iconView is
+                // NULLABLE — the OS returns null when the splash has no icon
+                // view (v304 NPE'd at p.iconView.animate() on a Nothing
+                // Phone / Android 17, and the listener had no null check
+                // and no try-catch at all, so the NPE crashed startup).
+                // Only scale the icon when it exists; always fade the view
+                // and always remove the splash, whatever fails.
+                try {
+                    val interp = PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
+                    p.iconView?.animate()?.let { iconAnim ->
+                        iconAnim.scaleX(1.6f).scaleY(1.6f)
+                            .setDuration(320).setInterpolator(interp).start()
+                    }
+                    p.view.animate().alpha(0f).setDuration(320).setInterpolator(interp)
+                        .withEndAction { runCatching { p.remove() } }.start()
+                } catch (t: Throwable) {
+                    runCatching { p.remove() }
+                }
             }
         }
         enableEdgeToEdge()
