@@ -5,6 +5,27 @@ Implemented against the copy at `~/workspace/ayxwa-work/impl/AyXwhatsapp`
 Follows `docs/ANDROID_CONTRACT.md` **except FCM** (this app has no Firebase;
 delivery is polling + local notifications — see "Deliberate deviations").
 
+## v303 (8.38, versionCode 302)
+
+- **v8.30 home header RESTORED verbatim (user order 2026-11-18 21:04 IST — v302 got it WRONG).**
+  v302 replaced the pill style with a solid rectangular bar + left-aligned title; the
+  user says that is wrong — the v8.30 header had the "WhatsAyX" name in its v8.30 place
+  AND a TRANSPARENT pill style. Restored from the v295 commit (`deeb05a`, vc 294,
+  8.30) byte-for-byte: glass header — page background at 0.80 glass alpha
+  (`ayxGlassAlpha(0.80f, BlurElement.NAVIGATION)`), rounded bottom corners 26dp,
+  -4dp offset, `CenterAlignedTopAppBar` (CENTERED bold "WhatsAyX" title, double-tap
+  broadcast reveal), avatar (tap = profile, long-press = account switcher) /
+  back button navigation icon, and the search/settings icons inside a pill container
+  (`uiShapeFor(22)`, onSurface 0.06 alpha). Bottom nav is back to the FLOATING
+  rounded glass pill overlaid on the content (`uiShapeFor(30)`, surface at 0.92 glass
+  alpha, 14dp shadow, 1dp 0.08-alpha border, 12dp bottom gap, two 104dp Home/Status
+  columns) with an empty Scaffold `bottomBar = {}`. The chat screen header
+  (locked `ChatGlassHeader`) is untouched — the restored topBar only renders when
+  `openChat == null`, exactly as in v8.30.
+- **KEPT from v302 (user did not complain about these):** Orion-store splash screen
+  (`ic_splash.xml` / `ic_splash_animated.xml`, system splash, 900ms) and the data
+  reload + lag fix (poll assigns only on real change; no forced splash hold).
+
 ## v302 (8.37, versionCode 301)
 
 - **ORIGINAL home header restored, pill style removed (user order 2026-11-18 20:30 IST).**

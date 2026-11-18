@@ -2717,95 +2717,137 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 else FloatingActionButton(onClick = { screen = "newchat"; ensureContacts() }) { AyxIcon(Icons.Filled.Add, "new chat") }
             }
         },
-        bottomBar = {
-            // v302: ORIGINAL bottom nav restored — a single full-width
-            // rectangular bar docked at the bottom (solid surface, no
-            // rounded corners, no floating glass pill, no gap). Home /
-            // Status tabs keep the same icons, labels and tap behaviour.
-            // In the Scaffold bottomBar slot so the FAB docks above it
-            // and the content padding accounts for it.
-            if (status.registered && openChat == null && screen == "chats") {
-                val selC = MaterialTheme.colorScheme.primary; val dimC = MaterialTheme.colorScheme.onSurfaceVariant
-                Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, shadowElevation = 0.dp,
-                    modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
-                    Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f).fillMaxHeight().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { chatsPage = 0 }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                            AyxIcon(Icons.Filled.Home, "Home", tint = if (chatsPage == 0) selC else dimC, modifier = Modifier.size(22.dp))
-                            Spacer(Modifier.height(2.dp)); Text("Home", color = if (chatsPage == 0) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (chatsPage == 0) FontWeight.SemiBold else FontWeight.Normal)
-                        }
-                        Column(Modifier.weight(1f).fillMaxHeight().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { chatsPage = 1 }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                            AyxIcon(Icons.Filled.DonutLarge, "Status", tint = if (chatsPage == 1) selC else dimC, modifier = Modifier.size(22.dp))
-                            Spacer(Modifier.height(2.dp)); Text("Status", color = if (chatsPage == 1) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (chatsPage == 1) FontWeight.SemiBold else FontWeight.Normal)
-                        }
-                    }
-                }
-            }
-        },
+        bottomBar = {},   // Home/Status nav is a FLOATING rounded glass bar overlaid on the content (see below)
         topBar = {
-            // v302: ORIGINAL WhatsApp AyX header restored. A single
-            // full-width rectangular bar, flush to the notification bar
-            // (solid page background, no glass, no rounded bottom, no
-            // -4dp offset), title on the LEFT, plain icon buttons on
-            // the right. The pill style is gone: no rounded-bottom glass
-            // bar, no centered title, no pill container around the
-            // search/settings icons. The chat screen keeps its own
-            // (locked) header; this bar is home/settings/newchat/profile
-            // only (openChat == null).
+            // v303 (user order 2026-11-18): RESTORED the v8.30 (v295) home header verbatim —
+            // the v302 solid rectangular bar was WRONG. Transparent glass pill: page background
+            // at 0.80 glass alpha, rounded bottom 26dp, -4dp offset, CENTERED "WhatsAyX" title,
+            // pill container (0.06 alpha) around the search/settings icons. Chat screen keeps
+            // its own (locked) ChatGlassHeader; this bar is home/settings/newchat/profile only.
+            // Glass header: translucent so the list scrolls behind it. Chat screen has its own header.
             if (openChat == null) {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
-                    title = {
-                        Text(title, fontWeight = FontWeight.Bold, modifier = Modifier.combinedClickable(
-                            interactionSource = remember { MutableInteractionSource() }, indication = null,
-                            onClick = {},
-                            // v289: double-tap the WhatsAyX title to reveal hidden
-                            // (broadcast) chats. Long press = per-chat reveal only.
-                            onDoubleClick = {
-                                if (chatsPage == 1) {
-                                    if (StatusFlags.reveal) StatusFlags.reveal = false
-                                    else {
-                                        val km = ctx.getSystemService(KeyguardManager::class.java)
-                                        if (km != null && km.isKeyguardSecure) statusRevealUnlock.launch(km.createConfirmDeviceCredentialIntent("Show hidden statuses", "Verify to reveal"))
-                                        else StatusFlags.reveal = true
+            // v169 (user): the bar is tinted with the PAGE's own background
+            // color (the Scaffold container color), not `surface` — on the
+            // light/white theme surface≠background made the bar read as a
+            // SECOND, different background floating over the page (on dark
+            // themes the two colors nearly match, so only the elevation
+            // shadow showed there). shadowElevation is 0 for the same
+            // reason: its black Material shadow ringed the bar on dark
+            // themes. The glass alpha (his Blur & Animation setting) is
+            // unchanged.
+            StyledSurface(color = MaterialTheme.colorScheme.background.copy(alpha = ayxGlassAlpha(0.80f, BlurElement.NAVIGATION)), shadowElevation = 0.dp, tonalElevation = 0.dp,
+                shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp), modifier = Modifier.fillMaxWidth().offset(y = (-4).dp)) {
+            CenterAlignedTopAppBar(
+                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = Color.Transparent),
+                title = {
+                    // v161: searching no longer replaces this header — the
+                    // original title stays, and the search box floats under
+                    // it as a light-blur pill (see ChatsWithStatus).
+                    if (openChat != null) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(openChat!!, chatName ?: "?", dpCache, 38.dp, CircleShape)
+                            Spacer(Modifier.width(9.dp))
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(title, maxLines = 1, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, modifier = Modifier.widthIn(max = 190.dp).basicMarquee())
+                                val sub = chatPresence?.let { pr ->
+                                    when (pr.state) {
+                                        "composing" -> "typing..."
+                                        "recording" -> "recording..."
+                                        else -> if (pr.online) "online" else if (pr.lastSeen > 0) "last seen " + fmt(pr.lastSeen * 1000) else ""
                                     }
-                                } else {
-                                    if (ChatFlags.reveal) ChatFlags.reveal = false
-                                    else {
-                                        val km = ctx.getSystemService(KeyguardManager::class.java)
-                                        if (km != null && km.isKeyguardSecure) revealUnlock.launch(km.createConfirmDeviceCredentialIntent("Show hidden chats", "Verify to reveal"))
-                                        else ChatFlags.reveal = true
-                                    }
-                                }
-                            },
-                            onLongClick = {}))
-                    },
-                    navigationIcon = {
-                        if (screen == "settings" || screen == "newchat" || screen == "profile")
-                            IconButton(onClick = { if (screen == "settings" && settingsPage != "home") settingsPage = settingsParent(settingsPage) else screen = "chats" },
-                                modifier = Modifier.padding(start = 6.dp)) {
-                                AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
+                                } ?: ""
+                                // v276: typing/recording shows in green, like official WhatsApp.
+                                val subColor = if (chatPresence?.state == "composing" || chatPresence?.state == "recording") AYX_GREEN else MaterialTheme.colorScheme.onSurfaceVariant
+                                if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.labelSmall, color = subColor)
                             }
-                        else if (status.registered && myJid != null)
-                            // v290 (Feature 4): tap opens the profile;
-                            // LONG-PRESS opens the account switcher.
-                            Box(Modifier.padding(start = 10.dp).clip(CircleShape).combinedClickable(
-                                interactionSource = remember { MutableInteractionSource() }, indication = null,
-                                onClick = { screen = "profile" },
-                                onLongClick = { showAccountSwitcher = true })) { Avatar(myJid!!, "Me", dpCache, 34.dp) }
-                    },
-                    actions = {
-                        if (status.registered && screen == "chats") {
-                            if (searchMode) {
-                                IconButton(onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
+                        }
+                    } else Text(title, fontWeight = FontWeight.Bold, modifier = Modifier.combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() }, indication = null,
+                        onClick = {},
+                        // v289: double-tap the WhatsAyX title to reveal hidden
+                        // (broadcast) chats. Double-tap is ONLY for this
+                        // broadcast reveal — chat names have no double-tap
+                        // action.
+                        // v290 (Feature 3): the title has NO long-press any
+                        // more. The old title long-press toggled the same
+                        // global reveal, so a long press ALSO showed the
+                        // broadcast — the user wants long press to ONLY
+                        // reveal a single chat (Unhide/Unlock via the chat
+                        // row's long-press menu) and the broadcast to show
+                        // ONLY on double-tap. So: long press = per-chat
+                        // reveal only, double tap = broadcast only.
+                        onDoubleClick = {
+                            if (chatsPage == 1) {
+                                if (StatusFlags.reveal) StatusFlags.reveal = false
+                                else {
+                                    val km = ctx.getSystemService(KeyguardManager::class.java)
+                                    if (km != null && km.isKeyguardSecure) statusRevealUnlock.launch(km.createConfirmDeviceCredentialIntent("Show hidden statuses", "Verify to reveal"))
+                                    else StatusFlags.reveal = true
+                                }
                             } else {
+                                if (ChatFlags.reveal) ChatFlags.reveal = false
+                                else {
+                                    val km = ctx.getSystemService(KeyguardManager::class.java)
+                                    if (km != null && km.isKeyguardSecure) revealUnlock.launch(km.createConfirmDeviceCredentialIntent("Show hidden chats", "Verify to reveal"))
+                                    else ChatFlags.reveal = true
+                                }
+                            }
+                        },
+                        onLongClick = {}))
+                },
+                navigationIcon = {
+                    if (openChat != null || screen == "settings" || screen == "newchat" || screen == "profile")
+                        IconButton(onClick = { if (openChat != null) openChat = null else if (screen == "settings" && settingsPage != "home") settingsPage = settingsParent(settingsPage) else screen = "chats" },
+                            modifier = Modifier.padding(start = 6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))) {
+                            AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
+                        }
+                    else if (status.registered && myJid != null)
+                        // v290 (Feature 4): tap opens the profile (as before);
+                        // LONG-PRESS opens the account switcher (add a second
+                        // WhatsApp account / switch between accounts).
+                        Box(Modifier.padding(start = 10.dp).clip(CircleShape).combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() }, indication = null,
+                            onClick = { screen = "profile" },
+                            onLongClick = { showAccountSwitcher = true })) { Avatar(myJid!!, "Me", dpCache, 34.dp) }
+                },
+                actions = {
+                    if (status.registered && openChat == null && screen == "chats") {
+                        if (searchMode) {
+                            IconButton(onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
+                        } else {
+                            Row(Modifier.padding(end = 4.dp).clip(uiShapeFor(22)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))) {
                                 IconButton(onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
                                 IconButton(onClick = { settingsPage = "home"; screen = "settings" }) { AyxIcon(Icons.Filled.Settings, "settings") }
                             }
                         }
                     }
-                )
+                    if (openChat != null) {
+                        var menu by remember { mutableStateOf(false) }
+                        val ocb = openChat
+                        val isBlocked = ocb != null && ocb in blockedJids
+                        Row(Modifier.padding(end = 4.dp).clip(uiShapeFor(22)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))) {
+                            IconButton(onClick = { showSetName = true }) { AyxIcon(Icons.Filled.Edit, "set name") }
+                            IconButton(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu") }
+                        }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = MaterialTheme.colorScheme.surface.copy(alpha = ayxMenuAlpha())) {
+                            DropdownMenuItem(text = { Text("Change wallpaper") }, onClick = { menu = false; chatWallpaperPicker.launch("image/*") })
+                            if (!isBlocked) DropdownMenuItem(text = { Text("Block contact") }, onClick = {
+                                menu = false
+                                val c = openChat
+                                if (c != null) scope.launch { runCatching { GatewayClient.blockChat(c, true) }.onSuccess { notify("blocked"); blockedJids = blockedJids + c; blkPrefs.edit().putStringSet("blocked", blockedJids).apply() }.onFailure { notify("failed: ${it.message}") } }
+                            })
+                            if (isBlocked) DropdownMenuItem(text = { Text("Unblock contact") }, onClick = {
+                                menu = false
+                                val c = openChat
+                                if (c != null) scope.launch { runCatching { GatewayClient.blockChat(c, false) }.onSuccess { notify("unblocked"); blockedJids = blockedJids - c; blkPrefs.edit().putStringSet("blocked", blockedJids).apply() }.onFailure { notify("failed: ${it.message}") } }
+                            })
+                        }
+                    }
+                }
+            )
             }
-        },
+            }
+        }
     ) { pad ->
         val homeBlur by animateDpAsState(if (textStatusDlg || showSetName) 16.dp else 0.dp, label = "homeblur")
         // v271: blur ONLY while a dialog is actually up — an unconditional
@@ -3186,6 +3228,24 @@ fun GatewayApp(updateBlur: Boolean = false) {
             }
         }
         }
+            // Floating rounded glass Home/Status navigation — overlaid so the list scrolls behind it.
+            if (status.registered && openChat == null && screen == "chats") {
+                val selC = MaterialTheme.colorScheme.primary; val dimC = MaterialTheme.colorScheme.onSurfaceVariant
+                StyledSurface(shape = uiShapeFor(30), color = MaterialTheme.colorScheme.surface.copy(alpha = ayxGlassAlpha(0.92f, BlurElement.NAVIGATION)),
+                    tonalElevation = 0.dp, shadowElevation = 14.dp, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp)) {
+                    Row(Modifier.padding(horizontal = 6.dp).height(60.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.width(104.dp).fillMaxHeight().clip(uiShapeFor(24)).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { chatsPage = 0 }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            AyxIcon(Icons.Filled.Home, "Home", tint = if (chatsPage == 0) selC else dimC, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.height(2.dp)); Text("Home", color = if (chatsPage == 0) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (chatsPage == 0) FontWeight.SemiBold else FontWeight.Normal)
+                        }
+                        Column(Modifier.width(104.dp).fillMaxHeight().clip(uiShapeFor(24)).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { chatsPage = 1 }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            AyxIcon(Icons.Filled.DonutLarge, "Status", tint = if (chatsPage == 1) selC else dimC, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.height(2.dp)); Text("Status", color = if (chatsPage == 1) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (chatsPage == 1) FontWeight.SemiBold else FontWeight.Normal)
+                        }
+                    }
+                }
+            }
             toast?.let {
                 Surface(color = MaterialTheme.colorScheme.inverseSurface, shape = uiShapeFor(8),
                     modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 90.dp)) {
