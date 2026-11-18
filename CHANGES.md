@@ -5,6 +5,47 @@ Implemented against the copy at `~/workspace/ayxwa-work/impl/AyXwhatsapp`
 Follows `docs/ANDROID_CONTRACT.md` **except FCM** (this app has no Firebase;
 delivery is polling + local notifications — see "Deliberate deviations").
 
+## v302 (8.37, versionCode 301)
+
+- **ORIGINAL home header restored, pill style removed (user order 2026-11-18 20:30 IST).**
+  The chats-list home header is back to the classic WhatsApp AyX layout:
+  a single full-width rectangular bar, flush to the notification bar
+  (solid page background, no glass, no rounded bottom, no -4dp offset),
+  title "WhatsAyX" on the LEFT, plain search/settings icon buttons on
+  the right — no pill container around the actions, no centered title.
+  The bottom nav is the same treatment: a full-width rectangular bar
+  docked at the bottom (solid surface, no rounded corners, no floating
+  glass pill, no gap), now in the Scaffold `bottomBar` slot so the FAB
+  docks above it. Home/Status tabs keep the same icons, labels and tap
+  behaviour; the title double-tap (broadcast reveal), avatar tap
+  (profile) / long-press (account switcher) and search mode are all
+  unchanged. The chat screen header is untouched (permanent lock).
+  Reference: git history only goes back to v254, so no pre-pill home
+  header could be recovered from it; the restoration follows the
+  classic WhatsApp layout + the v188 single-box (one full-width
+  rectangular bar) design language.
+- **Orion-store splash screen (user order, same message).** The Android
+  12 system splash now shows Orion's animated icon, AyX branded:
+  `ic_splash.xml` (Orion's exact cookie blob in AyX teal #4DD0C4, white
+  AyX X inside) + `ic_splash_animated.xml` (blob springs open while
+  turning -120°→0, X pops in — 900ms, hardware-accelerated on the
+  RenderThread, no main-thread work). `Theme.WhatsAyX.Starting` points
+  at it (was an invisible blank icon); `installSplashScreen()` holds
+  only until the local chat cache is ready (capped 1200ms) and fades
+  out in 250ms. The Compose splash is now a static brand screen (blob
+  + AX emblem + name, no entrance pops) — the two infinite transitions
+  (continuously-spinning blob, pulsing dots) are removed.
+- **Data reload + lag on restart fixed (user report, same message).**
+  (1) The 1s poll no longer replaces the whole `messages`/`chats`
+  lists on every cycle: it assigns only when the fetched data actually
+  differs (structural equality — Msg/ChatInfo are data classes), so an
+  unchanged fetch skips the assignment and the merged/sorted list is
+  not rebuilt + the LazyColumn not recomposed every second. (2) The
+  forced 700ms splash hold is gone — the splash exits the moment the
+  disk cache is ready; the Orion system splash carries the launch
+  animation. Chats render from the local cache on the first frame and
+  live sync replaces them in the background only when they change.
+
 ## v301 (8.36, versionCode 300)
 
 - **Launcher icon white-circle fix (user report 2026-11-18 13:05 IST).**

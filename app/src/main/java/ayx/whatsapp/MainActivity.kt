@@ -619,22 +619,21 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // v297: the system splash is invisible (transparent icon, dark bg
-        // in Theme.WhatsAyX.Starting) — installSplashScreen() BEFORE
-        // super.onCreate() so the OS hands over at the first frame.
-        // setKeepOnScreenCondition { false }: the system splash leaves
-        // immediately (no hold). setOnExitAnimationListener { it.remove() }:
-        // no system exit animation — the Compose splash (C) is the only
-        // splash the user ever sees, on the same dark background, so
-        // there is no black gap and no white/icon flash.
+        // v302: Orion-store system splash — installSplashScreen() BEFORE
+        // super.onCreate() so the OS hands over at the first frame. The
+        // system splash now SHOWS the animated icon (teal blob springs
+        // open, AyX X pops in, 900ms, hardware-accelerated on the
+        // RenderThread). Hold only until the local chat cache is ready
+        // (capped at 1200ms) so the first frame after the splash is the
+        // chat list, never a skeleton — and the splash never blocks
+        // startup on Node or network. Exit is a short fade, like Orion's.
         installSplashScreen().apply {
-            setKeepOnScreenCondition { false }
-            setOnExitAnimationListener { it.remove() }
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            setKeepOnScreenCondition { !ayxChatsCacheReady.value && android.os.SystemClock.elapsedRealtime() - t0 < 1200 }
+            setOnExitAnimationListener { p ->
+                p.view.animate().alpha(0f).setDuration(250).withEndAction(p::remove).start()
+            }
         }
-        // v297: splash clock — the Compose splash exits at max(700ms,
-        // local chat cache ready), never on network/Node. Recorded here
-        // so the gate below measures from process start.
-        ayxSplashStartMs = android.os.SystemClock.elapsedRealtime()
         super.onCreate(savedInstanceState)
         // v147: from here on, any crash is saved as a report file and the
         // user is offered a one-tap email report on the next launch.
@@ -740,17 +739,20 @@ class MainActivity : ComponentActivity() {
         // splash (never the main thread, never the network). The first
         // frame already shows the cached chats; the poll later replaces
         // them with live data and re-saves the cache. The splash exits
-        // at max(700ms, cache ready) — the Node/gateway poll NEVER gates
-        // it. Runs here (not in GatewayApp) so it also runs when the
-        // PrivacyGate shows first and GatewayApp never composes.
+        // the moment the cache is ready — the Node/gateway poll NEVER
+        // gates it. Runs here (not in GatewayApp) so it also runs when
+        // the PrivacyGate shows first and GatewayApp never composes.
+        // v302: the forced 700ms minimum hold is gone. It existed so
+        // the old Compose splash animation could play, but the Orion
+        // SYSTEM splash now carries the launch animation (900ms,
+        // hardware-accelerated) — holding the Compose splash another
+        // 700ms after the cache was already ready was pure startup lag.
         Thread {
             val (msgs, ch) = ChatCache.load(applicationContext, AccountStore.activeId())
             ayxCachedMessages.value = msgs
             ayxCachedChats.value = ch
             if (msgs.isNotEmpty() || ch.isNotEmpty()) ayxChatsFirstLoadDone.value = true
             ayxChatsCacheReady.value = true
-            val elapsed = android.os.SystemClock.elapsedRealtime() - ayxSplashStartMs
-            if (elapsed < 700L) Thread.sleep(700L - elapsed)
             ayxSplashReady.value = true
         }.start()
         setContent {
@@ -1487,68 +1489,20 @@ private fun rememberAyxTapCenter(): Pair<Modifier, () -> Offset> {
 // the main thread for this.
 @Composable
 private fun SplashScreen(ready: Boolean, onDone: () -> Unit) {
-    val ctx = LocalContext.current
-    val calm = LookFeelStore.isCalm(ctx)
     val cs = MaterialTheme.colorScheme
-    var popBlob by remember { mutableStateOf(false) }
-    var popLogo by remember { mutableStateOf(false) }
-    var popName by remember { mutableStateOf(false) }
-    var popDot0 by remember { mutableStateOf(false) }
-    var popDot1 by remember { mutableStateOf(false) }
-    var popDot2 by remember { mutableStateOf(false) }
     var gone by remember { mutableStateOf(false) }
-    val overshoot = spring<Float>(dampingRatio = 0.55f, stiffness = 320f)
-    // Blob: springs open 0.2 -> 1 (overshoot) while turning -120° -> 0.
-    val blobScale by animateFloatAsState(if (popBlob) 1f else if (calm) 1f else 0.2f,
-        animationSpec = if (calm) tween(0) else overshoot, label = "splashBlobScale")
-    // v274: the blob spins continuously while the splash is up. The old
-    // -120°→0 turn was invisible — the 9-lobed cookie maps onto itself
-    // every 120°, so start and end looked identical.
-    val blobSpin by rememberInfiniteTransition(label = "splashBlobSpin")
-        .animateFloat(0f, 360f, infiniteRepeatable(tween(1800, easing = LinearEasing)), label = "splashBlobSpinAngle")
-    val logoPop by animateFloatAsState(if (popLogo) 1f else if (calm) 1f else 0f,
-        animationSpec = if (calm) tween(0) else overshoot, label = "splashLogoPop")
-    val namePop by animateFloatAsState(if (popName) 1f else if (calm) 1f else 0f,
-        animationSpec = if (calm) tween(0) else overshoot, label = "splashNamePop")
-    val dot0 by animateFloatAsState(if (popDot0) 1f else if (calm) 1f else 0f,
-        animationSpec = if (calm) tween(0) else overshoot, label = "splashDot0")
-    val dot1 by animateFloatAsState(if (popDot1) 1f else if (calm) 1f else 0f,
-        animationSpec = if (calm) tween(0) else overshoot, label = "splashDot1")
-    val dot2 by animateFloatAsState(if (popDot2) 1f else if (calm) 1f else 0f,
-        animationSpec = if (calm) tween(0) else overshoot, label = "splashDot2")
-    // v297 (D fix): the exit is a PLAIN 250ms alpha fade — no grow, no
-    // scale. The old exit grew everything to 1.6x while fading over
-    // 320ms, so in slow motion the blob logo re-appeared and "ghosted"
-    // over the chat list as it left. The splash now crossfades out
-    // while the chat list crossfades in (same 250ms, see setContent),
-    // then onDone() removes it from composition entirely.
+    // v302: Orion upgrade — the entrance animation now lives in the
+    // SYSTEM splash (hardware-accelerated animated vector: blob springs
+    // open, AyX X pops in, 900ms), so this Compose splash is a STATIC
+    // brand screen: cookie blob + AyX emblem + name, fully visible,
+    // no staged pops, no continuously-spinning blob, no pulsing dots.
+    // The old version ran TWO infinite transitions (blob spin + dot
+    // pulse) for as long as the splash was up — main-thread animation
+    // work while the chat list mounted underneath, i.e. the startup
+    // lag. This one only bridges the gap until the cache is ready,
+    // then fades out in 250ms.
     val out by animateFloatAsState(if (gone) 0f else 1f,
         animationSpec = tween(250), label = "splashOut")
-    // Dots: continuous loading pulse via ONE infinite transition
-    // (recomposition-free, graphicsLayer only). The staged entrance
-    // pops below still play; the pulse multiplies their alpha so the
-    // dots keep breathing while the splash is up.
-    val dotsPulse = rememberInfiniteTransition(label = "splashDotsPulse")
-    val pulse0 by dotsPulse.animateFloat(0.4f, 1f,
-        infiniteRepeatable(tween(900, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "dotPulse0")
-    val pulse1 by dotsPulse.animateFloat(0.4f, 1f,
-        infiniteRepeatable(tween(900, delayMillis = 150, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "dotPulse1")
-    val pulse2 by dotsPulse.animateFloat(0.4f, 1f,
-        infiniteRepeatable(tween(900, delayMillis = 300, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "dotPulse2")
-    // Entrance: staged pops (v273: logo pops WITH the blob at launch —
-    // no 270ms lag where the blob shows alone). Entrance staging only;
-    // it never gates the exit.
-    LaunchedEffect(Unit) {
-        if (calm) {
-            popBlob = true; popLogo = true; popName = true; popDot0 = true; popDot1 = true; popDot2 = true
-        } else {
-            popBlob = true; popLogo = true
-            delay(108); popName = true
-            delay(108); popDot0 = true
-            delay(99); popDot1 = true
-            delay(108); popDot2 = true
-        }
-    }
     // Exit: fires the moment `ready` flips — no fixed hold. The 250ms
     // is the exit fade itself, not a wait.
     LaunchedEffect(ready) {
@@ -1562,30 +1516,23 @@ private fun SplashScreen(ready: Boolean, onDone: () -> Unit) {
     Box(Modifier.fillMaxSize().graphicsLayer { alpha = out }.background(bg), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Box(contentAlignment = Alignment.Center) {
-                // Cookie blob in the palette primary — springs open while
-                // spinning. Path built once per size (drawWithCache) so
+                // Cookie blob in the palette primary — drawn once
+                // (drawWithCache), static. Path built once per size so
                 // the splash doesn't rebuild it every frame.
-                Box(Modifier.size(190.dp).graphicsLayer { scaleX = blobScale; scaleY = blobScale; rotationZ = if (calm) 0f else blobSpin; alpha = blobScale }
+                Box(Modifier.size(190.dp)
                     .drawWithCache {
                         val path = ayxCookiePath(size.minDimension)
                         val fill = cs.primary.copy(alpha = 0.22f)
                         onDrawBehind { drawPath(path, fill) }
                     })
-                // v273: the user's new teal AX emblem (black background
-                // removed to transparent locally) as the splash logo.
+                // The user's teal AX emblem as the splash logo.
                 Image(painterResource(R.drawable.ic_splash_logo), "AyX",
-                    Modifier.size(110.dp).graphicsLayer { scaleX = logoPop; scaleY = logoPop; alpha = logoPop },
+                    Modifier.size(110.dp),
                     contentScale = ContentScale.Fit)
             }
             Spacer(Modifier.height(24.dp))
             Text(APP_NAME, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                color = cs.onBackground, modifier = Modifier.graphicsLayer { scaleX = namePop; scaleY = namePop; alpha = namePop })
-            Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                listOf(dot0 to pulse0, dot1 to pulse1, dot2 to pulse2).forEach { (d, p) ->
-                    Box(Modifier.size(8.dp).graphicsLayer { scaleX = d; scaleY = d; alpha = d * p }.clip(CircleShape).background(cs.primary))
-                }
-            }
+                color = cs.onBackground)
         }
     }
 }
@@ -1634,14 +1581,14 @@ private val ayxChatsFirstLoadDone = mutableStateOf(false)
 
 // v297: instant chat list from the local disk cache (ChatCache) — the
 // chats NO LONGER reload from the network on every launch.
-// ayxSplashStartMs: elapsedRealtime at onCreate — the Compose splash
-// exits at max(700ms from here, cache ready), never on network/Node.
+// v302: the Compose splash exits the moment the cache is ready (the
+// forced 700ms minimum hold is gone — the Orion system splash now
+// carries the launch animation).
 // ayxChatsCacheReady: the disk-cache read finished (empty or not).
 // ayxCachedMessages / ayxCachedChats: the last good lists from disk;
 // GatewayApp seeds its lists from these so the first frame already
 // shows chats. ayxPollLoaded: the first live poll fetch finished —
 // the cache must never overwrite live data that arrived first.
-private var ayxSplashStartMs: Long = 0L
 private val ayxChatsCacheReady = mutableStateOf(false)
 private val ayxCachedMessages = mutableStateOf(listOf<GatewayClient.Msg>())
 private val ayxCachedChats = mutableStateOf(listOf<GatewayClient.ChatInfo>())
@@ -2298,8 +2245,19 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 // Chat-list failure must never kill the poll; the last good list persists.
                 val msgDeferred = async(Dispatchers.IO) { GatewayClient.getMessages() }
                 val chatsDeferred = async(Dispatchers.IO) { runCatching { GatewayClient.getChats() } }
-                messages = msgDeferred.await()
-                chatsDeferred.await().onSuccess { chats = it }
+                // v302: assign ONLY when the fetched data actually changed.
+                // The poll runs every second; the old code replaced both
+                // lists with brand-new instances on every cycle even when
+                // the content was identical, which forced remember() to
+                // rebuild the whole merged/sorted chat list and the
+                // LazyColumn to recompose every second — the restart lag
+                // and the "reload" feel. Msg/ChatInfo are data classes,
+                // so structural equality is a real content check; an
+                // unchanged fetch now skips the assignment entirely and
+                // the UI stays put while sync continues in the background.
+                val freshMsgs = msgDeferred.await()
+                if (freshMsgs != messages) messages = freshMsgs
+                chatsDeferred.await().onSuccess { freshChats -> if (freshChats != chats) chats = freshChats }
                 // v296: first chats fetch done — the home list is now
                 // loaded for real, so "No chats yet" may show if it is
                 // genuinely empty.
@@ -2329,10 +2287,11 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 }
             }
             // v297: the launch splash is NO LONGER gated on this poll —
-            // it exits at max(700ms, disk-cache ready) from the onCreate
-            // thread, so a slow Node boot or a dead network never holds
-            // the splash up. (The old v296 line `ayxSplashReady = true`
-            // lived here and is deleted on purpose.)
+            // it exits the moment the disk cache is ready (v302: no more
+            // 700ms minimum hold) from the onCreate thread, so a slow
+            // Node boot or a dead network never holds the splash up.
+            // (The old v296 line `ayxSplashReady = true` lived here and
+            // is deleted on purpose.)
             delay(1000)
         }
     }
@@ -2758,132 +2717,95 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 else FloatingActionButton(onClick = { screen = "newchat"; ensureContacts() }) { AyxIcon(Icons.Filled.Add, "new chat") }
             }
         },
-        bottomBar = {},   // Home/Status nav is a FLOATING rounded glass bar overlaid on the content (see below)
+        bottomBar = {
+            // v302: ORIGINAL bottom nav restored — a single full-width
+            // rectangular bar docked at the bottom (solid surface, no
+            // rounded corners, no floating glass pill, no gap). Home /
+            // Status tabs keep the same icons, labels and tap behaviour.
+            // In the Scaffold bottomBar slot so the FAB docks above it
+            // and the content padding accounts for it.
+            if (status.registered && openChat == null && screen == "chats") {
+                val selC = MaterialTheme.colorScheme.primary; val dimC = MaterialTheme.colorScheme.onSurfaceVariant
+                Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 0.dp, shadowElevation = 0.dp,
+                    modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
+                    Row(Modifier.fillMaxWidth().height(64.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f).fillMaxHeight().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { chatsPage = 0 }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            AyxIcon(Icons.Filled.Home, "Home", tint = if (chatsPage == 0) selC else dimC, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.height(2.dp)); Text("Home", color = if (chatsPage == 0) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (chatsPage == 0) FontWeight.SemiBold else FontWeight.Normal)
+                        }
+                        Column(Modifier.weight(1f).fillMaxHeight().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { chatsPage = 1 }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                            AyxIcon(Icons.Filled.DonutLarge, "Status", tint = if (chatsPage == 1) selC else dimC, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.height(2.dp)); Text("Status", color = if (chatsPage == 1) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (chatsPage == 1) FontWeight.SemiBold else FontWeight.Normal)
+                        }
+                    }
+                }
+            }
+        },
         topBar = {
-            // Glass header: translucent so the list scrolls behind it. Chat screen has its own header.
+            // v302: ORIGINAL WhatsApp AyX header restored. A single
+            // full-width rectangular bar, flush to the notification bar
+            // (solid page background, no glass, no rounded bottom, no
+            // -4dp offset), title on the LEFT, plain icon buttons on
+            // the right. The pill style is gone: no rounded-bottom glass
+            // bar, no centered title, no pill container around the
+            // search/settings icons. The chat screen keeps its own
+            // (locked) header; this bar is home/settings/newchat/profile
+            // only (openChat == null).
             if (openChat == null) {
-            // v169 (user): the bar is tinted with the PAGE's own background
-            // color (the Scaffold container color), not `surface` — on the
-            // light/white theme surface≠background made the bar read as a
-            // SECOND, different background floating over the page (on dark
-            // themes the two colors nearly match, so only the elevation
-            // shadow showed there). shadowElevation is 0 for the same
-            // reason: its black Material shadow ringed the bar on dark
-            // themes. The glass alpha (his Blur & Animation setting) is
-            // unchanged.
-            StyledSurface(color = MaterialTheme.colorScheme.background.copy(alpha = ayxGlassAlpha(0.80f, BlurElement.NAVIGATION)), shadowElevation = 0.dp, tonalElevation = 0.dp,
-                shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp), modifier = Modifier.fillMaxWidth().offset(y = (-4).dp)) {
-            CenterAlignedTopAppBar(
-                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = Color.Transparent),
-                title = {
-                    // v161: searching no longer replaces this header — the
-                    // original title stays, and the search box floats under
-                    // it as a light-blur pill (see ChatsWithStatus).
-                    if (openChat != null) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Avatar(openChat!!, chatName ?: "?", dpCache, 38.dp, CircleShape)
-                            Spacer(Modifier.width(9.dp))
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text(title, maxLines = 1, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, modifier = Modifier.widthIn(max = 190.dp).basicMarquee())
-                                val sub = chatPresence?.let { pr ->
-                                    when (pr.state) {
-                                        "composing" -> "typing..."
-                                        "recording" -> "recording..."
-                                        else -> if (pr.online) "online" else if (pr.lastSeen > 0) "last seen " + fmt(pr.lastSeen * 1000) else ""
-                                    }
-                                } ?: ""
-                                // v276: typing/recording shows in green, like official WhatsApp.
-                                val subColor = if (chatPresence?.state == "composing" || chatPresence?.state == "recording") AYX_GREEN else MaterialTheme.colorScheme.onSurfaceVariant
-                                if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.labelSmall, color = subColor)
-                            }
-                        }
-                    } else Text(title, fontWeight = FontWeight.Bold, modifier = Modifier.combinedClickable(
-                        interactionSource = remember { MutableInteractionSource() }, indication = null,
-                        onClick = {},
-                        // v289: double-tap the WhatsAyX title to reveal hidden
-                        // (broadcast) chats. Double-tap is ONLY for this
-                        // broadcast reveal — chat names have no double-tap
-                        // action.
-                        // v290 (Feature 3): the title has NO long-press any
-                        // more. The old title long-press toggled the same
-                        // global reveal, so a long press ALSO showed the
-                        // broadcast — the user wants long press to ONLY
-                        // reveal a single chat (Unhide/Unlock via the chat
-                        // row's long-press menu) and the broadcast to show
-                        // ONLY on double-tap. So: long press = per-chat
-                        // reveal only, double tap = broadcast only.
-                        onDoubleClick = {
-                            if (chatsPage == 1) {
-                                if (StatusFlags.reveal) StatusFlags.reveal = false
-                                else {
-                                    val km = ctx.getSystemService(KeyguardManager::class.java)
-                                    if (km != null && km.isKeyguardSecure) statusRevealUnlock.launch(km.createConfirmDeviceCredentialIntent("Show hidden statuses", "Verify to reveal"))
-                                    else StatusFlags.reveal = true
-                                }
-                            } else {
-                                if (ChatFlags.reveal) ChatFlags.reveal = false
-                                else {
-                                    val km = ctx.getSystemService(KeyguardManager::class.java)
-                                    if (km != null && km.isKeyguardSecure) revealUnlock.launch(km.createConfirmDeviceCredentialIntent("Show hidden chats", "Verify to reveal"))
-                                    else ChatFlags.reveal = true
-                                }
-                            }
-                        },
-                        onLongClick = {}))
-                },
-                navigationIcon = {
-                    if (openChat != null || screen == "settings" || screen == "newchat" || screen == "profile")
-                        IconButton(onClick = { if (openChat != null) openChat = null else if (screen == "settings" && settingsPage != "home") settingsPage = settingsParent(settingsPage) else screen = "chats" },
-                            modifier = Modifier.padding(start = 6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))) {
-                            AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
-                        }
-                    else if (status.registered && myJid != null)
-                        // v290 (Feature 4): tap opens the profile (as before);
-                        // LONG-PRESS opens the account switcher (add a second
-                        // WhatsApp account / switch between accounts).
-                        Box(Modifier.padding(start = 10.dp).clip(CircleShape).combinedClickable(
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                    title = {
+                        Text(title, fontWeight = FontWeight.Bold, modifier = Modifier.combinedClickable(
                             interactionSource = remember { MutableInteractionSource() }, indication = null,
-                            onClick = { screen = "profile" },
-                            onLongClick = { showAccountSwitcher = true })) { Avatar(myJid!!, "Me", dpCache, 34.dp) }
-                },
-                actions = {
-                    if (status.registered && openChat == null && screen == "chats") {
-                        if (searchMode) {
-                            IconButton(onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
-                        } else {
-                            Row(Modifier.padding(end = 4.dp).clip(uiShapeFor(22)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))) {
+                            onClick = {},
+                            // v289: double-tap the WhatsAyX title to reveal hidden
+                            // (broadcast) chats. Long press = per-chat reveal only.
+                            onDoubleClick = {
+                                if (chatsPage == 1) {
+                                    if (StatusFlags.reveal) StatusFlags.reveal = false
+                                    else {
+                                        val km = ctx.getSystemService(KeyguardManager::class.java)
+                                        if (km != null && km.isKeyguardSecure) statusRevealUnlock.launch(km.createConfirmDeviceCredentialIntent("Show hidden statuses", "Verify to reveal"))
+                                        else StatusFlags.reveal = true
+                                    }
+                                } else {
+                                    if (ChatFlags.reveal) ChatFlags.reveal = false
+                                    else {
+                                        val km = ctx.getSystemService(KeyguardManager::class.java)
+                                        if (km != null && km.isKeyguardSecure) revealUnlock.launch(km.createConfirmDeviceCredentialIntent("Show hidden chats", "Verify to reveal"))
+                                        else ChatFlags.reveal = true
+                                    }
+                                }
+                            },
+                            onLongClick = {}))
+                    },
+                    navigationIcon = {
+                        if (screen == "settings" || screen == "newchat" || screen == "profile")
+                            IconButton(onClick = { if (screen == "settings" && settingsPage != "home") settingsPage = settingsParent(settingsPage) else screen = "chats" },
+                                modifier = Modifier.padding(start = 6.dp)) {
+                                AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
+                            }
+                        else if (status.registered && myJid != null)
+                            // v290 (Feature 4): tap opens the profile;
+                            // LONG-PRESS opens the account switcher.
+                            Box(Modifier.padding(start = 10.dp).clip(CircleShape).combinedClickable(
+                                interactionSource = remember { MutableInteractionSource() }, indication = null,
+                                onClick = { screen = "profile" },
+                                onLongClick = { showAccountSwitcher = true })) { Avatar(myJid!!, "Me", dpCache, 34.dp) }
+                    },
+                    actions = {
+                        if (status.registered && screen == "chats") {
+                            if (searchMode) {
+                                IconButton(onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
+                            } else {
                                 IconButton(onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
                                 IconButton(onClick = { settingsPage = "home"; screen = "settings" }) { AyxIcon(Icons.Filled.Settings, "settings") }
                             }
                         }
                     }
-                    if (openChat != null) {
-                        var menu by remember { mutableStateOf(false) }
-                        val ocb = openChat
-                        val isBlocked = ocb != null && ocb in blockedJids
-                        Row(Modifier.padding(end = 4.dp).clip(uiShapeFor(22)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))) {
-                            IconButton(onClick = { showSetName = true }) { AyxIcon(Icons.Filled.Edit, "set name") }
-                            IconButton(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu") }
-                        }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = MaterialTheme.colorScheme.surface.copy(alpha = ayxMenuAlpha())) {
-                            DropdownMenuItem(text = { Text("Change wallpaper") }, onClick = { menu = false; chatWallpaperPicker.launch("image/*") })
-                            if (!isBlocked) DropdownMenuItem(text = { Text("Block contact") }, onClick = {
-                                menu = false
-                                val c = openChat
-                                if (c != null) scope.launch { runCatching { GatewayClient.blockChat(c, true) }.onSuccess { notify("blocked"); blockedJids = blockedJids + c; blkPrefs.edit().putStringSet("blocked", blockedJids).apply() }.onFailure { notify("failed: ${it.message}") } }
-                            })
-                            if (isBlocked) DropdownMenuItem(text = { Text("Unblock contact") }, onClick = {
-                                menu = false
-                                val c = openChat
-                                if (c != null) scope.launch { runCatching { GatewayClient.blockChat(c, false) }.onSuccess { notify("unblocked"); blockedJids = blockedJids - c; blkPrefs.edit().putStringSet("blocked", blockedJids).apply() }.onFailure { notify("failed: ${it.message}") } }
-                            })
-                        }
-                    }
-                }
-            )
+                )
             }
-            }
-        }
+        },
     ) { pad ->
         val homeBlur by animateDpAsState(if (textStatusDlg || showSetName) 16.dp else 0.dp, label = "homeblur")
         // v271: blur ONLY while a dialog is actually up — an unconditional
@@ -3264,24 +3186,6 @@ fun GatewayApp(updateBlur: Boolean = false) {
             }
         }
         }
-            // Floating rounded glass Home/Status navigation — overlaid so the list scrolls behind it.
-            if (status.registered && openChat == null && screen == "chats") {
-                val selC = MaterialTheme.colorScheme.primary; val dimC = MaterialTheme.colorScheme.onSurfaceVariant
-                StyledSurface(shape = uiShapeFor(30), color = MaterialTheme.colorScheme.surface.copy(alpha = ayxGlassAlpha(0.92f, BlurElement.NAVIGATION)),
-                    tonalElevation = 0.dp, shadowElevation = 14.dp, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
-                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp)) {
-                    Row(Modifier.padding(horizontal = 6.dp).height(60.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.width(104.dp).fillMaxHeight().clip(uiShapeFor(24)).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { chatsPage = 0 }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                            AyxIcon(Icons.Filled.Home, "Home", tint = if (chatsPage == 0) selC else dimC, modifier = Modifier.size(22.dp))
-                            Spacer(Modifier.height(2.dp)); Text("Home", color = if (chatsPage == 0) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (chatsPage == 0) FontWeight.SemiBold else FontWeight.Normal)
-                        }
-                        Column(Modifier.width(104.dp).fillMaxHeight().clip(uiShapeFor(24)).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { chatsPage = 1 }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                            AyxIcon(Icons.Filled.DonutLarge, "Status", tint = if (chatsPage == 1) selC else dimC, modifier = Modifier.size(22.dp))
-                            Spacer(Modifier.height(2.dp)); Text("Status", color = if (chatsPage == 1) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (chatsPage == 1) FontWeight.SemiBold else FontWeight.Normal)
-                        }
-                    }
-                }
-            }
             toast?.let {
                 Surface(color = MaterialTheme.colorScheme.inverseSurface, shape = uiShapeFor(8),
                     modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 90.dp)) {
