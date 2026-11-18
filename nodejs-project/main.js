@@ -102,6 +102,11 @@ let pairingNumber = null
 let presenceTimer = null
 
 let status = { connection: 'close', registered: false, me: null, lastError: null, needRelogin: false }
+// v304: data revision — increments on every message/chat/receipt change
+// (touchChat, edits, deletes, receipt advances). The app's 1s poll reads
+// it from GET /status and only re-fetches /messages + /chats when it
+// moved, instead of re-fetching + re-parsing both lists every second.
+let _dataRev = 1
 // v298: when status.connection last changed — the watchdog only restarts a
 // 'close'/'connecting' socket that has been stuck in that state for a while,
 // never a healthy handshake that is merely slow.
@@ -397,6 +402,7 @@ function touchChat(jid, f) {
     next.lastTs = prev.lastTs; next.lastText = prev.lastText; next.lastFromMe = prev.lastFromMe; next.lastMediaType = prev.lastMediaType
   }
   chatMap.set(jid, next)
+  _dataRev++  // v304: a chat row changed — the app's poll re-fetches on this
   saveChatsDebounced()
 }
 function chatsList() { return [...chatMap.values()].sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0)) }
@@ -1687,11 +1693,36 @@ function handleConnUpdate(u) {
     // loggedOut path gives: needRelogin, and the app's existing escape.
     // Reconnect/backoff behaviour is untouched.
     if (alreadyLinked) {
-      _closeStreak++
-      if (_closeStreak >= 5 && !status.needRelogin) {
-        status.needRelogin = true
-        log('close streak', _closeStreak, 'with no open -> needRelogin (dead session)')
+      // v304: the streak counts ONLY closes that look like a dead
+      // session — auth rejections (401/403/411/428) or an unknown
+      // non-network code. A network blip / timeout (408/500/515/440,
+      // no code, ENOTFOUND/ETIMEDOUT/ECONNRESET/EAI_AGAIN, or a
+      // timeout message) must NEVER earn needRelogin: five network
+      // blips in a row used to declare a healthy session dead and kick
+      // the user to the QR screen. Network closes reset the streak.
+      // (badSession / loggedOut / handlePermanentDisconnect do not
+      // exist in this file — the classification is applied to the
+      // actual _closeStreak block, which is the only dead-session
+      // verdict here.)
+      const msg = (lastDisconnect?.error?.message || '').toString()
+      const isNetwork = code === 408 || code === 500 || code === 515 || code === 440 || code == null ||
+        /ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|ECONNABORTED|EPIPE|timeout|timed out/i.test(msg)
+      const isAuth = code === 401 || code === 403 || code === 411 || code === 428
+      if (isNetwork) {
+        _closeStreak = 0
+      } else if (isAuth || code != null) {
+        // Auth rejection, or an unknown (non-network) code: count it
+        // toward the dead-session verdict.
+        _closeStreak++
+        if (_closeStreak >= 5 && !status.needRelogin) {
+          status.needRelogin = true
+          log('close streak', _closeStreak, 'with no open -> needRelogin (dead session)')
+        }
       }
+      // code == null and the message is not a network error: an unknown
+      // close with no code — not counted (a missing code is a transport
+      // failure far more often than a dead session), and the streak is
+      // left as-is.
     }
 
     if (code === DisconnectReason.loggedOut) {
@@ -1752,6 +1783,7 @@ function applyEdit(origId, contentMsg, ts) {
     e.text = newText
     e.edited = true
     if (ts) e.editedTs = ts
+    _dataRev++  // v304: an edit changed a message — the app's poll re-fetches on this
     saveMessagesDebounced()
     log('edited msg', origId)
   }
@@ -1761,6 +1793,7 @@ function captureDelete(delId) {
   const orig = delId ? msgStore.get(delId) : null
   if (orig && !orig.deleted) {
     orig.deleted = true // same object lives in msgLog too -> marked in place, no duplicate
+    _dataRev++  // v304: a delete changed a message — the app's poll re-fetches on this
     saveMessagesDebounced()
     log('marked deleted:', JSON.stringify(orig.text))
   }
@@ -2244,7 +2277,7 @@ function handleUpdates(updates) {
         const e = msgStore.get(u.key.id)
         if (e && e.fromMe) {
           const s = upd.status | 0
-          if (s > (e.status | 0)) { e.status = s; saveMessagesDebounced() }
+          if (s > (e.status | 0)) { e.status = s; _dataRev++; saveMessagesDebounced() }  // v304: a tick advanced — the app's poll re-fetches on this
         } else if (!e && u.key.fromMe) {
           // I: entry not stored yet (media echo still downloading) — keep the receipt for when it is
           const s = upd.status | 0
@@ -2305,6 +2338,30 @@ async function handleHistory({ messages, contacts: cts }) {
   log('history.set added', n)
 }
 
+// v304: fast Baileys version fetch — 2.5s race (not 8s) + 6h in-process
+// cache, so a slow version endpoint no longer stalls every socket
+// (re)start. Falls back to the cached version, else undefined —
+// makeWASocket handles an undefined version with its bundled default.
+let _baileysVersionCache = null
+let _baileysVersionCacheAt = 0
+const BAILEYS_VERSION_CACHE_MS = 6 * 60 * 60 * 1000
+async function getBaileysVersionFast() {
+  if (_baileysVersionCache && Date.now() - _baileysVersionCacheAt < BAILEYS_VERSION_CACHE_MS) return _baileysVersionCache
+  try {
+    const v = await Promise.race([
+      fetchLatestBaileysVersion(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 2500)),
+    ])
+    _baileysVersionCache = v.version
+    _baileysVersionCacheAt = Date.now()
+    log('WA version', _baileysVersionCache.join('.'))
+    return _baileysVersionCache
+  } catch (e) {
+    log('version fetch failed, using ' + (_baileysVersionCache ? 'cached' : 'bundled'))
+    return _baileysVersionCache || undefined
+  }
+}
+
 // v298: one startSocket at a time — concurrent callers share the same
 // in-flight run instead of creating two sockets. The watchdog uses this
 // to know a startSocket is already running.
@@ -2325,11 +2382,10 @@ async function _startSocketInner() {
     try { old.end(undefined) } catch (_) {}
     try { old.ws && old.ws.close() } catch (_) {}
   }
-  let version
-  try {
-    const v = await Promise.race([fetchLatestBaileysVersion(), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000))])
-    version = v.version; log('WA version', version.join('.'))
-  } catch (e) { log('version fetch failed, using bundled') }
+  // v304: fast cached version fetch (2.5s race, 6h cache) — a slow
+  // version endpoint no longer stalls the socket start. undefined =
+  // makeWASocket's bundled default.
+  const version = await getBaileysVersionFast()
 
   sock = makeWASocket({
     version,
@@ -2474,6 +2530,7 @@ app.get('/status', (req, res) => res.json({
   hasQr: !!currentQr,
   pairingCode: pairingCode,
   needRelogin: !!status.needRelogin,
+  dataRev: _dataRev,  // v304: increments on every message/chat/receipt change
 }))
 
 // v223: Force reconnection (for "Reconnecting..." stuck state)
@@ -3137,8 +3194,12 @@ const _watchdogTimer = setInterval(() => {
   // has persisted a full interval, so a slow handshake is never killed.
   const stuckClosed = (conn === 'close' || conn === 'connecting') && (now - _connStateSince >= WATCHDOG_STUCK_MS)
   // (b) claims 'open' but the ws is not OPEN, or no activity for longer
-  // than the probe idle window (zombie socket).
-  const zombieOpen = conn === 'open' && (!wsOpen || idleMs > PROBE_IDLE_MS)
+  // than the probe idle window (zombie socket). v304: the idle threshold
+  // is 4x the probe window — a quiet-but-alive socket (no messages for
+  // a few minutes) is NOT a zombie; only 4 minutes of silence means it
+  // is really stuck. The old 1x threshold restarted the socket on every
+  // quiet spell, which dropped the connection the user was reading.
+  const zombieOpen = conn === 'open' && (!wsOpen || idleMs > PROBE_IDLE_MS * 4)
   if (!stuckClosed && !zombieOpen) return
   if (now - _watchdogLastRestart < WATCHDOG_MIN_RESTART_GAP_MS) return  // at most one restart per minute
   _watchdogRunning = true

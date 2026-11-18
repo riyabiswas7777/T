@@ -212,7 +212,13 @@ class NodeService : Service() {
             allowRestart = true
             val i = Intent(ctx, NodeService::class.java)
             // v292: plain background service — no foreground notice anymore.
-            ctx.startService(i)
+            // v304: runCatching — on Android 12+ a background start while
+            // the app is in the background throws
+            // BackgroundServiceStartNotAllowedException; a bare
+            // startService here would crash the caller (e.g. the account
+            // switcher / the poll loop's ensureActiveGateway path).
+            runCatching { ctx.startService(i) }
+                .onFailure { Log.w(TAG, "NodeService.start failed: ${it.message}") }
         }
 
         fun stop(ctx: Context) {

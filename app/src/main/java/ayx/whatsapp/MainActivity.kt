@@ -28,6 +28,7 @@ import android.provider.Settings
 import android.widget.Toast
 import android.util.Base64
 import android.view.WindowManager
+import android.view.animation.PathInterpolator
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import java.io.FileOutputStream
@@ -35,6 +36,7 @@ import java.io.File
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -619,22 +621,45 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // v302: Orion-store system splash — installSplashScreen() BEFORE
+        // v304: Orion-store system splash — installSplashScreen() BEFORE
         // super.onCreate() so the OS hands over at the first frame. The
         // system splash now SHOWS the animated icon (teal blob springs
         // open, AyX X pops in, 900ms, hardware-accelerated on the
         // RenderThread). Hold only until the local chat cache is ready
-        // (capped at 1200ms) so the first frame after the splash is the
-        // chat list, never a skeleton — and the splash never blocks
-        // startup on Node or network. Exit is a short fade, like Orion's.
+        // (capped at 950ms, min 650ms so the icon animation is visible)
+        // so the first frame after the splash is the chat list, never a
+        // skeleton — and the splash never blocks startup on Node or
+        // network. Exit is the Orion M3 motion: icon scales 1.6x over
+        // 320ms on the M3 emphasized easing, view fades to 0 over 320ms.
+        // enableEdgeToEdge() goes before super.onCreate() too, so the
+        // splash itself draws edge-to-edge (no status-bar inset on it).
         installSplashScreen().apply {
             val t0 = android.os.SystemClock.elapsedRealtime()
-            setKeepOnScreenCondition { !ayxChatsCacheReady.value && android.os.SystemClock.elapsedRealtime() - t0 < 1200 }
+            setKeepOnScreenCondition {
+                val elapsed = android.os.SystemClock.elapsedRealtime() - t0
+                (!ayxChatsCacheReady.value && elapsed < 950) || elapsed < 650
+            }
             setOnExitAnimationListener { p ->
-                p.view.animate().alpha(0f).setDuration(250).withEndAction(p::remove).start()
+                val interp = PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
+                p.iconView.animate().scaleX(1.6f).scaleY(1.6f)
+                    .setDuration(320).setInterpolator(interp).start()
+                p.view.animate().alpha(0f).setDuration(320).setInterpolator(interp)
+                    .withEndAction(p::remove).start()
             }
         }
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        // v304: the window background (plain black) is only needed until
+        // the first frame is drawn — drop it after that so the window
+        // stops overdrawing a background the Compose content already
+        // covers. Two frame callbacks: the first fires at the start of
+        // the next frame, the second at the start of the frame after —
+        // i.e. once the first frame has actually been drawn.
+        android.view.Choreographer.getInstance().postFrameCallback {
+            android.view.Choreographer.getInstance().postFrameCallback {
+                runCatching { window.setBackgroundDrawable(null) }
+            }
+        }
         // v147: from here on, any crash is saved as a report file and the
         // user is offered a one-tap email report on the next launch.
         CrashReporter.install(applicationContext)
@@ -747,7 +772,17 @@ class MainActivity : ComponentActivity() {
         // SYSTEM splash now carries the launch animation (900ms,
         // hardware-accelerated) — holding the Compose splash another
         // 700ms after the cache was already ready was pure startup lag.
+        // v304: ContactStore.init + NodeRuntime.ensureStarted run here
+        // too (same background thread, before the cache load) so the
+        // first frame already has contact names and the gateway is
+        // already booting — the splash cap (950ms) still bounds this,
+        // and all three calls are idempotent / safe off the main thread.
+        // GatewayClient.initDpCacheDir points the disk DP cache at the
+        // app cache dir (see GatewayClient.dpBytesOn).
         Thread {
+            ContactStore.init(applicationContext)
+            NodeRuntime.ensureStarted(applicationContext)
+            GatewayClient.initDpCacheDir(applicationContext.cacheDir)
             val (msgs, ch) = ChatCache.load(applicationContext, AccountStore.activeId())
             ayxCachedMessages.value = msgs
             ayxCachedChats.value = ch
@@ -802,34 +837,24 @@ class MainActivity : ComponentActivity() {
                         window.attributes = attrs
                     } catch (_: Exception) { }
                 }
-                // v296 (user order 2026-11-17, reversing v295): the Orion
-                // Store splash is back — after a restart ONLY the splash
-                // shows, then the chats. The overlay dismisses the moment
-                // the app is ready (ayxSplashReady: first poll done, and
-                // the first chats fetch with it when registered) — NO
-                // fixed hold. The old v294 timeline (~860–1400ms hold +
-                // 320ms exit) is gone: the entrance pops play while the
-                // app loads, and the exit starts as soon as ready flips.
-                // Smooth handoff: the chats fade+settle in as the splash
-                // crossfades out (instead of appearing abruptly underneath).
-                var splashDone by remember { mutableStateOf(false) }
-                // v297: TRUE 250ms crossfade — the content fades in at the
-                // same moment the splash fades out (both driven by
-                // ayxSplashReady), instead of the old sequential 600ms
-                // fade+settle after the splash had already left. Plain
-                // alpha only, no scale. splashDone only removes the
-                // splash from composition (onDone, after its 250ms).
-                val contentAlpha by animateFloatAsState(if (ayxSplashReady.value) 1f else 0f,
-                    animationSpec = tween(250), label = "contentIn")
+                // v304: the Compose splash overlay is GONE — the Orion
+                // SYSTEM splash (installSplashScreen, 900ms icon + M3
+                // exit) is the only splash now. The old Compose overlay
+                // duplicated it: a second brand screen + a 250ms
+                // crossfade that held the first frame behind an alpha
+                // ramp. GatewayApp renders directly at full alpha, so
+                // the first frame after the system splash is the chat
+                // list itself. (ayxSplashReady is still set by the
+                // onCreate cache thread but no longer read anywhere —
+                // harmless, kept so the thread's contract is unchanged.)
                 Box(Modifier.fillMaxSize()) {
-                    Surface(Modifier.fillMaxSize().graphicsLayer { alpha = contentAlpha }) {
+                    Surface(Modifier.fillMaxSize()) {
                         val ctx = LocalContext.current
                         val prefs = remember { ctx.getSharedPreferences("wagw", Context.MODE_PRIVATE) }
                         var agreed by remember { mutableStateOf(prefs.getBoolean("privacy_agreed", false)) }
                         if (!agreed) PrivacyGate { prefs.edit().putBoolean("privacy_agreed", true).apply(); agreed = true }
                         else GatewayApp(updateBlur = pendingUpdateInfo.value != null)
                     }
-                    if (!splashDone) SplashScreen(ready = ayxSplashReady.value) { splashDone = true }
                     // v271 Orion ThemeReveal — washes the new theme in from
                     // the tap point on theme / palette changes.
                     AyxThemeRevealOverlay()
@@ -1478,64 +1503,10 @@ private fun rememberAyxTapCenter(): Pair<Modifier, () -> Offset> {
     return modifier to { center }
 }
 
-// v296 (user order 2026-11-17, reversing the v295 removal): the Orion
-// Store launch splash is back — logo + "WhatsAyX" + dots, same look as
-// v294. NO fixed timeline: the old version held the screen ~860–1400ms
-// (staged pops + a 457ms hold) before its 320ms exit. Here the entrance
-// pops play while the app loads and the exit starts the moment `ready`
-// flips (first poll done / first chats fetch) — the splash never holds
-// for a fixed time. If ready is already true (warm start), it exits at
-// once. The v295 fast launch is kept: no store init was moved back onto
-// the main thread for this.
-@Composable
-private fun SplashScreen(ready: Boolean, onDone: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    var gone by remember { mutableStateOf(false) }
-    // v302: Orion upgrade — the entrance animation now lives in the
-    // SYSTEM splash (hardware-accelerated animated vector: blob springs
-    // open, AyX X pops in, 900ms), so this Compose splash is a STATIC
-    // brand screen: cookie blob + AyX emblem + name, fully visible,
-    // no staged pops, no continuously-spinning blob, no pulsing dots.
-    // The old version ran TWO infinite transitions (blob spin + dot
-    // pulse) for as long as the splash was up — main-thread animation
-    // work while the chat list mounted underneath, i.e. the startup
-    // lag. This one only bridges the gap until the cache is ready,
-    // then fades out in 250ms.
-    val out by animateFloatAsState(if (gone) 0f else 1f,
-        animationSpec = tween(250), label = "splashOut")
-    // Exit: fires the moment `ready` flips — no fixed hold. The 250ms
-    // is the exit fade itself, not a wait.
-    LaunchedEffect(ready) {
-        if (ready) {
-            gone = true
-            delay(250)
-            onDone()
-        }
-    }
-    val bg = cs.background
-    Box(Modifier.fillMaxSize().graphicsLayer { alpha = out }.background(bg), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(contentAlignment = Alignment.Center) {
-                // Cookie blob in the palette primary — drawn once
-                // (drawWithCache), static. Path built once per size so
-                // the splash doesn't rebuild it every frame.
-                Box(Modifier.size(190.dp)
-                    .drawWithCache {
-                        val path = ayxCookiePath(size.minDimension)
-                        val fill = cs.primary.copy(alpha = 0.22f)
-                        onDrawBehind { drawPath(path, fill) }
-                    })
-                // The user's teal AX emblem as the splash logo.
-                Image(painterResource(R.drawable.ic_splash_logo), "AyX",
-                    Modifier.size(110.dp),
-                    contentScale = ContentScale.Fit)
-            }
-            Spacer(Modifier.height(24.dp))
-            Text(APP_NAME, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                color = cs.onBackground)
-        }
-    }
-}
+// v304: the Compose SplashScreen composable is DELETED — the Orion
+// SYSTEM splash is the only splash now (see onCreate). It duplicated
+// the system splash (second brand screen + 250ms crossfade holding
+// the first frame) and is no longer called from anywhere.
 class OptMsg(
     val chat: String,
     val text: String,
@@ -1620,6 +1591,22 @@ fun GatewayApp(updateBlur: Boolean = false) {
     // "Connecting…" blindly; the 90 s timeout + QR fallback still fire
     // on their own schedule.
     var gatewayDownLong by remember { mutableStateOf(false) }
+    // v304: the session is "active" for UI purposes when the gateway says
+    // registered, OR a local pairing exists and the gateway has NOT
+    // declared it dead, OR cached content exists and the gateway has NOT
+    // declared it dead. The old code gated the header / FAB / nav on
+    // status.registered alone, so a restart showed "Link device" /
+    // "Connecting…" and hid the FAB/nav until the first poll — even
+    // though the cached chats were already on screen. needRelogin is
+    // the only hard "dead" signal. isSessionActiveNow() reads the LIVE
+    // state (for the poll loop, where a plain val would be a stale
+    // closure); isSessionActive is the composition snapshot of it.
+    fun isSessionActiveNow(): Boolean {
+        val s = status
+        val hasCache = ayxCachedChats.value.isNotEmpty() || ayxCachedMessages.value.isNotEmpty()
+        return s.registered || (localPaired && !s.needRelogin) || (hasCache && !s.needRelogin)
+    }
+    val isSessionActive = isSessionActiveNow()
     var lastQrHash by remember { mutableStateOf(0) }
     var settings by remember { mutableStateOf(GatewayClient.Settings()) }
     // v297: seed from the disk cache (loaded on a background thread in
@@ -1782,11 +1769,30 @@ fun GatewayApp(updateBlur: Boolean = false) {
     // v290 (Feature 4): account switcher — long-press the profile icon
     // (header, left) to switch accounts or add a second WhatsApp account.
     var showAccountSwitcher by remember { mutableStateOf(false) }
-    var myJid by remember { mutableStateOf<String?>(null) }
+    // v304: seed myJid from disk so the header avatar shows on the FIRST
+    // frame, not after the first /me round-trip. Persisted per account
+    // (key "my_jid_<accountId>") so an account switch never shows the
+    // other account's avatar; switchAccount re-seeds from the new
+    // account's key below. Persisted on every live arrival (getMe and
+    // status.me) — a live value always corrects a stale seed.
+    val myJidPrefs = remember { ctx.getSharedPreferences("ayx_session_meta", Context.MODE_PRIVATE) }
+    fun persistMyJid(j: String) {
+        val norm = j.trim().substringBefore(":")
+        if (norm.isBlank()) return
+        runCatching { myJidPrefs.edit().putString("my_jid_" + AccountStore.activeId(), norm).apply() }
+    }
+    var myJid by remember { mutableStateOf(myJidPrefs.getString("my_jid_" + AccountStore.activeId(), null)) }
     // v149: the gateway now reports registered from creds.me at auth load —
     // possibly BEFORE the socket is open and /me can answer — so fetch myJid
     // when the connection actually opens, not on the registered flip alone.
-    LaunchedEffect(status.registered, status.connection) { if (status.registered && status.connection == "open" && myJid == null) { val j = GatewayClient.getMe(); if (j.isNotBlank()) myJid = j } }
+    LaunchedEffect(status.registered, status.connection) { if (status.registered && status.connection == "open" && myJid == null) { val j = GatewayClient.getMe(); if (j.isNotBlank()) { myJid = j; persistMyJid(j) } } }
+    // v304: status.me is the same identity from the poll — when it arrives
+    // (or changes, e.g. after a switch), it corrects a stale seed and
+    // persists it. Only a non-blank, different value writes.
+    LaunchedEffect(status.me) {
+        val m = status.me?.trim()?.substringBefore(":").orEmpty()
+        if (m.isNotBlank() && m != myJid) { myJid = m; persistMyJid(m) }
+    }
     // v290 (Feature 5): save ONLY the logged-in account's phone number
     // (LID-decoded by the gateway). Runs for the current account on every
     // login/open and for a newly added account after it pairs. The number
@@ -2086,7 +2092,11 @@ fun GatewayApp(updateBlur: Boolean = false) {
             storyView = null; storyStatusId = null
             infoChat = null; mediaViewer = null
             screen = "chats"
-            myJid = null
+            // v304: re-seed myJid from the NEW account's persisted key
+            // (never the old account's avatar); null when the new
+            // account has never reported /me yet — the getMe effect
+            // then fetches it once the connection opens.
+            myJid = myJidPrefs.getString("my_jid_$id", null)
             settingsLoaded = false
             messages = emptyList()
             chats = emptyList()
@@ -2164,6 +2174,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
     }
     LaunchedEffect(Unit) {
         var toldRelogin = false
+        var lastFetchedDataRev = -1   // v304: gateway data revision of the last messages/chats fetch (see the dataRev gate below)
         var restoreSince = 0L   // v175: start of the current unbroken "paired but not restored" window
         var unreachableSince = 0L   // v198: start of the current unbroken "gateway unreachable" window
         var autoRestartDone = false // v236: auto-restart once when gateway down >45s (v195 gate blocks in-process restart)
@@ -2202,7 +2213,21 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 if (!toldRelogin) { toldRelogin = true; notify("Session expired — scan QR again") }
             } else toldRelogin = false
             if (!status.registered) {
-                settingsLoaded = false; openChat = null
+                settingsLoaded = false
+                // v304: the gateway dropped (or never came up) — its
+                // dataRev restarts at 1 on the next boot, so forget the
+                // last fetched rev: the next registration must fetch
+                // fresh instead of trusting a rev that may collide with
+                // the new process's numbering.
+                lastFetchedDataRev = -1
+                // v304: only kick out of an open chat when the session is
+                // truly dead (needRelogin) or truly unlinked (gateway up
+                // and answering, but no pairing and no cache). A transient
+                // "not registered yet" during boot/restore — with cached
+                // content — must NOT close the chat the user is reading.
+                // (Uses isSessionActiveNow(), the live value: the plain
+                // isSessionActive val would be a stale closure here.)
+                if (status.needRelogin || (!isSessionActiveNow() && status.reachable)) openChat = null
                 // v149: is a paired session saved in the private auth dir?
                 // (creds.me present — the only trustworthy pairing signal;
                 // creds.registered stays false on real paired logins.) While
@@ -2240,24 +2265,37 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 }
                 // v148: the session is NEVER copied out of the private auth
                 // dir — the old Download/WhatsAyX/session backup is abolished.
+                // v304: dataRev gate — fetch messages/chats ONLY when the
+                // gateway's data actually changed (its /status dataRev
+                // moved), or the revision is unknown (0 = gateway
+                // predates dataRev), or a list is empty (self-heal after
+                // a failed fetch / genuinely empty account). The status
+                // poll already runs every second; re-fetching + re-parsing
+                // both lists every second was the restart lag. The
+                // v302 assign-only-on-change check stays inside the gate;
+                // the cache save, optimistic cleanup and send-queue flush
+                // below stay OUTSIDE it (they run every cycle).
                 // Messages + full chat list fetched IN PARALLEL (they were serial,
                 // doubling the poll cycle and delaying tick updates after sends).
                 // Chat-list failure must never kill the poll; the last good list persists.
-                val msgDeferred = async(Dispatchers.IO) { GatewayClient.getMessages() }
-                val chatsDeferred = async(Dispatchers.IO) { runCatching { GatewayClient.getChats() } }
-                // v302: assign ONLY when the fetched data actually changed.
-                // The poll runs every second; the old code replaced both
-                // lists with brand-new instances on every cycle even when
-                // the content was identical, which forced remember() to
-                // rebuild the whole merged/sorted chat list and the
-                // LazyColumn to recompose every second — the restart lag
-                // and the "reload" feel. Msg/ChatInfo are data classes,
-                // so structural equality is a real content check; an
-                // unchanged fetch now skips the assignment entirely and
-                // the UI stays put while sync continues in the background.
-                val freshMsgs = msgDeferred.await()
-                if (freshMsgs != messages) messages = freshMsgs
-                chatsDeferred.await().onSuccess { freshChats -> if (freshChats != chats) chats = freshChats }
+                if (status.dataRev == 0 || status.dataRev != lastFetchedDataRev || chats.isEmpty() || messages.isEmpty()) {
+                    val msgDeferred = async(Dispatchers.IO) { GatewayClient.getMessages() }
+                    val chatsDeferred = async(Dispatchers.IO) { runCatching { GatewayClient.getChats() } }
+                    // v302: assign ONLY when the fetched data actually changed.
+                    // The poll runs every second; the old code replaced both
+                    // lists with brand-new instances on every cycle even when
+                    // the content was identical, which forced remember() to
+                    // rebuild the whole merged/sorted chat list and the
+                    // LazyColumn to recompose every second — the restart lag
+                    // and the "reload" feel. Msg/ChatInfo are data classes,
+                    // so structural equality is a real content check; an
+                    // unchanged fetch now skips the assignment entirely and
+                    // the UI stays put while sync continues in the background.
+                    val freshMsgs = msgDeferred.await()
+                    if (freshMsgs != messages) messages = freshMsgs
+                    chatsDeferred.await().onSuccess { freshChats -> if (freshChats != chats) chats = freshChats }
+                    lastFetchedDataRev = status.dataRev
+                }
                 // v296: first chats fetch done — the home list is now
                 // loaded for real, so "No chats yet" may show if it is
                 // genuinely empty.
@@ -2652,8 +2690,8 @@ fun GatewayApp(updateBlur: Boolean = false) {
         }
     }
     val title = when {
-        !status.registered && localPaired && !status.needRelogin && !restoreTimedOut -> "Connecting…"
-        !status.registered -> "Link device"
+        !isSessionActive && localPaired && !status.needRelogin && !restoreTimedOut -> "Connecting…"
+        !isSessionActive -> "Link device"
         openChat != null -> chatName ?: "Chat"
         screen == "settings" -> if (settingsPage == "home") "Settings" else settingsTitle(settingsPage)
         screen == "newchat" -> "New chat"
@@ -2697,8 +2735,14 @@ fun GatewayApp(updateBlur: Boolean = false) {
     // v209: In-app CameraX camera REMOVED per user — back to system default camera.
 
     Scaffold(
+        // v304: the Scaffold adds NO insets of its own — the home header
+        // is edge-to-edge and manages the status bar itself (the
+        // CenterAlignedTopAppBar's windowInsets below). The Scaffold's
+        // default insets pushed the content down and, together with the
+        // old -4dp header offset, clipped the bar into the status bar.
+        contentWindowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
         floatingActionButton = {
-            if (status.registered && openChat == null && screen == "chats") {
+            if (isSessionActive && openChat == null && screen == "chats") {
                 if (chatsPage == 1) Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                     // v284 (user order 2026-11-15): original WhatsApp style —
                     // TWO separate buttons, no popup menu. Pencil (text)
@@ -2721,10 +2765,17 @@ fun GatewayApp(updateBlur: Boolean = false) {
         topBar = {
             // v303 (user order 2026-11-18): RESTORED the v8.30 (v295) home header verbatim —
             // the v302 solid rectangular bar was WRONG. Transparent glass pill: page background
-            // at 0.80 glass alpha, rounded bottom 26dp, -4dp offset, CENTERED "WhatsAyX" title,
+            // at 0.80 glass alpha, rounded bottom 26dp, CENTERED "WhatsAyX" title,
             // pill container (0.06 alpha) around the search/settings icons. Chat screen keeps
             // its own (locked) ChatGlassHeader; this bar is home/settings/newchat/profile only.
             // Glass header: translucent so the list scrolls behind it. Chat screen has its own header.
+            // v304: the -4dp offset is REMOVED — it pulled the bar 4dp up into the
+            // status bar, clipping the bar's top edge and drawing its border
+            // stroke across y=0 over the status icons. The bar now sits flush
+            // at y=0, the TopAppBar takes WindowInsets.statusBars, and
+            // topBorder=false keeps the glass border off the top edge. The
+            // v8.30 DESIGN (centered title, glass pill, 26dp bottom round)
+            // is unchanged — only the overlap/clipping is fixed.
             if (openChat == null) {
             // v169 (user): the bar is tinted with the PAGE's own background
             // color (the Scaffold container color), not `surface` — on the
@@ -2736,8 +2787,9 @@ fun GatewayApp(updateBlur: Boolean = false) {
             // themes. The glass alpha (his Blur & Animation setting) is
             // unchanged.
             StyledSurface(color = MaterialTheme.colorScheme.background.copy(alpha = ayxGlassAlpha(0.80f, BlurElement.NAVIGATION)), shadowElevation = 0.dp, tonalElevation = 0.dp,
-                shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp), modifier = Modifier.fillMaxWidth().offset(y = (-4).dp)) {
+                shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp), topBorder = false, modifier = Modifier.fillMaxWidth()) {
             CenterAlignedTopAppBar(
+                windowInsets = WindowInsets.statusBars,
                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = Color.Transparent),
                 title = {
                     // v161: searching no longer replaces this header — the
@@ -2801,7 +2853,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             modifier = Modifier.padding(start = 6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))) {
                             AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
                         }
-                    else if (status.registered && myJid != null)
+                    else if (isSessionActive && myJid != null)
                         // v290 (Feature 4): tap opens the profile (as before);
                         // LONG-PRESS opens the account switcher (add a second
                         // WhatsApp account / switch between accounts).
@@ -2811,7 +2863,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             onLongClick = { showAccountSwitcher = true })) { Avatar(myJid!!, "Me", dpCache, 34.dp) }
                 },
                 actions = {
-                    if (status.registered && openChat == null && screen == "chats") {
+                    if (isSessionActive && openChat == null && screen == "chats") {
                         if (searchMode) {
                             IconButton(onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
                         } else {
@@ -2854,7 +2906,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
         // .blur(0.dp) still routes the home content through the blur
         // render path on every remount (same class as the v268 fixes).
         Box(Modifier.fillMaxSize().then(if (homeBlur > 0.dp) Modifier.blur(homeBlur) else Modifier)) {
-        if (openChat != null && status.registered) {
+        if (openChat != null && isSessionActive) {
             val ocChat = openChat!!
             // ===== Edge-to-edge chat: wallpaper + messages full-bleed, floating glass header on top =====
             // isChat = fade-only: a scale transition here lays old + new
@@ -3110,9 +3162,12 @@ fun GatewayApp(updateBlur: Boolean = false) {
             // poll reports registered. The poll corrects this within ~1s
             // if the session is actually dead (needRelogin -> "link").
             // Without a cache the restoring/link states are unchanged.
+            // v304: first branch is isSessionActive (registered, paired,
+            // or cached — see above). The restoring branch is KEPT: a
+            // paired session whose gateway hasn't reported yet must still
+            // show Restoring, never the QR screen (v149/v175).
             val linkState = when {
-                status.registered -> "main"
-                localPaired && !status.needRelogin && ayxCachedChats.value.isNotEmpty() -> "main"
+                isSessionActive -> "main"
                 !status.registered && localPaired && !status.needRelogin && !restoreTimedOut -> "restoring"
                 !status.registered -> "link"
                 else -> "main"
@@ -3229,7 +3284,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
         }
         }
             // Floating rounded glass Home/Status navigation — overlaid so the list scrolls behind it.
-            if (status.registered && openChat == null && screen == "chats") {
+            if (isSessionActive && openChat == null && screen == "chats") {
                 val selC = MaterialTheme.colorScheme.primary; val dimC = MaterialTheme.colorScheme.onSurfaceVariant
                 StyledSurface(shape = uiShapeFor(30), color = MaterialTheme.colorScheme.surface.copy(alpha = ayxGlassAlpha(0.92f, BlurElement.NAVIGATION)),
                     tonalElevation = 0.dp, shadowElevation = 14.dp, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),

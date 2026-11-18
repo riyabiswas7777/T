@@ -39,6 +39,8 @@ object GatewayClient {
         val reachable: Boolean = false,
         /** True when the Baileys session is logged out / expired — user must scan QR again. */
         val needRelogin: Boolean = false,
+        /** v304: gateway data revision — increments on every message/chat/receipt change. 0 = the gateway predates dataRev (always fetch). */
+        val dataRev: Int = 0,
     )
 
     data class Rule(val match: String, val reply: String, val mode: String = "contains")
@@ -119,6 +121,7 @@ object GatewayClient {
                 pairingCode = o.optString("pairingCode").ifEmpty { null },
                 reachable = true,
                 needRelogin = o.optBoolean("needRelogin", false),
+                dataRev = o.optInt("dataRev", 0),
             )
         } catch (e: Exception) {
             Status(connection = "starting…", reachable = false)
@@ -991,8 +994,47 @@ object GatewayClient {
 
     suspend fun dpBytes(jid: String): ByteArray? = dpBytesOn(activePort, jid)
 
+    // v304: disk-backed DP cache — a contact's DP rarely changes, but every
+    // Avatar composition re-fetched it over HTTP (3 retries + backoff on
+    // rate limits). The bytes now persist under
+    // <cacheDir>/dp_cache/<safeJid>.jpg and are read back before any network
+    // call, so restarts render avatars instantly and scrolling never
+    // re-hits the gateway for a DP it already has. Fresh for 7 days; a
+    // stale copy is re-fetched, and is served as a fallback when the
+    // network fails. A 404 deletes the stale copy (DP removed). Set once
+    // from MainActivity.onCreate (initDpCacheDir); a null dir means
+    // "memory only" (the Avatar's in-memory dpCache still applies).
+    // The cache is shared across accounts — a JID's DP is the same person
+    // whichever account fetches it. cacheDir is OS-managed (cleared under
+    // storage pressure), so no manual eviction.
+    private const val DP_CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000
+
+    @Volatile
+    private var dpCacheDir: java.io.File? = null
+
+    fun initDpCacheDir(cacheDir: java.io.File) {
+        if (dpCacheDir == null) dpCacheDir = java.io.File(cacheDir, "dp_cache").apply { runCatching { mkdirs() } }
+    }
+
+    private fun dpCacheFile(jid: String): java.io.File? {
+        val dir = dpCacheDir ?: return null
+        val safe = jid.replace(Regex("[^A-Za-z0-9]"), "_")
+        if (safe.isBlank()) return null
+        return java.io.File(dir, "$safe.jpg")
+    }
+
     /** v291: profile picture bytes from a specific account's gateway (dual polling). */
     suspend fun dpBytesOn(port: Int, jid: String): ByteArray? = withContext(Dispatchers.IO) {
+        val cacheFile = dpCacheFile(jid)
+        // v304: disk cache first — a fresh DP on disk never hits the network.
+        var staleBytes: ByteArray? = null
+        if (cacheFile != null && cacheFile.isFile && cacheFile.length() > 0) {
+            val bytes = runCatching { cacheFile.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() }
+            if (bytes != null) {
+                if (System.currentTimeMillis() - cacheFile.lastModified() < DP_CACHE_TTL_MS) return@withContext bytes
+                staleBytes = bytes
+            }
+        }
         // v216: Retry with exponential backoff — WhatsApp rate-limits profile picture
         // requests when many are fired at once (e.g. scrolling chat/status lists).
         // 3 attempts: immediate, +1s, +3s. Longer timeouts for slow networks.
@@ -1006,11 +1048,21 @@ object GatewayClient {
                     GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
                 }
                 // 429 = rate limited — retry; 404 = no DP — don't retry
-                if (c.responseCode == 200) return@withContext c.inputStream.use { it.readBytes() }
-                if (c.responseCode == 404) return@withContext null
+                if (c.responseCode == 200) {
+                    val bytes = c.inputStream.use { it.readBytes() }
+                    // v304: persist to the disk cache for the next launch.
+                    if (bytes.isNotEmpty()) runCatching { cacheFile?.writeBytes(bytes) }
+                    return@withContext bytes
+                }
+                if (c.responseCode == 404) {
+                    // No DP (any more) — drop a stale cached copy so it is not served again.
+                    runCatching { cacheFile?.delete() }
+                    return@withContext null
+                }
             } catch (e: Exception) { lastError = e }
         }
-        null
+        // Network failed after retries — serve the stale disk copy if there is one.
+        staleBytes
     }
 
     suspend fun mediaBytes(name: String): ByteArray? = withContext(Dispatchers.IO) {

@@ -1,20 +1,23 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- v302: Orion-store system splash. The Starting theme now SHOWS
+    <!-- v304: Orion-store system splash. The Starting theme now SHOWS
          the animated icon (ic_splash_animated: teal cookie blob springs
          open while turning, AyX X pops in — 900ms, hardware-accelerated
          on the RenderThread, no main-thread work) on the plain dark
          background, and hands over to the main theme
          (postSplashScreenTheme). installSplashScreen() in MainActivity
          holds it only until the local chat cache is ready (capped at
-         1200ms) and fades it out — the splash never blocks startup on
-         Node or network. The old invisible setup (transparent blank
+         950ms, min 650ms) and exits with the Orion M3 animation — the
+         splash never blocks startup on Node or network. The attrs are
+         the core-splashscreen library's UNPREFIXED ones (1.2.0): the
+         android:-prefixed platform attrs are ignored by the compat
+         splash below API 31. The old invisible setup (transparent blank
          icon, 0 duration) is gone. -->
     <style name="Theme.WhatsAyX.Starting" parent="Theme.SplashScreen">
-        <item name="android:windowSplashScreenBackground">@android:color/black</item>
-        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_splash_animated</item>
-        <item name="android:windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
-        <item name="android:windowSplashScreenAnimationDuration">900</item>
+        <item name="windowSplashScreenBackground">@color/ic_launcher_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_splash_animated</item>
+        <item name="windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
+        <item name="windowSplashScreenAnimationDuration">900</item>
         <item name="postSplashScreenTheme">@style/Theme.WAGateway</item>
     </style>
 

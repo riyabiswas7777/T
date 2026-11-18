@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-
+    <!-- v304: splash background — plain black, same as the old
+         @android:color/black the Starting theme used. -->
+    <color name="ic_launcher_background">#000000</color>
 </resources>
