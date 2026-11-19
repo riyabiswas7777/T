@@ -830,6 +830,26 @@ object GatewayClient {
         try { parseMsgs(get("/messages", port)) } catch (e: Exception) { emptyList() }
     }
 
+    /** v307: incremental feed for the notification fallback poll — only
+     *  entries newer than [since], so a reconciliation pass costs a tiny
+     *  payload instead of re-parsing the full 200-message feed. */
+    suspend fun getMessagesSinceOn(port: Int, since: Long): List<Msg> = withContext(Dispatchers.IO) {
+        try { parseMsgs(get("/messages?since=$since", port)) } catch (e: Exception) { emptyList() }
+    }
+
+    /** v307: notification-path profile picture — DISK CACHE ONLY, never
+     *  the network. The old poll fetched a missing DP through the gateway
+     *  (profilePictureUrl + full image download, 3 retries with backoff)
+     *  BEFORE posting, which alone could gate a notification by seconds.
+     *  A stale cached DP is fine for a notification icon; a miss simply
+     *  posts without one (the chat list keeps DPs fresh on its own path). */
+    fun dpCachedBytes(jid: String): ByteArray? {
+        val f = dpCacheFile(jid) ?: return null
+        return try {
+            if (f.isFile && f.length() > 0) f.readBytes().takeIf { it.isNotEmpty() } else null
+        } catch (_: Exception) { null }
+    }
+
     /**
      * FULL CHAT LIST (BUG FIX: the app built the chat list ONLY from
      * messages — chats with no recent messages, or whose messages fell out

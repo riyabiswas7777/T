@@ -52,23 +52,37 @@ object NotificationHelper {
     /** v306: quiet channel for the gateway foreground-service notice. */
     const val CHANNEL_GATEWAY = "gateway"
 
+    /**
+     * v307: the ONE persistent notice for the whole app lives on this
+     * channel at IMPORTANCE_MIN — no status-bar icon, no badge, no sound
+     * or vibration, collapsed at the very bottom of the shade. A NEW
+     * channel id is required: channel importance is locked at creation,
+     * so the v306 "gateway" channel would stay IMPORTANCE_LOW forever on
+     * devices that already created it. The old channel is left unused.
+     */
+    const val CHANNEL_GATEWAY_MIN = "gateway_min"
+
     fun ensureGatewayChannel(ctx: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val mgr = ctx.getSystemService(NotificationManager::class.java)
-            if (mgr.getNotificationChannel(CHANNEL_GATEWAY) == null) {
-                val ch = NotificationChannel(CHANNEL_GATEWAY, "Background connection", NotificationManager.IMPORTANCE_LOW)
+            if (mgr.getNotificationChannel(CHANNEL_GATEWAY_MIN) == null) {
+                val ch = NotificationChannel(CHANNEL_GATEWAY_MIN, "Background connection", NotificationManager.IMPORTANCE_MIN)
                 ch.setShowBadge(false)
+                ch.setSound(null, null)
+                ch.enableVibration(false)
                 mgr.createNotificationChannel(ch)
             }
         }
     }
 
     /**
-     * v306: the minimal ongoing notice Android requires to keep the gateway
-     * services in the foreground (IMPORTANCE_LOW: no sound, no badge, sits
-     * at the bottom of the shade). Without a foreground service the gateway
-     * process is killed in the background and messages/notifications only
-     * arrive after the app is reopened (user report 2026-11-19).
+     * v307: THE single foreground-service notice for the whole app —
+     * posted only by NodeService (the one foreground service). A
+     * foreground service must post a persistent notification (Android
+     * rule; zero is impossible), so this is the least visible form the
+     * platform allows: IMPORTANCE_MIN / PRIORITY_MIN, title "WhatsAyX",
+     * text "Connected". Gateway2Service no longer posts one (user saw
+     * two persistent notices and ordered both removed, 2026-11-19).
      */
     fun gatewayNotification(ctx: Context, text: String): android.app.Notification {
         ensureGatewayChannel(ctx)
@@ -76,14 +90,14 @@ object NotificationHelper {
             .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
         val openPending = PendingIntent.getActivity(ctx, 4200, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        return NotificationCompat.Builder(ctx, CHANNEL_GATEWAY)
+        return NotificationCompat.Builder(ctx, CHANNEL_GATEWAY_MIN)
             .setSmallIcon(notifIcon(ctx))
             .setContentTitle("WhatsAyX")
             .setContentText(text)
             .setColor(NOTIF_COLOR)
             .setOngoing(true)
             .setContentIntent(openPending)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
             .build()
     }
 

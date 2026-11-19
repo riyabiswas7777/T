@@ -2768,36 +2768,28 @@ fun GatewayApp(updateBlur: Boolean = false) {
         },
         bottomBar = {},   // Home/Status nav is a FLOATING rounded glass bar overlaid on the content (see below)
         topBar = {
-            // v303 (user order 2026-11-18): RESTORED the v8.30 (v295) home header verbatim —
-            // the v302 solid rectangular bar was WRONG. Transparent glass pill: page background
-            // at 0.80 glass alpha, rounded bottom 26dp, CENTERED "WhatsAyX" title,
-            // pill container (0.06 alpha) around the search/settings icons. Chat screen keeps
-            // its own (locked) ChatGlassHeader; this bar is home/settings/newchat/profile only.
-            // Glass header: translucent so the list scrolls behind it. Chat screen has its own header.
-            // v306: v304's header "overlap fix" REVERTED in full — the -4dp
-            // offset is back, the TopAppBar uses its default insets, the
-            // glass border is whole again, and the Scaffold above uses its
-            // default content insets. v304's cluster (Scaffold insets 0 +
-            // statusBars on the bar + offset removal + topBorder=false +
-            // enableEdgeToEdge + window-background drop) is what broke
-            // this header on cold restarts (user report 2026-11-19:
-            // correct right after the update, ruined after restarting
-            // the app — avatar/title/actions floating as separate pieces
-            // instead of one glass pill). This block is byte-for-byte the
-            // v303 / v8.30 header again. Do NOT "fix" the overlap again
-            // without device-checking BOTH a first launch and a cold
-            // restart.
+            // v307 (ROOT CAUSE of the "separated header" the user kept
+            // reporting): the v8.30 bar's ONLY container was this sheet,
+            // filled with the PAGE BACKGROUND colour at a reduced alpha —
+            // ayxGlassAlpha(0.80) = 0.50 with his persisted Blur setting,
+            // and StyledSurface's glassmorphism branch (his persisted
+            // UiStyle) multiplies the face alpha by 0.55 again → ~0.27 of
+            // a colour IDENTICAL to the page behind it. On his black
+            // theme the sheet is therefore invisible at rest: what
+            // remains visible is exactly his screenshots — a bare avatar,
+            // a bare centred title, and the actions row's OWN 0.06 pill.
+            // v303/v306 "restored" this same fill faithfully, which is
+            // why the revert changed nothing on his device; the v304
+            // cluster was never the cause. The fix keeps the v8.30
+            // geometry (full width, bottom 26dp corners, -4dp offset,
+            // TopAppBar content untouched) but fills the sheet with
+            // surfaceContainer — a tone ABOVE the background in every
+            // palette (incl. Material You / dusk / OLED) — at 0.94 alpha
+            // through a plain Surface, so NO persisted UiStyle, blur
+            // setting or theme can make the pill invisible again.
             if (openChat == null) {
-            // v169 (user): the bar is tinted with the PAGE's own background
-            // color (the Scaffold container color), not `surface` — on the
-            // light/white theme surface≠background made the bar read as a
-            // SECOND, different background floating over the page (on dark
-            // themes the two colors nearly match, so only the elevation
-            // shadow showed there). shadowElevation is 0 for the same
-            // reason: its black Material shadow ringed the bar on dark
-            // themes. The glass alpha (his Blur & Animation setting) is
-            // unchanged.
-            StyledSurface(color = MaterialTheme.colorScheme.background.copy(alpha = ayxGlassAlpha(0.80f, BlurElement.NAVIGATION)), shadowElevation = 0.dp, tonalElevation = 0.dp,
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f), shadowElevation = 6.dp, tonalElevation = 0.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)),
                 shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp), modifier = Modifier.fillMaxWidth().offset(y = (-4).dp)) {
             CenterAlignedTopAppBar(
                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = Color.Transparent),

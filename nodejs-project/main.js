@@ -1970,6 +1970,33 @@ function isForwarded(message) {
   return false
 }
 
+// v307: notification event stream. The app used to POLL /messages every
+// ~4s (+ full-feed parse time), so notifications landed 15-25s after the
+// message even with the gateway connected. Now, the moment an incoming
+// message is stored (remember() in handleMessagesBatch), it is pushed to
+// every connected GET /events client as one NDJSON line — the app's
+// NodeService holds that stream open and posts the notification on
+// receipt (sub-second). /events replays entries newer than ?since= on
+// connect, so a reconnect never loses a message; the app's slow poll
+// remains only as a reconciliation fallback.
+const _notifClients = new Set()
+function notifPayload(e) {
+  return {
+    chat: e.chat || '', name: e.name || '', chatName: e.chatName || '',
+    sender: e.sender || '', text: e.text || '',
+    mediaType: (e.media && e.media.type) || '',
+    ts: e.ts || 0, id: e.id || '',
+  }
+}
+function emitNotifEvent(entry) {
+  if (!entry || entry.fromMe || !entry.chat || entry.chat === 'status@broadcast') return
+  if (_notifClients.size === 0) return
+  const line = JSON.stringify(notifPayload(entry)) + '\n'
+  for (const res of _notifClients) {
+    try { res.write(line) } catch (_) { _notifClients.delete(res) }
+  }
+}
+
 // Every incoming message is handled in order PER CHAT (queue) — before, 4 quick messages ran in parallel,
 // fought over presence/AI limits and only 1 got a reply. Now each gets its own swipe-reply, none skipped.
 const _chatQ = new Map()
@@ -2071,6 +2098,9 @@ async function handleMessagesBatch({ messages, type }) {
 
       // store EVERY message (both directions) for anti-delete + history
       remember(id, entry)
+      // v307: push the notification event NOW — before the auto-read /
+      // auto-reply / AI work below, which must never delay it.
+      if (!fromMe) emitNotifEvent(entry)
       if (id) storeRaw(id, msg.key, msg.message)   // A+: unified 2000 cap (was 400 here)
 
       // auto-read + auto-reply: only incoming personal chats
@@ -4074,11 +4104,31 @@ app.get('/statuses', (req, res) => {
   }
   res.json({ items })
 })
+// v307: notification event stream (see emitNotifEvent). The client holds
+// this GET open; on connect it first gets a replay of stored incoming
+// messages newer than ?since= (oldest first, so notifications post in
+// order), then one NDJSON line per new incoming message the moment it is
+// stored. A heartbeat line every 15s keeps dead connections detectable.
+app.get('/events', (req, res) => {
+  const since = Number(req.query.since || 0) || 0
+  res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive' })
+  try { req.socket.setNoDelay(true) } catch (_) {}
+  if (since > 0) {
+    const missed = msgLog.filter(m => m && !m.fromMe && (m.ts || 0) > since).slice(0, 200).reverse()
+    for (const e of missed) { try { res.write(JSON.stringify(notifPayload(e)) + '\n') } catch (_) {} }
+  }
+  _notifClients.add(res)
+  const hb = setInterval(() => { try { res.write('{"hb":true}\n') } catch (_) {} }, 15000)
+  req.on('close', () => { clearInterval(hb); _notifClients.delete(res) })
+})
+
 app.get('/messages', (req, res) => {
   // Per-chat pagination for the open chat (ChatDetail "load older"):
   // ?chat=<jid>&before=<ts>&limit=<n> returns that chat's messages older
   // than `before` (newest-first, max 500). Without ?chat, behaviour is
   // unchanged (newest 200 across all chats — the 3s poll feed).
+  // ?since=<ts> (v307, notification fallback poll): only entries newer
+  // than the watermark — a tiny payload instead of the full 200 feed.
   const chat = String(req.query.chat || '')
   if (chat) {
     const before = Number(req.query.before || 0) || Infinity
@@ -4086,6 +4136,8 @@ app.get('/messages', (req, res) => {
     const items = msgLog.filter(m => m && m.chat === chat && (m.ts || 0) < before).slice(0, limit)
     return res.json({ items })
   }
+  const since = Number(req.query.since || 0) || 0
+  if (since > 0) return res.json({ items: msgLog.filter(m => m && (m.ts || 0) > since).slice(0, 200) })
   res.json({ items: msgLog.slice(0, 200) })
 })
 // FULL CHAT LIST: every chat Baileys knows (1:1 + groups, incl. chats

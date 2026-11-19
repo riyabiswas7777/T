@@ -27,6 +27,15 @@ import kotlinx.coroutines.cancel
  * restart itself on Android 12+). Quiet IMPORTANCE_LOW notice, see
  * NotificationHelper.gatewayNotification.
  *
+ * v307: plain background service AGAIN — the user opened the shade, saw
+ * TWO persistent notices (NodeService's + this one's "Account 2
+ * connected") and ordered both removed (2026-11-19). A foreground
+ * service cannot have zero notices, so the merge is: NodeService is the
+ * app's ONLY foreground service, posting ONE IMPORTANCE_MIN notice;
+ * this service never calls startForeground. It stays alive via its
+ * allowed start contexts and NodeService's watchdog, which restarts it
+ * (from the FGS context) if :8766 stays unreachable >45s.
+ *
  * WHY A SECOND PROCESS: embedded node::Start asserts (SIGABRT, whole app
  * dies) if called twice in one OS process (v195). The second gateway
  * therefore CANNOT live in the main process — it runs here, with account
@@ -96,14 +105,17 @@ class Gateway2Service : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // v306: startForeground FIRST, before any early return — a service
-        // started via startForegroundService that never calls it is killed
-        // by the system.
-        runCatching { startForeground(GATEWAY_NOTIF_ID, NotificationHelper.gatewayNotification(applicationContext, "Account 2 connected")) }
+        // v307: NO startForeground here — the user saw TWO persistent
+        // notices (one per gateway service) and ordered both removed.
+        // NodeService is now the app's ONLY foreground service (one
+        // IMPORTANCE_MIN notice); this service is a plain background
+        // service again, kept alive by its allowed start contexts
+        // (MainActivity, the restart receiver, NodeService's watchdog —
+        // a start issued from a foreground service's context is always
+        // permitted) and START_STICKY.
         // Integrity gate: on a failed verdict the gateway stays dead —
         // stop immediately without starting Node.
         if (!AyxIntegrity.ok(this)) {
-            runCatching { stopForeground(true) }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -126,7 +138,6 @@ class Gateway2Service : Service() {
     }
 
     override fun onDestroy() {
-        runCatching { stopForeground(true) }   // v306: drop the FGS notice with the service
         scope.cancel()
         releaseLocks()
         if (allowRestart && runBackgroundOn()) NodeRestartReceiver.scheduleRestart(applicationContext)
@@ -148,8 +159,6 @@ class Gateway2Service : Service() {
 
     companion object {
         private const val TAG = "Gateway2Service"
-        // v306: id of this service's foreground notice (NodeService uses 4201).
-        private const val GATEWAY_NOTIF_ID = 4202
 
         /**
          * False only when the user explicitly turned "Run in background"
@@ -168,14 +177,14 @@ class Gateway2Service : Service() {
             } catch (_: Exception) { return }
             allowRestart = true
             val i = Intent(ctx, Gateway2Service::class.java)
-            // v306: foreground-service start (see NodeService.start). A
-            // background FGS start outside an exemption window can still
-            // throw on Android 12+ — runCatching keeps the caller safe;
-            // the alarm/boot receiver paths and the next app open are the
-            // fallbacks.
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i) else ctx.startService(i)
-            }
+            // v307: PLAIN service start (no longer a foreground service —
+            // see onStartCommand). Callers are allowed contexts:
+            // MainActivity (app in foreground), NodeRestartReceiver
+            // (alarm/boot allowlist window) and NodeService (a foreground
+            // service is running, so this app's starts are permitted).
+            // runCatching keeps any other caller safe; the NodeService
+            // watchdog retries while account 2's gateway is unreachable.
+            runCatching { ctx.startService(i) }
         }
 
         fun stop(ctx: Context) {

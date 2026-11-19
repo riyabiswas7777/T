@@ -16,6 +16,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONObject
 
 /** v292: plain background service keeping the node process (and the WhatsApp socket) alive while the app runs. The "AyX running" foreground notice was removed on user order — no persistent notification anymore, so the gateway lives only while the app process lives.
  *
@@ -152,23 +155,148 @@ class NodeService : Service() {
     // doubling gateway traffic and notification work.
     @Volatile private var pollingStarted = false
 
+    // v307: notifications are EVENT-DRIVEN. The old design polled
+    // /messages every 4s and re-parsed the full 200-message feed for BOTH
+    // accounts first, so the effective period was work + 4s = 15-25s —
+    // the user's side-by-side test against official WhatsApp failed by
+    // that whole window. Now each gateway streams new incoming messages
+    // over GET /events the moment they are stored (see main.js
+    // emitNotifEvent), and this service posts on receipt: designed
+    // latency from Baileys upsert to NotificationManager.notify is
+    // sub-second. The watermark + a slow since-based poll remain ONLY as
+    // a reconciliation fallback for anything a dropped stream missed.
+    private var notifPrefs: android.content.SharedPreferences? = null
+    @Volatile private var lastTs = 0L
+    @Volatile private var lastTs2 = 0L
+    @Volatile private var stream2Started = false
+    private var gw2DownSince = 0L   // only touched by the fallback loop
+    private val notifLock = Any()
+    private val notifiedIds = LinkedHashSet<String>()
+
+    private fun watermark(accountId: String): Long = if (accountId == "2") lastTs2 else lastTs
+
+    private fun advanceWatermark(accountId: String, ts: Long) {
+        // Caller holds notifLock. Watermark = max ts seen on ANY path; it
+        // is only the reconnect-replay / fallback-poll cursor — message-id
+        // dedupe (notifiedIds) is what actually prevents double posts, so
+        // an out-of-order older message from another chat is never lost.
+        if (accountId == "2") { if (ts > lastTs2) lastTs2 = ts } else { if (ts > lastTs) lastTs = ts }
+        val p = notifPrefs ?: return
+        p.edit().putLong(if (accountId == "2") "notif_ts2" else "notif_ts", watermark(accountId)).apply()
+    }
+
+    /**
+     * Post one incoming message's notification (shared by the event
+     * stream and the fallback poll). The ACTIVE account skips the
+     * currently open chat (the user is looking at it); the OTHER
+     * account never skips (its chats are never on screen).
+     */
+    private fun handleIncoming(accountId: String, chat: String, name: String, text: String, mediaType: String?, ts: Long, id: String?, skipOpenChat: Boolean) {
+        if (chat.isBlank() || ts <= 0L) return
+        synchronized(notifLock) {
+            if (id != null && !notifiedIds.add(id)) { advanceWatermark(accountId, ts); return }
+            if (id == null && ts <= watermark(accountId)) return
+            advanceWatermark(accountId, ts)
+            if (notifiedIds.size > 400) {
+                val it = notifiedIds.iterator()
+                var n = 200
+                while (n-- > 0 && it.hasNext()) { it.next(); it.remove() }
+            }
+        }
+        if (skipOpenChat && chat == currentOpenChat) return
+        // v307: DP comes from the disk cache only — a network DP fetch
+        // must never gate a notification again.
+        val dp = try { GatewayClient.dpCachedBytes(chat)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } } catch (_: Exception) { null }
+        // v306: a stored opaque blob is not a notification body —
+        // fall back to the media placeholder (see GatewayClient).
+        val body = if (text.isNotBlank() && !GatewayClient.isOpaqueBlobText(text)) text else if (!mediaType.isNullOrBlank()) "[$mediaType]" else ""
+        // Account 2's label is its saved number (so the user can tell
+        // which account a message is for); account 1 keeps the old
+        // behaviour (no subtext).
+        val label = if (accountId == "2") AccountStore.numberFor("2") ?: "Account 2" else null
+        NotificationHelper.notifyMessage(applicationContext, chat, name.ifBlank { chat.substringBefore("@") }, body, dp, accountId, label)
+    }
+
+    /** Hold one account's /events stream open and post on receipt.
+     *  Reconnects ~1s after any failure; the gateway replays everything
+     *  newer than the watermark on connect, so gaps self-heal. */
+    private fun streamAccount(accountId: String, port: Int, skipOpenChat: Boolean) {
+        scope.launch {
+            while (isActive) {
+                try {
+                    val c = (URL(Env.gatewayBase(port) + "/events?since=" + watermark(accountId)).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"; connectTimeout = 3000; readTimeout = 0
+                        GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
+                    }
+                    if (c.responseCode == 200) {
+                        c.inputStream.bufferedReader().forEachLine { line ->
+                            val t = line.trim()
+                            if (t.startsWith("{") && !t.contains("\"hb\"")) {
+                                try {
+                                    val o = JSONObject(t)
+                                    handleIncoming(accountId, o.optString("chat"), o.optString("name"),
+                                        o.optString("text"), o.optString("mediaType").ifEmpty { null },
+                                        o.optLong("ts", 0), o.optString("id").ifEmpty { null }, skipOpenChat)
+                                } catch (_: Exception) {}
+                            }
+                        }
+                    }
+                    try { c.disconnect() } catch (_: Exception) {}
+                } catch (_: Exception) {}
+                delay(1000)
+            }
+        }
+    }
+
+    /** Fallback reconciliation: anything the stream missed (it replays
+     *  on reconnect, so this is belt-and-braces) via the cheap
+     *  since-feed, plus the background send-queue flush and sync tick
+     *  that used to ride the 4s loop. */
+    private suspend fun reconcile(accountId: String, port: Int, skipOpenChat: Boolean) {
+        val msgs = GatewayClient.getMessagesSinceOn(port, watermark(accountId))
+        msgs.filter { !it.fromMe }.sortedBy { it.ts }.forEach { m ->
+            handleIncoming(accountId, m.chat, m.name ?: "", m.text, m.mediaType, m.ts, m.id, skipOpenChat)
+        }
+    }
+
     private fun startNotifPolling() {
         if (pollingStarted) return
         pollingStarted = true
+        scope.launch { AccountStore.init(applicationContext) }
+        val prefs = getSharedPreferences("wagw", Context.MODE_PRIVATE)
+        notifPrefs = prefs
+        lastTs = prefs.getLong("notif_ts", System.currentTimeMillis())
+        lastTs2 = prefs.getLong("notif_ts2", System.currentTimeMillis())
+        // v291: BOTH accounts are live (account 1 :8765 in this process,
+        // account 2 :8766 in :gateway2) — stream both.
+        streamAccount("1", NodeRuntime.PORT, skipOpenChat = true)
         scope.launch {
-            AccountStore.init(applicationContext)
-            val prefs = getSharedPreferences("wagw", Context.MODE_PRIVATE)
-            var lastTs = prefs.getLong("notif_ts", System.currentTimeMillis())
-            var lastTs2 = prefs.getLong("notif_ts2", System.currentTimeMillis())
             while (isActive) {
                 try {
-                    // v291: BOTH accounts are live now (account 1 :8765 in
-                    // this process, account 2 :8766 in :gateway2) — poll
-                    // both, each with its own watermark, so neither
-                    // account's messages are ever missed or double-posted.
-                    lastTs = pollAccount("1", NodeRuntime.PORT, lastTs, "notif_ts", prefs, skipOpenChat = true)
+                    if (!stream2Started && AccountStore.accounts().size >= 2) {
+                        stream2Started = true
+                        streamAccount("2", NodeRuntime.PORT2, skipOpenChat = false)
+                    }
+                    // v307: Gateway2Service is a plain background service
+                    // now (ONE persistent notice for the whole app). If
+                    // its process was reaped, restart it from here — a
+                    // start issued while this foreground service runs is
+                    // always allowed. Only after >45s continuously
+                    // unreachable, so a still-booting gateway is never
+                    // disturbed (its onStartCommand kills a half-started
+                    // node process by design).
                     if (AccountStore.accounts().size >= 2) {
-                        lastTs2 = pollAccount("2", NodeRuntime.PORT2, lastTs2, "notif_ts2", prefs, skipOpenChat = false)
+                        val up2 = runCatching { GatewayClient.statusOn(NodeRuntime.PORT2).reachable }.getOrDefault(false)
+                        if (up2) gw2DownSince = 0L
+                        else if (gw2DownSince == 0L) gw2DownSince = System.currentTimeMillis()
+                        else if (System.currentTimeMillis() - gw2DownSince > 45_000) {
+                            gw2DownSince = System.currentTimeMillis()
+                            Gateway2Service.start(applicationContext)
+                        }
+                    }
+                    reconcile("1", NodeRuntime.PORT, skipOpenChat = true)
+                    if (AccountStore.accounts().size >= 2) {
+                        reconcile("2", NodeRuntime.PORT2, skipOpenChat = false)
                     }
                     // C1: flush queued outgoing messages in the background too —
                     // if the UI poll loop is delayed, queued sends still go out.
@@ -181,39 +309,9 @@ class NodeService : Service() {
                 // (heartbeat -> "Online now", /v1/sync -> "Active (7d)").
                 // Time-gated inside AyxSync.tick; fail-open, never throws.
                 runCatching { AyxSync.tick(applicationContext) }
-                delay(4000)
+                delay(15000)
             }
         }
-    }
-
-    /**
-     * One poll pass for one account's gateway: new incoming messages since
-     * [lastTs] become one notification per chat. Returns the updated
-     * watermark (persisted under [tsKey]). The ACTIVE account's poll skips
-     * the currently open chat (the user is looking at it); the OTHER
-     * account's poll never skips (its chats are never on screen).
-     */
-    private suspend fun pollAccount(accountId: String, port: Int, lastTs: Long, tsKey: String, prefs: android.content.SharedPreferences, skipOpenChat: Boolean): Long {
-        val msgs = GatewayClient.getMessagesOn(port)
-        val maxTs = msgs.maxOfOrNull { it.ts } ?: return lastTs
-        if (maxTs <= lastTs) return lastTs
-        val openChat = if (skipOpenChat) currentOpenChat else null
-        msgs.filter { !it.fromMe && !it.deleted && it.ts > lastTs && it.chat != openChat }
-            .groupBy { it.chat }.forEach { (chat, group) ->
-                val m = group.maxByOrNull { it.ts }!!
-                val dp = try { GatewayClient.dpBytesOn(port, chat)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } } catch (_: Exception) { null }
-                // v306: a stored opaque blob is not a notification body —
-                // fall back to the media placeholder (see GatewayClient).
-                val body = if (m.text.isNotBlank() && !GatewayClient.isOpaqueBlobText(m.text)) m.text else if (m.mediaType != null) "[" + m.mediaType + "]" else ""
-                val name = group.firstOrNull { !it.name.isNullOrBlank() }?.name ?: chat.substringBefore("@")
-                // Account 2's label is its saved number (so the user can
-                // tell which account a message is for); account 1 keeps
-                // the old behaviour (no subtext).
-                val label = if (accountId == "2") AccountStore.numberFor("2") ?: "Account 2" else null
-                NotificationHelper.notifyMessage(applicationContext, chat, name, body, dp, accountId, label)
-            }
-        prefs.edit().putLong(tsKey, maxTs).apply()
-        return maxTs
     }
 
     companion object {

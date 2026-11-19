@@ -5,6 +5,47 @@ Implemented against the copy at `~/workspace/ayxwa-work/impl/AyXwhatsapp`
 Follows `docs/ANDROID_CONTRACT.md` **except FCM** (this app has no Firebase;
 delivery is polling + local notifications — see "Deliberate deviations").
 
+## v307 (8.42, versionCode 306)
+
+- **HOME HEADER STILL "SEPARATED" IN v306 — REAL ROOT CAUSE FOUND.** The
+  v303/v306 revert was faithful: v295→v306 header code is identical. The
+  bar's only container was a StyledSurface filled with the PAGE
+  BACKGROUND at ayxGlassAlpha(0.80) = 0.50 under the default/persisted
+  blur setting, and StyledSurface's glassmorphism branch (persisted
+  UiStyle) multiplies face alpha ×0.55 → ~0.27 of the exact page colour:
+  invisible on a black theme at rest. The visible remains (bare avatar,
+  bare centred title, the actions row's own 0.06-alpha pill) ARE the
+  "separated layout" in the user's screenshots (measured: status band
+  #757575 = the LIGHT platform parent theme's grey showing where the
+  sheet should read; app bg #0F1012). Fix: same v8.30 geometry and
+  TopAppBar content, but the sheet is now a plain Surface filled with
+  surfaceContainer @ 0.94 + a hairline border — a tone above the
+  background in every palette — so no persisted style/blur/theme state
+  can hide the pill again.
+- **NOTIFICATIONS ~15-25s LATE IN v306 — NOW EVENT-DRIVEN.** The FGS
+  worked, but NodeService's poll re-fetched and re-parsed the FULL
+  200-message feed (base64 thumbs, org.json) for BOTH accounts every
+  cycle, then slept 4s: effective period 15-25s. Also, a cache-miss DP
+  fetch (3 retries, up to 20s timeouts) ran BEFORE notify. Fix: the
+  gateway pushes each incoming message to NodeService the moment it is
+  stored (GET /events NDJSON stream, replay-on-connect via ?since=,
+  emitted in handleMessagesBatch right after remember(), before any
+  auto-read/AI work); NodeService posts on receipt (designed latency
+  sub-second), DP from the disk cache only, message-id dedupe shared
+  with a 15s since-based reconciliation poll (kept as fallback, also
+  carries the send-queue flush + AyxSync tick). /messages?since= added.
+- **TWO PERSISTENT NOTICES → ONE (user order "Ye dono remove krde").**
+  A foreground service cannot have zero notices, so: NodeService is the
+  app's ONLY foreground service, posting ONE notice on a new
+  IMPORTANCE_MIN channel ("gateway_min": no status-bar icon, no badge,
+  no sound/vibration, bottom of the shade; new id because channel
+  importance is locked at creation). Gateway2Service is a plain
+  background service again (no startForeground, no foregroundServiceType
+  in the manifest), started from allowed contexts and revived by a
+  NodeService watchdog if :8766 is unreachable >45s. Full removal of
+  the last notice = dropping NodeService's FGS (one call site +
+  manifest type + startForegroundService starts) — isolated on request.
+
 ## v306 (8.41, versionCode 305)
 
 - **NOTIFICATIONS ONLY ARRIVED AFTER OPENING THE APP (user report 2026-11-19 20:07 IST).**

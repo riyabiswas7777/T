@@ -188,19 +188,17 @@
         <!-- v291: second WhatsApp account's gateway in its own process
              (:gateway2). Embedded node::Start asserts if called twice in
              one OS process, so the second gateway cannot live in the main
-             process. v292: plain background service (no foreground
-             notice) — superseded by v306 below. -->
-        <!-- v306: foreground service too, like NodeService (same reason). -->
+             process.
+             v307: PLAIN background service (v306 made it a foreground
+             service too, but the user ordered the second persistent
+             notice removed). NodeService above is the app's ONLY
+             foreground service; this one is kept alive by its allowed
+             start contexts + NodeService's watchdog restarts. -->
         <service
             android:name=".Gateway2Service"
             android:exported="false"
             android:process=":gateway2"
-            android:foregroundServiceType="specialUse"
-            android:stopWithTask="false">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps the second WhatsApp account's gateway connected so its messages and notifications arrive while the app is closed" />
-        </service>
+            android:stopWithTask="false" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
