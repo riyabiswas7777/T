@@ -2787,27 +2787,28 @@ fun GatewayApp(updateBlur: Boolean = false) {
             // UiStyle, blur setting or theme can make the pill invisible
             // again.
             //
-            // v307 STYLE (user order 2026-11-19, from the exteraGram
-            // BlurBGMessage plugin he sent; spec extracted from its
-            // dex): frosted glass on THIS PILL ONLY (not chat bubbles,
-            // not the locked in-chat header) = theme tint at ~50% over
-            // the backdrop + a 1dp white ~28% (0x48) iOS-style outline.
-            // Applied here as: surfaceContainer tint at alpha 0.50, the
-            // app glass branch's diagonal sheen (white 0.14 → clear →
-            // white 0.03), and a 1dp Color.White @ 0.28 border, in both
-            // light and dark themes. HONEST LIMIT: the app has NO true
-            // backdrop-blur sampler (StyledSurface's glass is alpha +
-            // sheen; BlurHelper blurs a caller-provided background
-            // layer, and a Scaffold topBar has none) — so the live list
-            // behind the pill is tinted, not blur-sampled. A real
-            // backdrop blur needs a new dependency (e.g. Haze); flagged
-            // in the v307 report, not silently faked.
+            // v308 (user order 2026-11-20): the v307 frosted-glass
+            // styling (surfaceContainer tint @ 0.50 + diagonal sheen +
+            // 1dp white @ 0.28 outline, from the BlurBGMessage plugin)
+            // is REMOVED — the user rejected the blur look and ordered
+            // the ORIGINAL header back ("jo mene diya tha"). Restored
+            // below is the v8.30 (v295, commit deeb05a; restored
+            // verbatim once before in v303 b9318a7) design with its
+            // source parameters: fill = the PAGE BACKGROUND colour
+            // (v169: `surface` read as a second, different background
+            // floating over the page on the light theme), alpha 0.80
+            // (the design constant ayxGlassAlpha received before any
+            // settings reduction), shadowElevation 0 (v169: the black
+            // Material shadow ringed the bar on dark themes),
+            // tonalElevation 0, bottom corners 26dp, -4dp offset, NO
+            // border, NO sheen. Rendered through a plain Surface with
+            // those values HARD-CODED — ayxGlassAlpha, UiStyleStore
+            // and StyledSurface are NOT consulted, so the v307
+            // invisibility chain (intended fill × ~0.27 from persisted
+            // state) cannot recur, and the look is the original.
             if (openChat == null) {
-            Surface(color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.50f), shadowElevation = 6.dp, tonalElevation = 0.dp,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+            Surface(color = MaterialTheme.colorScheme.background.copy(alpha = 0.80f), shadowElevation = 0.dp, tonalElevation = 0.dp,
                 shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp), modifier = Modifier.fillMaxWidth().offset(y = (-4).dp)) {
-            Box {
-            Box(Modifier.matchParentSize().background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.14f), Color.Transparent, Color.White.copy(alpha = 0.03f)))))
             CenterAlignedTopAppBar(
                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = Color.Transparent),
                 title = {
@@ -2916,7 +2917,6 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     }
                 }
             )
-            }
             }
             }
         }

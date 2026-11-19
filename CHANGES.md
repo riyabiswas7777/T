@@ -5,6 +5,23 @@ Implemented against the copy at `~/workspace/ayxwa-work/impl/AyXwhatsapp`
 Follows `docs/ANDROID_CONTRACT.md` **except FCM** (this app has no Firebase;
 delivery is polling + local notifications — see "Deliberate deviations").
 
+## v308 (8.43, versionCode 307)
+
+- **FROSTED-GLASS HEADER STYLE REMOVED (user order 2026-11-20) —
+  ORIGINAL v8.30 HEADER LOOK RESTORED.** The user rejected the
+  BlurBGMessage frosted style v307 added to the home header pill and
+  ordered the original header back ("jo mene diya tha", blur wala
+  remove krde). The surfaceContainer tint @ 0.50, the diagonal sheen
+  and the 1dp white @ 0.28 outline are gone. The pill is again the
+  v8.30 (v295) design with its source parameters — fill = page
+  background colour @ alpha 0.80, shadowElevation 0, tonalElevation 0,
+  bottom 26dp corners, −4dp offset, no border, no sheen — rendered
+  through v307's plain-Surface sheet with those values HARD-CODED, so
+  the persisted-state alpha chain (ayxGlassAlpha × StyledSurface
+  glass branch → ~0.27) stays fully bypassed and the pill cannot be
+  hidden again. Nothing else changes: the event-driven notification
+  path, the FGS full removal, and every other v307 fix are untouched.
+
 ## v307 (8.42, versionCode 306)
 
 - **HOME HEADER STILL "SEPARATED" IN v306 — REAL ROOT CAUSE FOUND.** The
