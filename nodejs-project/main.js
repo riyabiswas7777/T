@@ -335,6 +335,7 @@ try {
   const loaded = JSON.parse(fs.readFileSync(STATUS_FILE, 'utf8'))
   const cutoff = Date.now() - 24 * 3600 * 1000
   if (Array.isArray(loaded)) statuses = loaded.filter(x => x && x.ts && x.ts > cutoff)
+  for (const x of statuses) if (x && looksLikeOpaqueBlob(x.text)) x.text = ''   // v306: same blob heal as loadMessages
 } catch (_) { statuses = [] }
 // SD2: tombstones for statuses deleted on WhatsApp (by the contact, or by me on
 // another device). Sender + name + ts survive; media does not. Persisted so a
@@ -646,6 +647,11 @@ function loadMessages() {
     if (Array.isArray(arr)) {
       const seenIds = new Set()
       msgLog = arr.filter(e => { if (!e) return false; if (!e.id) return true; if (seenIds.has(e.id)) return false; seenIds.add(e.id); return true })
+      // v306: heal entries stored by older builds whose "text" is a raw
+      // encoded payload (see looksLikeOpaqueBlob) — blanking it makes the
+      // chat list / notifications fall back to the media placeholder
+      // instead of showing the blob forever.
+      for (const e of msgLog) if (e && looksLikeOpaqueBlob(e.text)) e.text = ''
       for (const e of msgLog) { if (e && e.chat && String(e.chat).endsWith('@lid') && lidToPn.has(baseJid(e.chat))) e.chat = lidToPn.get(baseJid(e.chat)); if (e && e.id) msgStore.set(e.id, e) }
       // Rebuild chat last-* from the persisted log so the chat list is
       // complete even before Baileys re-syncs chats on reconnect.
@@ -664,13 +670,37 @@ async function loadAuth() {
   log('auth loaded from', AUTH_DIR, 'paired=', status.registered, 'me=', status.me)
 }
 
+// v306: an opaque encoded token is NOT message text. Some incoming message
+// types carry long base64/base64url payloads in nested fields (key material,
+// hashes, ids, secrets); the old deepText() harvester below could surface
+// one of those as the message "text", so the chat list and the notification
+// showed a raw blob (user report 2026-11-19: a 54-char "AQ.…" string as a
+// chat's last message, in both the list and the notification shade). A
+// string is treated as an opaque blob when it is one long token made only
+// of encoding characters, with the mixed-case + digit mix that real
+// sentences never have (real text has spaces or punctuation).
+function looksLikeOpaqueBlob(s) {
+  if (typeof s !== 'string') return false
+  const t = s.trim()
+  if (t.length < 24) return false
+  if (/\s/.test(t)) return false
+  if (!/^[A-Za-z0-9_\-+/.=]+$/.test(t)) return false
+  return /[a-z]/.test(t) && /[A-Z]/.test(t) && /[0-9]/.test(t)
+}
+// The string when it is plausible human text, '' otherwise.
+function cleanText(s) {
+  return (typeof s === 'string' && s.trim() && !looksLikeOpaqueBlob(s)) ? s : ''
+}
+
 // last-resort: dig through nested message objects for any readable text field
 function deepText(obj, depth) {
   if (!obj || typeof obj !== 'object' || depth > 6) return ''
   const keys = ['conversation', 'text', 'caption', 'hydratedContentText', 'contentText', 'selectedDisplayText', 'displayText', 'title', 'description']
-  for (const k of keys) if (typeof obj[k] === 'string' && obj[k].trim()) return obj[k].trim()
+  for (const k of keys) if (typeof obj[k] === 'string' && obj[k].trim() && !looksLikeOpaqueBlob(obj[k])) return obj[k].trim()
   for (const k of Object.keys(obj)) {
-    if (k === 'contextInfo' || k === 'key' || k === 'jpegThumbnail') continue
+    // v306: never harvest from key material / protocol subtrees — they hold
+    // encoded payloads, never user-visible text.
+    if (k === 'contextInfo' || k === 'key' || k === 'jpegThumbnail' || k === 'messageContextInfo' || k === 'senderKeyDistributionMessage' || k === 'deviceListMetadata') continue
     const v = obj[k]
     if (v && typeof v === 'object') { const r = deepText(v, depth + 1); if (r) return r }
   }
@@ -762,6 +792,9 @@ function extractText(m) {
     || ''
   // business/interactive messages: body may be nested deeper — dig for it
   if (!base) base = deepText(m, 0)
+  // v306: never surface an opaque encoded payload as message text, whichever
+  // field it arrived in — blank text falls back to the media placeholder.
+  if (looksLikeOpaqueBlob(base)) base = ''
   const footer = m.interactiveMessage?.footer?.text
     || m.templateMessage?.hydratedTemplate?.hydratedFooterText
     || m.templateMessage?.hydratedFourRowTemplate?.hydratedFooterText
@@ -769,7 +802,7 @@ function extractText(m) {
   // v221: Button lines NOT appended — app renders structured buttons from extractButtons().
   // (buttonLines kept for backward compat if needed, but not used in text)
   let full = base
-  if (footer && footer.trim() && footer.trim() !== base) full += (full ? '\n' : '') + footer.trim()
+  if (footer && footer.trim() && footer.trim() !== base && !looksLikeOpaqueBlob(footer)) full += (full ? '\n' : '') + footer.trim()
   return full
 }
 
@@ -1874,7 +1907,9 @@ async function enrichMedia(msg, entry) {
   const [type, node, ext] = kind
   const name = (msg.key.id || Date.now()) + '.' + ext
   const thumb = node.jpegThumbnail ? Buffer.from(node.jpegThumbnail).toString('base64') : null
-  const caption = node.caption || node.fileName || ''
+  // v306: caption/fileName become the entry text when there is none — keep
+  // encoded payloads out of there too (see looksLikeOpaqueBlob).
+  const caption = cleanText(node.caption) || cleanText(node.fileName)
   entry.media = { name, type, thumb, saved: false }
   if (!entry.text) entry.text = caption
   if (settings.saveMedia || type === 'image' || type === 'video' || type === 'sticker' || (type === 'audio' && settings.aiReplyVoice)) {
@@ -2011,7 +2046,10 @@ async function handleMessagesBatch({ messages, type }) {
       // Group chats: attach the Baileys GROUP SUBJECT as chatName. entry.name
       // is the SENDER's pushName for group messages — the app must use
       // chatName (never name) for group titles, or rows show a person's name.
-      if (from && String(from).endsWith('@g.us')) entry.chatName = await fetchGroupSubject(from)
+      // v306: never let a slow/hung groupMetadata stall this chat's queue —
+      // a stalled queue means no notifications for that chat until the app
+      // is reopened. The subject backfills from the cache in remember().
+      if (from && String(from).endsWith('@g.us')) entry.chatName = await Promise.race([fetchGroupSubject(from), new Promise(r => setTimeout(() => r(''), 4000))])
       if (fromMe) entry.status = (typeof msg.status === 'number' ? msg.status : 1)  // 1 pending,2 sent,3 delivered,4 read
       if (isForwarded(msg.message)) entry.forwarded = true
       entry.quoted = quotedOf(msg.message)

@@ -49,6 +49,44 @@ object NotificationHelper {
     const val CHANNEL_UPDATES = "ayx_updates"
     const val EXTRA_OPEN_AYX_UPDATES = "open_ayx_updates"
 
+    /** v306: quiet channel for the gateway foreground-service notice. */
+    const val CHANNEL_GATEWAY = "gateway"
+
+    fun ensureGatewayChannel(ctx: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = ctx.getSystemService(NotificationManager::class.java)
+            if (mgr.getNotificationChannel(CHANNEL_GATEWAY) == null) {
+                val ch = NotificationChannel(CHANNEL_GATEWAY, "Background connection", NotificationManager.IMPORTANCE_LOW)
+                ch.setShowBadge(false)
+                mgr.createNotificationChannel(ch)
+            }
+        }
+    }
+
+    /**
+     * v306: the minimal ongoing notice Android requires to keep the gateway
+     * services in the foreground (IMPORTANCE_LOW: no sound, no badge, sits
+     * at the bottom of the shade). Without a foreground service the gateway
+     * process is killed in the background and messages/notifications only
+     * arrive after the app is reopened (user report 2026-11-19).
+     */
+    fun gatewayNotification(ctx: Context, text: String): android.app.Notification {
+        ensureGatewayChannel(ctx)
+        val openIntent = Intent(ctx, MainActivity::class.java)
+            .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+        val openPending = PendingIntent.getActivity(ctx, 4200, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        return NotificationCompat.Builder(ctx, CHANNEL_GATEWAY)
+            .setSmallIcon(notifIcon(ctx))
+            .setContentTitle("WhatsAyX")
+            .setContentText(text)
+            .setColor(NOTIF_COLOR)
+            .setOngoing(true)
+            .setContentIntent(openPending)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+
     fun ensureChannel(ctx: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val mgr = ctx.getSystemService(NotificationManager::class.java)

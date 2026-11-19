@@ -4,6 +4,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
@@ -19,6 +20,12 @@ import kotlinx.coroutines.cancel
  * v292: the foreground notice is gone (user order) — this is a plain
  * background service now, like NodeService; account 2's gateway lives
  * only while the app process lives.
+ *
+ * v306: FOREGROUND service again, like NodeService (user report
+ * 2026-11-19: notifications only arrived after opening the app — a
+ * plain background service is killed with its process and cannot
+ * restart itself on Android 12+). Quiet IMPORTANCE_LOW notice, see
+ * NotificationHelper.gatewayNotification.
  *
  * WHY A SECOND PROCESS: embedded node::Start asserts (SIGABRT, whole app
  * dies) if called twice in one OS process (v195). The second gateway
@@ -89,10 +96,14 @@ class Gateway2Service : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // v292: no foreground notice anymore — plain background service.
+        // v306: startForeground FIRST, before any early return — a service
+        // started via startForegroundService that never calls it is killed
+        // by the system.
+        runCatching { startForeground(GATEWAY_NOTIF_ID, NotificationHelper.gatewayNotification(applicationContext, "Account 2 connected")) }
         // Integrity gate: on a failed verdict the gateway stays dead —
         // stop immediately without starting Node.
         if (!AyxIntegrity.ok(this)) {
+            runCatching { stopForeground(true) }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -115,6 +126,7 @@ class Gateway2Service : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { stopForeground(true) }   // v306: drop the FGS notice with the service
         scope.cancel()
         releaseLocks()
         if (allowRestart && runBackgroundOn()) NodeRestartReceiver.scheduleRestart(applicationContext)
@@ -136,6 +148,8 @@ class Gateway2Service : Service() {
 
     companion object {
         private const val TAG = "Gateway2Service"
+        // v306: id of this service's foreground notice (NodeService uses 4201).
+        private const val GATEWAY_NOTIF_ID = 4202
 
         /**
          * False only when the user explicitly turned "Run in background"
@@ -154,10 +168,14 @@ class Gateway2Service : Service() {
             } catch (_: Exception) { return }
             allowRestart = true
             val i = Intent(ctx, Gateway2Service::class.java)
-            // v292: plain background service — no foreground notice anymore.
-            // A background start can be blocked on Android 12+; the next
-            // app open revives it.
-            runCatching { ctx.startService(i) }
+            // v306: foreground-service start (see NodeService.start). A
+            // background FGS start outside an exemption window can still
+            // throw on Android 12+ — runCatching keeps the caller safe;
+            // the alarm/boot receiver paths and the next app open are the
+            // fallbacks.
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i) else ctx.startService(i)
+            }
         }
 
         fun stop(ctx: Context) {

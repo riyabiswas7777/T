@@ -4,6 +4,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.PowerManager
 import android.util.Log
 import android.os.IBinder
@@ -16,7 +17,19 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
 
-/** v292: plain background service keeping the node process (and the WhatsApp socket) alive while the app runs. The "AyX running" foreground notice was removed on user order — no persistent notification anymore, so the gateway lives only while the app process lives. */
+/** v292: plain background service keeping the node process (and the WhatsApp socket) alive while the app runs. The "AyX running" foreground notice was removed on user order — no persistent notification anymore, so the gateway lives only while the app process lives.
+ *
+ * v306: FOREGROUND service again (user report 2026-11-19: notifications
+ * only arrived after opening the app). The v292 design could not work on
+ * modern Android: a plain background service dies with the process (swipe
+ * / Doze / OEM cleaner), and on Android 12+ a dead background service
+ * cannot restart itself — startService from the background throws, so the
+ * START_STICKY / onDestroy / alarm paths below were best-effort at best
+ * and the gateway stayed dead until the next manual app open. A
+ * foreground service is the only normal-Android mechanism that keeps the
+ * process (Node socket + the notification poll loop below) alive; the
+ * notice is the quietest Android allows (IMPORTANCE_LOW, no sound, no
+ * badge — see NotificationHelper.gatewayNotification). */
 class NodeService : Service() {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     override fun onBind(intent: Intent?): IBinder? = null
@@ -66,10 +79,14 @@ class NodeService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // v292: no foreground notice anymore — plain background service.
+        // v306: startForeground FIRST, before any early return — a service
+        // started via startForegroundService that never calls it is killed
+        // by the system (ForegroundServiceDidNotStartInTimeException).
+        runCatching { startForeground(GATEWAY_NOTIF_ID, NotificationHelper.gatewayNotification(applicationContext, "Connected")) }
         // Integrity gate: on a failed verdict the gateway stays dead —
         // stop immediately without starting Node or the polling loop.
         if (!AyxIntegrity.ok(this)) {
+            runCatching { stopForeground(true) }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -79,13 +96,12 @@ class NodeService : Service() {
     }
 
     /**
-     * App swiped away from recents. v292: the gateway is a plain
-     * background service now (no foreground notice), so a swipe kills
-     * the process and live notifications stop until the app is opened
-     * again. The restart paths below are best-effort only: START_STICKY
-     * redelivery + an AlarmManager restart via NodeRestartReceiver.
-     * Force-Stop still blocks ALL restarts until the app is reopened
-     * (Android rule, cannot be bypassed).
+     * App swiped away from recents. v306: this service is a foreground
+     * service with stopWithTask=false, so a swipe no longer stops it at
+     * all — the alarm scheduling below is now only a belt-and-braces path
+     * for OEM builds that kill the process anyway. Force-Stop still
+     * blocks ALL restarts until the app is reopened (Android rule,
+     * cannot be bypassed).
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
@@ -95,6 +111,7 @@ class NodeService : Service() {
     }
 
     override fun onDestroy() {
+        runCatching { stopForeground(true) }   // v306: drop the FGS notice with the service
         scope.cancel()
         releaseLocks()  // F2: always release, even on system kill
         // If the system killed us (not a user stop()), come back.
@@ -117,9 +134,14 @@ class NodeService : Service() {
         try {
             Log.i(TAG, "NodeService restarting after $reason")
             NodeRuntime.ensureStarted(applicationContext)
-            val i = Intent(applicationContext, NodeService::class.java)
-            // v292: plain background service — no foreground notice anymore.
-            applicationContext.startService(i)
+            // v306: go through start() so the restart uses
+            // startForegroundService like every other entry point (a raw
+            // startService from this dying/background context throws on
+            // Android 12+ and the restart silently never happened). The
+            // NodeRestartReceiver alarm scheduled by the callers is the
+            // reliable path — an exact-alarm delivery is exempt from the
+            // background FGS-start ban.
+            start(applicationContext)
         } catch (e: Exception) {
             Log.w(TAG, "restart after $reason failed: ${e.message}")
         }
@@ -180,7 +202,9 @@ class NodeService : Service() {
             .groupBy { it.chat }.forEach { (chat, group) ->
                 val m = group.maxByOrNull { it.ts }!!
                 val dp = try { GatewayClient.dpBytesOn(port, chat)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } } catch (_: Exception) { null }
-                val body = if (m.text.isNotBlank()) m.text else if (m.mediaType != null) "[" + m.mediaType + "]" else ""
+                // v306: a stored opaque blob is not a notification body —
+                // fall back to the media placeholder (see GatewayClient).
+                val body = if (m.text.isNotBlank() && !GatewayClient.isOpaqueBlobText(m.text)) m.text else if (m.mediaType != null) "[" + m.mediaType + "]" else ""
                 val name = group.firstOrNull { !it.name.isNullOrBlank() }?.name ?: chat.substringBefore("@")
                 // Account 2's label is its saved number (so the user can
                 // tell which account a message is for); account 1 keeps
@@ -194,6 +218,9 @@ class NodeService : Service() {
 
     companion object {
         private const val TAG = "NodeService"
+        // v306: id of the gateway foreground-service notice (NotificationHelper
+        // uses 4200 for its tap PendingIntent; BroadcastService has its own).
+        private const val GATEWAY_NOTIF_ID = 4201
 
         /**
          * False only when the user explicitly turned "Run in background"
@@ -211,14 +238,15 @@ class NodeService : Service() {
             if (!AyxIntegrity.ok(ctx)) return
             allowRestart = true
             val i = Intent(ctx, NodeService::class.java)
-            // v292: plain background service — no foreground notice anymore.
-            // v304: runCatching — on Android 12+ a background start while
-            // the app is in the background throws
-            // BackgroundServiceStartNotAllowedException; a bare
-            // startService here would crash the caller (e.g. the account
-            // switcher / the poll loop's ensureActiveGateway path).
-            runCatching { ctx.startService(i) }
-                .onFailure { Log.w(TAG, "NodeService.start failed: ${it.message}") }
+            // v306: foreground-service start (the service calls
+            // startForeground in onStartCommand). runCatching (kept from
+            // v304): a background FGS start outside an exemption window
+            // still throws on Android 12+ — the caller must never crash
+            // for it; the alarm/boot receiver paths and the next app open
+            // are the fallbacks.
+            runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i) else ctx.startService(i)
+            }.onFailure { Log.w(TAG, "NodeService.start failed: ${it.message}") }
         }
 
         fun stop(ctx: Context) {

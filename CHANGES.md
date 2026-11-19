@@ -5,6 +5,62 @@ Implemented against the copy at `~/workspace/ayxwa-work/impl/AyXwhatsapp`
 Follows `docs/ANDROID_CONTRACT.md` **except FCM** (this app has no Firebase;
 delivery is polling + local notifications — see "Deliberate deviations").
 
+## v306 (8.41, versionCode 305)
+
+- **NOTIFICATIONS ONLY ARRIVED AFTER OPENING THE APP (user report 2026-11-19 20:07 IST).**
+  Root cause: since v292 the gateway services (NodeService, Gateway2Service)
+  were PLAIN background services (the "AyX running" foreground notice had
+  been removed on user order). A plain background service dies with the app
+  process (recents swipe / Doze / OEM cleaner), and on Android 12+ it
+  cannot restart itself from the background — `startService` throws
+  `BackgroundServiceStartNotAllowedException` — so the START_STICKY /
+  onDestroy / alarm restarts were best-effort and the gateway (Node socket
+  + the 4 s notification poll loop) stayed dead until the user reopened
+  the app. Everything received in that window only surfaced on reopen.
+  Fix: both services are FOREGROUND services again (manifest
+  `foregroundServiceType="specialUse"` + `stopWithTask="false"`, the
+  already-declared FOREGROUND_SERVICE / _SPECIAL_USE permissions),
+  started via `startForegroundService`, calling `startForeground` first
+  in `onStartCommand`; restarts go through the same path (the exact-alarm
+  NodeRestartReceiver delivery is exempt from the Android 12+ background
+  FGS-start ban). The notice is the quietest Android allows: a dedicated
+  IMPORTANCE_LOW channel, no sound, no badge
+  (`NotificationHelper.gatewayNotification`). This deliberately reverses
+  the v292 "no persistent notice" choice — on modern Android there is no
+  other way to keep a gateway alive; WhatsApp itself runs one.
+- **RAW BLOB AS MESSAGE TEXT (same report — a 54-char "AQ.…" string shown
+  as a chat's last message and in its notification).** Root cause: the
+  gateway's `extractText` falls back to `deepText`, a heuristic harvester
+  that returns the first string found under keys like text/caption/title
+  at ANY depth of the message object; for uncommon message types that is
+  an encoded protocol payload (base64/base64url), not user text. Fix
+  (gateway, `nodejs-project/main.js`): `looksLikeOpaqueBlob` — a single
+  long token of encoding characters with a mixed-case + digit mix is
+  never text; `deepText` no longer descends into `messageContextInfo` /
+  `senderKeyDistributionMessage` / `deviceListMetadata` and rejects blob
+  candidates; `extractText` blanks a blob body/footer; `enrichMedia`
+  captions go through `cleanText`; entries already stored on disk with a
+  blob text are healed (blanked → media placeholder) on load, for both
+  messages and statuses. App-side backstop with the same heuristic
+  (`GatewayClient.isOpaqueBlobText`) in the chat-list preview and the
+  notification poll, so even a cached blob never renders. Also defensive:
+  a hung `groupMetadata` can no longer stall a group chat's processing
+  queue (4 s race; the subject backfills from cache).
+- **HOME HEADER BROKE AFTER APP RESTART (same report — correct right
+  after the update, ruined after restarting: avatar / title / action
+  icons floating as separate pieces instead of the single v8.30 glass
+  pill).** Root cause: the v304 header "overlap fix" cluster — Scaffold
+  `contentWindowInsets = 0`, `WindowInsets.statusBars` on the
+  CenterAlignedTopAppBar, the -4dp offset removed, `topBorder = false`
+  (new border-skipping-top drawing), plus `enableEdgeToEdge()` and the
+  window-background drop in onCreate. v303's header (the exact v8.30
+  build the user approved) had none of it. Fix: the whole cluster is
+  reverted — the header block, Scaffold insets and startup window
+  behaviour are byte-for-byte v303 again (v305's splash-exit NPE fix,
+  myJid seeding, isSessionActive and the connection hardening all stay).
+  StyledSurface keeps its `topBorder` parameter (default = full border);
+  nothing passes `false` anymore.
+
 ## v305 (8.40, versionCode 304)
 
 - **STARTUP CRASH FIX (user-reported 2026-11-19 00:23 IST, Nothing Phone / Android 17, v304).**

@@ -93,6 +93,23 @@ object GatewayClient {
                    val chatName: String? = null,
                    val buttons: List<MsgButton> = emptyList())
 
+    /**
+     * v306: true when [s] is an opaque encoded payload rather than human
+     * text (one long token, encoding characters only, mixed case + digits —
+     * real sentences have spaces or punctuation). The gateway filters these
+     * out of Msg.text itself (extractText in main.js); this is the app-side
+     * backstop for entries already stored/cached by older builds, so a raw
+     * blob never renders as a chat preview or notification body — callers
+     * fall back to the media placeholder instead.
+     */
+    fun isOpaqueBlobText(s: String): Boolean {
+        val t = s.trim()
+        if (t.length < 24) return false
+        if (t.any { it.isWhitespace() }) return false
+        if (!t.all { it.isLetterOrDigit() || it == '_' || it == '-' || it == '+' || it == '/' || it == '.' || it == '=' }) return false
+        return t.any { it.isLowerCase() } && t.any { it.isUpperCase() } && t.any { it.isDigit() }
+    }
+
     // v223: Force gateway reconnection
     suspend fun reconnect(): Boolean = withContext(Dispatchers.IO) {
         try {

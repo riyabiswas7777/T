@@ -36,7 +36,6 @@ import java.io.File
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import androidx.activity.ComponentActivity
-import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.BackHandler
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -631,8 +630,6 @@ class MainActivity : ComponentActivity() {
         // skeleton — and the splash never blocks startup on Node or
         // network. Exit is the Orion M3 motion: icon scales 1.6x over
         // 320ms on the M3 emphasized easing, view fades to 0 over 320ms.
-        // enableEdgeToEdge() goes before super.onCreate() too, so the
-        // splash itself draws edge-to-edge (no status-bar inset on it).
         installSplashScreen().apply {
             val t0 = android.os.SystemClock.elapsedRealtime()
             setKeepOnScreenCondition {
@@ -660,19 +657,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        enableEdgeToEdge()
+        // v306: NO enableEdgeToEdge() call and NO window-background drop
+        // here — both were v304 additions and are reverted together with
+        // the rest of the v304 header/inset cluster (see the Scaffold in
+        // GatewayApp): that cluster is what broke the home header on cold
+        // restarts (user report 2026-11-19 — correct right after the
+        // update, ruined after restarting the app). Window/startup
+        // behaviour is exactly v303's again.
         super.onCreate(savedInstanceState)
-        // v304: the window background (plain black) is only needed until
-        // the first frame is drawn — drop it after that so the window
-        // stops overdrawing a background the Compose content already
-        // covers. Two frame callbacks: the first fires at the start of
-        // the next frame, the second at the start of the frame after —
-        // i.e. once the first frame has actually been drawn.
-        android.view.Choreographer.getInstance().postFrameCallback {
-            android.view.Choreographer.getInstance().postFrameCallback {
-                runCatching { window.setBackgroundDrawable(null) }
-            }
-        }
         // v147: from here on, any crash is saved as a report file and the
         // user is offered a one-tap email report on the next launch.
         CrashReporter.install(applicationContext)
@@ -1271,11 +1263,13 @@ private fun groupSenderName(m: GatewayClient.Msg): String {
  * Never blank when a last message exists: text -> media placeholder ->
  * "[message]". Group rows prefix the sender ("Sender: text"); own messages
  * prefix "You: "; 1:1 incoming messages have no prefix.
+ * v306: a stored opaque blob (older builds could save one as Msg.text) is
+ * NOT text — it falls through to the media placeholder like blank text.
  */
 private fun chatPreview(m: GatewayClient.Msg, isGroup: Boolean): String {
     val body = when {
         m.deleted -> "deleted"
-        m.text.isNotBlank() -> m.text
+        m.text.isNotBlank() && !GatewayClient.isOpaqueBlobText(m.text) -> m.text
         m.mediaType != null -> if (m.mediaType == "sticker") "Sticker" else "[${m.mediaType}]"
         m.mediaName != null -> "[media]"
         else -> "[message]"
@@ -2748,12 +2742,10 @@ fun GatewayApp(updateBlur: Boolean = false) {
     // v209: In-app CameraX camera REMOVED per user — back to system default camera.
 
     Scaffold(
-        // v304: the Scaffold adds NO insets of its own — the home header
-        // is edge-to-edge and manages the status bar itself (the
-        // CenterAlignedTopAppBar's windowInsets below). The Scaffold's
-        // default insets pushed the content down and, together with the
-        // old -4dp header offset, clipped the bar into the status bar.
-        contentWindowInsets = WindowInsets(0.dp, 0.dp, 0.dp, 0.dp),
+        // v306: NO contentWindowInsets override — the Scaffold default,
+        // exactly as v303. v304 set it to 0 as part of its header
+        // "overlap fix"; that whole cluster is reverted in this build
+        // (see the topBar below).
         floatingActionButton = {
             if (isSessionActive && openChat == null && screen == "chats") {
                 if (chatsPage == 1) Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -2782,13 +2774,19 @@ fun GatewayApp(updateBlur: Boolean = false) {
             // pill container (0.06 alpha) around the search/settings icons. Chat screen keeps
             // its own (locked) ChatGlassHeader; this bar is home/settings/newchat/profile only.
             // Glass header: translucent so the list scrolls behind it. Chat screen has its own header.
-            // v304: the -4dp offset is REMOVED — it pulled the bar 4dp up into the
-            // status bar, clipping the bar's top edge and drawing its border
-            // stroke across y=0 over the status icons. The bar now sits flush
-            // at y=0, the TopAppBar takes WindowInsets.statusBars, and
-            // topBorder=false keeps the glass border off the top edge. The
-            // v8.30 DESIGN (centered title, glass pill, 26dp bottom round)
-            // is unchanged — only the overlap/clipping is fixed.
+            // v306: v304's header "overlap fix" REVERTED in full — the -4dp
+            // offset is back, the TopAppBar uses its default insets, the
+            // glass border is whole again, and the Scaffold above uses its
+            // default content insets. v304's cluster (Scaffold insets 0 +
+            // statusBars on the bar + offset removal + topBorder=false +
+            // enableEdgeToEdge + window-background drop) is what broke
+            // this header on cold restarts (user report 2026-11-19:
+            // correct right after the update, ruined after restarting
+            // the app — avatar/title/actions floating as separate pieces
+            // instead of one glass pill). This block is byte-for-byte the
+            // v303 / v8.30 header again. Do NOT "fix" the overlap again
+            // without device-checking BOTH a first launch and a cold
+            // restart.
             if (openChat == null) {
             // v169 (user): the bar is tinted with the PAGE's own background
             // color (the Scaffold container color), not `surface` — on the
@@ -2800,9 +2798,8 @@ fun GatewayApp(updateBlur: Boolean = false) {
             // themes. The glass alpha (his Blur & Animation setting) is
             // unchanged.
             StyledSurface(color = MaterialTheme.colorScheme.background.copy(alpha = ayxGlassAlpha(0.80f, BlurElement.NAVIGATION)), shadowElevation = 0.dp, tonalElevation = 0.dp,
-                shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp), topBorder = false, modifier = Modifier.fillMaxWidth()) {
+                shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp), modifier = Modifier.fillMaxWidth().offset(y = (-4).dp)) {
             CenterAlignedTopAppBar(
-                windowInsets = WindowInsets.statusBars,
                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = Color.Transparent),
                 title = {
                     // v161: searching no longer replaces this header — the

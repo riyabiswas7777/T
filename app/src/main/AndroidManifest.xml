@@ -160,9 +160,20 @@
             </intent-filter>
         </activity-alias>
 
+        <!-- v306: FOREGROUND service again (was a plain background service
+             in v292 — it died with the process and notifications only
+             arrived after reopening the app). specialUse like
+             BroadcastService; stopWithTask=false so a recents swipe does
+             not stop the gateway. -->
         <service
             android:name=".NodeService"
-            android:exported="false" />
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the WhatsApp gateway connected so messages and notifications arrive while the app is closed" />
+        </service>
         <!-- v289: Broadcast sending keeps going after Back / app-close.
              Foreground service with a specialUse subtype; the subtype
              describes the user-started broadcast send loop. -->
@@ -177,12 +188,19 @@
         <!-- v291: second WhatsApp account's gateway in its own process
              (:gateway2). Embedded node::Start asserts if called twice in
              one OS process, so the second gateway cannot live in the main
-             process. v292: plain background service now (no foreground
-             notice), like NodeService. -->
+             process. v292: plain background service (no foreground
+             notice) — superseded by v306 below. -->
+        <!-- v306: foreground service too, like NodeService (same reason). -->
         <service
             android:name=".Gateway2Service"
             android:exported="false"
-            android:process=":gateway2" />
+            android:process=":gateway2"
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the second WhatsApp account's gateway connected so its messages and notifications arrive while the app is closed" />
+        </service>
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
