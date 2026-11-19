@@ -2782,15 +2782,32 @@ fun GatewayApp(updateBlur: Boolean = false) {
             // why the revert changed nothing on his device; the v304
             // cluster was never the cause. The fix keeps the v8.30
             // geometry (full width, bottom 26dp corners, -4dp offset,
-            // TopAppBar content untouched) but fills the sheet with
-            // surfaceContainer — a tone ABOVE the background in every
-            // palette (incl. Material You / dusk / OLED) — at 0.94 alpha
-            // through a plain Surface, so NO persisted UiStyle, blur
-            // setting or theme can make the pill invisible again.
+            // TopAppBar content untouched) and renders the sheet through
+            // a plain Surface with FIXED parameters — no persisted
+            // UiStyle, blur setting or theme can make the pill invisible
+            // again.
+            //
+            // v307 STYLE (user order 2026-11-19, from the exteraGram
+            // BlurBGMessage plugin he sent; spec extracted from its
+            // dex): frosted glass on THIS PILL ONLY (not chat bubbles,
+            // not the locked in-chat header) = theme tint at ~50% over
+            // the backdrop + a 1dp white ~28% (0x48) iOS-style outline.
+            // Applied here as: surfaceContainer tint at alpha 0.50, the
+            // app glass branch's diagonal sheen (white 0.14 → clear →
+            // white 0.03), and a 1dp Color.White @ 0.28 border, in both
+            // light and dark themes. HONEST LIMIT: the app has NO true
+            // backdrop-blur sampler (StyledSurface's glass is alpha +
+            // sheen; BlurHelper blurs a caller-provided background
+            // layer, and a Scaffold topBar has none) — so the live list
+            // behind the pill is tinted, not blur-sampled. A real
+            // backdrop blur needs a new dependency (e.g. Haze); flagged
+            // in the v307 report, not silently faked.
             if (openChat == null) {
-            Surface(color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f), shadowElevation = 6.dp, tonalElevation = 0.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)),
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.50f), shadowElevation = 6.dp, tonalElevation = 0.dp,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
                 shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp), modifier = Modifier.fillMaxWidth().offset(y = (-4).dp)) {
+            Box {
+            Box(Modifier.matchParentSize().background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.14f), Color.Transparent, Color.White.copy(alpha = 0.03f)))))
             CenterAlignedTopAppBar(
                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = Color.Transparent),
                 title = {
@@ -2899,6 +2916,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     }
                 }
             )
+            }
             }
             }
         }

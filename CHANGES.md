@@ -18,10 +18,17 @@ delivery is polling + local notifications — see "Deliberate deviations").
   "separated layout" in the user's screenshots (measured: status band
   #757575 = the LIGHT platform parent theme's grey showing where the
   sheet should read; app bg #0F1012). Fix: same v8.30 geometry and
-  TopAppBar content, but the sheet is now a plain Surface filled with
-  surfaceContainer @ 0.94 + a hairline border — a tone above the
-  background in every palette — so no persisted style/blur/theme state
-  can hide the pill again.
+  TopAppBar content, but the sheet is now a plain Surface with FIXED
+  parameters, so no persisted style/blur/theme state can hide the pill
+  again. Style (user order, from his exteraGram BlurBGMessage plugin,
+  spec extracted from its dex): frosted glass on the home pill ONLY —
+  surfaceContainer tint @ 0.50 (the plugin's ~50% theme tint), the app
+  glass branch's diagonal sheen, and a 1dp white @ 0.28 (0x48) outline,
+  both themes. Honest limit: the app has no true backdrop-blur sampler
+  (StyledSurface glass = alpha + sheen; BlurHelper blurs a provided
+  background layer, a Scaffold topBar has none), so the list behind the
+  pill is tinted, not blur-sampled — a real backdrop blur would need a
+  new dependency (e.g. Haze), flagged for the user's decision.
 - **NOTIFICATIONS ~15-25s LATE IN v306 — NOW EVENT-DRIVEN.** The FGS
   worked, but NodeService's poll re-fetched and re-parsed the FULL
   200-message feed (base64 thumbs, org.json) for BOTH accounts every
