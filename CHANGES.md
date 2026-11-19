@@ -34,17 +34,21 @@ delivery is polling + local notifications — see "Deliberate deviations").
   sub-second), DP from the disk cache only, message-id dedupe shared
   with a 15s since-based reconciliation poll (kept as fallback, also
   carries the send-queue flush + AyxSync tick). /messages?since= added.
-- **TWO PERSISTENT NOTICES → ONE (user order "Ye dono remove krde").**
-  A foreground service cannot have zero notices, so: NodeService is the
-  app's ONLY foreground service, posting ONE notice on a new
-  IMPORTANCE_MIN channel ("gateway_min": no status-bar icon, no badge,
-  no sound/vibration, bottom of the shade; new id because channel
-  importance is locked at creation). Gateway2Service is a plain
-  background service again (no startForeground, no foregroundServiceType
-  in the manifest), started from allowed contexts and revived by a
-  NodeService watchdog if :8766 is unreachable >45s. Full removal of
-  the last notice = dropping NodeService's FGS (one call site +
-  manifest type + startForegroundService starts) — isolated on request.
+- **BOTH PERSISTENT NOTICES REMOVED (user order "Dono hata de").**
+  The user saw the two v306 foreground-service notices ("WhatsAyX —
+  Connected" + "Account 2 connected"), was told plainly that removing
+  them means the services can die and the delay returns (v292 state),
+  and still ordered full removal. So: NO foreground service and NO
+  persistent notification for the gateways — NodeService and
+  Gateway2Service are plain background services again (startForeground
+  calls, startForegroundService starts and the manifest
+  foregroundServiceType/specialUse declarations from v306 all removed;
+  stopWithTask=false kept — not an FGS attribute). Behaviour split:
+  while the process is alive, both accounts connect and notifications
+  are event-driven/instant (above); if the process is killed,
+  notifications wait until the app next runs — the accepted
+  consequence of this decision. BroadcastService is untouched (its
+  transient broadcast-progress FGS is separate and pre-existing).
 
 ## v306 (8.41, versionCode 305)
 

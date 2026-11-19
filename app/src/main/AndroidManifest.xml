@@ -160,20 +160,20 @@
             </intent-filter>
         </activity-alias>
 
-        <!-- v306: FOREGROUND service again (was a plain background service
-             in v292 — it died with the process and notifications only
-             arrived after reopening the app). specialUse like
-             BroadcastService; stopWithTask=false so a recents swipe does
-             not stop the gateway. -->
+        <!-- v307: PLAIN background service (v292-style lifecycle). v306
+             made it a foreground service, but the user ordered BOTH
+             persistent notices removed ("Dono hata de", 2026-11-19) with
+             the delay trade-off explained and accepted — so there is NO
+             foreground service for the gateways anymore: no
+             foregroundServiceType, no persistent notification. While the
+             process lives, notifications are event-driven and instant;
+             if the process is killed they wait for the next app open.
+             stopWithTask=false stays (not an FGS attribute): a recents
+             swipe does not stop the service. -->
         <service
             android:name=".NodeService"
             android:exported="false"
-            android:foregroundServiceType="specialUse"
-            android:stopWithTask="false">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keeps the WhatsApp gateway connected so messages and notifications arrive while the app is closed" />
-        </service>
+            android:stopWithTask="false" />
         <!-- v289: Broadcast sending keeps going after Back / app-close.
              Foreground service with a specialUse subtype; the subtype
              describes the user-started broadcast send loop. -->
@@ -190,10 +190,10 @@
              one OS process, so the second gateway cannot live in the main
              process.
              v307: PLAIN background service (v306 made it a foreground
-             service too, but the user ordered the second persistent
-             notice removed). NodeService above is the app's ONLY
-             foreground service; this one is kept alive by its allowed
-             start contexts + NodeService's watchdog restarts. -->
+             service too, but the user ordered BOTH persistent notices
+             removed — there is no gateway foreground service anymore).
+             Kept alive by its allowed start contexts + NodeService's
+             watchdog restarts while the main process lives. -->
         <service
             android:name=".Gateway2Service"
             android:exported="false"

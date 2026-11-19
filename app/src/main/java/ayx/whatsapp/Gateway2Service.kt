@@ -29,12 +29,12 @@ import kotlinx.coroutines.cancel
  *
  * v307: plain background service AGAIN — the user opened the shade, saw
  * TWO persistent notices (NodeService's + this one's "Account 2
- * connected") and ordered both removed (2026-11-19). A foreground
- * service cannot have zero notices, so the merge is: NodeService is the
- * app's ONLY foreground service, posting ONE IMPORTANCE_MIN notice;
- * this service never calls startForeground. It stays alive via its
- * allowed start contexts and NodeService's watchdog, which restarts it
- * (from the FGS context) if :8766 stays unreachable >45s.
+ * connected") and ordered BOTH removed (2026-11-19, "Dono hata de"),
+ * accepting the v292 trade-off after it was explained. So NEITHER
+ * gateway service is a foreground service anymore and there is no
+ * persistent notification anywhere for the gateways. This service stays
+ * alive via its allowed start contexts and NodeService's watchdog,
+ * which tries to restart it if :8766 stays unreachable >45s.
  *
  * WHY A SECOND PROCESS: embedded node::Start asserts (SIGABRT, whole app
  * dies) if called twice in one OS process (v195). The second gateway
@@ -106,13 +106,11 @@ class Gateway2Service : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // v307: NO startForeground here — the user saw TWO persistent
-        // notices (one per gateway service) and ordered both removed.
-        // NodeService is now the app's ONLY foreground service (one
-        // IMPORTANCE_MIN notice); this service is a plain background
-        // service again, kept alive by its allowed start contexts
-        // (MainActivity, the restart receiver, NodeService's watchdog —
-        // a start issued from a foreground service's context is always
-        // permitted) and START_STICKY.
+        // notices (one per gateway service) and ordered BOTH removed.
+        // Neither gateway service is a foreground service anymore; this
+        // is a plain background service again, kept alive by its allowed
+        // start contexts (MainActivity, the restart receiver,
+        // NodeService's watchdog) and START_STICKY.
         // Integrity gate: on a failed verdict the gateway stays dead —
         // stop immediately without starting Node.
         if (!AyxIntegrity.ok(this)) {
@@ -180,10 +178,9 @@ class Gateway2Service : Service() {
             // v307: PLAIN service start (no longer a foreground service —
             // see onStartCommand). Callers are allowed contexts:
             // MainActivity (app in foreground), NodeRestartReceiver
-            // (alarm/boot allowlist window) and NodeService (a foreground
-            // service is running, so this app's starts are permitted).
-            // runCatching keeps any other caller safe; the NodeService
-            // watchdog retries while account 2's gateway is unreachable.
+            // (alarm/boot allowlist window) and NodeService (best-effort
+            // watchdog retries while the main process lives).
+            // runCatching keeps any other caller safe.
             runCatching { ctx.startService(i) }
         }
 

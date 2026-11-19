@@ -76,13 +76,13 @@ object NotificationHelper {
     }
 
     /**
-     * v307: THE single foreground-service notice for the whole app —
-     * posted only by NodeService (the one foreground service). A
-     * foreground service must post a persistent notification (Android
-     * rule; zero is impossible), so this is the least visible form the
-     * platform allows: IMPORTANCE_MIN / PRIORITY_MIN, title "WhatsAyX",
-     * text "Connected". Gateway2Service no longer posts one (user saw
-     * two persistent notices and ordered both removed, 2026-11-19).
+     * v307: UNUSED by the gateway services — the user ordered BOTH
+     * persistent notices removed ("Dono hata de", 2026-11-19) and
+     * accepted the v292 trade-off, so NodeService and Gateway2Service
+     * are plain background services and nothing calls this anymore.
+     * Retained (with the gateway_min channel) only so reinstating a
+     * foreground service later is a one-line change; it posts nothing
+     * while uncalled.
      */
     fun gatewayNotification(ctx: Context, text: String): android.app.Notification {
         ensureGatewayChannel(ctx)

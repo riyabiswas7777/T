@@ -32,7 +32,15 @@ import org.json.JSONObject
  * foreground service is the only normal-Android mechanism that keeps the
  * process (Node socket + the notification poll loop below) alive; the
  * notice is the quietest Android allows (IMPORTANCE_LOW, no sound, no
- * badge — see NotificationHelper.gatewayNotification). */
+ * badge — see NotificationHelper.gatewayNotification).
+ *
+ * v307: plain background service AGAIN — final user decision 2026-11-19
+ * 22:44 IST ("Dono hata de"): BOTH persistent notices removed, with the
+ * delay trade-off explained and accepted. So v292's lifecycle is back,
+ * but the alive-path is new: notifications are EVENT-DRIVEN (gateway
+ * /events stream, see startNotifPolling) and instant while this process
+ * lives. If the process is killed, notifications wait for the next app
+ * open — that is the accepted consequence of this decision, not a bug. */
 class NodeService : Service() {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     override fun onBind(intent: Intent?): IBinder? = null
@@ -82,14 +90,15 @@ class NodeService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // v306: startForeground FIRST, before any early return — a service
-        // started via startForegroundService that never calls it is killed
-        // by the system (ForegroundServiceDidNotStartInTimeException).
-        runCatching { startForeground(GATEWAY_NOTIF_ID, NotificationHelper.gatewayNotification(applicationContext, "Connected")) }
+        // v307: NO startForeground — the user ordered BOTH persistent
+        // notices removed ("Dono hata de", 2026-11-19), accepting the
+        // v292 trade-off after it was explained: this is a plain
+        // background service again. While the process lives, the
+        // event-driven notification path is instant; if the process is
+        // killed, notifications wait until the app next runs.
         // Integrity gate: on a failed verdict the gateway stays dead —
         // stop immediately without starting Node or the polling loop.
         if (!AyxIntegrity.ok(this)) {
-            runCatching { stopForeground(true) }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -99,12 +108,13 @@ class NodeService : Service() {
     }
 
     /**
-     * App swiped away from recents. v306: this service is a foreground
-     * service with stopWithTask=false, so a swipe no longer stops it at
-     * all — the alarm scheduling below is now only a belt-and-braces path
-     * for OEM builds that kill the process anyway. Force-Stop still
-     * blocks ALL restarts until the app is reopened (Android rule,
-     * cannot be bypassed).
+     * App swiped away from recents. The manifest keeps
+     * stopWithTask=false, so a swipe does not stop this service — the
+     * alarm scheduling below is the belt-and-braces path for OEM builds
+     * that kill the process anyway. v307: as a plain background service
+     * (no foreground service anywhere, user order) these restarts are
+     * best-effort again. Force-Stop blocks ALL restarts until the app
+     * is reopened (Android rule, cannot be bypassed).
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
@@ -114,7 +124,6 @@ class NodeService : Service() {
     }
 
     override fun onDestroy() {
-        runCatching { stopForeground(true) }   // v306: drop the FGS notice with the service
         scope.cancel()
         releaseLocks()  // F2: always release, even on system kill
         // If the system killed us (not a user stop()), come back.
@@ -137,13 +146,12 @@ class NodeService : Service() {
         try {
             Log.i(TAG, "NodeService restarting after $reason")
             NodeRuntime.ensureStarted(applicationContext)
-            // v306: go through start() so the restart uses
-            // startForegroundService like every other entry point (a raw
-            // startService from this dying/background context throws on
-            // Android 12+ and the restart silently never happened). The
+            // v307: plain start() (startService) — from this dying /
+            // background context it can throw on Android 12+ and the
+            // restart then silently never happens (the accepted v292
+            // trade-off of removing the foreground service). The
             // NodeRestartReceiver alarm scheduled by the callers is the
-            // reliable path — an exact-alarm delivery is exempt from the
-            // background FGS-start ban.
+            // reliable path — it fires inside an allowlist window.
             start(applicationContext)
         } catch (e: Exception) {
             Log.w(TAG, "restart after $reason failed: ${e.message}")
@@ -278,13 +286,15 @@ class NodeService : Service() {
                         streamAccount("2", NodeRuntime.PORT2, skipOpenChat = false)
                     }
                     // v307: Gateway2Service is a plain background service
-                    // now (ONE persistent notice for the whole app). If
-                    // its process was reaped, restart it from here — a
-                    // start issued while this foreground service runs is
-                    // always allowed. Only after >45s continuously
-                    // unreachable, so a still-booting gateway is never
-                    // disturbed (its onStartCommand kills a half-started
-                    // node process by design).
+                    // now (NO foreground service anywhere — user order).
+                    // If its process was reaped, try to restart it from
+                    // here (best-effort: a background startService can be
+                    // refused outside an allowlist window; the restart
+                    // receiver and the next app open are the other paths).
+                    // Only after >45s continuously unreachable, so a
+                    // still-booting gateway is never disturbed (its
+                    // onStartCommand kills a half-started node process by
+                    // design).
                     if (AccountStore.accounts().size >= 2) {
                         val up2 = runCatching { GatewayClient.statusOn(NodeRuntime.PORT2).reachable }.getOrDefault(false)
                         if (up2) gw2DownSince = 0L
@@ -316,9 +326,6 @@ class NodeService : Service() {
 
     companion object {
         private const val TAG = "NodeService"
-        // v306: id of the gateway foreground-service notice (NotificationHelper
-        // uses 4200 for its tap PendingIntent; BroadcastService has its own).
-        private const val GATEWAY_NOTIF_ID = 4201
 
         /**
          * False only when the user explicitly turned "Run in background"
@@ -336,15 +343,14 @@ class NodeService : Service() {
             if (!AyxIntegrity.ok(ctx)) return
             allowRestart = true
             val i = Intent(ctx, NodeService::class.java)
-            // v306: foreground-service start (the service calls
-            // startForeground in onStartCommand). runCatching (kept from
-            // v304): a background FGS start outside an exemption window
-            // still throws on Android 12+ — the caller must never crash
-            // for it; the alarm/boot receiver paths and the next app open
-            // are the fallbacks.
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i) else ctx.startService(i)
-            }.onFailure { Log.w(TAG, "NodeService.start failed: ${it.message}") }
+            // v307: PLAIN background-service start (v292-style; the v306
+            // foreground service was removed on user order). A background
+            // startService outside an allowlist window throws on
+            // Android 8+ — runCatching keeps the caller safe; the
+            // alarm/boot receiver paths and the next app open are the
+            // fallbacks.
+            runCatching { ctx.startService(i) }
+                .onFailure { Log.w(TAG, "NodeService.start failed: ${it.message}") }
         }
 
         fun stop(ctx: Context) {
