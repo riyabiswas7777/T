@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- v302: Orion-store splash animation, AyX branded. Android 12+ splash:
+     the blob springs open while turning (900ms, hardware-accelerated on
+     the RenderThread — no main-thread work), then the AyX X pops in.
+     Older versions draw ic_splash as-is. Blob animation is Orion's
+     verbatim; the X pop mirrors Orion's staggered shape pops. -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:drawable="@drawable/ic_splash">
+    <target android:name="blob">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:duration="900">
+                <propertyValuesHolder android:propertyName="scaleX" android:valueType="floatType">
+                    <keyframe android:fraction="0" android:value="0.2" />
+                    <keyframe android:fraction="0" android:value="0.2" />
+                    <keyframe android:fraction="0.55" android:value="1" android:interpolator="@android:anim/overshoot_interpolator" />
+                    <keyframe android:fraction="1" android:value="1" />
+                </propertyValuesHolder>
+                <propertyValuesHolder android:propertyName="scaleY" android:valueType="floatType">
+                    <keyframe android:fraction="0" android:value="0.2" />
+                    <keyframe android:fraction="0" android:value="0.2" />
+                    <keyframe android:fraction="0.55" android:value="1" android:interpolator="@android:anim/overshoot_interpolator" />
+                    <keyframe android:fraction="1" android:value="1" />
+                </propertyValuesHolder>
+                <propertyValuesHolder android:propertyName="rotation" android:valueType="floatType">
+                    <keyframe android:fraction="0" android:value="-120" />
+                    <keyframe android:fraction="0" android:value="-120" />
+                    <keyframe android:fraction="0.9" android:value="0" android:interpolator="@android:interpolator/fast_out_slow_in" />
+                    <keyframe android:fraction="1" android:value="0" />
+                </propertyValuesHolder>
+            </objectAnimator>
+        </aapt:attr>
+    </target>
+    <target android:name="ax">
+        <aapt:attr name="android:animation">
+            <objectAnimator android:duration="900">
+                <propertyValuesHolder android:propertyName="scaleX" android:valueType="floatType">
+                    <keyframe android:fraction="0" android:value="0" />
+                    <keyframe android:fraction="0.35" android:value="0" />
+                    <keyframe android:fraction="0.7" android:value="1" android:interpolator="@android:anim/overshoot_interpolator" />
+                    <keyframe android:fraction="1" android:value="1" />
+                </propertyValuesHolder>
+                <propertyValuesHolder android:propertyName="scaleY" android:valueType="floatType">
+                    <keyframe android:fraction="0" android:value="0" />
+                    <keyframe android:fraction="0.35" android:value="0" />
+                    <keyframe android:fraction="0.7" android:value="1" android:interpolator="@android:anim/overshoot_interpolator" />
+                    <keyframe android:fraction="1" android:value="1" />
+                </propertyValuesHolder>
+            </objectAnimator>
+        </aapt:attr>
+    </target>
+</animated-vector>

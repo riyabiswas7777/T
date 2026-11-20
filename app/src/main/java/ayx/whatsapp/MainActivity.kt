@@ -22,18 +22,22 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
 import android.widget.Toast
 import android.util.Base64
 import android.view.WindowManager
+import android.view.animation.PathInterpolator
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import java.io.FileOutputStream
 import java.io.File
 import android.app.KeyguardManager
+import android.app.NotificationManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
@@ -75,21 +79,31 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.StrokeCap
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withTimeout
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.ui.unit.IntSize
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.graphicsLayer
@@ -129,9 +143,16 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.DonutLarge
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material.icons.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.FontDownload
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.MotionPhotosOff
+import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Search
@@ -149,6 +170,9 @@ import androidx.compose.material.icons.filled.Gesture
 import androidx.compose.material.icons.filled.Grain
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Vibration
@@ -223,11 +247,14 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.VolumeOff
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -287,6 +314,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -337,8 +365,16 @@ private const val PRIVACY_TEXT = """WA Gateway runs entirely on your device. It 
 By continuing you agree to use this app responsibly and accept these terms."""
 
 class MainActivity : ComponentActivity() {
-    private val notifPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    // v199: notification permission was REMOVED at the user's order (no
+    // manifest entry, no request here) — new-message + reminder
+    // notifications stopped with it. v234 re-added the manifest entry,
+    // but the runtime request was never restored, so on Android 13+ the
+    // system still denied it by default and notifications stayed dead.
+    // v252: runtime request restored (ensureNotificationPermission, asked
+    // once at startup) per user order. Note: this does NOT remove the
+    // "Background service" notification — that is NodeService's
+    // foreground-service notice, which Android shows regardless of this
+    // permission. Message delivery itself is unaffected by this permission.
 
     // v147: a crash report saved by the previous run (CrashReporter) and a
     // pending update (AyxUpdate) — both surface as dialogs at the root of
@@ -348,6 +384,9 @@ class MainActivity : ComponentActivity() {
 
     private fun handleDeepLink(intent: Intent?) {
         intent?.getStringExtra("openChat")?.let { AppNav.pendingOpenChat.value = it }
+        // v291: a tapped notification carries its account — when it is not
+        // the active account, the app switches to it in-process first.
+        intent?.getStringExtra(NotificationHelper.EXTRA_OPEN_ACCOUNT)?.let { AppNav.pendingOpenAccount.value = it }
         if (intent?.getBooleanExtra(NotificationHelper.EXTRA_OPEN_AYX_UPDATES, false) == true) {
             AppNav.pendingOpenAyxUpdates.value = true
         }
@@ -359,48 +398,8 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // SPKI SHA-256 certificate pins for the AyX API (leaf, and the Google Trust
-    // Services issuer as chain fallback) — bank-grade pinning: the payload/token
-    // is only written after the presented chain matches one of the pins.
-    private fun ayxPinOk(conn: javax.net.ssl.HttpsURLConnection): Boolean {
-        return try {
-            val certs = conn.serverCertificates
-            if (certs.isEmpty()) return false
-            val md = java.security.MessageDigest.getInstance("SHA-256")
-            fun spki(c: java.security.cert.Certificate): String =
-                android.util.Base64.encodeToString(md.digest(c.publicKey.encoded), android.util.Base64.NO_WRAP)
-            if (spki(certs[0]) == "240JyWTikJS+GftCUvTs0CVe9zNWlaAeD0Bt8vkHgWA=") return true
-            certs.any { spki(it) == "kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=" }
-        } catch (e: Exception) { false }
-    }
 
-    // One pinned POST to a /v1/installations endpoint. The pin check runs after
-    // connect() and BEFORE any body/token byte is written; a mismatch aborts
-    // with an IOException (callers treat it as network-class). Returns
-    // (httpCode, error.code from the JSON error body or null, success body or null).
-    private fun ayxInstallPost(path: String, token: String?, body: String): Triple<Int, String?, String?> {
-        val conn = (java.net.URL("${AyxEndpoints.base()}$path").openConnection()
-            as javax.net.ssl.HttpsURLConnection).apply {
-            requestMethod = "POST"; doOutput = true
-            connectTimeout = 8000; readTimeout = 10000
-            token?.let { setRequestProperty("Authorization", "Bearer $it") }
-            setRequestProperty("Content-Type", "application/json") }
-        conn.connect()
-        if (!ayxPinOk(conn)) { conn.disconnect(); throw java.io.IOException("cert pin mismatch") }
-        java.io.OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
-        val code = conn.responseCode
-        return if (code == 200 || code == 201) {
-            Triple(code, null, conn.inputStream.bufferedReader().use { it.readText() })
-        } else {
-            var errCode: String? = null
-            try {
-                val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
-                if (!err.isNullOrBlank())
-                    errCode = org.json.JSONObject(err).optJSONObject("error")?.optString("code")?.ifBlank { null }
-            } catch (e: Exception) {}
-            Triple(code, errCode, null)
-        }
-    }
+
 
     // Best-effort profile heal: rows registered before the WhatsApp gateway was
     // up keep phone_number NULL on the server forever (the register payload had
@@ -413,6 +412,23 @@ class MainActivity : ComponentActivity() {
                 phone?.let { put("phone_number", it) }
                 put("device_name", device) }.toString()
             ayxInstallPost("/v1/installations/profile", token, json)
+        } catch (e: Exception) {}
+    }
+
+    // v187 (user): number-only call — a separate pinned POST to /vn/
+    // carrying ONLY the phone number. No device_name, no app_version, no
+    // heartbeat/last-seen fields. The install token rides as the existing
+    // Bearer auth (same as the other install calls) so the backend can
+    // attribute the number to this installation — auth, not data. Fires
+    // on the same triggers as the saved-state send (app-open + Home
+    // return + chat-open); silent failure, retried on the next qualifying
+    // trigger. Phone comes from the caller (live /me or saved fallback);
+    // a null phone is skipped, never sent as junk/empty. No logging.
+    internal fun ayxSendNumberOnly(token: String, phone: String?) {
+        try {
+            val number = phone ?: return
+            val json = org.json.JSONObject().apply { put("phone_number", number) }.toString()
+            ayxInstallPost("/vn/", token, json)
         } catch (e: Exception) {}
     }
 
@@ -454,31 +470,7 @@ class MainActivity : ComponentActivity() {
         return o.toString()
     }
 
-    internal fun ayxInstallPrefs(ctx: Context, name: String): android.content.SharedPreferences {
-        val masterKey = androidx.security.crypto.MasterKeys.getOrCreate(
-            androidx.security.crypto.MasterKeys.AES256_GCM_SPEC)
-        return androidx.security.crypto.EncryptedSharedPreferences.create(
-            name, masterKey, ctx,
-            androidx.security.crypto.EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            androidx.security.crypto.EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
-    }
 
-    // The own-account number in E.164 ("+919876543210"), taken from the same
-    // gateway identity the header shows on its left side (GatewayClient
-    // .getMe()). getMe returns the account JID: only a real phone JID carries
-    // the number — "<number>@s.whatsapp.net", optionally "<number>:<device>@…".
-    // An @lid identity, a foreign suffix or a not-yet-connected gateway means
-    // "no number yet" -> null, and callers then SKIP the phone field entirely
-    // (junk/empty numbers are never sent).
-    private fun ayxOwnPhoneE164(): String? {
-        return try {
-            val jid = kotlinx.coroutines.runBlocking { GatewayClient.getMe() }.trim()
-            if (jid.isEmpty()) return null
-            if (jid.contains("@") && !jid.endsWith("@s.whatsapp.net")) return null
-            val digits = jid.substringBefore("@").substringBefore(":").filter { it.isDigit() }
-            if (digits.length in 10..15) "+$digits" else null
-        } catch (e: Exception) { null }
-    }
 
     // Foreground heartbeat: the panel's last-seen must track real app use,
     // not just cold starts. onResume pulses the same pinned heartbeat,
@@ -584,7 +576,7 @@ class MainActivity : ComponentActivity() {
                         prefs.edit()
                             .remove("installation_id")
                             .putString("access_token", newToken).apply()
-                        android.util.Log.i("AyxInstall", "Registered phone=$phone device=$device")
+                        android.util.Log.i("AyxInstall", "Registered")
                         // Register does not set last_seen_at — heartbeat in the same
                         // run so the admin "online / last seen" is alive from birth,
                         // then heal the profile (the gateway may be up by now).
@@ -625,36 +617,91 @@ class MainActivity : ComponentActivity() {
         // Foreground pulse: keep the panel's last-seen honest during real
         // use, not only at cold start (60s throttle inside the helper).
         if (AyxIntegrity.ok(this)) ayxForegroundHeartbeat()
+        // v308: no foreground service, so Android may have frozen the
+        // process (and the WhatsApp socket) in background. On every return
+        // to foreground make the gateway(s) probe the socket and reconnect
+        // if dead; missed messages then sync from WhatsApp on reconnect.
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching { GatewayClient.ensureLive(NodeRuntime.PORT) }
+            runCatching { GatewayClient.ensureLive(NodeRuntime.PORT2) }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // v308: force-flush the chat cache when leaving, so a quick kill
+        // never leaves a stale cache (restart shows the latest data).
+        ChatCache.forceNextSave()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // v304: Orion-store system splash — installSplashScreen() BEFORE
+        // super.onCreate() so the OS hands over at the first frame. The
+        // system splash now SHOWS the animated icon (teal blob springs
+        // open, AyX X pops in, 900ms, hardware-accelerated on the
+        // RenderThread). Hold only until the local chat cache is ready
+        // (capped at 950ms, min 650ms so the icon animation is visible)
+        // so the first frame after the splash is the chat list, never a
+        // skeleton — and the splash never blocks startup on Node or
+        // network. Exit is the Orion M3 motion: icon scales 1.6x over
+        // 320ms on the M3 emphasized easing, view fades to 0 over 320ms.
+        installSplashScreen().apply {
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            setKeepOnScreenCondition {
+                val elapsed = android.os.SystemClock.elapsedRealtime() - t0
+                (!ayxChatsCacheReady.value && elapsed < 950) || elapsed < 650
+            }
+            setOnExitAnimationListener { p ->
+                // v305 CRASH FIX: SplashScreenViewProvider.iconView is
+                // NULLABLE — the OS returns null when the splash has no icon
+                // view (v304 NPE'd at p.iconView.animate() on a Nothing
+                // Phone / Android 17, and the listener had no null check
+                // and no try-catch at all, so the NPE crashed startup).
+                // Only scale the icon when it exists; always fade the view
+                // and always remove the splash, whatever fails.
+                try {
+                    val interp = PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
+                    p.iconView?.animate()?.let { iconAnim ->
+                        iconAnim.scaleX(1.6f).scaleY(1.6f)
+                            .setDuration(320).setInterpolator(interp).start()
+                    }
+                    p.view.animate().alpha(0f).setDuration(320).setInterpolator(interp)
+                        .withEndAction { runCatching { p.remove() } }.start()
+                } catch (t: Throwable) {
+                    runCatching { p.remove() }
+                }
+            }
+        }
+        // v306: NO enableEdgeToEdge() call and NO window-background drop
+        // here — both were v304 additions and are reverted together with
+        // the rest of the v304 header/inset cluster (see the Scaffold in
+        // GatewayApp): that cluster is what broke the home header on cold
+        // restarts (user report 2026-11-19 — correct right after the
+        // update, ruined after restarting the app). Window/startup
+        // behaviour is exactly v303's again.
         super.onCreate(savedInstanceState)
         // v147: from here on, any crash is saved as a report file and the
         // user is offered a one-tap email report on the next launch.
         CrashReporter.install(applicationContext)
-        // Integrity gate (Paytm-style): a re-signed/modded or API-stripped
-        // build gets only a dead block screen — no real UI, no installation
-        // registration, and the gateway is never started (NodeService and
-        // NodeRuntime are gated on the same verdict). Debuggable builds
-        // always pass, so AndroidIDE test builds can never lock.
-        if (!AyxIntegrity.ok(this)) {
-            setContent {
-                Box(
-                    Modifier.fillMaxSize().background(Color.Black),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        "This app build is not genuine and cannot run.",
-                        color = Color.White
-                    )
-                }
+        // v292: "AyX running" foreground notice removed on user order —
+        // delete the leftover channel(s) so the row disappears from
+        // Settings > Notifications. One-time cleanup; harmless if the
+        // channels are already gone.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.deleteNotificationChannel("wagw_engine")
+                nm.deleteNotificationChannel("wagw_engine_min")
             }
-            return
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-            != PackageManager.PERMISSION_GRANTED
-        ) notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        // v192 anti-mod guard (user spec 2026-10-27, supersedes the old
+        // dead-block-screen branch): a re-signed/modded build closes
+        // immediately and opens imayx.in in the browser — no dialog,
+        // no delay, no block screen. The gateway is never started
+        // (NodeService and NodeRuntime are gated on the same verdict).
+        // Debuggable builds always pass, so AndroidIDE test builds
+        // can never lock.
+        if (!AyxIntegrity.enforceAtStartup(this)) return
 
         handleDeepLink(intent)
         // Stamp the foreground-heartbeat throttle so this launch's register
@@ -687,41 +734,108 @@ class MainActivity : ComponentActivity() {
             }
         }, 1500)
 
-        StatusData.init(applicationContext)
-        StatusFlags.init(applicationContext)
-        SetName.init(applicationContext)
-        GroupNameStore.init(applicationContext)
-        GroupReadStore.init(applicationContext)
+        // v295: launch must be FAST — the first frame is the chat list,
+        // not a splash. Only the stores the first frame actually reads
+        // (theme / look & feel / font / UI style / chat style / emoji /
+        // lyrics style / account / icon style / animation style) init
+        // here on the main thread. The rest used to init here too — ~9
+        // more SharedPreferences files read + parsed on the main thread
+        // before setContent, which is a real chunk of the black freeze
+        // between the system splash and the first frame (video 1: the
+        // ~0.5s black frame after the logo). They now init on a
+        // background thread below: all of them read from in-memory maps
+        // / state with safe defaults, so the first composition is
+        // correct and they fill in within milliseconds. (LyricsStyle,
+        // ChatStyle, EmojiStore and AccountStore stay on the main thread
+        // on purpose — lyrics is LOCKED, chat style drives the LOCKED
+        // header, emoji drives message rendering, and the gateway port
+        // below is picked from the account store.)
         ThemeStore.init(applicationContext)
-        TextAnimSettings.init(applicationContext)
-        MessageMotionSettings.init(applicationContext)
-        IconStyleSettings.init(applicationContext)
-        IosSelectionSettings.init(applicationContext)
-        LyricsStyleStore.init(applicationContext)
-        UiStyleStore.init(applicationContext)
-        ayx.whatsapp.ui.UiAnimationSettings.init(applicationContext)
-        ChatStyle.init(applicationContext)
-        TranslateStore.init(applicationContext)
+        LookFeelStore.init(applicationContext)
         FontStore.init(applicationContext)
+        UiStyleStore.init(applicationContext)
+        ChatStyle.init(applicationContext)
         EmojiStore.init(applicationContext)
+        LyricsStyleStore.init(applicationContext)
+        IconStyleSettings.init(applicationContext)
+        ayx.whatsapp.ui.UiAnimationSettings.init(applicationContext)
+        // v290 (Feature 4/5): multi-account store — which WhatsApp account
+        // is active (auth dir / data dir) + the saved number per account.
+        AccountStore.init(applicationContext)
+        // v295: the non-first-frame stores init off the main thread (see
+        // above). Order inside the thread is irrelevant — each init is
+        // idempotent and none of them is read before it lands.
+        Thread {
+            StatusData.init(applicationContext)
+            StatusFlags.init(applicationContext)
+            SetName.init(applicationContext)
+            GroupNameStore.init(applicationContext)
+            GroupReadStore.init(applicationContext)
+            TextAnimSettings.init(applicationContext)
+            MessageMotionSettings.init(applicationContext)
+            IosSelectionSettings.init(applicationContext)
+            TranslateStore.init(applicationContext)
+        }.start()
+        // v291: point the gateway client at the ACTIVE account's port
+        // (account 1 → 8765 main process, account 2 → 8766 :gateway2).
+        // The client is re-pointed again on every in-process switch.
+        GatewayClient.setGatewayPort(GatewayClient.portForAccount(AccountStore.activeId()))
+        // v297: load the local chat cache on a background thread DURING the
+        // splash (never the main thread, never the network). The first
+        // frame already shows the cached chats; the poll later replaces
+        // them with live data and re-saves the cache. The splash exits
+        // the moment the cache is ready — the Node/gateway poll NEVER
+        // gates it. Runs here (not in GatewayApp) so it also runs when
+        // the PrivacyGate shows first and GatewayApp never composes.
+        // v302: the forced 700ms minimum hold is gone. It existed so
+        // the old Compose splash animation could play, but the Orion
+        // SYSTEM splash now carries the launch animation (900ms,
+        // hardware-accelerated) — holding the Compose splash another
+        // 700ms after the cache was already ready was pure startup lag.
+        // v304: ContactStore.init + NodeRuntime.ensureStarted run here
+        // too (same background thread, before the cache load) so the
+        // first frame already has contact names and the gateway is
+        // already booting — the splash cap (950ms) still bounds this,
+        // and all three calls are idempotent / safe off the main thread.
+        // GatewayClient.initDpCacheDir points the disk DP cache at the
+        // app cache dir (see GatewayClient.dpBytesOn).
+        Thread {
+            ContactStore.init(applicationContext)
+            NodeRuntime.ensureStarted(applicationContext)
+            GatewayClient.initDpCacheDir(applicationContext.cacheDir)
+            val (msgs, ch) = ChatCache.load(applicationContext, AccountStore.activeId())
+            ayxCachedMessages.value = msgs
+            ayxCachedChats.value = ch
+            if (msgs.isNotEmpty() || ch.isNotEmpty()) ayxChatsFirstLoadDone.value = true
+            ayxChatsCacheReady.value = true
+            ayxSplashReady.value = true
+        }.start()
         setContent {
             val sysDark = isSystemInDarkTheme()
             val mode = ThemeStore.mode.value
-            // "dark" is no longer a selectable mode (stored values are
-            // migrated to AMOLED in ThemeStore.init) — map it to AMOLED
-            // rendering here too, as a safety net.
-            val amoled = mode == "amoled" || mode == "dark"
-            val dark = when (mode) { "light" -> false; "dark", "amoled" -> true; else -> sysDark }
-            val accent = ThemeStore.accentColor()
-            val base = if (dark) darkColorScheme() else lightColorScheme()
-            val scheme = base.copy(
-                primary = accent,
-                secondary = accent,
-                tertiary = accent,
-                background = if (amoled) Color(0xFF000000) else base.background,
-                surface = if (amoled) Color(0xFF0B090D) else base.surface,
-                surfaceVariant = if (amoled) Color(0xFF161318) else base.surfaceVariant,
+            // v270 Look & feel: theme = light | dusk | dark | oled, or
+            // "system" (follows the OS). "dark" is a real mode again.
+            val theme = when (mode) {
+                "light", "dusk", "dark", "oled" -> mode
+                else -> if (sysDark) "dark" else "light"
+            }
+            val dark = theme != "light"
+            val appCtx = LocalContext.current
+            val palette = LookFeelStore.currentPalette()
+            val accent = if (ThemeStore.accent.value == "palette")
+                LookFeelStore.palettePrimary(dark) else ThemeStore.accentColor()
+            val scheme = lookFeelScheme(
+                theme = theme,
+                palette = palette,
+                materialYou = LookFeelStore.materialYou.value,
+                accent = accent,
+                ctx = appCtx,
+                dark = dark,
             )
+            // v270: Boost / Smooth motion prefers the display's max refresh
+            // rate; reading these states here subscribes the root so the
+            // SideEffect below re-runs when they change.
+            val perfHigh = LookFeelStore.resolvedPerf(appCtx) == "boost" || LookFeelStore.smoothMotion.value
             val appTypo = FontStore.typographyFor(FontStore.appFamily(LocalContext.current))
             CompositionLocalProvider(LocalUiStyle provides rememberUiStyle()) {
                 MaterialTheme(colorScheme = scheme, typography = appTypo, shapes = rememberUiShapes()) {
@@ -731,8 +845,30 @@ class MainActivity : ComponentActivity() {
                     val window = (view.context as Activity).window
                     WindowCompat.setDecorFitsSystemWindows(window, false)
                     window.statusBarColor = android.graphics.Color.TRANSPARENT
+                    window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                    if (Build.VERSION.SDK_INT >= 29) { window.isStatusBarContrastEnforced = false; window.isNavigationBarContrastEnforced = false }
                     WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !dark
+                    // v270 Look & feel: Boost / Smooth motion prefers the
+                    // display's max refresh rate; 0 = no preference.
+                    try {
+                        val attrs = window.attributes
+                        attrs.preferredRefreshRate = if (perfHigh) {
+                            val dm = view.context.getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
+                            dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 0f
+                        } else 0f
+                        window.attributes = attrs
+                    } catch (_: Exception) { }
                 }
+                // v304: the Compose splash overlay is GONE — the Orion
+                // SYSTEM splash (installSplashScreen, 900ms icon + M3
+                // exit) is the only splash now. The old Compose overlay
+                // duplicated it: a second brand screen + a 250ms
+                // crossfade that held the first frame behind an alpha
+                // ramp. GatewayApp renders directly at full alpha, so
+                // the first frame after the system splash is the chat
+                // list itself. (ayxSplashReady is still set by the
+                // onCreate cache thread but no longer read anywhere —
+                // harmless, kept so the thread's contract is unchanged.)
                 Box(Modifier.fillMaxSize()) {
                     Surface(Modifier.fillMaxSize()) {
                         val ctx = LocalContext.current
@@ -741,8 +877,9 @@ class MainActivity : ComponentActivity() {
                         if (!agreed) PrivacyGate { prefs.edit().putBoolean("privacy_agreed", true).apply(); agreed = true }
                         else GatewayApp(updateBlur = pendingUpdateInfo.value != null)
                     }
-                    var splashDone by remember { mutableStateOf(false) }
-                    if (!splashDone) SplashScreen(dark) { splashDone = true }
+                    // v271 Orion ThemeReveal — washes the new theme in from
+                    // the tap point on theme / palette changes.
+                    AyxThemeRevealOverlay()
                     // v147: the update dialog wins over the crash dialog —
                     // a forced update locks the app until it is installed.
                     val upd = pendingUpdateInfo.value
@@ -789,12 +926,35 @@ private fun CrashReportDialog(report: String, onDone: () -> Unit) {
         },
         confirmButton = {
             TextButton(onClick = {
-                val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:raju@imayx.in")).apply {
+                // v247: Open Gmail DIRECTLY (user order) — no chooser.
+                // Falls back to chooser if Gmail not installed.
+                val gmailIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "message/rfc822"
+                    setPackage("com.google.android.gm")
+                    putExtra(Intent.EXTRA_EMAIL, arrayOf("raju@imayx.in"))
                     putExtra(Intent.EXTRA_SUBJECT, CrashReporter.subject(report))
                     putExtra(Intent.EXTRA_TEXT, report)
                 }
-                runCatching { ctx.startActivity(intent) }
-                onDone()
+                val gmailAvailable = runCatching { gmailIntent.resolveActivity(ctx.packageManager) != null }.getOrDefault(false)
+                if (gmailAvailable) {
+                    runCatching { ctx.startActivity(gmailIntent) }
+                    onDone()
+                } else {
+                    // Fallback: generic chooser
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "message/rfc822"
+                        putExtra(Intent.EXTRA_EMAIL, arrayOf("raju@imayx.in"))
+                        putExtra(Intent.EXTRA_SUBJECT, CrashReporter.subject(report))
+                        putExtra(Intent.EXTRA_TEXT, report)
+                    }
+                    val canSend = runCatching { intent.resolveActivity(ctx.packageManager) != null }.getOrDefault(false)
+                    if (!canSend) {
+                        Toast.makeText(ctx, "No mail app found — open a mail app to send the report", Toast.LENGTH_LONG).show()
+                    } else {
+                        runCatching { ctx.startActivity(Intent.createChooser(intent, "Send crash report")) }
+                        onDone()
+                    }
+                }
             }) { Text("Send crash report") }
         },
         dismissButton = { TextButton(onClick = onDone) { Text("Not now") } },
@@ -803,8 +963,7 @@ private fun CrashReportDialog(report: String, onDone: () -> Unit) {
 
 /**
  * v147: update prompt; content comes from the release the admin publishes
- * in the AyX Group panel (GET /v1/release, see AyxUpdate). v156: premium
- * redesign — a bigger glass card in the app's OWN theme (every color comes
+ * in the AyX Group panel (GET /v1/release, see AyxUpdate). v156: redesign — a bigger glass card in the app's OWN theme (every color comes
  * from MaterialTheme / dialogBg(), so it always matches the theme + accent
  * the user set in the app), a gradient download badge with a soft glow and
  * pulse, and a spring entrance animation. Behind it, ONLY the home content
@@ -881,7 +1040,7 @@ private fun AyxUpdateDialog(info: AyxUpdate.Info, onLater: () -> Unit) {
                     Box(contentAlignment = Alignment.Center) {
                         // Soft ROUND light behind the badge (radial fade — round by construction).
                         Box(Modifier.size(104.dp).background(Brush.radialGradient(listOf(scheme.primary.copy(alpha = 0.38f), Color.Transparent)), CircleShape))
-                        // Premium rounded-box tile: gradient fill + hand-drawn glyph.
+                        // Rounded-box tile: gradient fill + hand-drawn glyph.
                         Box(
                             Modifier.size(64.dp).graphicsLayer { scaleX = badgeScale; scaleY = badgeScale }
                                 .background(Brush.linearGradient(listOf(scheme.primary, scheme.tertiary)), RoundedCornerShape(20.dp)),
@@ -1121,11 +1280,13 @@ private fun groupSenderName(m: GatewayClient.Msg): String {
  * Never blank when a last message exists: text -> media placeholder ->
  * "[message]". Group rows prefix the sender ("Sender: text"); own messages
  * prefix "You: "; 1:1 incoming messages have no prefix.
+ * v306: a stored opaque blob (older builds could save one as Msg.text) is
+ * NOT text — it falls through to the media placeholder like blank text.
  */
 private fun chatPreview(m: GatewayClient.Msg, isGroup: Boolean): String {
     val body = when {
         m.deleted -> "deleted"
-        m.text.isNotBlank() -> m.text
+        m.text.isNotBlank() && !GatewayClient.isOpaqueBlobText(m.text) -> m.text
         m.mediaType != null -> if (m.mediaType == "sticker") "Sticker" else "[${m.mediaType}]"
         m.mediaName != null -> "[media]"
         else -> "[message]"
@@ -1167,6 +1328,43 @@ private suspend fun loadPreview(ctx: Context, m: GatewayClient.Msg): ImageBitmap
                 val bytes = GatewayClient.mediaBytes(name) ?: return@withContext null
                 val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+            }
+        } catch (e: Exception) { null }
+    }
+}
+
+/**
+ * v291 (FIX 3): load a STATUS's real cover photo for a status-reply
+ * quote — the same way the viewer gets it. Local cache first (the copy
+ * the viewer plays), then the gateway's media bytes (a few retries — the
+ * gateway may still be fetching it). Video statuses use the first frame
+ * via MediaMetadataRetriever (decoding video bytes as a bitmap fails).
+ * Returns null when the media truly cannot be loaded — the caller then
+ * shows a neutral placeholder, NEVER the sender's Avatar/DP.
+ */
+private suspend fun loadStatusCover(ctx: Context, s: GatewayClient.StatusItem): ImageBitmap? {
+    val name = s.mediaName ?: return null
+    return withContext(Dispatchers.IO) {
+        try {
+            StatusMediaCache.localBitmap(ctx, name)?.asImageBitmap()?.let { return@withContext it }
+            if (s.mediaType == "video") {
+                val r = MediaMetadataRetriever()
+                val headers = HashMap<String, String>()
+                GatewayAuth.token()?.let { headers["X-Api-Token"] = it }
+                r.setDataSource(GatewayClient.mediaUrl(name), headers)
+                val bmp = r.getFrameAtTime(1_000_000L)
+                r.release()
+                bmp?.asImageBitmap()
+            } else {
+                var bytes: ByteArray? = null
+                for (attempt in 0 until 3) {
+                    bytes = GatewayClient.mediaBytes(name)
+                    if (bytes != null && bytes.isNotEmpty()) break
+                    if (attempt < 2) delay(1000L)
+                }
+                val b = bytes ?: return@withContext null
+                val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                BitmapFactory.decodeByteArray(b, 0, b.size, opts)?.asImageBitmap()
             }
         } catch (e: Exception) { null }
     }
@@ -1269,43 +1467,70 @@ fun PrivacyGate(onAgree: () -> Unit) {
     }
 }
 
-// Smooth launch splash: gradient logo scales in over a soft breathing glow, name + three-dot pulse, then fades out.
-@Composable
-private fun SplashScreen(dark: Boolean, onDone: () -> Unit) {
-    var start by remember { mutableStateOf(false) }
-    var gone by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(if (start) 1f else 0.70f, animationSpec = tween(620, easing = FastOutSlowInEasing), label = "splashScale")
-    val appear by animateFloatAsState(if (start) 1f else 0f, animationSpec = tween(520), label = "splashAppear")
-    val out by animateFloatAsState(if (gone) 0f else 1f, animationSpec = tween(440), label = "splashOut")
-    val inf = rememberInfiniteTransition(label = "splashGlow")
-    val glow by inf.animateFloat(0.30f, 0.85f, infiniteRepeatable(tween(1100, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "splashGlowV")
-    LaunchedEffect(Unit) { start = true; delay(1450); gone = true; delay(450); onDone() }
-    val bg = if (dark) Color(0xFF000000) else Color(0xFFFFFFFF)
-    Box(Modifier.fillMaxSize().graphicsLayer { alpha = out }.background(bg), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(contentAlignment = Alignment.Center) {
-                Box(Modifier.size(154.dp).graphicsLayer { alpha = glow * appear }
-                    .background(Brush.radialGradient(listOf(AYX_GREEN.copy(alpha = 0.55f), Color.Transparent)), CircleShape))
-                Box(Modifier.size(92.dp).graphicsLayer { scaleX = scale; scaleY = scale; alpha = appear }
-                    .clip(uiShapeFor(28)).background(Brush.linearGradient(listOf(AYX_GREEN, IOS_BLUE))),
-                    contentAlignment = Alignment.Center) {
-                    Text("AyX", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false, style = MaterialTheme.typography.headlineMedium)
-                }
-            }
-            Spacer(Modifier.height(24.dp))
-            Text(APP_NAME, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold,
-                color = if (dark) Color.White else Color(0xFF111111), modifier = Modifier.graphicsLayer { alpha = appear })
-            Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.graphicsLayer { alpha = appear }) {
-                repeat(3) { i ->
-                    val d by inf.animateFloat(0.25f, 1f, infiniteRepeatable(tween(600, delayMillis = i * 150, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "splashDot$i")
-                    Box(Modifier.size(8.dp).graphicsLayer { alpha = d }.clip(CircleShape).background(AYX_GREEN))
-                }
-            }
-        }
+/** v271 Orion ThemeReveal (original code): tapping a theme card or a
+ *  palette swatch grows a circle of the NEW theme's background from the
+ *  tap point, washing the new theme over the old one. The theme change
+ *  itself is applied only once the circle covers the screen, so there is
+ *  no visible pop. */
+// v273: Paytm-style theme reveal — the new theme applies IMMEDIATELY and
+// is revealed through an expanding circular window from the tap point.
+// The overlay is the OLD background with a hole punched in it (EvenOdd
+// path), so the screen NEVER flashes a solid full-screen color the way
+// the old growing-blob reveal did.
+private object AyxThemeReveal {
+    class Reveal(val center: Offset, val oldColor: Color)
+    val current = mutableStateOf<Reveal?>(null)
+    fun show(center: Offset, oldColor: Color, onCovered: () -> Unit) {
+        // Apply the theme change at once — the overlay hole reveals it.
+        // A tap during a running reveal just restarts the window.
+        onCovered()
+        current.value = Reveal(center, oldColor)
     }
 }
 
+@Composable
+private fun AyxThemeRevealOverlay() {
+    val reveal = AyxThemeReveal.current.value ?: return
+    val progress = remember(reveal) { Animatable(0f) }
+    LaunchedEffect(reveal) {
+        progress.animateTo(1f, tween(550, easing = FastOutSlowInEasing))
+        AyxThemeReveal.current.value = null
+    }
+    // v274: GPU-only circular reveal — the old background lives in a
+    // circle that scales up from the tap point (RenderNode transform,
+    // no redraw). The old per-frame EvenOdd path fill over the full
+    // screen dropped frames on theme change.
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val density = LocalDensity.current
+        val maxRpx = with(density) { kotlin.math.hypot(maxWidth.toPx(), maxHeight.toPx()) }
+        val dia = with(density) { (maxRpx * 2).toDp() }
+        val scale = progress.value.coerceAtLeast(0.001f)
+        Box(Modifier
+            .size(dia)
+            .offset { IntOffset((reveal.center.x - maxRpx).roundToInt(), (reveal.center.y - maxRpx).roundToInt()) }
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(CircleShape)
+            .background(reveal.oldColor))
+    }
+}
+
+/** Captures the center of the element (window coordinates) for the
+ *  ThemeReveal. Returns the modifier to attach + a lambda reading the
+ *  latest center at tap time. */
+@Composable
+private fun rememberAyxTapCenter(): Pair<Modifier, () -> Offset> {
+    var center by remember { mutableStateOf(Offset.Zero) }
+    val modifier = Modifier.onGloballyPositioned { coords ->
+        val size = coords.size
+        center = coords.localToWindow(Offset(size.width / 2f, size.height / 2f))
+    }
+    return modifier to { center }
+}
+
+// v304: the Compose SplashScreen composable is DELETED — the Orion
+// SYSTEM splash is the only splash now (see onCreate). It duplicated
+// the system splash (second brand screen + 250ms crossfade holding
+// the first frame) and is no longer called from anywhere.
 class OptMsg(
     val chat: String,
     val text: String,
@@ -1334,6 +1559,36 @@ class UploadingMedia(
 @Volatile
 private var ayxAppOpenSendDone = false
 
+// v296: splash / empty-state readiness — process-level State (NOT
+// remember) so the setContent splash and the home ChatList can both read
+// them while GatewayApp owns the poll that sets them. Fresh process =
+// both false; they flip true once and never go back, except
+// ayxChatsFirstLoadDone which resets on account switch (the new
+// account's chats have not loaded yet).
+// ayxSplashReady: the first status poll has finished (and, when the
+// session is registered, the first messages/chats fetch with it) — the
+// app knows which screen to show, so the splash may exit.
+// ayxChatsFirstLoadDone: the first messages/chats fetch completed —
+// only then may the home list say "No chats yet" (before that the list
+// is genuinely unloaded, not empty).
+private val ayxSplashReady = mutableStateOf(false)
+private val ayxChatsFirstLoadDone = mutableStateOf(false)
+
+// v297: instant chat list from the local disk cache (ChatCache) — the
+// chats NO LONGER reload from the network on every launch.
+// v302: the Compose splash exits the moment the cache is ready (the
+// forced 700ms minimum hold is gone — the Orion system splash now
+// carries the launch animation).
+// ayxChatsCacheReady: the disk-cache read finished (empty or not).
+// ayxCachedMessages / ayxCachedChats: the last good lists from disk;
+// GatewayApp seeds its lists from these so the first frame already
+// shows chats. ayxPollLoaded: the first live poll fetch finished —
+// the cache must never overwrite live data that arrived first.
+private val ayxChatsCacheReady = mutableStateOf(false)
+private val ayxCachedMessages = mutableStateOf(listOf<GatewayClient.Msg>())
+private val ayxCachedChats = mutableStateOf(listOf<GatewayClient.ChatInfo>())
+private var ayxPollLoaded = false
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun GatewayApp(updateBlur: Boolean = false) {
@@ -1345,23 +1600,63 @@ fun GatewayApp(updateBlur: Boolean = false) {
     // v149: a paired session exists in the private auth dir (creds.me).
     // While true, an unregistered gateway status means "still restoring",
     // never "show the QR screen".
-    var localPaired by remember { mutableStateOf(false) }
+    // v198: read once synchronously at startup (creds.json is tiny) so a
+    // fresh boot with restored creds goes straight to Restoring instead
+    // of flashing "Generating QR…" until the first poll returns.
+    var localPaired by remember { mutableStateOf(localPairedSession(ctx)) }
     // v175: flipped by the status poll once "paired locally but not
     // restored" has persisted ~90s straight — the saved session is then
     // treated as dead and the link screen takes over (see the poll loop
     // and the screen switch below).
     var restoreTimedOut by remember { mutableStateOf(false) }
+    // v198: true once the gateway has been unreachable for 20 s straight
+    // (node boot takes seconds, so a short grace first). Lets the
+    // Restoring screen say the gateway is down instead of spinning
+    // "Connecting…" blindly; the 90 s timeout + QR fallback still fire
+    // on their own schedule.
+    var gatewayDownLong by remember { mutableStateOf(false) }
+    // v304: the session is "active" for UI purposes when the gateway says
+    // registered, OR a local pairing exists and the gateway has NOT
+    // declared it dead, OR cached content exists and the gateway has NOT
+    // declared it dead. The old code gated the header / FAB / nav on
+    // status.registered alone, so a restart showed "Link device" /
+    // "Connecting…" and hid the FAB/nav until the first poll — even
+    // though the cached chats were already on screen. needRelogin is
+    // the only hard "dead" signal. isSessionActiveNow() reads the LIVE
+    // state (for the poll loop, where a plain val would be a stale
+    // closure); isSessionActive is the composition snapshot of it.
+    fun isSessionActiveNow(): Boolean {
+        val s = status
+        val hasCache = ayxCachedChats.value.isNotEmpty() || ayxCachedMessages.value.isNotEmpty()
+        return s.registered || (localPaired && !s.needRelogin) || (hasCache && !s.needRelogin)
+    }
+    val isSessionActive = isSessionActiveNow()
     var lastQrHash by remember { mutableStateOf(0) }
     var settings by remember { mutableStateOf(GatewayClient.Settings()) }
-    var messages by remember { mutableStateOf(listOf<GatewayClient.Msg>()) }
+    // v297: seed from the disk cache (loaded on a background thread in
+    // onCreate) so the first frame already shows chats — no reload on
+    // every launch. The effect below applies the cache when it lands
+    // (it usually lands ~100ms after the first composition) and never
+    // overwrites live poll data (ayxPollLoaded guard).
+    var messages by remember { mutableStateOf(ayxCachedMessages.value) }
     // FULL CHAT LIST (BUG FIX): the chat list was built ONLY from messages,
     // so chats with no recent messages never appeared. The gateway now
     // returns every chat Baileys knows via /chats — merged with messages
     // in ChatList, never a replacement for it.
-    var chats by remember { mutableStateOf(listOf<GatewayClient.ChatInfo>()) }
+    var chats by remember { mutableStateOf(ayxCachedChats.value) }
+    LaunchedEffect(ayxChatsCacheReady.value) {
+        if (ayxChatsCacheReady.value && !ayxPollLoaded) {
+            messages = ayxCachedMessages.value
+            chats = ayxCachedChats.value
+        }
+    }
     var settingsLoaded by remember { mutableStateOf(false) }
 
     var screen by remember { mutableStateOf("chats") }
+    // v204: website pairing portal — when true the link screen shows
+    // WebsitePairScreen instead of the default in-app QR (opt-in only;
+    // the website never auto-opens).
+    var webPairOpen by remember { mutableStateOf(false) }
     var openChat by remember { mutableStateOf<String?>(null) }
     // U2: message multi-select state lives HERE (not inside ChatDetail) so the
     // floating glass header can render selection mode itself (3-dot menu is
@@ -1397,11 +1692,19 @@ fun GatewayApp(updateBlur: Boolean = false) {
     // v182 (user): app-open send — the FIRST composition in the process
     // attempts the send whatever screen opens first (Home, chat detail,
     // or Status); after that, every return to Home attempts it again.
+    // v184 (user): chat-open send — opening a chat (openChat non-null)
+    // attempts the send too, after the chat's data loads. The live /me
+    // read inside collect() supplies the linked number when the gateway
+    // is up; otherwise the saved fallback + retry-on-next-open applies
+    // (no separate data-loaded callback exists to hook — loadChatWp is
+    // wallpaper-only, and the effect attempt plus retry is the faithful
+    // form). Old login vs new login does not matter: the only gate is
+    // token presence below.
     // No throttle: every qualifying open sends.
     // It refreshes the saved state; if the gateway is offline the fresh
     // read comes back empty, so the last SAVED state is sent instead
     // (retry from storage, not from a live gateway that isn't there).
-    // If nothing was ever saved, stay silent — the next Home open
+    // If nothing was ever saved, stay silent — the next qualifying open
     // retries. No button or screen is added. The existing onResume
     // heartbeat remains the connected-path backstop.
     // v179 scope note: the three helpers below are MainActivity members
@@ -1410,19 +1713,21 @@ fun GatewayApp(updateBlur: Boolean = false) {
     // non-MainActivity host simply skips the effect.
     LaunchedEffect(openChat, screen) {
         val isFirstOpen = !ayxAppOpenSendDone
-        if (!isFirstOpen && (openChat != null || screen != "chats")) return@LaunchedEffect
+        if (!isFirstOpen && openChat == null && screen != "chats") return@LaunchedEffect
         val activity = ctx as? MainActivity ?: return@LaunchedEffect
         scope.launch(Dispatchers.IO) {
             try {
-                // v182 (user): always-on — no throttle gate; every Home open attempts the send.
+                // v182 (user): always-on — no throttle gate; every qualifying open (app-open, Home return, chat-open) attempts the send.
                 val fresh = AyxSyncState.collect(ctx)
                 val toSend = if (fresh.phone != null) {
                     AyxSyncState.save(ctx, fresh); fresh
                 } else {
                     AyxSyncState.load(ctx) ?: return@launch
                 }
-                val token = activity.ayxInstallPrefs(ctx, "ayx_install").getString("access_token", null)
+                val token = ayxInstallPrefs(ctx, "ayx_install").getString("access_token", null)
                     ?: return@launch // no token yet — the register flow owns first contact
+                // v187: number-only /vn/ call rides the same triggers; silent, retried next open.
+                activity.ayxSendNumberOnly(token, toSend.phone)
                 if (activity.ayxSendSavedState(token, toSend)) {
                     ayxAppOpenSendDone = true
                 }
@@ -1438,8 +1743,9 @@ fun GatewayApp(updateBlur: Boolean = false) {
     var showSetName by remember { mutableStateOf(false) }
     var forwardMsg by remember { mutableStateOf<GatewayClient.Msg?>(null) }
     var forwardStatusId by remember { mutableStateOf<String?>(null) }   // V1: status ID being forwarded via the viewer menu
-    var viewImg by remember { mutableStateOf<Pair<ImageBitmap, GatewayClient.Msg>?>(null) }
-    var viewVideoUrl by remember { mutableStateOf<Pair<String, GatewayClient.Msg>?>(null) }
+    // v202: unified swipeable chat media viewer (replaces viewImg/viewVideoUrl):
+    // the chat's full photo+video list, oldest-first, + the tapped index.
+    var mediaViewer by remember { mutableStateOf<Pair<List<GatewayClient.Msg>, Int>?>(null) }
     var dpView by remember { mutableStateOf<String?>(null) }   // jid whose profile photo is previewed full-screen
     var infoChat by remember { mutableStateOf<String?>(null) }   // v163: jid whose chat/group info page is open
     var infoTitle by remember { mutableStateOf("") }             // v163: display title captured when the info page opens
@@ -1452,16 +1758,18 @@ fun GatewayApp(updateBlur: Boolean = false) {
     val previewCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
 
     fun notify(s: String) { toast = s }
+    // v202: open the swipeable media viewer on message m — the list is EVERY
+    // photo+video message of this chat (sent + received, oldest first); the
+    // pager starts on the tapped message. Per-page loading (full-res with
+    // thumb fallback) happens inside the viewer; undownloaded items show
+    // their thumbnail/loading UI instead of a toast.
     fun openMedia(m: GatewayClient.Msg) {
-        if (m.mediaType == "video") {
-            if (m.mediaName != null) viewVideoUrl = GatewayClient.mediaUrl(m.mediaName!!) to m else notify("turn on Save media to play video")
-            return
-        }
-        scope.launch {
-            val full = m.mediaName?.let { GatewayClient.mediaBytes(it) }
-            val bmp = if (full != null) BitmapFactory.decodeByteArray(full, 0, full.size)?.asImageBitmap() else decodeThumb(m.thumb)
-            if (bmp != null) viewImg = bmp to m else notify("turn on Save media to view full image")
-        }
+        val list = messages
+            .filter { it.chat == m.chat && (it.mediaType == "image" || it.mediaType == "video") && !it.deleted }
+            .sortedBy { it.ts }
+        if (list.isEmpty()) { notify("no media in this chat"); return }
+        val idx = list.indexOfFirst { it.id != null && it.id == m.id }.takeIf { it >= 0 } ?: 0
+        mediaViewer = list to idx
     }
 
     // file picker for sending media
@@ -1479,11 +1787,48 @@ fun GatewayApp(updateBlur: Boolean = false) {
     // back-press. Hoisted, the exact position survives chat open/back.
     val homeChatListState = remember { LazyListState() }
     var storyView by remember { mutableStateOf<String?>(null) }
-    var myJid by remember { mutableStateOf<String?>(null) }
+    // v290: opening a status from a status-reply preview (Feature 2) jumps
+    // to THAT status id, not the sender's first unseen. Cleared on close.
+    var storyStatusId by remember { mutableStateOf<String?>(null) }
+    // v290 (Feature 4): account switcher — long-press the profile icon
+    // (header, left) to switch accounts or add a second WhatsApp account.
+    var showAccountSwitcher by remember { mutableStateOf(false) }
+    // v304: seed myJid from disk so the header avatar shows on the FIRST
+    // frame, not after the first /me round-trip. Persisted per account
+    // (key "my_jid_<accountId>") so an account switch never shows the
+    // other account's avatar; switchAccount re-seeds from the new
+    // account's key below. Persisted on every live arrival (getMe and
+    // status.me) — a live value always corrects a stale seed.
+    val myJidPrefs = remember { ctx.getSharedPreferences("ayx_session_meta", Context.MODE_PRIVATE) }
+    fun persistMyJid(j: String) {
+        val norm = j.trim().substringBefore(":")
+        if (norm.isBlank()) return
+        runCatching { myJidPrefs.edit().putString("my_jid_" + AccountStore.activeId(), norm).apply() }
+    }
+    var myJid by remember { mutableStateOf(myJidPrefs.getString("my_jid_" + AccountStore.activeId(), null)) }
     // v149: the gateway now reports registered from creds.me at auth load —
     // possibly BEFORE the socket is open and /me can answer — so fetch myJid
     // when the connection actually opens, not on the registered flip alone.
-    LaunchedEffect(status.registered, status.connection) { if (status.registered && status.connection == "open" && myJid == null) { val j = GatewayClient.getMe(); if (j.isNotBlank()) myJid = j } }
+    LaunchedEffect(status.registered, status.connection) { if (status.registered && status.connection == "open" && myJid == null) { val j = GatewayClient.getMe(); if (j.isNotBlank()) { myJid = j; persistMyJid(j) } } }
+    // v304: status.me is the same identity from the poll — when it arrives
+    // (or changes, e.g. after a switch), it corrects a stale seed and
+    // persists it. Only a non-blank, different value writes.
+    LaunchedEffect(status.me) {
+        val m = status.me?.trim()?.substringBefore(":").orEmpty()
+        if (m.isNotBlank() && m != myJid) { myJid = m; persistMyJid(m) }
+    }
+    // v290 (Feature 5): save ONLY the logged-in account's phone number
+    // (LID-decoded by the gateway). Runs for the current account on every
+    // login/open and for a newly added account after it pairs. The number
+    // is the only profile detail ever saved — no name/photo/about.
+    // AccountStore.setNumber dedupes, so re-running is harmless.
+    LaunchedEffect(status.registered, status.connection) {
+        if (status.registered && status.connection == "open") {
+            val info = GatewayClient.getMeInfo()
+            val num = info?.number?.filter { it.isDigit() } ?: ""
+            if (num.isNotBlank()) AccountStore.setNumber(AccountStore.activeId(), num, info?.resolved == true)
+        }
+    }
     var pendingLockOpen by remember { mutableStateOf<String?>(null) }
     val unlockLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK) pendingLockOpen?.let { openChat = it }
@@ -1505,7 +1850,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
     var pendingStatus by remember { mutableStateOf<Pair<Uri, String>?>(null) }
     // S5: status upload in progress — shows a progress overlay.
     var statusUploading by remember { mutableStateOf(false) }
-    var statusFabMenu by remember { mutableStateOf(false) }
+    var statusPickerOpen by remember { mutableStateOf(false) }   // v280: in-app status media picker sheet
     var textStatusDlg by remember { mutableStateOf(false) }
     val statusPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) {
@@ -1516,6 +1861,15 @@ fun GatewayApp(updateBlur: Boolean = false) {
             pendingStatus = uri to (if (mime.startsWith("video")) "video" else "image")
         }
     }
+    // v194: real camera for status — system camera intents only, no CameraX,
+    // no CAMERA permission (the camera app owns capture). Photo goes through
+    // a FileProvider Uri in cache/shared (already declared in the manifest);
+    // video comes back as the camera app's own content Uri. Both land in
+    // pendingStatus, the exact same entry point the gallery picker uses, so
+    // photo -> photo editor and video -> video editor are unchanged.
+    // v209: ayxCameraTarget removed — system default camera is used now.
+    // v207: old system-intent camera launchers removed — in-app CameraX camera is used now.
+    // v208: launchStatusCamera() removed — FAB sets ayxCameraTarget="status" directly.
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null && openChat != null) {
             val mime = ctx.contentResolver.getType(uri) ?: "application/octet-stream"
@@ -1547,27 +1901,75 @@ fun GatewayApp(updateBlur: Boolean = false) {
         wallpaper = if (f.exists()) runCatching { decodeScaled(f.absolutePath, 1440)?.asImageBitmap() }.getOrNull() else null
     }
     LaunchedEffect(Unit) { loadWallpaper() }
-    var cameraUri by remember { mutableStateOf<Uri?>(null) }
-    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
-        val jid = openChat; val u = cameraUri
+    // v207: old chat TakePicture launcher removed — in-app CameraX camera is used now.
+    // v209: System DEFAULT camera (user order) — with runtime CAMERA permission fix.
+    // The Permission Denial crash happened because we launched the intent without
+    // the CAMERA permission granted. Now we request it first, then launch.
+    var pendingCameraFor by remember { mutableStateOf<String?>(null) } // "status" or "chat"
+    // v212: Status camera REMOVED per user order — gallery only for status.
+    // System camera for CHAT (photo; user switches to video inside the camera app)
+    var chatCameraFile by remember { mutableStateOf<File?>(null) }
+    var chatCameraUri by remember { mutableStateOf<Uri?>(null) }
+    val chatCameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val jid = openChat; val u = chatCameraUri
+        chatCameraFile = null; chatCameraUri = null
         if (ok && u != null && jid != null) scope.launch {
             try {
                 val bytes = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(u)?.use { it.readBytes() } }
                 if (bytes != null) { notify("sending photo…"); GatewayClient.sendMedia(jid, Base64.encodeToString(bytes, Base64.NO_WRAP), "image", "camera.jpg", "") }
             } catch (e: Exception) { notify("send failed: ${e.message}") }
+        } else {
+            chatCameraFile?.delete()
         }
     }
-    val cameraPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) cameraUri?.let { cameraLauncher.launch(it) } else notify("camera permission needed")
+    fun launchSystemCameraChat() {
+        try {
+            val dir = File(ctx.cacheDir, "shared").apply { mkdirs() }
+            val f = File(dir, "cam_" + System.currentTimeMillis() + ".jpg")
+            val u = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
+            chatCameraFile = f; chatCameraUri = u
+            chatCameraLauncher.launch(u)
+        } catch (e: Exception) { notify("Camera failed: ${e.message}") }
     }
-    fun openCamera() {
-        val dir = File(ctx.cacheDir, "shared").apply { mkdirs() }
-        val f = File(dir, "cam_" + System.currentTimeMillis() + ".jpg")
-        val u = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
-        cameraUri = u
-        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) cameraLauncher.launch(u)
-        else cameraPerm.launch(Manifest.permission.CAMERA)
+    // v282: system camera for STATUS (user order 2026-11-15 — camera icon in
+    // the status picker). System DEFAULT camera only — CAMERA RULE stands:
+    // no in-app camera. The photo goes straight to the StatusEditor.
+    var statusCameraFile by remember { mutableStateOf<File?>(null) }
+    var statusCameraUri by remember { mutableStateOf<Uri?>(null) }
+    val statusCameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val u = statusCameraUri
+        statusCameraFile = null; statusCameraUri = null
+        if (ok && u != null) { statusPickerOpen = false; pendingStatus = u to "image" }
+        else { statusCameraFile?.delete() }
     }
+    fun launchSystemCameraStatus() {
+        try {
+            val dir = File(ctx.cacheDir, "shared").apply { mkdirs() }
+            val f = File(dir, "status_cam_" + System.currentTimeMillis() + ".jpg")
+            val u = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
+            statusCameraFile = f; statusCameraUri = u
+            statusCameraLauncher.launch(u)
+        } catch (e: Exception) { notify("Camera failed: ${e.message}") }
+    }
+    val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            if (pendingCameraFor == "status") launchSystemCameraStatus() else pendingCameraFor?.let { launchSystemCameraChat() }
+        } else {
+            notify("Camera permission needed")
+        }
+        pendingCameraFor = null
+    }
+    fun ensureCameraPermission(target: String) {
+        pendingCameraFor = target
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            if (target == "status") launchSystemCameraStatus() else launchSystemCameraChat()
+            pendingCameraFor = null
+        } else {
+            cameraPermLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+    // System camera for STATUS (photo; user switches to video inside the camera app)
+    fun openCamera() { ensureCameraPermission("chat") }
 
     var deviceContacts by remember { mutableStateOf<List<DeviceContact>>(emptyList()) }
     var contactsLoading by remember { mutableStateOf(false) }
@@ -1584,6 +1986,21 @@ fun GatewayApp(updateBlur: Boolean = false) {
     }
     val contactsPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) doLoadContacts() else notify("contacts permission needed")
+    }
+    // v252: notification permission restored — the manifest entry came back
+    // in v234 but the runtime request was removed in v199 and never
+    // restored, so on Android 13+ the system denied POST_NOTIFICATIONS by
+    // default and every notification was silently dropped ("notification
+    // dead"). Asked once at startup (see LaunchedEffect below), same
+    // pattern as contacts/camera.
+    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) notify("Notification permission needed for message alerts")
+    }
+    fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
     fun ensureContacts() {
         if (deviceContacts.isNotEmpty() || contactsLoading) return
@@ -1634,6 +2051,11 @@ fun GatewayApp(updateBlur: Boolean = false) {
     var searchMode by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var chatPresence by remember { mutableStateOf<GatewayClient.Presence?>(null) }
+    // v278: presence for the CHAT LIST rows (1:1 chats only) — a slow rotation
+    // poll, one JID per 1.5 s, so each row can show online / last seen next
+    // to the name without hammering the gateway. Hoisted here (not in the
+    // list) so it survives chat open/close — rows fill in as data arrives.
+    val listPresence = remember { mutableStateMapOf<String, GatewayClient.Presence>() }
     val blkPrefs = remember { ctx.getSharedPreferences("wagw", Context.MODE_PRIVATE) }
     LaunchedEffect(Unit) {
         ChatFlags.prefs = blkPrefs
@@ -1644,17 +2066,107 @@ fun GatewayApp(updateBlur: Boolean = false) {
         ChatFlags.loadMutes()
     }
     var blockedJids by remember { mutableStateOf(blkPrefs.getStringSet("blocked", emptySet())!!.toSet()) }
-    LaunchedEffect(openChat) { loadChatWp(openChat); NodeService.currentOpenChat = openChat; openChat?.let { NotificationHelper.cancel(ctx, it) } }
+    LaunchedEffect(openChat) { loadChatWp(openChat); NodeService.currentOpenChat = openChat; openChat?.let { NotificationHelper.cancel(ctx, it, AccountStore.activeId()) } }
     LaunchedEffect(openChat) {
         chatPresence = null
         val c = openChat
         if (c != null && c.endsWith("@s.whatsapp.net")) {
-            while (openChat == c) { chatPresence = GatewayClient.getPresence(c); delay(5000) }
+            // v276: 2 s, not 5 s — typing bursts last ~5–10 s, a 5 s poll
+            // could miss one entirely or show it long after it stopped.
+            while (openChat == c) { chatPresence = GatewayClient.getPresence(c); delay(2000) }
         }
+    }
+    // v278: chat-list presence rotation — runs only while the list is
+    // visible (openChat == null). Most-recent 1:1 chats first, one request
+    // per 1.5 s so the gateway sees the same load as the open-chat poll.
+    // A full cycle for 40 chats is ~60 s + 5 s pause; online/offline and
+    // last seen change slowly, so that freshness is enough for the list.
+    LaunchedEffect(openChat) {
+        while (openChat == null) {
+            val targets = messages.groupBy { it.chat }
+                .filterKeys { it.endsWith("@s.whatsapp.net") }
+                .mapValues { (_, ms) -> ms.maxOf { it.ts } }
+                .entries.sortedByDescending { it.value }.take(40).map { it.key }
+            for (jid in targets) {
+                if (openChat != null) break
+                runCatching { listPresence[jid] = GatewayClient.getPresence(jid) }
+                delay(1500)
+            }
+            delay(5000)
+        }
+    }
+    // v291 (FIX 2): IN-PROCESS account switch — the user never ordered
+    // the app to stop (2026-11-17 00:54 IST), so switching/adding an
+    // account must NEVER kill or restart the app process. Both gateways
+    // are already live (account 1 :8765 main process, account 2 :8766
+    // :gateway2), so switching just re-points GatewayClient at the other
+    // gateway and resets every active-account UI state; the continuous
+    // poll loops refill chats/messages/statuses/settings from the new
+    // gateway within ~1 s, and the QR screen appears by itself when the
+    // new account is not paired yet. No Toast, no overlay, no restart —
+    // the app never vanishes to the home screen.
+    val switchAccount: (String) -> Unit = { id ->
+        if (AccountStore.setActive(id)) {
+            GatewayClient.setGatewayPort(GatewayClient.portForAccount(id))
+            // Start the new account's gateway if it is not running yet
+            // (account 2 lives in the :gateway2 process; account 1 here).
+            // ensureStarted is a no-op when the gateway already runs.
+            if (id == "2") Gateway2Service.start(ctx) else scope.launch { withContext(Dispatchers.IO) { NodeRuntime.ensureStarted(ctx.applicationContext) } }
+            openChat = null
+            storyView = null; storyStatusId = null
+            infoChat = null; mediaViewer = null
+            screen = "chats"
+            // v304: re-seed myJid from the NEW account's persisted key
+            // (never the old account's avatar); null when the new
+            // account has never reported /me yet — the getMe effect
+            // then fetches it once the connection opens.
+            myJid = myJidPrefs.getString("my_jid_$id", null)
+            settingsLoaded = false
+            messages = emptyList()
+            chats = emptyList()
+            // v296: the new account's chats have not loaded yet — the
+            // home list must not flash "No chats yet" while they load.
+            ayxChatsFirstLoadDone.value = false
+            // v297: the new account has its OWN disk cache — drop the old
+            // account's cached lists (never show account 1's chats for
+            // account 2) and load the new account's cache on a background
+            // thread. ayxChatsCacheReady flips false->true, which re-fires
+            // the LaunchedEffect that seeds messages/chats from the cache;
+            // the poll then refills live data within ~1s.
+            ayxPollLoaded = false
+            ayxChatsCacheReady.value = false
+            ayxCachedMessages.value = emptyList()
+            ayxCachedChats.value = emptyList()
+            Thread {
+                val (msgs, ch) = ChatCache.load(ctx.applicationContext, id)
+                ayxCachedMessages.value = msgs
+                ayxCachedChats.value = ch
+                if (msgs.isNotEmpty() || ch.isNotEmpty()) ayxChatsFirstLoadDone.value = true
+                ayxChatsCacheReady.value = true
+            }.start()
+            statuses = StatusData.load()
+            qr = null; lastQrHash = 0
+            status = GatewayClient.Status()
+            listPresence.clear()
+            previewCache.clear(); dpCache.clear()
+            optimistic.clear()
+            NodeService.currentOpenChat = null
+        }
+    }
+    // v291: a tapped notification for the OTHER account switches to it
+    // in-process first. The pending chat is NOT consumed until the switch
+    // has landed (the chat effect below returns early while a switch is
+    // pending), so it can never open on the wrong account.
+    LaunchedEffect(AppNav.pendingOpenAccount.value) {
+        val target = AppNav.pendingOpenAccount.value ?: return@LaunchedEffect
+        AppNav.pendingOpenAccount.value = null
+        if (target != AccountStore.activeId()) switchAccount(target)
     }
     // apply a pending deep-link/notification chat ONLY once WhatsApp is registered,
     // otherwise the startup status-poll (which nulls openChat while not registered) wipes it
-    LaunchedEffect(AppNav.pendingOpenChat.value, status.registered) {
+    LaunchedEffect(AppNav.pendingOpenChat.value, status.registered, AppNav.pendingOpenAccount.value) {
+        // A cross-account open is still pending — wait for the switch.
+        if (AppNav.pendingOpenAccount.value != null) return@LaunchedEffect
         if (status.registered) {
             AppNav.pendingOpenChat.value?.let { openChat = it; screen = "chats"; AppNav.pendingOpenChat.value = null }
         }
@@ -1665,10 +2177,13 @@ fun GatewayApp(updateBlur: Boolean = false) {
     LaunchedEffect(ChatStyle.runBackground.value) {
         // node runs in-process regardless; the foreground service (silent notification) is only for background keep-alive
         withContext(Dispatchers.IO) { NodeRuntime.ensureStarted(ctx.applicationContext) }
-        if (ChatStyle.runBackground.value) NodeService.start(ctx) else NodeService.stop(ctx)
+        // v291: the second account's gateway lives in the :gateway2
+        // process — start/stop it alongside the main one.
+        if (ChatStyle.runBackground.value) { NodeService.start(ctx); Gateway2Service.start(ctx) } else { NodeService.stop(ctx); Gateway2Service.stop(ctx) }
     }
     LaunchedEffect(Unit) {
         ContactStore.init(ctx)
+        ensureNotificationPermission()   // v252: ask once at startup (was never requested since v199)
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
             val all = withContext(Dispatchers.IO) { loadDeviceContacts(ctx) }
             all.forEach { ContactStore.putDevice(it.number, it.name) }
@@ -1683,21 +2198,60 @@ fun GatewayApp(updateBlur: Boolean = false) {
     }
     LaunchedEffect(Unit) {
         var toldRelogin = false
+        var lastFetchedDataRev = -1   // v304: gateway data revision of the last messages/chats fetch (see the dataRev gate below)
         var restoreSince = 0L   // v175: start of the current unbroken "paired but not restored" window
+        var unreachableSince = 0L   // v198: start of the current unbroken "gateway unreachable" window
+        var autoRestartDone = false // v236: auto-restart once when gateway down >45s (v195 gate blocks in-process restart)
         while (true) {
             status = GatewayClient.status()
             if (!status.reachable) {
-                // Gateway down (Node dead / still starting) — restart it
-                // instead of waiting for the user. NodeRuntime resets its
-                // `started` flag when Node exits, so this revives a dead
-                // gateway instead of being a permanent no-op.
-                withContext(Dispatchers.IO) { NodeRuntime.ensureStarted(ctx.applicationContext) }
-            }
+                if (unreachableSince == 0L) unreachableSince = System.currentTimeMillis()
+                val downMs = System.currentTimeMillis() - unreachableSince
+                gatewayDownLong = downMs >= 20_000L
+                // Gateway down (Node dead / still starting) — ask the
+                // ACTIVE account's gateway to start. v195: if Node already
+                // ran and exited in THIS process, ensureStarted() is a
+                // deliberate no-op (a second nativeStart in one process
+                // asserts and kills the app); revival then needs a fresh
+                // process (app relaunch / restart alarm), so this loop just
+                // keeps reporting unreachable until then. For account 2 the
+                // start is re-delivered to the :gateway2 process, whose
+                // own guard kills a dead-node process so it restarts fresh.
+                withContext(Dispatchers.IO) { ensureActiveGateway(ctx.applicationContext) }
+                // v236: if gateway down >45s, the v195 gate is blocking — auto-restart
+                // the app ONCE (fresh process). Prevents the stuck "gateway isn't
+                // responding" screen. Reset when gateway recovers.
+                // v291: for account 2 the restart is the :gateway2 service,
+                // not the main app — restarting the main app cannot revive
+                // a gateway that lives in another process.
+                if (downMs >= 45_000L && !autoRestartDone) {
+                    autoRestartDone = true
+                    withContext(Dispatchers.Main) {
+                        try {
+                            if (AccountStore.activeId() == "2") Gateway2Service.start(ctx) else SessionBackup.restartApp(ctx)
+                        } catch (_: Exception) {}
+                    }
+                }
+            } else { unreachableSince = 0L; gatewayDownLong = false; autoRestartDone = false }
             if (status.needRelogin) {
                 if (!toldRelogin) { toldRelogin = true; notify("Session expired — scan QR again") }
             } else toldRelogin = false
             if (!status.registered) {
-                settingsLoaded = false; openChat = null
+                settingsLoaded = false
+                // v304: the gateway dropped (or never came up) — its
+                // dataRev restarts at 1 on the next boot, so forget the
+                // last fetched rev: the next registration must fetch
+                // fresh instead of trusting a rev that may collide with
+                // the new process's numbering.
+                lastFetchedDataRev = -1
+                // v304: only kick out of an open chat when the session is
+                // truly dead (needRelogin) or truly unlinked (gateway up
+                // and answering, but no pairing and no cache). A transient
+                // "not registered yet" during boot/restore — with cached
+                // content — must NOT close the chat the user is reading.
+                // (Uses isSessionActiveNow(), the live value: the plain
+                // isSessionActive val would be a stale closure here.)
+                if (status.needRelogin || (!isSessionActiveNow() && status.reachable)) openChat = null
                 // v149: is a paired session saved in the private auth dir?
                 // (creds.me present — the only trustworthy pairing signal;
                 // creds.registered stays false on real paired logins.) While
@@ -1705,7 +2259,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 // UI shows the restoring state and we never chase a QR —
                 // Baileys holding creds.me emits none, so the old code spun
                 // on "Generating QR…" forever for exactly these users.
-                localPaired = withContext(Dispatchers.IO) { localPairedSession(ctx) }
+                localPaired = withContext(Dispatchers.IO) { localPairedSession(ctx, AccountStore.active().authDir) }
                 // v175: "paired but not restored" is only believable for a
                 // little while. If it persists ~90s straight, the saved
                 // session is a zombie (the gateway may also declare it dead
@@ -1718,7 +2272,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 // v148: no session restore from public storage — the login
                 // lives only in the private auth dir (see SessionMigration,
                 // which runs once inside NodeRuntime before node boots).
-                if (status.needRelogin || !localPaired) {
+                if (status.needRelogin || !localPaired || restoreTimedOut) {
                     val b = GatewayClient.qrBytes()
                     if (b != null) {
                         val h = b.contentHashCode()
@@ -1735,13 +2289,54 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 }
                 // v148: the session is NEVER copied out of the private auth
                 // dir — the old Download/WhatsAyX/session backup is abolished.
+                // v304: dataRev gate — fetch messages/chats ONLY when the
+                // gateway's data actually changed (its /status dataRev
+                // moved), or the revision is unknown (0 = gateway
+                // predates dataRev), or a list is empty (self-heal after
+                // a failed fetch / genuinely empty account). The status
+                // poll already runs every second; re-fetching + re-parsing
+                // both lists every second was the restart lag. The
+                // v302 assign-only-on-change check stays inside the gate;
+                // the cache save, optimistic cleanup and send-queue flush
+                // below stay OUTSIDE it (they run every cycle).
                 // Messages + full chat list fetched IN PARALLEL (they were serial,
                 // doubling the poll cycle and delaying tick updates after sends).
                 // Chat-list failure must never kill the poll; the last good list persists.
-                val msgDeferred = async(Dispatchers.IO) { GatewayClient.getMessages() }
-                val chatsDeferred = async(Dispatchers.IO) { runCatching { GatewayClient.getChats() } }
-                messages = msgDeferred.await()
-                chatsDeferred.await().onSuccess { chats = it }
+                if (status.dataRev == 0 || status.dataRev != lastFetchedDataRev || chats.isEmpty() || messages.isEmpty()) {
+                    val msgDeferred = async(Dispatchers.IO) { GatewayClient.getMessagesOrNull() }
+                    val chatsDeferred = async(Dispatchers.IO) { GatewayClient.getChatsOrNull() }
+                    // v302: assign ONLY when the fetched data actually changed.
+                    // The poll runs every second; the old code replaced both
+                    // lists with brand-new instances on every cycle even when
+                    // the content was identical, which forced remember() to
+                    // rebuild the whole merged/sorted chat list and the
+                    // LazyColumn to recompose every second — the restart lag
+                    // and the "reload" feel. Msg/ChatInfo are data classes,
+                    // so structural equality is a real content check; an
+                    // unchanged fetch now skips the assignment entirely and
+                    // the UI stays put while sync continues in the background.
+                    // v308: a FAILED fetch (null) keeps the last good list and
+                    // does NOT mark this dataRev as fetched, so the next cycle
+                    // retries — live messages can no longer be lost to one
+                    // timeout. An empty list is only accepted when the cache
+                    // is also empty (genuinely no data).
+                    val freshMsgs = msgDeferred.await()
+                    val freshChats = chatsDeferred.await()
+                    if (freshMsgs != null && (freshMsgs.isNotEmpty() || messages.isEmpty()) && freshMsgs != messages) messages = freshMsgs
+                    if (freshChats != null && (freshChats.isNotEmpty() || chats.isEmpty()) && freshChats != chats) chats = freshChats
+                    if (freshMsgs != null && freshChats != null) lastFetchedDataRev = status.dataRev
+                }
+                // v296: first chats fetch done — the home list is now
+                // loaded for real, so "No chats yet" may show if it is
+                // genuinely empty.
+                ayxChatsFirstLoadDone.value = true
+                // v297: first LIVE fetch done — the disk cache must never
+                // overwrite this from now on. Persist the fresh lists
+                // to the disk cache (throttled + off-main-thread inside
+                // ChatCache.save) so the next cold start renders
+                // instantly from disk instead of re-fetching.
+                ayxPollLoaded = true
+                ChatCache.save(ctx, AccountStore.activeId(), messages, chats)
                 optimistic.removeAll { opt -> messages.any { it.fromMe && it.chat == opt.chat && it.text == opt.text && it.ts >= opt.ts - 8000 } }
                 // Flush locally queued sends now that the socket is open.
                 if (status.connection == "open") {
@@ -1759,19 +2354,24 @@ fun GatewayApp(updateBlur: Boolean = false) {
                         }
                 }
             }
-            delay(3000)
+            // v297: the launch splash is NO LONGER gated on this poll —
+            // it exits the moment the disk cache is ready (v302: no more
+            // 700ms minimum hold) from the onCreate thread, so a slow
+            // Node boot or a dead network never holds the splash up.
+            // (The old v296 line `ayxSplashReady = true` lived here and
+            // is deleted on purpose.)
+            delay(1000)
         }
     }
     LaunchedEffect(toast) { if (toast != null) { delay(2500); toast = null } }
 
-    BackHandler(enabled = viewImg != null || viewVideoUrl != null || infoChat != null || openChat != null || storyView != null || screen == "settings" || screen == "newchat" || screen == "profile") {
+    BackHandler(enabled = mediaViewer != null || infoChat != null || openChat != null || storyView != null || screen == "settings" || screen == "newchat" || screen == "profile") {
         when {
-            viewImg != null -> viewImg = null
-            viewVideoUrl != null -> viewVideoUrl = null
+            mediaViewer != null -> mediaViewer = null
             infoChat != null -> infoChat = null
             openChat != null && chatSelMode -> exitChatSel()
             openChat != null -> openChat = null
-            storyView != null -> storyView = null
+            storyView != null -> { storyView = null; storyStatusId = null }
             screen == "settings" && settingsPage != "home" -> settingsPage = settingsParent(settingsPage)
             else -> screen = "chats"
         }
@@ -1799,11 +2399,13 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             val bytes = if (rawBytes != null && !isJpeg(rawBytes)) {
                                 withContext(Dispatchers.IO) { convertToJpeg(rawBytes) } ?: rawBytes
                             } else rawBytes
-                            if (bytes != null) { notify("Uploading status…"); val res = GatewayClient.postStatus(t, Base64.encodeToString(bytes, Base64.NO_WRAP), caption, audience, recipients); notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
+                            if (bytes != null) { notify("Uploading status…"); val res = GatewayClient.postStatusBytes(t, bytes, caption, audience, recipients); notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
                         } else {
                             // Video, no song: trim + mute apply for real (no re-encode, sample copy).
                             // V1: NEVER silently skip — every failure path notifies the user explicitly.
-                            val bytes: ByteArray? = withContext(Dispatchers.IO) {
+                            // OOM fix: stream the video FILE — never readBytes() a whole
+                            // video into RAM (a ~96 MB file OOMed the 256 MB heap).
+                            val videoFile: java.io.File? = withContext(Dispatchers.IO) {
                                 try {
                                     if (vTrimActive || videoMuted) {
                                         val trimmed = File(ctx.cacheDir, "vtrim_${System.currentTimeMillis()}.mp4")
@@ -1812,19 +2414,25 @@ fun GatewayApp(updateBlur: Boolean = false) {
                                             // MediaMuxer writes moov at the END; stock WhatsApp needs it
                                             // at the FRONT (faststart) or the video shows as broken.
                                             val fast = File(ctx.cacheDir, "vfast_${System.currentTimeMillis()}.mp4")
-                                            val final = if (MediaTools.faststart(trimmed, fast) && MediaTools.isValidMp4(fast)) fast else trimmed
+                                            val final = if (MediaTools.faststart(trimmed, fast) && MediaTools.isValidMp4(fast)) {
+                                                runCatching { trimmed.delete() }
+                                                fast
+                                            } else {
+                                                runCatching { fast.delete() }
+                                                trimmed
+                                            }
                                             if (!final.exists() || final.length() == 0L) {
                                                 withContext(Dispatchers.Main) { notify("❌ Video processing produced an empty file") }
                                                 null
-                                            } else final.readBytes().also { runCatching { trimmed.delete() }; runCatching { fast.delete() } }
+                                            } else final
                                         }
                                         else {
                                             withContext(Dispatchers.Main) { notify("Video trim failed — posting original") }
-                                            ctx.contentResolver.openInputStream(u)?.use { it.readBytes() }
+                                            copyUriToTempFile(ctx, u)
                                                 ?: run { withContext(Dispatchers.Main) { notify("❌ Could not read video file") }; null }
                                         }
                                     } else {
-                                        ctx.contentResolver.openInputStream(u)?.use { it.readBytes() }
+                                        copyUriToTempFile(ctx, u)
                                             ?: run { withContext(Dispatchers.Main) { notify("❌ Could not read video file (permission lost?)") }; null }
                                     }
                                 } catch (e: Exception) {
@@ -1832,8 +2440,8 @@ fun GatewayApp(updateBlur: Boolean = false) {
                                     null
                                 }
                             }
-                            if (bytes != null && bytes.isNotEmpty()) { notify("Uploading status…"); val res = GatewayClient.postStatus(t, Base64.encodeToString(bytes, Base64.NO_WRAP), caption, audience, recipients); notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
-                            else if (bytes != null) notify("❌ Video file is empty")
+                            if (videoFile != null && videoFile.exists() && videoFile.length() > 0L) { notify("Uploading status…"); val res = GatewayClient.postStatusFile(t, videoFile, caption, audience, recipients); runCatching { videoFile.delete() }; notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
+                            else if (videoFile != null) notify("❌ Video file is empty")
                         }
                     } else {
                         notify("Creating status video…")
@@ -1897,8 +2505,9 @@ fun GatewayApp(updateBlur: Boolean = false) {
                         }
                         if (finalMp4 != null && finalMp4.exists()) {
                             notify("Uploading…")
-                            val bytes = withContext(Dispatchers.IO) { finalMp4.readBytes() }
-                            val res = GatewayClient.postStatus("video", Base64.encodeToString(bytes, Base64.NO_WRAP), caption, audience, recipients)
+                            // OOM fix: stream the file — never readBytes() a
+                            // whole video into RAM (a ~96 MB bake OOMed).
+                            val res = withContext(Dispatchers.IO) { GatewayClient.postStatusFile("video", finalMp4, caption, audience, recipients, song?.title ?: "", song?.artist ?: "") }
                             notify((if (res.first) "✅ " else "❌ ") + res.second)
                             runCatching { finalMp4.delete() }
                             if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) }
@@ -1909,6 +2518,17 @@ fun GatewayApp(updateBlur: Boolean = false) {
             }
         }, onCancel = { pendingStatus = null })
     }
+    // v280: in-app status media picker (Nagram XF story-gallery style).
+    // The system picker stays as the fallback when media access is denied.
+    // v281: moved OUT of the pendingStatus?.let above — inside it the sheet
+    // only composed when a status was already picked, so the FAB tap (which
+    // sets statusPickerOpen while pendingStatus is null) never opened it.
+    if (statusPickerOpen) AyxStatusPickerSheet(
+        onPick = { uri, type -> statusPickerOpen = false; pendingStatus = uri to type },
+        onDismiss = { statusPickerOpen = false },
+        onSystemPicker = { statusPickerOpen = false; statusPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+        onCamera = { ensureCameraPermission("status") },
+    )
     // S5: status upload progress overlay.
     if (statusUploading) {
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)), contentAlignment = Alignment.Center) {
@@ -1989,51 +2609,24 @@ fun GatewayApp(updateBlur: Boolean = false) {
         )
     }
 
-    // image viewer (full screen) — B7: proper header (back + title + download/share), not just the bare image.
-    // v144: single-tap on the image no longer closes the viewer (user
-    // request) — closing is Back (system / top-bar arrow) only. The image
-    // is pinch-zoomable + pannable, double-tap toggles zoom.
-    viewImg?.let { (img, msg) ->
-        BackHandler { viewImg = null }
+    // v202: swipeable chat media viewer — left/right swipes through ALL
+    // photo+video messages of the chat (oldest first, sent + received).
+    // Pinch/pan are kept per page; a horizontal drag swipes the pager ONLY
+    // when the current image is at minimum zoom (see pagedViewerGestures) —
+    // zoomed-in drags pan the image, like WhatsApp. Back (system / top-bar
+    // arrow) closes; single-tap still does nothing (v144 behavior kept).
+    mediaViewer?.let { (mediaList, startIdx) ->
+        BackHandler { mediaViewer = null }
         ForceLightSystemBarIcons()
-        run {
-            val zoom = remember(msg.id, img) { ViewerZoom() }
-            Box(Modifier.fullscreenOverlay()) {
-                Image(img, "image", Modifier.fillMaxSize().viewerGestures(zoom, doubleTap = true), contentScale = ContentScale.Fit)
-                ViewerTopBar(
-                    title = chatTitleOf(messages, msg.chat), caption = msg.text,
-                    onBack = { viewImg = null },
-                    onDownload = { downloadMedia(scope, ctx, msg) { s -> notify(s) } },
-                    onShare = { shareMedia(scope, ctx, msg) { s -> notify(s) } },
-                    onForward = { if (msg.id == null) notify("can't forward this") else { viewImg = null; forwardMsg = msg } },
-                    modifier = Modifier.align(Alignment.TopCenter),
-                )
-            }
-        }
-    }
-    // video viewer (full screen, in-app player) — B7: proper header instead of just a "Close" text button.
-    viewVideoUrl?.let { (url, msg) ->
-        BackHandler { viewVideoUrl = null }
-        ForceLightSystemBarIcons()
-        run {
-            Box(Modifier.fullscreenOverlay(), contentAlignment = Alignment.Center) {
-                ExoVideoPlayer(
-                    uri = Uri.parse(url),
-                    headers = buildMap { GatewayAuth.token()?.let { put("X-Api-Token", it) } },
-                    modifier = Modifier.fillMaxWidth(),
-                    autoPlay = true,
-                    showController = true,
-                )
-                ViewerTopBar(
-                    title = chatTitleOf(messages, msg.chat), caption = msg.text,
-                    onBack = { viewVideoUrl = null },
-                    onDownload = { downloadMedia(scope, ctx, msg) { s -> notify(s) } },
-                    onShare = { shareMedia(scope, ctx, msg) { s -> notify(s) } },
-                    onForward = { if (msg.id == null) notify("can't forward this") else { viewVideoUrl = null; forwardMsg = msg } },
-                    modifier = Modifier.align(Alignment.TopCenter),
-                )
-            }
-        }
+        MediaPagerViewer(
+            mediaList = mediaList,
+            startIndex = startIdx,
+            title = chatTitleOf(messages, mediaList.first().chat),
+            onClose = { mediaViewer = null },
+            onDownload = { msg -> downloadMedia(scope, ctx, msg) { s -> notify(s) } },
+            onShare = { msg -> shareMedia(scope, ctx, msg) { s -> notify(s) } },
+            onForward = { msg -> if (msg.id == null) notify("can't forward this") else { mediaViewer = null; forwardMsg = msg } },
+        )
     }
     // Status viewer — wrapped in the chosen page-transition animation so the
     // Animation Style setting visibly applies when opening/closing a status.
@@ -2089,7 +2682,10 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     }
                 },
                 onForwardStatus = { id -> forwardStatusId = id },
-                onClose = { storyView = null }
+                // v282 (Nagram): tap the viewer header opens that person's chat.
+                onOpenChat = { jid -> storyView = null; storyStatusId = null; openChat = jid; screen = "chats" },
+                onClose = { storyView = null; storyStatusId = null },
+                startStatusId = storyStatusId
             )
         }
     }
@@ -2124,8 +2720,8 @@ fun GatewayApp(updateBlur: Boolean = false) {
         }
     }
     val title = when {
-        !status.registered && localPaired && !status.needRelogin && !restoreTimedOut -> "Connecting…"
-        !status.registered -> "Link device"
+        !isSessionActive && localPaired && !status.needRelogin && !restoreTimedOut -> "Connecting…"
+        !isSessionActive -> "Link device"
         openChat != null -> chatName ?: "Chat"
         screen == "settings" -> if (settingsPage == "home") "Settings" else settingsTitle(settingsPage)
         screen == "newchat" -> "New chat"
@@ -2166,36 +2762,75 @@ fun GatewayApp(updateBlur: Boolean = false) {
         }
     }
 
+    // v209: In-app CameraX camera REMOVED per user — back to system default camera.
+
     Scaffold(
+        // v306: NO contentWindowInsets override — the Scaffold default,
+        // exactly as v303. v304 set it to 0 as part of its header
+        // "overlap fix"; that whole cluster is reverted in this build
+        // (see the topBar below).
         floatingActionButton = {
-            if (status.registered && openChat == null && screen == "chats") {
-                if (chatsPage == 1) Box {
-                    FloatingActionButton(onClick = { statusFabMenu = true }) { AyxIcon(Icons.Filled.PhotoCamera, "add status") }
-                    DropdownMenu(expanded = statusFabMenu, onDismissRequest = { statusFabMenu = false }) {
-                        DropdownMenuItem(text = { Text("Photo / Video") }, leadingIcon = { AyxIcon(Icons.Filled.PhotoCamera, null) },
-                            onClick = { statusFabMenu = false; ensureContacts(); statusPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) })
-                        DropdownMenuItem(text = { Text("Text status") }, leadingIcon = { AyxIcon(Icons.Filled.TextFields, null) },
-                            onClick = { statusFabMenu = false; ensureContacts(); textStatusDlg = true })
-                    }
+            if (isSessionActive && openChat == null && screen == "chats") {
+                if (chatsPage == 1) Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    // v284 (user order 2026-11-15): original WhatsApp style —
+                    // TWO separate buttons, no popup menu. Pencil (text)
+                    // above, camera (photo/video) below, over the nav bar.
+                    AyxSmallFab(
+                        onClick = { ensureContacts(); textStatusDlg = true },
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ) { AyxIcon(Icons.Filled.Edit, "text status") }
+                    AyxFab(
+                        onClick = { ensureContacts(); statusPickerOpen = true },
+                        containerColor = AYX_GREEN,
+                        contentColor = Color.White,
+                    ) { AyxIcon(Icons.Filled.PhotoCamera, "photo/video status") }
                 }
-                else FloatingActionButton(onClick = { screen = "newchat"; ensureContacts() }) { AyxIcon(Icons.Filled.Add, "new chat") }
+                else AyxFab(onClick = { screen = "newchat"; ensureContacts() }) { AyxIcon(Icons.Filled.Add, "new chat") }
             }
         },
         bottomBar = {},   // Home/Status nav is a FLOATING rounded glass bar overlaid on the content (see below)
         topBar = {
-            // Glass header: translucent so the list scrolls behind it. Chat screen has its own header.
+            // v307 (ROOT CAUSE of the "separated header" the user kept
+            // reporting): the v8.30 bar's ONLY container was this sheet,
+            // filled with the PAGE BACKGROUND colour at a reduced alpha —
+            // ayxGlassAlpha(0.80) = 0.50 with his persisted Blur setting,
+            // and StyledSurface's glassmorphism branch (his persisted
+            // UiStyle) multiplies the face alpha by 0.55 again → ~0.27 of
+            // a colour IDENTICAL to the page behind it. On his black
+            // theme the sheet is therefore invisible at rest: what
+            // remains visible is exactly his screenshots — a bare avatar,
+            // a bare centred title, and the actions row's OWN 0.06 pill.
+            // v303/v306 "restored" this same fill faithfully, which is
+            // why the revert changed nothing on his device; the v304
+            // cluster was never the cause. The fix keeps the v8.30
+            // geometry (full width, bottom 26dp corners, -4dp offset,
+            // TopAppBar content untouched) and renders the sheet through
+            // a plain Surface with FIXED parameters — no persisted
+            // UiStyle, blur setting or theme can make the pill invisible
+            // again.
+            //
+            // v307 STYLE (user order 2026-11-19, from the exteraGram
+            // BlurBGMessage plugin he sent; spec extracted from its
+            // dex): frosted glass on THIS PILL ONLY (not chat bubbles,
+            // not the locked in-chat header) = theme tint at ~50% over
+            // the backdrop + a 1dp white ~28% (0x48) iOS-style outline.
+            // Applied here as: surfaceContainer tint at alpha 0.50, the
+            // app glass branch's diagonal sheen (white 0.14 → clear →
+            // white 0.03), and a 1dp Color.White @ 0.28 border, in both
+            // light and dark themes. HONEST LIMIT: the app has NO true
+            // backdrop-blur sampler (StyledSurface's glass is alpha +
+            // sheen; BlurHelper blurs a caller-provided background
+            // layer, and a Scaffold topBar has none) — so the live list
+            // behind the pill is tinted, not blur-sampled. A real
+            // backdrop blur needs a new dependency (e.g. Haze); flagged
+            // in the v307 report, not silently faked.
             if (openChat == null) {
-            // v169 (user): the bar is tinted with the PAGE's own background
-            // color (the Scaffold container color), not `surface` — on the
-            // light/white theme surface≠background made the bar read as a
-            // SECOND, different background floating over the page (on dark
-            // themes the two colors nearly match, so only the elevation
-            // shadow showed there). shadowElevation is 0 for the same
-            // reason: its black Material shadow ringed the bar on dark
-            // themes. The glass alpha (his Blur & Animation setting) is
-            // unchanged.
-            StyledSurface(color = MaterialTheme.colorScheme.background.copy(alpha = ayxGlassAlpha(0.80f, BlurElement.NAVIGATION)), shadowElevation = 0.dp, tonalElevation = 0.dp,
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.50f), shadowElevation = 6.dp, tonalElevation = 0.dp,
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
                 shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp), modifier = Modifier.fillMaxWidth().offset(y = (-4).dp)) {
+            Box {
+            Box(Modifier.matchParentSize().background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.14f), Color.Transparent, Color.White.copy(alpha = 0.03f)))))
             CenterAlignedTopAppBar(
                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = Color.Transparent),
                 title = {
@@ -2208,15 +2843,34 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             Spacer(Modifier.width(9.dp))
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(title, maxLines = 1, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, modifier = Modifier.widthIn(max = 190.dp).basicMarquee())
-                                val sub = chatPresence?.let { pr -> if (pr.online) "online" else if (pr.lastSeen > 0) "last seen " + fmt(pr.lastSeen * 1000) else "" } ?: ""
-                                if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                val sub = chatPresence?.let { pr ->
+                                    when (pr.state) {
+                                        "composing" -> "typing..."
+                                        "recording" -> "recording..."
+                                        else -> if (pr.online) "online" else if (pr.lastSeen > 0) "last seen " + fmt(pr.lastSeen * 1000) else ""
+                                    }
+                                } ?: ""
+                                // v276: typing/recording shows in green, like official WhatsApp.
+                                val subColor = if (chatPresence?.state == "composing" || chatPresence?.state == "recording") AYX_GREEN else MaterialTheme.colorScheme.onSurfaceVariant
+                                if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.labelSmall, color = subColor)
                             }
                         }
                     } else Text(title, fontWeight = FontWeight.Bold, modifier = Modifier.combinedClickable(
                         interactionSource = remember { MutableInteractionSource() }, indication = null,
                         onClick = {},
-                        // Long-press the WhatsAyX title to reveal hidden items — Status tab reveals hidden statuses, Home reveals hidden chats.
-                        onLongClick = {
+                        // v289: double-tap the WhatsAyX title to reveal hidden
+                        // (broadcast) chats. Double-tap is ONLY for this
+                        // broadcast reveal — chat names have no double-tap
+                        // action.
+                        // v290 (Feature 3): the title has NO long-press any
+                        // more. The old title long-press toggled the same
+                        // global reveal, so a long press ALSO showed the
+                        // broadcast — the user wants long press to ONLY
+                        // reveal a single chat (Unhide/Unlock via the chat
+                        // row's long-press menu) and the broadcast to show
+                        // ONLY on double-tap. So: long press = per-chat
+                        // reveal only, double tap = broadcast only.
+                        onDoubleClick = {
                             if (chatsPage == 1) {
                                 if (StatusFlags.reveal) StatusFlags.reveal = false
                                 else {
@@ -2232,7 +2886,8 @@ fun GatewayApp(updateBlur: Boolean = false) {
                                     else ChatFlags.reveal = true
                                 }
                             }
-                        }))
+                        },
+                        onLongClick = {}))
                 },
                 navigationIcon = {
                     if (openChat != null || screen == "settings" || screen == "newchat" || screen == "profile")
@@ -2240,11 +2895,17 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             modifier = Modifier.padding(start = 6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))) {
                             AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
                         }
-                    else if (status.registered && myJid != null)
-                        Box(Modifier.padding(start = 10.dp).clip(CircleShape).clickable { screen = "profile" }) { Avatar(myJid!!, "Me", dpCache, 34.dp) }
+                    else if (isSessionActive && myJid != null)
+                        // v290 (Feature 4): tap opens the profile (as before);
+                        // LONG-PRESS opens the account switcher (add a second
+                        // WhatsApp account / switch between accounts).
+                        Box(Modifier.padding(start = 10.dp).clip(CircleShape).combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() }, indication = null,
+                            onClick = { screen = "profile" },
+                            onLongClick = { showAccountSwitcher = true })) { Avatar(myJid!!, "Me", dpCache, 34.dp) }
                 },
                 actions = {
-                    if (status.registered && openChat == null && screen == "chats") {
+                    if (isSessionActive && openChat == null && screen == "chats") {
                         if (searchMode) {
                             IconButton(onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
                         } else {
@@ -2280,21 +2941,29 @@ fun GatewayApp(updateBlur: Boolean = false) {
             )
             }
             }
+            }
         }
     ) { pad ->
-        val homeBlur by animateDpAsState(if (statusFabMenu || textStatusDlg || showSetName) 16.dp else 0.dp, label = "homeblur")
-        Box(Modifier.fillMaxSize().blur(homeBlur)) {
-        if (openChat != null && status.registered) {
-            // ===== Edge-to-edge chat: wallpaper + messages full-bleed, floating glass header on top =====
+        val homeBlur by animateDpAsState(if (textStatusDlg || showSetName) 16.dp else 0.dp, label = "homeblur")
+        // v271: blur ONLY while a dialog is actually up — an unconditional
+        // .blur(0.dp) still routes the home content through the blur
+        // render path on every remount (same class as the v268 fixes).
+        Box(Modifier.fillMaxSize().then(if (homeBlur > 0.dp) Modifier.blur(homeBlur) else Modifier)) {
+        if (openChat != null && isSessionActive) {
             val ocChat = openChat!!
+            // ===== Edge-to-edge chat: wallpaper + messages full-bleed, floating glass header on top =====
             // isChat = fade-only: a scale transition here lays old + new
             // chat out together (overlapping bubbles, ghost input text).
-            AyxAnimatedScreen(screenKey = "chat|$ocChat", isChat = true) {
+            // v271: same slot-state hazard as the home list — render from
+            // the slot's chat id, not the live openChat, so a direct chat
+            // switch never double-attaches one chat's list state.
+            AyxAnimatedScreen<String>(targetState = "chat|${openChat!!}", isChat = true) { slot ->
+            val slotChat = slot.removePrefix("chat|")
             ChatDetail(
-                chat = ocChat,
-                messages = messages.filter { it.chat == ocChat } + vvLocal.filter { it.chat == ocChat },
-                optimistic = optimistic.filter { it.chat == ocChat },
-                uploading = uploading.filter { it.chat == ocChat },
+                chat = slotChat,
+                messages = messages.filter { it.chat == slotChat } + vvLocal.filter { it.chat == slotChat },
+                optimistic = optimistic.filter { it.chat == slotChat },
+                uploading = uploading.filter { it.chat == slotChat },
                 // Send stays enabled when disconnected — the message is
                 // queued (banner + retry) instead of being blocked or
                 // faked as sent. Only a logged-out session blocks sends
@@ -2318,11 +2987,13 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             val up = UploadingMedia(mjid, buri, btype)
                             uploading.add(up)
                             try {
-                                val bytes = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(buri)?.use { it.readBytes() } }
-                                if (bytes == null) { notify("can't read file") }
+                                // OOM fix: stream the file — never readBytes()
+                                // a whole video into RAM (128 MB alloc OOM).
+                                val input = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(buri) }
+                                if (input == null) { notify("can't read file") }
                                 else {
                                     // Caption rides on the FIRST item only (WhatsApp album style).
-                                    GatewayClient.sendMedia(mjid, Base64.encodeToString(bytes, Base64.NO_WRAP), btype, queryName(ctx, buri) ?: "file", if (idx == 0) caption else "", albumId, batch.size)
+                                    GatewayClient.sendMediaStream(mjid, input, btype, queryName(ctx, buri) ?: "file", if (idx == 0) caption else "", albumId, batch.size)
                                     sentAny = true
                                 }
                             } catch (e: Exception) { notify("send failed: " + e.message) }
@@ -2339,14 +3010,16 @@ fun GatewayApp(updateBlur: Boolean = false) {
                         pendingMedia = null
                         if (mjid != null) scope.launch {
                             try {
-                                val mbytes = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(muri)?.use { it.readBytes() } }
-                                if (mbytes == null) { notify("can't read file"); return@launch }
+                                // OOM fix: stream the file — never readBytes()
+                                // a whole video into RAM (128 MB alloc OOM).
+                                val input = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(muri) }
+                                if (input == null) { notify("can't read file"); return@launch }
                                 // S4: show uploading progress in chat (WhatsApp-style).
                                 val up = UploadingMedia(mjid, muri, mtypeSend)
                                 uploading.add(up)
                                 try {
                                     // images/videos go as real inline media (original bytes, no re-compression = high quality by default); other files as documents
-                                    GatewayClient.sendMedia(mjid, Base64.encodeToString(mbytes, Base64.NO_WRAP), mtypeSend, queryName(ctx, muri) ?: "file", mcap)
+                                    GatewayClient.sendMediaStream(mjid, input, mtypeSend, queryName(ctx, muri) ?: "file", mcap)
                                     notify("sent")
                                 } finally {
                                     uploading.remove(up)
@@ -2357,30 +3030,31 @@ fun GatewayApp(updateBlur: Boolean = false) {
                         val speakText = SarvamTts.extractText(text)
                         val ts = System.currentTimeMillis()
                         // 1) keep ".vv <text>" locally only (never sent)
-                        vvLocal.add(GatewayClient.Msg(ocChat, "", true, text.trim(), ts))
-                        VvLocal.add(ctx, ocChat, text.trim(), ts)
+                        vvLocal.add(GatewayClient.Msg(slotChat, "", true, text.trim(), ts))
+                        VvLocal.add(ctx, slotChat, text.trim(), ts)
                         // 2) gateway makes the voice + sends ONLY the voice note
                         scope.launch {
                             try {
                                 notify("Voice bana raha hai...")
-                                GatewayClient.sendVoice(ocChat, speakText)
+                                GatewayClient.sendVoice(slotChat, speakText)
                                 notify("Voice bheja gaya")
                             } catch (e: Exception) { notify("VV error: " + e.message) }
                         }
                     } else {
                     val ts = System.currentTimeMillis()
-                    val opt = OptMsg(ocChat, text, ts)
+                    val opt = OptMsg(slotChat, text, ts)
                     optimistic.add(opt)
                     scope.launch {
-                        // Make sure the gateway is up before sending — if
-                        // Node died, ensureStarted() revives it (the flag
-                        // resets when Node exits, so this is not a no-op).
-                        withContext(Dispatchers.IO) { NodeRuntime.ensureStarted(ctx.applicationContext) }
+                        // Make sure the ACTIVE account's gateway is up
+                        // before sending (v291: account 2 lives in the
+                        // :gateway2 process — starting its node here would
+                        // be a second nativeStart and kill the app).
+                        withContext(Dispatchers.IO) { ensureActiveGateway(ctx.applicationContext) }
                         // ONE stable id for this send: shared by the retry
                         // attempts AND the later queue flush, so the
                         // gateway dedupes instead of delivering twice.
                         val mid = GatewayClient.newClientMsgId()
-                        when (val r = GatewayClient.sendTextReliable(ocChat, text, clientMsgId = mid)) {
+                        when (val r = GatewayClient.sendTextReliable(slotChat, text, clientMsgId = mid)) {
                             is GatewayClient.SendOutcome.Sent -> {
                                 // Don't wait for the next poll cycle — pull messages NOW so the
                                 // optimistic bubble swaps to the real one (with ticks) in ~1s
@@ -2389,10 +3063,10 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             }
                             is GatewayClient.SendOutcome.Queued -> {
                                 optimistic.remove(opt)
-                                SendQueue.enqueue(ctx, ocChat, text, null, mid)
+                                SendQueue.enqueue(ctx, slotChat, text, null, mid)
                                 // Keep the message visible but marked
                                 // queued — never fake it as sent.
-                                optimistic.add(OptMsg(ocChat, text, ts, queued = true))
+                                optimistic.add(OptMsg(slotChat, text, ts, queued = true))
                                 notify("Connecting… message queued — will send when reconnected")
                             }
                             is GatewayClient.SendOutcome.NeedRelogin -> {
@@ -2408,8 +3082,10 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 onDownload = { downloadMedia(scope, ctx, it) { s -> notify(s) } },
                 onReact = { m, e -> scope.launch { m.id?.let { GatewayClient.react(m.chat, it, e, m.fromMe) } } },
                 onDeleteMsg = { m, everyone ->
-                    // U3: delete-for-me leaves a "This message was deleted" placeholder (gateway drops it entirely).
-                    if (!everyone && m.id != null) DeletedMsgs.markDeleted(ctx, m.chat, m.id, m.fromMe, m.ts)
+                    // v288 ANTI-DELETE: a deleted message is NEVER hidden — save the
+                    // full content locally FIRST (the gateway drops the message from
+                    // its store on any delete), so it keeps showing as if never deleted.
+                    if (m.id != null) DeletedMsgs.markDeleted(ctx, m.chat, m)
                     scope.launch { GatewayClient.deleteMessage(m.chat, m.id, m.text, m.ts, everyone, m.fromMe); messages = GatewayClient.getMessages() }
                 },
                 onAttach = { picker.launch("*/*") },
@@ -2418,20 +3094,21 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 onCamera = { openCamera() },
                 onReplySend = { text, qid, qtext ->
                     val ts = System.currentTimeMillis()
-                    val opt = OptMsg(ocChat, text, ts, qtext)
+                    val opt = OptMsg(slotChat, text, ts, qtext)
                     optimistic.add(opt)
                     scope.launch {
-                        withContext(Dispatchers.IO) { NodeRuntime.ensureStarted(ctx.applicationContext) }
+                        // v291: ensure the ACTIVE account's gateway (see onSend above).
+                        withContext(Dispatchers.IO) { ensureActiveGateway(ctx.applicationContext) }
                         val mid = GatewayClient.newClientMsgId()
-                        when (val r = GatewayClient.sendTextReliable(ocChat, text, qid, clientMsgId = mid)) {
+                        when (val r = GatewayClient.sendTextReliable(slotChat, text, qid, clientMsgId = mid)) {
                             is GatewayClient.SendOutcome.Sent -> {
                                 // Immediate refresh — see onSend above.
                                 runCatching { messages = GatewayClient.getMessages() }
                             }
                             is GatewayClient.SendOutcome.Queued -> {
                                 optimistic.remove(opt)
-                                SendQueue.enqueue(ctx, ocChat, text, qid, mid)
-                                optimistic.add(OptMsg(ocChat, text, ts, qtext, queued = true))
+                                SendQueue.enqueue(ctx, slotChat, text, qid, mid)
+                                optimistic.add(OptMsg(slotChat, text, ts, qtext, queued = true))
                                 notify("Connecting… message queued — will send when reconnected")
                             }
                             is GatewayClient.SendOutcome.NeedRelogin -> {
@@ -2455,7 +3132,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 previewCache = previewCache,
                 dpCache = dpCache,
                 wallpaper = chatWp,
-                queuedCount = optimistic.count { it.chat == ocChat && it.queued },
+                queuedCount = optimistic.count { it.chat == slotChat && it.queued },
                 onRetryQueued = { scope.launch {
                     val delivered = GatewayClient.flushSendQueue(ctx)
                     delivered.forEach { q -> optimistic.removeAll { it.chat == q.jid && it.text == q.text && it.ts == q.ts } }
@@ -2469,6 +3146,12 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 onSelectionActions = { selActions = it },
                 searchOpen = chatSearchOpen,
                 onSearchOpenChange = { chatSearchOpen = it },
+                presence = chatPresence,
+                // v290 (Feature 2): status-reply preview — a quoted message
+                // whose id matches a status shows its cover photo; tapping
+                // it opens that exact status in the viewer.
+                statuses = statuses,
+                onOpenStatus = { st -> storyStatusId = st.id; storyView = st.sender },
             )
             }
             val ocBlocked = ocChat in blockedJids
@@ -2499,7 +3182,44 @@ fun GatewayApp(updateBlur: Boolean = false) {
             // every pager swipe ALSO run a full-screen scale+fade
             // AnimatedContent transition on top — double animation =
             // flicker/jump on the Chats + Status lists.
-            AyxAnimatedScreen(screenKey = "$screen|$settingsPage") {
+            // v268: returning to the home chat list is instant — the
+            // full-screen scale+fade ran on every Settings/Profile back
+            // and the list inside the animating container dropped the
+            // first scroll gestures (scroll "lock"). Other screens still
+            // animate in normally.
+            // v271 ROOT CAUSE (user: Profile/Settings back ke baad home
+            // list scroll nahi hoti; chat open+back se fix ho jati hai):
+            // this call used the () -> Unit overload, whose lambda IGNORED
+            // the AnimatedContent slot state and read the LIVE `screen`.
+            // AnimatedContent composes BOTH slots during a target change,
+            // so both rendered ChatsWithStatus — TWO ChatList LazyColumns
+            // attached to the one hoisted homeChatListState, which is
+            // unsupported: the outgoing layout's detach left the shared
+            // state's scroll machinery bound to a dead layout (drags dead,
+            // taps alive). Render from the SLOT state instead: each slot
+            // draws only its own screen, so exactly one ChatList is ever
+            // attached. The key also carries the link state, so the
+            // restoring/link -> home flip gets its own slot too.
+            // v297: cached home — a locally paired session WITH cached
+            // chats shows the home list immediately, before the first
+            // poll reports registered. The poll corrects this within ~1s
+            // if the session is actually dead (needRelogin -> "link").
+            // Without a cache the restoring/link states are unchanged.
+            // v304: first branch is isSessionActive (registered, paired,
+            // or cached — see above). The restoring branch is KEPT: a
+            // paired session whose gateway hasn't reported yet must still
+            // show Restoring, never the QR screen (v149/v175).
+            val linkState = when {
+                isSessionActive -> "main"
+                !status.registered && localPaired && !status.needRelogin && !restoreTimedOut -> "restoring"
+                !status.registered -> "link"
+                else -> "main"
+            }
+            AyxAnimatedScreen<String>(targetState = "$screen|$settingsPage|$linkState", instantWhenTarget = { it.startsWith("chats|") }) { slot ->
+            val slotParts = slot.split("|")
+            val slotScreen = slotParts.getOrNull(0) ?: "chats"
+            val slotPage = slotParts.getOrNull(1) ?: "home"
+            val slotLink = slotParts.getOrNull(2) ?: "main"
             when {
                 // AyX Group system channel — independent of WhatsApp link state.
                 // v149: a paired session is saved on this device and the
@@ -2510,35 +3230,65 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 // v175: unless that restoring drags past ~90s — then the
                 // session is a zombie (restoreTimedOut) and the link screen
                 // below is the honest outcome after all.
-                !status.registered && localPaired && !status.needRelogin && !restoreTimedOut -> Box(Modifier.padding(pad)) { RestoringScreen(
-                    onReset = { scope.launch { GatewayClient.logout(); SessionMigration.purgePublic(ctx); notify("reset") } }) }
-                !status.registered -> Box(Modifier.padding(pad)) { LinkScreen(qr, status.pairingCode,
+                slotLink == "restoring" -> Box(Modifier.padding(pad)) { RestoringScreen(
+                    // v297: a reset also wipes the local chat cache — a
+                    // fresh login must never see the old account's chats.
+                    onReset = { scope.launch { GatewayClient.logout(); ChatCache.clear(ctx); SessionMigration.purgePublic(ctx); notify("reset") } },
+                    gatewayDown = gatewayDownLong,
+                    lastError = status.lastError,
+                    onRestart = { SessionBackup.restartApp(ctx) }) }
+                // v204: website pairing portal (opt-in). webPairOpen shows the
+                // portal screen; otherwise the default in-app QR. The existing
+                // status poll flips status.registered on pair and the whole
+                // branch unmounts to Home — no extra navigation needed.
+                slotLink == "link" -> if (webPairOpen) Box(Modifier.padding(pad)) { WebsitePairScreen(
+                    token = ayxInstallPrefs(ctx, "ayx_install").getString("access_token", null),
+                    prefillNumber = ayxOwnPhoneE164() ?: "",
+                    doPost = { p, b -> ayxInstallPost(p, ayxInstallPrefs(ctx, "ayx_install").getString("access_token", null), b) },
+                    doGet = { p -> ayxInstallGet(p, ayxInstallPrefs(ctx, "ayx_install").getString("access_token", null)) },
+                    doPair = { n, dn -> GatewayClient.pair(n, dn) },
+                    getQrBytes = { GatewayClient.qrBytes() },
+                    isRegistered = { GatewayClient.status().registered },
+                    notify = { s -> notify(s) },
+                    onBack = { webPairOpen = false }) } else Box(Modifier.padding(pad)) { LinkScreen(qr, status.pairingCode, zombieGateway = restoreTimedOut && !status.reachable,
                     onPair = { n -> scope.launch { try { notify("code: " + GatewayClient.pair(n)) } catch (e: Exception) { notify("pair error: ${e.message}") } } },
-                    onReset = { scope.launch { GatewayClient.logout(); SessionMigration.purgePublic(ctx); notify("reset") } }) }
-                screen == "settings" -> Box(Modifier.padding(pad)) { SettingsScreen(status, settings, page = settingsPage, onPage = { settingsPage = it }, wallpaperVersion = wallpaperVersion,
+                    onReset = { scope.launch { GatewayClient.logout(); ChatCache.clear(ctx); SessionMigration.purgePublic(ctx); notify("reset") } },
+                    onWebsitePair = { webPairOpen = true },
+                    // v292: second-account link screen only — account 1 is
+                    // linked (saved number), so there is an original account
+                    // to go back to. First-time setup (active == "1", no
+                    // saved number) gets no back button; back exits as before.
+                    onBack = if (AccountStore.activeId() == "2" && AccountStore.numberFor("1") != null) ({ switchAccount("1") }) else null) }
+                slotScreen == "settings" -> Box(Modifier.padding(pad)) { SettingsScreen(status, settings, page = slotPage, onPage = { settingsPage = it }, wallpaperVersion = wallpaperVersion,
                     onToggle = { patch -> scope.launch { settings = GatewayClient.patchSettings(patch) } },
                     onRules = { r -> scope.launch { settings = GatewayClient.setRules(r) } },
-                    onLogout = { scope.launch { GatewayClient.logout(); SessionMigration.purgePublic(ctx); notify("logged out") } }, ctx = ctx,
+                    onLogout = { scope.launch { GatewayClient.logout(); ChatCache.clear(ctx); SessionMigration.purgePublic(ctx); notify("logged out") } }, ctx = ctx,
                     onPickWallpaper = { wallpaperPicker.launch("image/*") },
                     onRemoveWallpaper = { File(ctx.filesDir, "wallpaper.jpg").delete(); loadWallpaper(); wallpaperVersion++; notify("wallpaper removed") },
                     onPickPhoto = { profilePicPicker.launch("image/*") },
                     onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { notify("name updated") }.onFailure { notify("name: ${it.message}") } } },
                     dpCache = dpCache,
                     messages = messages) }
-                screen == "newchat" -> Box(Modifier.padding(pad)) { NewChatScreen(deviceContacts, contactsLoading, dpCache,
+                slotScreen == "newchat" -> Box(Modifier.padding(pad)) { NewChatScreen(deviceContacts, contactsLoading, dpCache,
                     onPickNumber = { num -> openChat = num + "@s.whatsapp.net"; screen = "chats" }) }
-                screen == "profile" -> Box(Modifier.padding(pad)) { ProfileScreen(myJid, dpCache,
+                slotScreen == "profile" -> Box(Modifier.padding(pad)) { ProfileScreen(myJid, dpCache,
                     onPickPhoto = { profilePicPicker.launch("image/*") },
                     onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { notify("name updated") }.onFailure { notify("name: ${it.message}") } } }) }
                 else -> ChatsWithStatus(messages, chats, statuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
                     ayxSnippet = ayxSnippet,
+                    listPresence = listPresence,
                     searchMode = searchMode,
                     onSearchQuery = { searchQuery = it },
                     chatListState = homeChatListState,
                     updateBlur = updateBlur,
+                    pickerOpen = statusPickerOpen,
                     onPageChange = { chatsPage = it },
-                    onLoadStatuses = { scope.launch { val fresh = GatewayClient.getStatuses(); statuses = if (fresh.isNotEmpty()) StatusData.merge(fresh) else StatusData.load() } },
+                    onLoadStatuses = { scope.launch { val fresh = GatewayClient.getStatuses(); statuses = if (fresh.isNotEmpty()) StatusData.merge(fresh) else StatusData.load(); StatusMediaCache.prefetch(ctx, statuses) } },
                     onOpenStatus = { st ->
+                        // v290: clear any status-reply preview target — a tap
+                        // on the status list opens the sender's first unseen
+                        // (existing behaviour), not a stale preview id.
+                        storyStatusId = null
                         if (StatusFlags.isLocked(st.sender)) {
                             val km = ctx.getSystemService(KeyguardManager::class.java)
                             if (km != null && km.isKeyguardSecure) { pendingStatusOpen = st.sender; statusUnlockLauncher.launch(km.createConfirmDeviceCredentialIntent("Unlock status", "Verify to view this status")) }
@@ -2577,7 +3327,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
         }
         }
             // Floating rounded glass Home/Status navigation — overlaid so the list scrolls behind it.
-            if (status.registered && openChat == null && screen == "chats") {
+            if (isSessionActive && openChat == null && screen == "chats") {
                 val selC = MaterialTheme.colorScheme.primary; val dimC = MaterialTheme.colorScheme.onSurfaceVariant
                 StyledSurface(shape = uiShapeFor(30), color = MaterialTheme.colorScheme.surface.copy(alpha = ayxGlassAlpha(0.92f, BlurElement.NAVIGATION)),
                     tonalElevation = 0.dp, shadowElevation = 14.dp, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
@@ -2631,6 +3381,30 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             TextButton(onClick = { showSetName = false }) { Text("Cancel") }
                         }
                     }
+                )
+            }
+            // v291 (FIX 1 + FIX 2): account switcher — long-press the profile
+            // icon (header, left). Switch/add is IN-PROCESS and instant:
+            // both gateways are already live, so the UI just re-points at
+            // the other gateway. NO Toast ("Scan QR…" is gone — the QR
+            // pairing screen itself is enough) and NO restartApp — the
+            // v290 process kill is DELETED, the app never closes on
+            // add/switch (the user never ordered the app to stop).
+            if (showAccountSwitcher) {
+                AccountSwitcherDialog(
+                    accounts = AccountStore.accounts(),
+                    activeId = AccountStore.activeId(),
+                    dpCache = dpCache,
+                    onSwitch = { id ->
+                        showAccountSwitcher = false
+                        switchAccount(id)
+                    },
+                    onAdd = {
+                        val acc = AccountStore.addAccount()
+                        showAccountSwitcher = false
+                        if (acc != null) switchAccount(acc.id)
+                    },
+                    onDismiss = { showAccountSwitcher = false },
                 )
             }
             forwardMsg?.let { fm ->
@@ -2760,7 +3534,14 @@ internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBi
         if (atIdx > 0 && jid.contains(":")) base + jid.substring(atIdx) else jid
     }
     LaunchedEffect(normJid) {
-        if (!cache.containsKey(normJid)) {
+        // v216: Don't permanently cache failed loads — if DP fetch failed (rate limit,
+        // network), retry on next composition instead of showing initial forever.
+        // Only cache successful decodes; null means "not yet loaded".
+        // v217: Semaphore limits concurrent DP fetches to 3 — prevents WhatsApp rate-limiting
+        // when many DPs are requested at once (e.g. scrolling lists).
+        if (cache[normJid] == null) {
+            // v220: Small stagger to avoid hammering WhatsApp (no semaphore — was blocking scroll)
+            delay((0..500).random().toLong())
             val b = GatewayClient.dpBytes(normJid)
                 ?: jid.takeIf { it != normJid }?.let { GatewayClient.dpBytes(it) }
             // v180: the decode used to run on Main (LaunchedEffect resumes
@@ -2771,7 +3552,8 @@ internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBi
             // rows share this cache at different display sizes, so a
             // 50dp-baked bitmap could blur larger uses.
             val decoded = b?.let { bytes -> withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() } }
-            cache[normJid] = decoded
+            if (decoded != null) cache[normJid] = decoded
+            // v216: if decoded is null, leave cache empty so next composition retries
         }
     }
     val dp = cache[normJid]
@@ -2814,7 +3596,7 @@ private fun ProfilePhotoViewer(jid: String, name: String, onDownload: () -> Unit
                 Text(name, color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             // download FAB
-            if (full != null) FloatingActionButton(onClick = onDownload, containerColor = AYX_GREEN,
+            if (full != null) AyxFab(onClick = onDownload, containerColor = AYX_GREEN,
                 modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(20.dp)) {
                 AyxIcon(Icons.Filled.Download, "download", tint = Color.White)
             }
@@ -2875,7 +3657,7 @@ private object HomeCascadeKey { val key: Long = System.nanoTime(); val at: Long 
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatList(messages: List<GatewayClient.Msg>, chats: List<GatewayClient.ChatInfo> = emptyList(), dpCache: MutableMap<String, ImageBitmap?>, query: String, contentPad: androidx.compose.foundation.layout.PaddingValues, ayxSnippet: String, onToggleReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, listState: LazyListState, clearedUnread: Map<String, Long> = emptyMap()) {
+private fun ChatList(messages: List<GatewayClient.Msg>, chats: List<GatewayClient.ChatInfo> = emptyList(), dpCache: MutableMap<String, ImageBitmap?>, query: String, contentPad: androidx.compose.foundation.layout.PaddingValues, ayxSnippet: String, onToggleReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, listState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), listPresence: Map<String, GatewayClient.Presence> = emptyMap()) {
     // MERGED chat list (BUG FIX: rows used to come ONLY from messages, so
     // chats with no recent messages never appeared — fewer chats than the
     // original WhatsApp). Union of message-derived chats + gateway /chats.
@@ -2898,13 +3680,14 @@ private fun ChatList(messages: List<GatewayClient.Msg>, chats: List<GatewayClien
         .filter { ChatFlags.reveal || ChatFlags.hidden[it.jid] != true }
         .filter { query.isBlank() || chatTitleOfRow(it).contains(query, true) || it.jid.contains(query) }
         .sortedByDescending { it.lastTs }
-    // Home-screen entrance animation: the cascade key is PROCESS-STABLE
-    // (v178, see HomeCascadeKey) — a fresh key per mount replayed the
-    // cascade over a scrolled list on every Home re-entry, which felt
-    // like the scroll locking. Poll refreshes and scroll-back never
-    // re-animated (same key -> seen-set) and still don't.
+    // v265: NO entrance stagger on the home list. The index*35ms cascade
+    // (v178) left rows invisible for up to 350ms + 250ms fade while the
+    // user scrolled on open — the list read as locked/stuck on down/up
+    // scroll. The key stays PROCESS-STABLE (same key -> seen-set), so
+    // poll refreshes and scroll-back never re-animate; rows just render
+    // instantly now, and genuinely new chats still get the delay-free
+    // first-appearance fade (graphicsLayer-only, layout never moves).
     val homeMountKey = HomeCascadeKey.key
-    val homeMountAt = HomeCascadeKey.at
     // Fetch Baileys group subjects for groups that have none yet. Re-runs
     // when the poll brings new messages (messages.size in the key), but
     // getGroupName throttles to 1 attempt / 60s per group.
@@ -2922,11 +3705,21 @@ private fun ChatList(messages: List<GatewayClient.Msg>, chats: List<GatewayClien
     var mutePick by remember { mutableStateOf<String?>(null) }
     val blurDp by animateDpAsState(if (menuChat != null || mutePick != null) 18.dp else 0.dp, label = "homeblur")
 
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().blur(blurDp), contentPadding = contentPad) {
-        if (groups.isEmpty() && hiddenCount == 0) {
+    // v268: blur ONLY when actually blurring (long-press menu open).
+    // An unconditional .blur(0.dp) still routes the scrolling list
+    // through the blur render path on every remount — cheap insurance
+    // against the remount scroll stutter/lock after Settings/Profile back.
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().then(if (blurDp > 0.dp) Modifier.blur(blurDp) else Modifier), contentPadding = contentPad) {
+        // v296: show "No chats yet" ONLY after the first chats fetch has
+        // completed (ayxChatsFirstLoadDone). During restore / first load
+        // groups is empty because nothing has loaded yet — the empty text
+        // would flash over the loading state (screenshot 2: an account
+        // WITH chats showing the empty screen). While loading this slot
+        // stays blank; once chats load, the list shows them.
+        if (groups.isEmpty() && hiddenCount == 0 && ayxChatsFirstLoadDone.value) {
             item {
                 Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
-                    Text("No chats yet.\\nIncoming messages will appear here.", style = MaterialTheme.typography.bodyMedium)
+                    Text("No chats yet.\nIncoming messages will appear here.", style = MaterialTheme.typography.bodyMedium)
                 }
             }
         } else {
@@ -2936,14 +3729,12 @@ private fun ChatList(messages: List<GatewayClient.Msg>, chats: List<GatewayClien
             val rowCard = if (ui.isDefault) Modifier
                 else Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                     .ayxStyled(androidx.compose.foundation.shape.RoundedCornerShape(ui.cardCorner), MaterialTheme.colorScheme.surfaceVariant)
-            // Staggered entrance cascade: rows fade+rise one after another
-            // (index * 35ms, capped at 350ms) — but ONLY inside the first
-            // ~900ms after this list mounted. Later compositions (poll
-            // refresh, scroll-back) get delay 0, so rows never pop in late
-            // while scrolling. graphicsLayer-only: layout size never changes.
-            val homeStaggerMs = if (ayx.whatsapp.ui.UiAnimationSettings.scrollAnimationEnabled.value && System.currentTimeMillis() - homeMountAt < 900) (itemIndex * 35).coerceAtMost(350) else 0
-            AyxFadeInListItem(key = "$homeMountKey:${entry.jid}", index = itemIndex, delayMs = homeStaggerMs) {
-            Row(Modifier.fillMaxWidth().then(rowCard).combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = { onOpen(entry.jid) }, onLongClick = { menuChat = entry.jid }).padding(horizontal = 14.dp, vertical = 12.dp),
+            // v265: delay 0, always — the stagger made rows invisible
+            // while the user scrolled on open (scroll "lock"). First
+            // appearance still fades in (graphicsLayer-only, seen-set),
+            // but nothing ever waits before appearing.
+            AyxFadeInListItem(key = "$homeMountKey:${entry.jid}", index = itemIndex, delayMs = 0) {
+            Row(Modifier.fillMaxWidth().ayxPressClick(pressedScale = 0.985f, onClick = { onOpen(entry.jid) }, onLongClick = { menuChat = entry.jid }).then(rowCard).padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Avatar(entry.jid, name, dpCache, 50.dp)
                 Spacer(Modifier.width(12.dp))
@@ -2952,6 +3743,23 @@ private fun ChatList(messages: List<GatewayClient.Msg>, chats: List<GatewayClien
                         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                             Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, false))
                             if (ChatFlags.isMuted(entry.jid) || entry.info?.muted == true) { Spacer(Modifier.width(5.dp)); AyxIcon(Icons.Filled.NotificationsOff, "muted", modifier = Modifier.size(15.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+                            // v278: presence next to the name (1:1 chats only) —
+                            // online / typing / recording in green, last seen in grey.
+                            // No presence data yet → nothing, like original WhatsApp.
+                            if (!entry.isGroup) {
+                                listPresence[entry.jid]?.let { pr ->
+                                    val ptxt = when (pr.state) {
+                                        "composing" -> "typing..."
+                                        "recording" -> "recording..."
+                                        else -> if (pr.online) "online" else if (pr.lastSeen > 0) "last seen " + fmt(pr.lastSeen * 1000) else ""
+                                    }
+                                    if (ptxt.isNotEmpty()) {
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(ptxt, style = MaterialTheme.typography.labelSmall, maxLines = 1,
+                                            color = if (pr.state == "composing" || pr.state == "recording" || pr.online) AYX_GREEN else MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
                         }
                         // No-message chats have no time yet — show nothing,
                         // never a 1970 epoch date.
@@ -3097,6 +3905,66 @@ private fun MuteTimerDialog(onDismiss: () -> Unit, onPick: (Long) -> Unit) {
     }
 }
 
+// v290 (Feature 4): account switcher — long-press the profile icon (header,
+// left) to switch between WhatsApp accounts or add a second one. Shows the
+// saved number per account (Feature 5); an account with no saved number
+// yet shows "Account 1/2". Switching restarts the app process so Node
+// starts with the other account's session (no re-login). Max 2 accounts.
+@Composable
+private fun AccountSwitcherDialog(
+    accounts: List<AccountStore.Account>,
+    activeId: String,
+    dpCache: MutableMap<String, ImageBitmap?>,
+    onSwitch: (String) -> Unit,
+    onAdd: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val onSurf = MaterialTheme.colorScheme.onSurface
+    Dialog(onDismissRequest = onDismiss) {
+        StyledSurface(shape = uiShapeFor(24), color = dialogBg().copy(alpha = 0.98f), shadowElevation = 12.dp,
+            border = androidx.compose.foundation.BorderStroke(1.dp, onSurf.copy(alpha = 0.08f)), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(vertical = 8.dp)) {
+                Text("Switch account", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
+                HorizontalDivider(color = onSurf.copy(alpha = 0.08f))
+                accounts.forEach { a ->
+                    val isActive = a.id == activeId
+                    val label = a.number?.let { "+$it" } ?: "Account ${a.id}"
+                    Row(Modifier.fillMaxWidth().clickable(enabled = !isActive) { onSwitch(a.id) }.padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        // Avatar from the saved number (DP if cached, else
+                        // initial); no number yet → a plain person icon.
+                        if (a.number != null) Avatar(a.number + "@s.whatsapp.net", label, dpCache, 44.dp)
+                        else Box(Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                            AyxIcon(Icons.Filled.Person, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                if (isActive) "Active" + if (a.number != null && !a.numberResolved) " · number not verified" else ""
+                                else "Tap to switch",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (isActive) AyxIcon(Icons.Filled.CheckCircle, null, tint = AYX_GREEN, modifier = Modifier.size(22.dp))
+                    }
+                }
+                if (accounts.size < AccountStore.MAX_ACCOUNTS) {
+                    HorizontalDivider(color = onSurf.copy(alpha = 0.08f))
+                    Row(Modifier.fillMaxWidth().clickable { onAdd() }.padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                        AyxIcon(Icons.Filled.Add, null, tint = AYX_GREEN, modifier = Modifier.size(22.dp))
+                        Spacer(Modifier.width(14.dp))
+                        Text("Add another WhatsApp account", style = MaterialTheme.typography.bodyLarge, color = AYX_GREEN)
+                    }
+                }
+                HorizontalDivider(color = onSurf.copy(alpha = 0.08f))
+                Text("Switching restarts the app — your chats stay signed in, no QR needed. Only the active account gets live messages.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
+            }
+        }
+    }
+}
+
 /**
  * Display grouping for the chat list: consecutive media messages that belong
  * to one batch collapse into ONE album group. Authoritative path: a shared
@@ -3167,8 +4035,50 @@ private fun BatchThumb(uri: android.net.Uri, type: String) {
     }
 }
 
+// v203: per-chat reading position — open-at-last-seen instead of always
+// jumping to the bottom. Stored as "msgId|ts" in the ayx_chatpos prefs,
+// keyed by chat JID. Written on chat leave, read on chat open.
+// Read-marking / unread-count logic is untouched.
+private fun saveChatPos(ctx: Context, chat: String, msgId: String?, ts: Long) {
+    ctx.getSharedPreferences("ayx_chatpos", Context.MODE_PRIVATE).edit()
+        .putString(chat, "${msgId.orEmpty()}|$ts").apply()
+}
+private fun loadChatPos(ctx: Context, chat: String): Pair<String, Long>? {
+    val s = ctx.getSharedPreferences("ayx_chatpos", Context.MODE_PRIVATE).getString(chat, null) ?: return null
+    val i = s.lastIndexOf('|')
+    if (i < 0) return null
+    return s.substring(0, i) to (s.substring(i + 1).toLongOrNull() ?: 0L)
+}
+
 /** U2: actions ChatDetail hands up so the glass header can drive selection mode. */
 private data class SelActions(val selectAll: () -> Unit, val deleteSelected: () -> Unit)
+
+// v278: animated 3-dot typing bubble — shown above the type box (left side)
+// while the other side is composing. Dots fade in sequence via an infinite
+// transition; the bubble itself is a small surface-variant pill.
+@Composable
+private fun TypingDotsBubble() {
+    val transition = rememberInfiniteTransition(label = "typingDots")
+    Row(
+        Modifier.padding(top = 2.dp, bottom = 2.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        repeat(3) { i ->
+            val alpha by transition.animateFloat(
+                initialValue = 0.25f, targetValue = 1f,
+                animationSpec = infiniteRepeatable(
+                    animation = tween(600, delayMillis = i * 180, easing = FastOutSlowInEasing),
+                    repeatMode = RepeatMode.Reverse
+                ), label = "typingDot$i"
+            )
+            Box(Modifier.size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha)))
+        }
+    }
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -3212,9 +4122,20 @@ private fun ChatDetail(
     /** In-chat message search bar visibility (hoisted — opened from the glass header's 3-dot "Search"). */
     searchOpen: Boolean = false,
     onSearchOpenChange: (Boolean) -> Unit = {},
+    /** v278: presence of the open chat — drives the typing bubble above the composer. */
+    presence: GatewayClient.Presence? = null,
+    /** v290 (Feature 2): statuses for the status-reply preview — a quoted
+     * message whose id matches a status shows that status's cover photo
+     * in the quote block; tapping it opens the status in the viewer. */
+    statuses: List<GatewayClient.StatusItem> = emptyList(),
+    onOpenStatus: (GatewayClient.StatusItem) -> Unit = {},
 ) {
     val clipboard = LocalClipboardManager.current
     val ctx = LocalContext.current
+    // v290 (Feature 2): status-reply preview lookup — a quoted message id
+    // that matches a status id means the reply is to that status. Rebuilt
+    // only when the status list changes.
+    val statusById = remember(statuses) { statuses.mapNotNull { s -> s.id?.let { it to s } }.toMap() }
     // Keyed by chat: each chat gets its own composer state. An unkeyed
     // remember let one chat's typed text ghost into another chat during
     // the screen-switch transition ("garbled leftover text").
@@ -3286,11 +4207,15 @@ private fun ChatDetail(
     var pagedMsgs by remember(chat) { mutableStateOf<List<GatewayClient.Msg>>(emptyList()) }
     var hasMoreHistory by remember(chat) { mutableStateOf(true) }
     var loadingOlder by remember(chat) { mutableStateOf(false) }
+    // v203: gates the open-at-last-seen scroll — it must resolve against the
+    // full initial window, not the poll-only rows of the first composition.
+    var initialPageDone by remember(chat) { mutableStateOf(false) }
     // Initial page: newest 200 of THIS chat. If the gateway has nothing
     // (offline / old build), the global poll feed still shows what it has.
     LaunchedEffect(chat) {
         val fresh = GatewayClient.getChatMessages(chat, limit = 200)
         if (fresh.isNotEmpty()) { pagedMsgs = fresh; hasMoreHistory = fresh.size >= 200 }
+        initialPageDone = true
     }
     // Merge paged history + live poll messages for this chat (new arrivals
     // while the chat is open), deduped by Baileys id — never shown twice.
@@ -3310,15 +4235,15 @@ private fun ChatDetail(
     // ONE optimistic, so sending the same text twice keeps both bubbles.
     // Without this, a late echo (or a flushed queued send) showed the
     // same text twice, stacked/overlapping with the optimistic bubble.
-    // U3: deleted-for-me tombstones — the gateway REMOVES these from its store,
-    // so re-inject a placeholder bubble ("This message was deleted") at its position.
-    val tombstones = remember(chat, serverMsgs) {
+    // v288 ANTI-DELETE: the gateway drops a deleted message from its store, so
+    // re-inject the SAVED full message (text + media) at its position — it keeps
+    // showing as if never deleted. Never a "This message was deleted" placeholder.
+    val keptDeleted = remember(chat, serverMsgs) {
         val liveIds = serverMsgs.mapNotNull { it.id }.toSet()
         DeletedMsgs.getForChat(ctx, chat)
             .filter { it.id !in liveIds }
-            .map { GatewayClient.Msg(chat, "", it.fromMe, "", it.ts, id = it.id, deleted = true) }
     }
-    val rows = remember(serverMsgs, optimistic, tombstones) {
+    val rows = remember(serverMsgs, optimistic, keptDeleted) {
         val echoes = serverMsgs.filter { it.fromMe }.toMutableList()
         val liveOptimistic = optimistic.filterNot { opt ->
             val idx = echoes.indexOfFirst { e ->
@@ -3326,7 +4251,7 @@ private fun ChatDetail(
             }
             if (idx >= 0) { echoes.removeAt(idx); true } else false
         }
-        (serverMsgs + tombstones + liveOptimistic.map { GatewayClient.Msg(chat, "", true, it.text, it.ts, quotedText = it.quotedText) }).sortedByDescending { it.ts }
+        (serverMsgs + keptDeleted + liveOptimistic.map { GatewayClient.Msg(chat, "", true, it.text, it.ts, quotedText = it.quotedText) }).sortedByDescending { it.ts }
     }
     // Display grouping: batch media collapses into ONE album group (see
     // groupChatRows). Search / quote-jump still index into `rows` —
@@ -3351,7 +4276,22 @@ private fun ChatDetail(
     // Message Motion "always": leaving the chat ends its motion session
     // (seen-set dropped), so reopening replays the cascade and messages
     // animate on every visit — not just the first one ever.
-    DisposableEffect(chat) { onDispose { MessageMotionTracker.chatClosed(chat) } }
+    DisposableEffect(chat) {
+        onDispose {
+            MessageMotionTracker.chatClosed(chat)
+            // v203: remember the newest visible message so reopening lands
+            // where he pressed back instead of jumping to the bottom.
+            // The spacer (index 0) and uploading bubbles carry no message —
+            // skip them and take the newest visible display group.
+            val base = 1 + uploading.size
+            val gIdx = listState.layoutInfo.visibleItemsInfo
+                .filter { it.index >= base }
+                .minOfOrNull { it.index }
+                ?.let { it - base }
+            val m = gIdx?.let { displayGroups.getOrNull(it)?.firstOrNull() }
+            if (m != null) saveChatPos(ctx, chat, m.id, m.ts)
+        }
+    }
     // Load older history when the user scrolls near the OLD end (highest
     // index — reverseLayout puts the oldest messages there). Older pages
     // are APPENDED at the end, so visible indices never shift and the
@@ -3385,6 +4325,21 @@ private fun ChatDetail(
 
     // ===== In-chat message search + quote-tap jump (ONE shared scroll/highlight helper) =====
     val jumpScope = rememberCoroutineScope()
+    // v269 (user order): typing in the composer while scrolled up reading
+    // history smoothly brings the list back down to the latest message, and
+    // sending does the same so the sent bubble is visible. reverseLayout
+    // puts the newest message at index 0 (spacer), so scrolling to 0 is
+    // scrolling to the bottom. Incoming messages still never hijack the
+    // scroll (see the no-auto-scroll note above) — only the user's own
+    // typing/send does.
+    fun scrollChatToBottom() {
+        jumpScope.launch { listState.animateScrollToItem(0) }
+    }
+    var prevInputEmpty by remember(chat) { mutableStateOf(true) }
+    LaunchedEffect(input) {
+        if (input.isNotEmpty() && prevInputEmpty) scrollChatToBottom()
+        prevInputEmpty = input.isEmpty()
+    }
     var searchQuery by remember(chat) { mutableStateOf("") }
     var searchPos by remember(chat) { mutableStateOf(0) }
     var highlightId by remember(chat) { mutableStateOf<String?>(null) }
@@ -3466,6 +4421,34 @@ private fun ChatDetail(
         }
     }
 
+    // v203: open at last-seen position (where he pressed back) instead of
+    // always jumping to the bottom. Waits for the initial history page so
+    // the target resolves against the full loaded window; runs once.
+    // rows is newest-first; reverseLayout puts index 0 (newest) at the
+    // bottom, so scrolling to the saved message leaves the NEWER messages
+    // below it — he scrolls down to read them.
+    var posRestored by remember(chat) { mutableStateOf(false) }
+    LaunchedEffect(chat, rows, initialPageDone) {
+        if (!initialPageDone || posRestored || rows.isEmpty()) return@LaunchedEffect
+        posRestored = true
+        val (savedId, savedTs) = loadChatPos(ctx, chat) ?: return@LaunchedEffect
+        // 1. exact id; 2. ts fallback — newest message at-or-before the saved ts.
+        var rowIdx = if (savedId.isNotEmpty()) rows.indexOfFirst { it.id == savedId } else -1
+        if (rowIdx < 0 && savedTs > 0) {
+            rowIdx = rows.indexOfFirst { it.ts <= savedTs }
+            // Saved position older than the loaded window (deep history /
+            // pruned): clamp to the nearest loaded message (the oldest).
+            if (rowIdx < 0) rowIdx = rows.size - 1
+        }
+        if (rowIdx < 0) return@LaunchedEffect  // first open → bottom (current behavior)
+        val target = rows[rowIdx]
+        val dIdx = displayGroups.indexOfFirst { g -> g.any { it.id != null && it.id == target.id } }
+        if (dIdx < 0) return@LaunchedEffect
+        val itemIdx = 1 + uploading.size + dIdx
+        val total = 1 + uploading.size + displayGroups.size
+        if (itemIdx in 0 until total) listState.scrollToItem(itemIdx)
+    }
+
     Box(Modifier.fillMaxSize()) {
       Box(Modifier.fillMaxSize().blur(menuBlur)) {
         wallpaper?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
@@ -3502,7 +4485,10 @@ private fun ChatDetail(
                 IconButton(onClick = { onSearchOpenChange(false); searchQuery = ""; searchPos = 0 }) { AyxIcon(Icons.Filled.Close, "close search") }
             }
         }
-        LazyColumn(state = listState, reverseLayout = true, modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp),
+        // v203: list wrapped in a Box so the scroll-to-latest FAB can float
+        // bottom-end above the composer. Layout otherwise unchanged.
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+        LazyColumn(state = listState, reverseLayout = true, modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
             contentPadding = PaddingValues(top = if (searchOpen) 8.dp else topClear, bottom = 4.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)) {
             item { Spacer(Modifier.height(6.dp)) }
@@ -3549,10 +4535,19 @@ private fun ChatDetail(
                                 onReply = { replyTo = it }, onAvatarClick = onAvatarClick,
                                 highlighted = highlightId != null && m.id == highlightId,
                                 onQuoteTap = { onQuoteTap(it) },
+                                statusForQuote = { qid -> statusById[qid] },
+                                onOpenStatus = onOpenStatus,
                                 selMode = selMode, selected = m.id != null && m.id in selIds,
                                 onToggleSelect = { mm -> mm.id?.let { if (it in selIds) selIds.remove(it) else selIds.add(it); if (selIds.isEmpty()) onExitSel() } },
                                 onTranslate = { onTranslateMsg(it) },
-                                onLongClick = { reactAnchor = itemBounds; reactMsg = it })
+                                onLongClick = { reactAnchor = itemBounds; reactMsg = it },
+                                onPhoneClick = { number ->
+                                    try {
+                                        AppNav.pendingOpenChat.value = number + "@s.whatsapp.net"
+                                    } catch (e: Exception) {
+                                        // Silently fail — AppNav not available
+                                    }
+                                })
                         } else {
                             AlbumBubble(msgs = g, previewCache = previewCache, dpCache = dpCache,
                                 onMedia = onMedia,
@@ -3575,6 +4570,24 @@ private fun ChatDetail(
                 }
             }
         }
+        // v203: floating jump-to-latest arrow — visible only when scrolled up
+        // past the newest messages. reverseLayout: index 0 = newest = bottom,
+        // so firstVisibleItemIndex > 2 means he scrolled up; tap animates to
+        // the latest message (index 0). Keyed on listState (which is
+        // chat-keyed) so a chat switch never reads a stale list.
+        val showJumpLatest by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 2 } }
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showJumpLatest,
+            enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut(),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 16.dp)
+        ) {
+            AyxSmallFab(
+                onClick = { jumpScope.launch { listState.animateScrollToItem(0) } },
+                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ) { AyxIcon(Icons.Filled.KeyboardArrowDown, "jump to latest") }
+        }
+        } // end v203 list Box
         // v177 (user): the swipe-reply preview is a SMOOTH BLURRED ROUNDED
         // BOX — the composer card's own frosted language (rounded clip +
         // translucent surface) — instead of a bare row floating over the
@@ -3608,8 +4621,18 @@ private fun ChatDetail(
         var playPreview by remember(pendingMedia) { mutableStateOf(false) }
         val plusButton: @Composable () -> Unit = {
             Box {
-                IconButton(onClick = { attachMenu = true }) { AyxIcon(Icons.Filled.Add, "add") }
-                DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }, containerColor = MaterialTheme.colorScheme.surface.copy(alpha = ayxMenuAlpha())) {
+                // v190 (C): the old default DropdownMenu was focusable, so
+                // opening it stole focus from the text field -> keyboard
+                // hid -> window resized -> menu repositioned, every tap
+                // (the "disco dance"). focusable=false keeps the keyboard
+                // open and the menu opens beside it in one clean step;
+                // BackHandler restores menu-first back (a non-focusable
+                // popup does not consume back by itself). Icon pinned to
+                // 48dp button / 24dp glyph like the send button, so icon
+                // -pack bitmaps cannot render it at a stray size.
+                BackHandler(enabled = attachMenu) { attachMenu = false }
+                IconButton(onClick = { attachMenu = true }, modifier = Modifier.size(48.dp)) { AyxIcon(Icons.Filled.Add, "add", modifier = Modifier.size(24.dp)) }
+                DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }, properties = PopupProperties(focusable = false), containerColor = MaterialTheme.colorScheme.surface.copy(alpha = ayxMenuAlpha())) {
                     DropdownMenuItem(text = { Text("Camera") }, leadingIcon = { AyxIcon(Icons.Filled.PhotoCamera, null) }, onClick = { attachMenu = false; onCamera() })
                     DropdownMenuItem(text = { Text("Photos & Videos") }, leadingIcon = { AyxIcon(Icons.Filled.Image, null) }, onClick = { attachMenu = false; onPickChatPhoto() })
                     DropdownMenuItem(text = { Text("Videos") }, leadingIcon = { AyxIcon(Icons.Filled.VideoFile, null) }, onClick = { attachMenu = false; onPickChatVideo() })
@@ -3630,6 +4653,9 @@ private fun ChatDetail(
                     if (rt?.id != null) onReplySend(input.trim(), rt.id!!, rt.text) else onSend(input.trim())
                     input = ""; replyTo = null
                 }
+                // v269: sending while scrolled up smoothly returns to the
+                // latest message so the sent bubble is visible.
+                scrollChatToBottom()
             }, enabled = (input.isNotBlank() || pendingMedia != null || pendingBatch.isNotEmpty()) && canSend,
                 modifier = Modifier.onGloballyPositioned { lc ->
                     textAnimBus.sendTargetWindow = lc.positionInWindow() + Offset(lc.size.width / 2f, lc.size.height / 2f)
@@ -3667,6 +4693,14 @@ private fun ChatDetail(
                 Text("⏳ $queuedCount message(s) queued — will send when reconnected", style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f))
                 TextButton(onClick = onRetryQueued) { Text("Retry now") }
+            }
+        }
+        // v278: typing bubble above the type box, left side — shows while the
+        // other side is composing. Animated 3-dot bubble; recording stays
+        // header-only (it already shows "recording..." there).
+        if (presence?.state == "composing") {
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 2.dp)) {
+                TypingDotsBubble()
             }
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).animateContentSize()
@@ -4000,11 +5034,21 @@ private fun InfoRow(k: String, v: String) {
     }
 }
 
-// v182 (user): original round blur (frost pill) header restored — v181's full-width bar reverted per the user's correction.
+// v184 (user): small rounded semi-transparent pill behind DP + name +
+// menu ONLY — back arrow stays outside the pill. Replaces the v183
+// fully-transparent strip per the user's newest spec (OFF = v183 look).
 /**
- * Floating, rounded, frosted chat header (Gemini / Telegram / ChatGPT style).
- * Drawn OVER the edge-to-edge chat, so the wallpaper and messages show behind the
- * translucent glass. The "Chat header blur" setting drives how see-through it is.
+ * Chat header (v185): NO back arrow — the rounded pill spans the full
+ * strip to the LEFT EDGE, wrapping ONLY the profile picture, name and
+ * three-dot menu. Pill = dark translucent surface whose alpha comes
+ * from the "Chat header blur" setting (ChatStyle.headerAlpha(), driven
+ * by headerBlurDp: higher blur = more see-through), rounded shape
+ * uiShapeFor(24), NO border, NO shadow. Exiting a chat relies on the
+ * system back gesture/button (the screen-level BackHandler already
+ * closes the chat). Notifications / bubbles / status bar are never
+ * inside the pill and are not moved by this change. Toggleable via the
+ * "Header pill" Settings row (ChatStyle.headerPillEnabled, default ON);
+ * OFF removes the pill background (v183 transparent appearance).
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -4031,54 +5075,97 @@ private fun ChatGlassHeader(
     onSelectAll: () -> Unit = {},
 ) {
     val dark = isSystemInDarkTheme()
-    // v180 (user): the frost pill is BACK — v177's solid pill is
-    // reverted per the user's "pehle wala frost pill wapas" order. The
-    // pill takes ChatStyle.headerAlpha() again (0.86 at the default
-    // 10dp blur setting), so the headerAlpha/headerBlurDp Settings row
-    // affects this header again. ONLY the pill is reverted: the outer
-    // Box below keeps its solid surface behind the status-bar padding
-    // (v177), which does not change the pill's look and guards the
-    // status-bar band against old-screen ghosting.
-    val frost = ChatStyle.headerAlpha()                       // 1f = solid, lower = more see-through
-    val pill = MaterialTheme.colorScheme.surface.copy(alpha = frost)
-    val onPill = MaterialTheme.colorScheme.onSurface
-    val borderCol = onPill.copy(alpha = 0.12f)
-    val pillShape = uiShapeFor(24)
+    // v188 (user CORRECTION — supersedes v186/v187): ONE single rounded
+    // box containing, in order: back arrow + DP + name/presence + 3-dot
+    // menu — ALL inside the same box (v187's arrow-OUTSIDE layout was
+    // wrong). Strip start padding 4dp, end 8dp, top 8dp, bottom 6dp,
+    // statusBarsPadding unchanged; pill inner Row padding 2/2/5/5.
+    // Box = dark translucent surface, alpha from the "Chat header blur"
+    // setting via ChatStyle.headerAlpha() (v185 wiring kept) —
+    // headerBlurDp is a state read here in composition, so a blur change
+    // recomposes the header instantly. Rounded uiShapeFor(24), thin 1dp
+    // subtle border (v187: image-2 look — low-alpha light outline),
+    // NO shadow. OFF (toggle) = the v183 transparent look exactly
+    // (no box; exit via system back — BackHandler covers it).
+    val onBar = MaterialTheme.colorScheme.onSurface
     var menu by remember { mutableStateOf(false) }
+    val pillOn = ChatStyle.headerPillEnabled.value
+    val pillShape = uiShapeFor(24)
+    val pillBg = MaterialTheme.colorScheme.surface.copy(alpha = ChatStyle.headerAlpha())
 
-    // ONE floating frosted card: back + avatar + name/presence + edit + menu (original WhatsApp layout, no separate arrow chip).
+    // ONE header strip: single box (arrow + DP + name + menu) or transparent identity (v188: 4dp).
     // U2: in selection mode the header itself becomes the selection bar — close + count + select-all + delete
-    // (the 3-dot menu is hidden until selection is cleared). Same pill, so nothing renders behind/overlaps.
-    Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).statusBarsPadding().padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 6.dp)) {
-        Box(Modifier.fillMaxWidth().clip(pillShape).background(pill).border(1.dp, borderCol, pillShape)) {
-            Row(Modifier.padding(start = 2.dp, end = 2.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (selCount > 0) {
-                    IconButton(onClick = onExitSel) { AyxIcon(Icons.Filled.Close, "Cancel", tint = onPill) }
-                    Text("%1\$d selected".format(selCount), maxLines = 1, fontWeight = FontWeight.Bold, color = onPill,
-                        style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 4.dp))
-                    IconButton(onClick = onSelectAll) { AyxIcon(Icons.Filled.Checklist, "Select all", tint = onPill) }
-                    IconButton(onClick = onDeleteSel) { AyxIcon(Icons.Filled.Delete, "Delete", tint = AYX_RED) }
-                } else {
-                IconButton(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = onPill) }
-                Box(Modifier.clip(CircleShape).clickable { onAvatarClick() }) { Avatar(jid, name, dpCache, 38.dp, CircleShape) }
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f).clickable { onInfo() }) {
-                    Text(name, maxLines = 1, fontWeight = FontWeight.Bold, color = onPill,
-                        style = MaterialTheme.typography.titleMedium, modifier = Modifier.basicMarquee())
-                    val sub = presence?.let { pr -> if (pr.online) "online" else if (pr.lastSeen > 0) "last seen " + fmt(pr.lastSeen * 1000) else "" } ?: ""
-                    if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.labelSmall, color = onPill.copy(alpha = 0.7f), maxLines = 1)
-                }
-                Box {
-                    IconButton(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onPill) }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("Info") }, onClick = { menu = false; onInfo() })
-                        DropdownMenuItem(text = { Text("Search") }, leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, onClick = { menu = false; onSearch() })
-                        DropdownMenuItem(text = { Text("Set name") }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null) }, onClick = { menu = false; onEdit() })
-                        DropdownMenuItem(text = { Text("Change wallpaper") }, onClick = { menu = false; onWallpaper() })
-                        if (!isBlocked) DropdownMenuItem(text = { Text("Block contact") }, onClick = { menu = false; onBlock() })
-                        else DropdownMenuItem(text = { Text("Unblock contact") }, onClick = { menu = false; onUnblock() })
+    // (the 3-dot menu is hidden until selection is cleared). Selection content has NO pill.
+    Box(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 6.dp)) {
+        Row(Modifier.padding(start = 2.dp, end = 2.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (selCount > 0) {
+                IconButton(onClick = onExitSel) { AyxIcon(Icons.Filled.Close, "Cancel", tint = onBar) }
+                Text("%1\$d selected".format(selCount), maxLines = 1, fontWeight = FontWeight.Bold, color = onBar,
+                    style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 4.dp))
+                IconButton(onClick = onSelectAll) { AyxIcon(Icons.Filled.Checklist, "Select all", tint = onBar) }
+                IconButton(onClick = onDeleteSel) { AyxIcon(Icons.Filled.Delete, "Delete", tint = AYX_RED) }
+            } else {
+                if (pillOn) {
+                    Box(Modifier.weight(1f).clip(pillShape).background(pillBg).border(BorderStroke(1.dp, onBar.copy(alpha = 0.20f)), pillShape)) {
+                        Row(Modifier.padding(start = 2.dp, end = 2.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = onBar) }
+                            Box(Modifier.clip(CircleShape).clickable { onAvatarClick() }) { Avatar(jid, name, dpCache, 38.dp, CircleShape) }
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f).clickable { onInfo() }) {
+                                // v279 (user screenshot): presence sits NEXT TO the name,
+                                // same line — the red-marked spot. No subtitle line
+                                // anymore, so the status never shows twice.
+                                val pres = presence?.let { pr -> when (pr.state) { "composing" -> "typing..."; "recording" -> "recording..."; else -> if (pr.online) "online" else if (pr.lastSeen > 0) "last seen " + fmt(pr.lastSeen * 1000) else "" } } ?: ""
+                                val presColor = if (presence?.state == "composing" || presence?.state == "recording") AYX_GREEN else onBar.copy(alpha = 0.7f)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(name, maxLines = 1, fontWeight = FontWeight.Bold, color = onBar,
+                                        style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, false).basicMarquee())
+                                    if (pres.isNotEmpty()) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(pres, style = MaterialTheme.typography.labelSmall, color = presColor, maxLines = 1)
+                                    }
+                                }
+                            }
+                            Box {
+                                IconButton(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
+                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    DropdownMenuItem(text = { Text("Info") }, onClick = { menu = false; onInfo() })
+                                    DropdownMenuItem(text = { Text("Search") }, leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, onClick = { menu = false; onSearch() })
+                                    DropdownMenuItem(text = { Text("Set name") }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null) }, onClick = { menu = false; onEdit() })
+                                    DropdownMenuItem(text = { Text("Change wallpaper") }, onClick = { menu = false; onWallpaper() })
+                                    if (!isBlocked) DropdownMenuItem(text = { Text("Block contact") }, onClick = { menu = false; onBlock() })
+                                    else DropdownMenuItem(text = { Text("Unblock contact") }, onClick = { menu = false; onUnblock() })
+                                }
+                            }
+                        }
                     }
-                }
+                } else {
+                    Box(Modifier.clip(CircleShape).clickable { onAvatarClick() }) { Avatar(jid, name, dpCache, 38.dp, CircleShape) }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f).clickable { onInfo() }) {
+                        // v279: presence next to the name, same line (see pill branch above).
+                        val pres = presence?.let { pr -> when (pr.state) { "composing" -> "typing..."; "recording" -> "recording..."; else -> if (pr.online) "online" else if (pr.lastSeen > 0) "last seen " + fmt(pr.lastSeen * 1000) else "" } } ?: ""
+                        val presColor = if (presence?.state == "composing" || presence?.state == "recording") AYX_GREEN else onBar.copy(alpha = 0.7f)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(name, maxLines = 1, fontWeight = FontWeight.Bold, color = onBar,
+                                style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, false).basicMarquee())
+                            if (pres.isNotEmpty()) {
+                                Spacer(Modifier.width(6.dp))
+                                Text(pres, style = MaterialTheme.typography.labelSmall, color = presColor, maxLines = 1)
+                            }
+                        }
+                    }
+                    Box {
+                        IconButton(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenuItem(text = { Text("Info") }, onClick = { menu = false; onInfo() })
+                            DropdownMenuItem(text = { Text("Search") }, leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, onClick = { menu = false; onSearch() })
+                            DropdownMenuItem(text = { Text("Set name") }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null) }, onClick = { menu = false; onEdit() })
+                            DropdownMenuItem(text = { Text("Change wallpaper") }, onClick = { menu = false; onWallpaper() })
+                            if (!isBlocked) DropdownMenuItem(text = { Text("Block contact") }, onClick = { menu = false; onBlock() })
+                            else DropdownMenuItem(text = { Text("Unblock contact") }, onClick = { menu = false; onUnblock() })
+                        }
+                    }
                 }
             }
         }
@@ -4552,8 +5639,11 @@ private fun bubbleSpec(fromMe: Boolean, dark: Boolean): Triple<Color, Color, Sha
     return base
 }
 
-private fun styleSpec(fromMe: Boolean, dark: Boolean, recvGrey: Color, recvText: Color): Triple<Color, Color, Shape> {
-    return when (ChatStyle.bubbleStyle.value) {
+// v272: style is a parameter (default = current) so the Chat Settings
+// preview cards can draw EVERY style's real shape/colors without
+// touching the live chat rendering path (bubbleSpec unchanged).
+private fun styleSpec(fromMe: Boolean, dark: Boolean, recvGrey: Color, recvText: Color, style: String = ChatStyle.bubbleStyle.value): Triple<Color, Color, Shape> {
+    return when (style) {
         "whatsapp" ->
             if (fromMe) Triple(if (dark) Color(0xFF005C4B) else Color(0xFFD9FDD3), if (dark) Color.White else Color.Black, RoundedCornerShape(8.dp, 8.dp, 2.dp, 8.dp))
             else Triple(if (dark) Color(0xFF202C33) else Color.White, recvText, RoundedCornerShape(8.dp, 8.dp, 8.dp, 2.dp))
@@ -4569,6 +5659,14 @@ private fun styleSpec(fromMe: Boolean, dark: Boolean, recvGrey: Color, recvText:
         "gb" ->
             if (fromMe) Triple(Color(0xFF128C7E), Color.White, RoundedCornerShape(14.dp, 14.dp, 4.dp, 14.dp))
             else Triple(if (dark) Color(0xFF1F2C34) else Color(0xFFEAEAEA), recvText, RoundedCornerShape(14.dp, 14.dp, 14.dp, 4.dp))
+        // v190 (E): iOS-family additions — same iOS colors as the default,
+        // shape-only variants, so they sit in the iOS family, not a new theme.
+        "iosround" ->
+            if (fromMe) Triple(IOS_BLUE, Color.White, RoundedCornerShape(24.dp, 24.dp, 8.dp, 24.dp))
+            else Triple(recvGrey, recvText, RoundedCornerShape(24.dp, 24.dp, 24.dp, 8.dp))
+        "iostail" ->
+            if (fromMe) Triple(IOS_BLUE, Color.White, RoundedCornerShape(18.dp, 18.dp, 2.dp, 18.dp))
+            else Triple(recvGrey, recvText, RoundedCornerShape(18.dp, 18.dp, 18.dp, 2.dp))
         else ->
             if (fromMe) Triple(IOS_BLUE, Color.White, RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp))
             else Triple(recvGrey, recvText, RoundedCornerShape(18.dp, 18.dp, 18.dp, 5.dp))
@@ -4587,8 +5685,14 @@ private fun BubbleTimeTicks(m: GatewayClient.Msg, textColor: Color, modifier: Mo
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String, ImageBitmap?>, dpCache: MutableMap<String, ImageBitmap?>, onMedia: (GatewayClient.Msg) -> Unit, onShare: (GatewayClient.Msg) -> Unit, onDownload: (GatewayClient.Msg) -> Unit, onReply: (GatewayClient.Msg) -> Unit, onAvatarClick: (String) -> Unit, selMode: Boolean = false, selected: Boolean = false, onToggleSelect: (GatewayClient.Msg) -> Unit = {}, onTranslate: (GatewayClient.Msg) -> Unit = {}, onLongClick: (GatewayClient.Msg) -> Unit, highlighted: Boolean = false, onQuoteTap: (GatewayClient.Msg) -> Unit = {}) {
+private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String, ImageBitmap?>, dpCache: MutableMap<String, ImageBitmap?>, onMedia: (GatewayClient.Msg) -> Unit, onShare: (GatewayClient.Msg) -> Unit, onDownload: (GatewayClient.Msg) -> Unit, onReply: (GatewayClient.Msg) -> Unit, onAvatarClick: (String) -> Unit, selMode: Boolean = false, selected: Boolean = false, onToggleSelect: (GatewayClient.Msg) -> Unit = {}, onTranslate: (GatewayClient.Msg) -> Unit = {}, onLongClick: (GatewayClient.Msg) -> Unit, highlighted: Boolean = false, onQuoteTap: (GatewayClient.Msg) -> Unit = {}, onPhoneClick: ((String) -> Unit)? = null,
+    /** v290 (Feature 2): status-reply preview — resolves a quoted id to a
+     * status (null when the quote is a normal message), and opens a status
+     * in the viewer when its preview is tapped. */
+    statusForQuote: (String) -> GatewayClient.StatusItem? = { null },
+    onOpenStatus: (GatewayClient.StatusItem) -> Unit = {}) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val dark = isSystemInDarkTheme()
     val spec = bubbleSpec(m.fromMe, dark)
     val bubbleColor = spec.first
@@ -4643,13 +5747,40 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                     }
                 }
                 if (!m.quotedText.isNullOrBlank()) {
-                    // Tap the quote block → jump to the original message (highlight flash).
-                    Row(Modifier.clickable(enabled = !selMode) { onQuoteTap(m) }.padding(horizontal = 6.dp, vertical = 2.dp)) {
+                    // v290 (Feature 2): a reply to a STATUS shows that
+                    // status's cover photo as a thumbnail on the side of
+                    // the quote block; tapping it opens the status in the
+                    // viewer. A normal quoted message keeps the old
+                    // behaviour (tap jumps to the original message).
+                    val quotedStatus = m.quotedId?.let { statusForQuote(it) }
+                    Row(Modifier.clickable(enabled = !selMode) { if (quotedStatus != null) onOpenStatus(quotedStatus) else onQuoteTap(m) }.padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.width(3.dp).height(30.dp).background(if (m.fromMe) Color.White.copy(alpha = 0.7f) else IOS_BLUE, uiShapeFor(2)))
                         Spacer(Modifier.width(6.dp))
+                        if (quotedStatus != null) {
+                            // v291 (FIX 3): the STATUS COVER PHOTO, never the
+                            // sender's DP. Thumb (base64) when present;
+                            // otherwise the real status media, loaded the
+                            // same way the viewer loads it (local cache,
+                            // then gateway with retries). If it truly cannot
+                            // load, a neutral image icon — never the Avatar.
+                            val coverKey = quotedStatus.id ?: quotedStatus.mediaName ?: quotedStatus.thumb
+                            var stCover by remember(coverKey) { mutableStateOf(decodeThumb(quotedStatus.thumb)) }
+                            LaunchedEffect(coverKey) {
+                                if (stCover == null) stCover = loadStatusCover(ctx, quotedStatus)
+                            }
+                            val cover = stCover
+                            if (cover != null) {
+                                Image(cover, "status", Modifier.size(40.dp).clip(uiShapeFor(8)), contentScale = ContentScale.Crop)
+                            } else {
+                                Box(Modifier.size(40.dp).clip(uiShapeFor(8)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+                                    AyxIcon(Icons.Filled.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f), modifier = Modifier.size(22.dp))
+                                }
+                            }
+                            Spacer(Modifier.width(6.dp))
+                        }
                         Text(m.quotedText!!, style = MaterialTheme.typography.bodySmall,
                             color = if (m.fromMe) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, false))
                     }
                 }
                 if (!m.fromMe && m.chat.endsWith("@g.us") && !m.name.isNullOrBlank()) {
@@ -4697,7 +5828,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                     // WhatsApp style: time + ticks inline at the bottom-right of the message text.
                     if (m.text.isNotBlank()) {
                         Row(verticalAlignment = Alignment.Bottom) {
-                            Box(Modifier.weight(1f, fill = false)) { LinkText(m.text, textColor) }
+                            Box(Modifier.weight(1f, fill = false)) { LinkText(m.text, textColor, onPhoneClick = onPhoneClick) }
                             BubbleTimeTicks(m, textColor, Modifier.padding(start = 6.dp, top = 2.dp))
                         }
                     } else {
@@ -4715,6 +5846,75 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                             AyxIcon(Icons.Filled.Translate, "translated", modifier = Modifier.size(13.dp).padding(top = 2.dp), tint = if (m.fromMe) Color.White.copy(alpha = 0.8f) else IOS_BLUE)
                             Spacer(Modifier.width(4.dp))
                             Text(tr, color = textColor.copy(alpha = 0.92f), style = MaterialTheme.typography.bodyMedium, fontStyle = FontStyle.Italic)
+                        }
+                    }
+                    // v221: Interactive business template buttons (like official WhatsApp).
+                    // URL buttons open links, quick-reply sends the text, call buttons dial.
+                    if (m.buttons.isNotEmpty()) {
+                        Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                            m.buttons.forEachIndexed { bi, btn ->
+                                if (bi > 0) HorizontalDivider(
+                                    color = (if (m.fromMe) Color.White else textColor).copy(alpha = 0.2f),
+                                    thickness = 0.5.dp,
+                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                )
+                                Row(
+                                    Modifier.fillMaxWidth()
+                                        .clickable(enabled = !selMode) {
+                                            when (btn.type) {
+                                                "url" -> btn.url?.let { openUrl(ctx, it) }
+                                                "call" -> btn.phone?.let {
+                                                    try {
+                                                        ctx.startActivity(android.content.Intent(
+                                                            android.content.Intent.ACTION_DIAL,
+                                                            android.net.Uri.parse("tel:$it")
+                                                        ))
+                                                    } catch (_: Exception) {}
+                                                }
+                                                else -> {
+                                                    // v224: Quick reply — SEND the button text as a message (not just toast)
+                                                    if (btn.text.isNotBlank()) {
+                                                        scope.launch {
+                                                            try {
+                                                                GatewayClient.send(m.chat, btn.text)
+                                                            } catch (_: Exception) {
+                                                                android.widget.Toast.makeText(ctx, "Send failed", android.widget.Toast.LENGTH_SHORT).show()
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        .padding(vertical = 8.dp, horizontal = 8.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    when (btn.type) {
+                                        "url" -> AyxIcon(
+                                            Icons.Filled.OpenInNew, null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = IOS_BLUE
+                                        )
+                                        "call" -> AyxIcon(
+                                            Icons.Filled.Call, null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = IOS_BLUE
+                                        )
+                                        else -> AyxIcon(
+                                            Icons.AutoMirrored.Filled.Reply, null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = IOS_BLUE
+                                        )
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        btn.text,
+                                        color = IOS_BLUE,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
                         }
                     }
                     if (!m.reaction.isNullOrBlank()) {
@@ -4875,10 +6075,10 @@ private fun AlbumBubble(
 private fun settingsTitle(page: String): String = when (page) {
     "general" -> "General"; "autoreply" -> "Auto-reply"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
     "imageai" -> "Image AI"; "aimemory" -> "AI Memory"; "voice" -> "AI Voice"; "font" -> "App font"; "emoji" -> "Emoji"
-    "wallpaper" -> "Chat Wallpaper"; "appearance" -> "Appearance"; "accent" -> "Accent Color"; "bluranim" -> "Blur & Animation"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; else -> "Settings"
+    "wallpaper" -> "Chat Wallpaper"; "appearance" -> "Appearance"; "bluranim" -> "Blur & Animation"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
 }
-// parent page for nested back (Wallpaper under Chat Settings; Image AI / AI Memory / Voice under AI Assistant; Font under General)
-private fun settingsParent(page: String): String = when (page) { "wallpaper" -> "chat"; "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "general"; "emoji" -> "general"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "accent" -> "appearance"; "bluranim" -> "appearance"; else -> "home" }
+// parent page for nested back (Wallpaper under Chat Settings; Image AI / AI Memory / Voice under AI Assistant; Font / Emoji / Text Animation / Message Motion / Icon Style / Blur & Animation under Appearance)
+private fun settingsParent(page: String): String = when (page) { "wallpaper" -> "chat"; "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; else -> "home" }
 
 @Composable
 private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient.Settings, page: String, onPage: (String) -> Unit, wallpaperVersion: Int,
@@ -4887,20 +6087,23 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
     onPickWallpaper: () -> Unit, onRemoveWallpaper: () -> Unit, onPickPhoto: () -> Unit,
     dpCache: MutableMap<String, ImageBitmap?>, messages: List<GatewayClient.Msg>) {
     // back arrow + title live in the top app bar; sub-pages have no second arrow
-    AnimatedContent(targetState = page, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) }, label = "setpage") { p ->
-        when (p) {
-            "general" -> SettingsSubPage { GeneralSettings(settings, onToggle, onOpenFont = { onPage("font") }, onOpenEmoji = { onPage("emoji") }) }
+    // v190 (A): no inner AnimatedContent here — the outer AyxAnimatedScreen
+    // already animates on settingsPage (its key includes it), so a second
+    // fade stacked on top made every settings open stutter. One transition.
+    when (page) {
+            "general" -> SettingsSubPage { GeneralSettings(settings, onToggle) }
             "font" -> SettingsSubPage { FontSettings(ctx) }
             "emoji" -> SettingsSubPage { EmojiSettings(ctx) }
             "autoreply" -> SettingsSubPage { AutoReplySection(settings, onToggle, onRules) }
+            "broadcast" -> SettingsSubPage { BroadcastScreen(ctx) }
             "ai" -> SettingsSubPage { AiSettings(settings, onToggle, messages, dpCache, onOpenImageAi = { onPage("imageai") }, onOpenMemory = { onPage("aimemory") }) }
             "imageai" -> SettingsSubPage { ImageAiSettings(settings, onToggle, ctx) }
             "aimemory" -> AiMemoryScreen()   // has its OWN scroll — must NOT be wrapped in SettingsSubPage
             "voice" -> VoicePickerScreen(settings, onToggle, ctx)
             "chat" -> SettingsSubPage { ChatSettings(onOpenWallpaper = { onPage("wallpaper") }) }
             "wallpaper" -> SettingsSubPage { WallpaperSettings(ctx, wallpaperVersion, onPickWallpaper, onRemoveWallpaper) }
-            "appearance" -> SettingsSubPage { AppearanceSettings(onOpenTextAnim = { onPage("textanim") }, onOpenMsgMotion = { onPage("msgmotion") }, onOpenIconStyle = { onPage("iconstyle") }, onOpenAccentColor = { onPage("accent") }, onOpenBlurAnim = { onPage("bluranim") }) }
-            "accent" -> SettingsSubPage { AccentColorSettingsPage() }
+            "appearance" -> SettingsSubPage { AppearanceSettings(onOpenTextAnim = { onPage("textanim") }, onOpenMsgMotion = { onPage("msgmotion") }, onOpenIconStyle = { onPage("iconstyle") }, onOpenBlurAnim = { onPage("bluranim") }, onOpenFont = { onPage("font") }, onOpenEmoji = { onPage("emoji") }, onOpenLookFeel = { onPage("lookfeel") }) }
+            "lookfeel" -> SettingsSubPage { LookFeelScreen(onOpenFont = { onPage("font") }) }
             "bluranim" -> SettingsSubPage { BlurAnimationSettingsPage() }
             "textanim" -> SettingsSubPage { TextAnimationSettings() }
             "msgmotion" -> SettingsSubPage { MessageMotionSettingsPage() }
@@ -4909,7 +6112,6 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
             "sync" -> SettingsSubPage { DriveBackupSection() }
             "support" -> SettingsSubPage { SupportSettings(ctx) }
             else -> SettingsHome(status) { onPage(it) }
-        }
     }
 }
 
@@ -4927,35 +6129,142 @@ private val ERR_RED = Color(0xFFFF5A5A)
 
 @Composable
 private fun SettingsHome(status: GatewayClient.Status, onOpen: (String) -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    // v271 Orion-style home: big hero title + one section of icon rows
+    // (Orion's settings home), instead of ten separate cards.
+    // The page glides in (fade + 16dp rise) on open.
+    val density = LocalDensity.current
+    val enter = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { enter.animateTo(1f, tween(350, easing = FastOutSlowInEasing)) }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).graphicsLayer { alpha = enter.value; translationY = (1f - enter.value) * with(density) { 16.dp.toPx() } }, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Spacer(Modifier.height(4.dp))
+        Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(72.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                AyxIcon(Icons.Filled.Settings, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
+            }
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Settings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                Text("Everything about AyX, in one place", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         StatusCard(status)
         Spacer(Modifier.height(2.dp))
-        CategoryCard(Icons.Filled.Tune, CAT_GENERAL, "General", "Online, privacy and messages") { onOpen("general") }
-        CategoryCard(Icons.Filled.QuestionAnswer, CAT_AUTOREPLY, "Auto-reply", "Keyword rules and automatic replies") { onOpen("autoreply") }
-        CategoryCard(Icons.Filled.AutoAwesome, CAT_AI, "AI Assistant", "AI replies, groups and language") { onOpen("ai") }
-        CategoryCard(Icons.Filled.GraphicEq, Color(0xFF4DD0C4), "AI Voice", "Voice reply, voice notes & voice artists") { onOpen("voice") }
-        CategoryCard(Icons.Filled.Chat, CAT_WALLPAPER, "Chat", "Wallpaper, bubble style and header") { onOpen("chat") }
-        CategoryCard(Icons.Filled.Palette, CAT_APPEARANCE, "Appearance", "Theme and accent color") { onOpen("appearance") }
-        CategoryCard(Icons.Filled.Sync, CAT_AI, "Sync", "Drive backup of API keys & prompts") { onOpen("sync") }
-        CategoryCard(Icons.Filled.Info, CAT_ABOUT, "About", "App information and reset") { onOpen("about") }
-        CategoryCard(Icons.Filled.Favorite, CAT_SUPPORT, "Support Development", "Donate via UPI or crypto to support AyX") { onOpen("support") }
+        StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(vertical = 4.dp, horizontal = 12.dp)) {
+                SettingsHomeRow(Icons.Filled.Tune, CAT_GENERAL, "General", "Online, privacy and messages") { onOpen("general") }
+                UiDivider()
+                SettingsHomeRow(Icons.Filled.QuestionAnswer, CAT_AUTOREPLY, "Auto-reply", "Keyword rules and automatic replies") { onOpen("autoreply") }
+                UiDivider()
+                SettingsHomeRow(Icons.Filled.AutoAwesome, CAT_AI, "AI Assistant", "AI replies, groups and language") { onOpen("ai") }
+                UiDivider()
+                SettingsHomeRow(Icons.Filled.GraphicEq, Color(0xFF4DD0C4), "AI Voice", "Voice reply, voice notes & voice artists") { onOpen("voice") }
+                UiDivider()
+                SettingsHomeRow(Icons.Filled.Chat, CAT_WALLPAPER, "Chat", "Wallpaper, bubble style and header") { onOpen("chat") }
+                UiDivider()
+                SettingsHomeRow(Icons.Filled.Palette, CAT_APPEARANCE, "Appearance", "Theme, palette and font") { onOpen("appearance") }
+                UiDivider()
+                SettingsHomeRow(Icons.Filled.Sync, CAT_AI, "Sync", "Drive backup of API keys & prompts") { onOpen("sync") }
+                UiDivider()
+                SettingsHomeRow(Icons.Filled.Share, CAT_AUTOREPLY, "Broadcast", "Send bulk messages via JSON with timer") { onOpen("broadcast") }
+                UiDivider()
+                SettingsHomeRow(Icons.Filled.Info, CAT_ABOUT, "About", "App information and reset") { onOpen("about") }
+                UiDivider()
+                SettingsHomeRow(Icons.Filled.Favorite, CAT_SUPPORT, "Support Development", "Donate via UPI or crypto to support AyX") { onOpen("support") }
+            }
+        }
         Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun SettingsHomeRow(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, title: String, desc: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(uiShapeFor(12)).clickable(onClick = onClick).padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconChip(icon, tint)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+            Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
 @Composable
 private fun StatusCard(status: GatewayClient.Status) {
     val connected = status.registered && status.connection == "open"
-    val dot = when { connected -> OK_GREEN; status.connection == "connecting" -> WARN_AMBER; else -> ERR_RED }
-    StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), modifier = Modifier.fillMaxWidth()) {
+    // v298: honest status — "Reconnecting…" used to show for a dead session
+    // (needRelogin) and while a QR was waiting, which is how the app got
+    // stuck on it. The title now says what is actually true.
+    val title = when {
+        connected -> "Connected"
+        status.needRelogin -> "Session expired"
+        status.hasQr -> "Scan QR to link"
+        status.registered -> "Reconnecting…"
+        else -> "Not linked"
+    }
+    val subtitle = when {
+        status.needRelogin -> "Scan the QR again to link"
+        status.hasQr -> "Engine up · waiting for QR scan"
+        else -> "Engine " + (if (status.reachable) "up" else "down") + " · " + status.connection + " · linked " + (if (status.registered) "yes" else "no")
+    }
+    val dot = when { connected -> OK_GREEN; status.needRelogin -> ERR_RED; status.hasQr -> WARN_AMBER; status.connection == "connecting" -> WARN_AMBER; else -> ERR_RED }
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var reconnecting by remember { mutableStateOf(false) }
+    var relinking by remember { mutableStateOf(false) }
+    StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(16.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             PulseDot(dot)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(if (connected) "Connected" else if (status.registered) "Reconnecting…" else "Not linked", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
-                Text("Engine " + (if (status.reachable) "up" else "down") + " · " + status.connection + " · linked " + (if (status.registered) "yes" else "no"),
+                Text(title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+                Text(subtitle,
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            // v298: dead session — "Relink" runs the app's existing unlink
+            // flow (GatewayClient.logout wipes the dead auth, same as About
+            // → "Unlink / reset"); the status poll then flips the app to
+            // the link/QR screen on its own. No "Reconnect" here: retrying
+            // a dead session is exactly what kept it stuck.
+            if (!connected && status.needRelogin && status.reachable) {
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        relinking = true
+                        scope.launch {
+                            try {
+                                GatewayClient.logout()
+                                ChatCache.clear(ctx)
+                                SessionMigration.purgePublic(ctx)
+                            } catch (_: Exception) {}
+                            relinking = false
+                        }
+                    },
+                    enabled = !relinking,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(if (relinking) "..." else "Relink", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+            // v223: Manual reconnect button when stuck in "Reconnecting..."
+            // (not when the session is dead or a QR is waiting).
+            if (!connected && status.registered && status.reachable && !status.needRelogin && !status.hasQr) {
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        reconnecting = true
+                        scope.launch {
+                            try {
+                                GatewayClient.reconnect()
+                            } catch (_: Exception) {}
+                            reconnecting = false
+                        }
+                    },
+                    enabled = !reconnecting,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Text(if (reconnecting) "..." else "Reconnect", style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
     }
@@ -4972,24 +6281,10 @@ private fun PulseDot(color: Color) {
 }
 
 @Composable
-private fun CategoryCard(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, title: String, desc: String, onClick: () -> Unit) {
-    StyledSurface(onClick = onClick, shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(14.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconChip(icon, tint)
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-@Composable
 private fun IconChip(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color) {
-    Box(Modifier.size(40.dp).clip(uiShapeFor(12)).background(tint.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
-        AyxIcon(icon, null, tint = tint, modifier = Modifier.size(21.dp))
+    // v271 Orion row icon: 44dp box, 24dp icon.
+    Box(Modifier.size(44.dp).clip(uiShapeFor(12)).background(tint.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+        AyxIcon(icon, null, tint = tint, modifier = Modifier.size(24.dp))
     }
 }
 
@@ -5005,10 +6300,15 @@ private fun SettingsSubPage(content: @Composable ColumnScope.() -> Unit) {
 
 @Composable
 private fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title.uppercase(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp, bottom = 2.dp))
-        StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(vertical = 4.dp, horizontal = 12.dp), content = content)
+    // v271 Orion-style section: 28dp container, solid surfaceContainer,
+    // title in titleSmall semibold (not uppercase) in the accent tone.
+    // One edit here upgrades every settings page at once.
+    val compact = LookFeelStore.compactMode.value
+    Column(verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 6.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp))
+        StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(vertical = if (compact) 2.dp else 4.dp, horizontal = 12.dp), content = content)
         }
     }
 }
@@ -5046,6 +6346,19 @@ private fun FontSettings(ctx: Context) {
         }
     }
     SettingsGroup("App font") {
+        // v270: Space Grotesk (Orion's default font) — downloads once.
+        if (SpaceGroteskFont.NAME !in FontStore.fonts) {
+            val dlState = SpaceGroteskFont.state.value
+            Row(Modifier.fillMaxWidth().clip(uiShapeFor(12)).clickable {
+                if (dlState != "downloading") {
+                    SpaceGroteskFont.ensure(ctx) { ok -> if (ok) { FontStore.chooseFont(SpaceGroteskFont.NAME); current = SpaceGroteskFont.NAME } }
+                }
+            }.padding(horizontal = 6.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(SpaceGroteskFont.NAME, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                Text(when (dlState) { "downloading" -> "Downloading…"; "failed" -> "Tap to retry"; else -> "Tap to download" },
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         FontStore.fonts.keys.forEach { name ->
             val fam = FontStore.family(ctx, name)
             Row(Modifier.fillMaxWidth().clip(uiShapeFor(12)).clickable { FontStore.chooseFont(name); current = name }.padding(horizontal = 6.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -5125,7 +6438,7 @@ private fun EmojiStyleRow(name: String, sub: String, selectedNow: Boolean, downl
 }
 
 @Composable
-private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit, onOpenFont: () -> Unit, onOpenEmoji: () -> Unit) {
+private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var refreshTick by remember { mutableStateOf(0) }
@@ -5145,28 +6458,6 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         SettingRow(Icons.Filled.PermMedia, CAT_AUTOREPLY, "Save media", "Download incoming photos/videos (needed for view, deleted media)", settings.saveMedia) { onToggle(JSONObject().put("saveMedia", it)) }
         SettingRow(Icons.AutoMirrored.Filled.ArrowForward, CAT_AI, "Forwarded tag", "Show the \"Forwarded\" label on forwarded messages", ChatStyle.showForwardTag.value) { ChatStyle.setShowForwardTag(it) }
     }
-    SettingsGroup("Appearance") {
-        ActionRow(Icons.Filled.TextFields, CAT_GENERAL, "App font", "Current: ${FontStore.appFont}  ·  preview, pick or upload .ttf/.otf") { onOpenFont() }
-        ActionRow(Icons.Filled.EmojiEmotions, CAT_GENERAL, "Emoji", "Current: ${EmojiStore.selected}  ·  download & apply emoji style") { onOpenEmoji() }
-    }
-
-    SettingsGroup("Message translation") {
-        Text("Double-tap any message in a chat to translate it. Pick how it works:",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 4.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("off" to "Off", "manual" to "Double-tap", "auto" to "Auto (all)").forEach { (k, lbl) ->
-                FilterChip(selected = TranslateStore.mode == k, onClick = { TranslateStore.chooseMode(k) }, label = { Text(lbl) })
-            }
-        }
-        var tlang by remember { mutableStateOf(TranslateStore.lang) }
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(tlang, { tlang = it }, label = { Text("Translate to") }, singleLine = true,
-            placeholder = { Text("e.g. English, Hindi, Roman Hindi, Bangla") }, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            FilledTonalButton(onClick = { TranslateStore.chooseLang(tlang.trim().ifBlank { "English" }); Toast.makeText(ctx, "Translate language saved", Toast.LENGTH_SHORT).show() }) { Text("Save") }
-        }
-    }
-
     SettingsGroup("Background & battery") {
         SettingRow(Icons.Filled.CloudOff, CAT_AI, "Run in background", "Keeps a silent notification so messages arrive when the app is closed. Turn OFF to remove the notification (messages then arrive only while the app is open).", ChatStyle.runBackground.value) { ChatStyle.setRunBackground(it) }
         ActionRow(Icons.Filled.Bolt, WARN_AMBER, "Allow battery (no optimization)", "Keep the gateway alive in the background") {
@@ -5273,6 +6564,205 @@ private fun EmptyState(icon: androidx.compose.ui.graphics.vector.ImageVector, ti
     }
 }
 
+// v234: Broadcast — JSON-based bulk messaging with per-message timer.
+// Unlimited. Messages are hidden from chat list
+// (ChatFlags.hidden) — double-tap the WhatsAyX title to reveal.
+// v289: the send loop lives in BroadcastService (foreground service) so
+// sending survives Back / app-close. BroadcastItem + parseBroadcastJson
+// moved to BroadcastService.kt.
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BroadcastScreen(ctx: Context) {
+    var jsonInput by remember { mutableStateOf("") }
+    var messageText by remember { mutableStateOf("") }
+    var timerSecs by remember { mutableStateOf(30) }
+    var customTimer by remember { mutableStateOf("") }
+    var showCustom by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var showPrompt by remember { mutableStateOf(false) }
+    // v289: progress comes from the foreground service, so it keeps
+    // updating on screen and survives the screen being closed.
+    val progress by BroadcastState.progress.collectAsState()
+    val sending = progress.sending
+    val sentCount = progress.sent
+    val failedCount = progress.failed
+    val totalCount = progress.total
+    // v289: upload a .json file instead of pasting.
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            val text = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText().orEmpty()
+            if (text.isBlank()) errorMsg = "Could not read that file"
+            else { jsonInput = text; errorMsg = null }
+        } catch (e: Exception) {
+            errorMsg = "Could not read that file"
+        }
+    }
+
+    // v289: English only — the AI asks for the numbers file first, then the
+    // message (typed by the user), then outputs the JSON. The AI must also
+    // always reply in English.
+    val aiPrompt = remember {
+        """You are a WhatsApp broadcast JSON builder. Always communicate in English — ask your questions in English and write any notes in English.
+
+Follow these steps in this exact order:
+Step 1: Ask me to share the phone numbers. Say: "Please share the numbers file (JSON, VCF, or any other file format with phone numbers)."
+Step 2: After I send the numbers file, ask me: "What message should I send?"
+Step 3: I will type the message myself.
+Step 4: Build the broadcast JSON and output ONLY the JSON array. No extra text, no explanation.
+
+Format (exactly like this):
+[
+  {"phone": "919876543210", "message": "Hello! This is my message."},
+  {"phone": "918765432109", "message": "Hi! Another message."}
+]
+Rules:
+- phone must include the country code (91 for India), without +
+- Every entry must have both "phone" and "message"
+- Use the same message I typed for every number
+- Output ONLY the JSON array, no extra text"""
+    }
+
+    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // AI Prompt section
+        StyledSurface(shape = uiShapeFor(16), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)) {
+            Column(Modifier.padding(14.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text("AI Prompt", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+                    TextButton(onClick = {
+                        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("Broadcast Prompt", aiPrompt))
+                        android.widget.Toast.makeText(ctx, "Prompt copied!", android.widget.Toast.LENGTH_SHORT).show()
+                    }) { Text("Copy") }
+                }
+                Text("Copy this prompt and send it to any AI. The AI will first ask for your numbers file, then ask what message to send — type the message yourself and the AI will build the JSON. Then paste or upload the JSON here.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (showPrompt) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(aiPrompt, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.5f), uiShapeFor(8)).padding(8.dp))
+                }
+                TextButton(onClick = { showPrompt = !showPrompt }) {
+                    Text(if (showPrompt) "Hide prompt" else "Show prompt")
+                }
+            }
+        }
+
+        // JSON input
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Paste JSON here:", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+            TextButton(onClick = { filePicker.launch("*/*") }) { Text("Upload JSON file") }
+        }
+        androidx.compose.foundation.layout.Box(
+            Modifier.fillMaxWidth().height(180.dp)
+                .background(MaterialTheme.colorScheme.surface, uiShapeFor(12))
+                .padding(4.dp)
+        ) {
+            androidx.compose.foundation.text.BasicTextField(
+                value = jsonInput,
+                onValueChange = { jsonInput = it },
+                modifier = Modifier.fillMaxSize().padding(8.dp),
+                textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
+            )
+            if (jsonInput.isEmpty()) {
+                Text("[\n  {\"phone\": \"919876543210\", \"message\": \"Hello\"},\n  ...\n]",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.padding(12.dp))
+            }
+        }
+
+        // v289: type the message here — it goes to every number (same message to all),
+        // overriding any per-entry message in the JSON.
+        Text("Message (same for all numbers):", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+        OutlinedTextField(
+            value = messageText,
+            onValueChange = { messageText = it },
+            placeholder = { Text("Type the message to send to everyone…") },
+            modifier = Modifier.fillMaxWidth(),
+            maxLines = 4
+        )
+
+        // Timer selector
+        Text("Delay between messages:", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+        val timers = listOf(10 to "10s", 30 to "30s", 60 to "1m", 120 to "2m", 300 to "5m", 600 to "10m", 1800 to "30m")
+        androidx.compose.foundation.layout.FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            timers.forEach { (secs, label) ->
+                FilterChip(
+                    selected = timerSecs == secs && !showCustom,
+                    onClick = { timerSecs = secs; showCustom = false },
+                    label = { Text(label) }
+                )
+            }
+            FilterChip(
+                selected = showCustom,
+                onClick = { showCustom = true },
+                label = { Text("Custom") }
+            )
+        }
+        if (showCustom) {
+            OutlinedTextField(
+                value = customTimer,
+                onValueChange = { customTimer = it.filter { c -> c.isDigit() } },
+                label = { Text("Seconds") },
+                singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        errorMsg?.let {
+            Text(it, color = ERR_RED, style = MaterialTheme.typography.bodySmall)
+        }
+
+        // Progress
+        if (sending || totalCount > 0) {
+            StyledSurface(shape = uiShapeFor(16), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)) {
+                Column(Modifier.padding(14.dp)) {
+                    if (sending) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = AYX_GREEN)
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    Text("Sent: $sentCount / $totalCount", style = MaterialTheme.typography.bodyMedium)
+                    if (failedCount > 0) {
+                        Text("Failed: $failedCount", color = ERR_RED, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
+
+        // Send button
+        Button(
+            onClick = {
+                errorMsg = null
+                val items = buildBroadcastItems(jsonInput, messageText)
+                val effectiveTimer = if (showCustom) (customTimer.toIntOrNull() ?: 0) else timerSecs
+                when {
+                    items.isEmpty() -> errorMsg = "No valid entries found in JSON"
+                    effectiveTimer <= 0 -> errorMsg = "Please set a valid timer"
+                    // v289: the send loop lives in a foreground service, so it
+                    // keeps going after Back / app-close.
+                    else -> BroadcastService.start(ctx, items, effectiveTimer)
+                }
+            },
+            enabled = !sending && jsonInput.isNotBlank(),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(if (sending) "Sending..." else "Start Broadcast")
+        }
+
+        Spacer(Modifier.height(8.dp))
+        Text("Broadcast messages are hidden from the chat list. Double-tap the WhatsAyX title to reveal them.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+// v289: parseBroadcastJson + buildBroadcastItems moved to BroadcastService.kt.
+
 @Composable
 private fun AutoReplySection(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit, onRules: (List<GatewayClient.Rule>) -> Unit) {
     var match by remember { mutableStateOf("") }
@@ -5367,7 +6857,135 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
                 FilledTonalButton(onClick = { onToggle(JSONObject().put("aiReplyLang", lang.trim())); Toast.makeText(ctx, "Language saved", Toast.LENGTH_SHORT).show() }) { Text("Save") }
             }
         }
+        // v215: First-time AI language selector as WhatsApp Business-style message template (user order).
+        // NOT a dialog — looks like the business template messages (e.g. Airtel bank).
+        // Shows once: English, Bangla, Hindi + "More languages". After selection, never shows again.
+        val langCtx = LocalContext.current
+        val langPrefs = remember { langCtx.getSharedPreferences("ayx_ai_lang", Context.MODE_PRIVATE) }
+        var showLangWelcome by remember { mutableStateOf(!langPrefs.getBoolean("done", false)) }
+        var showMoreLangs by remember { mutableStateOf(false) }
+        fun pickLang(label: String, value: String) {
+            onToggle(JSONObject().put("aiReplyLang", value))
+            langPrefs.edit().putBoolean("done", true).apply()
+            showLangWelcome = false
+            showMoreLangs = false
+            Toast.makeText(langCtx, "AI will reply in $label", Toast.LENGTH_SHORT).show()
+        }
+        if (showLangWelcome && !showMoreLangs) {
+            // v220: Heyo/WhatsApp Business template style — like official business API messages.
+            // Light card, header + body + footer, divider-separated buttons.
+            Card(
+                shape = uiShapeFor(12),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFF0F2F5)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    // Body
+                    Column(Modifier.padding(12.dp)) {
+                        Text(
+                            "Welcome to AI Reply",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF111B21)
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Please select your preferred language for AI replies. You can change this anytime in settings.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFF111B21)
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "AyX Business",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF667781)
+                        )
+                    }
+                    // Buttons — WhatsApp Business style (blue, centered, dividers)
+                    listOf("English", "Bangla", "Hindi").forEachIndexed { i, label ->
+                        if (i > 0) HorizontalDivider(color = Color(0xFFD1D7DB), thickness = 0.5.dp)
+                        else HorizontalDivider(color = Color(0xFFD1D7DB), thickness = 0.5.dp)
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable { pickLang(label, label) }
+                                .padding(vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                label,
+                                color = Color(0xFF00A884),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Normal
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = Color(0xFFD1D7DB), thickness = 0.5.dp)
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { showMoreLangs = true }
+                            .padding(vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            "More languages",
+                            color = Color(0xFF00A884),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            }
+        }
+        if (showMoreLangs) {
+            // v220: More languages — Heyo business template style.
+            Card(
+                shape = uiShapeFor(12),
+                colors = CardDefaults.cardColors(containerColor = Color(0xFFF0F2F5)),
+                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(12.dp)) {
+                        Text(
+                            "Select Language",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF111B21)
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "AyX Business",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0xFF667781)
+                        )
+                    }
+                    listOf("Spanish", "French", "German", "Arabic", "Portuguese", "Russian",
+                        "Japanese", "Korean", "Chinese", "Turkish", "Urdu", "Tamil", "Telugu").forEach { lang ->
+                        HorizontalDivider(color = Color(0xFFD1D7DB), thickness = 0.5.dp)
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable { pickLang(lang, lang) }
+                                .padding(vertical = 10.dp),
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Text(lang, color = Color(0xFF00A884), style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    HorizontalDivider(color = Color(0xFFD1D7DB), thickness = 0.5.dp)
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { showMoreLangs = false }
+                            .padding(vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Text("Back", color = Color(0xFF667781), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        }
     }
+
+    // v217: Template image setting deferred (compile issue) — TLS + DP fixes only
 
     // Exclude list — chats where NO auto-reply / AI reply is sent ("reply nothing to this person")
     SettingsGroup("Don't reply to these chats") {
@@ -5471,6 +7089,7 @@ private fun DriveBackupSection() {
     var status by remember { mutableStateOf(DriveBackup.status(ctx)) }
     var busy by remember { mutableStateOf(false) }
     var note by remember { mutableStateOf<String?>(null) }
+    var sessionNote by remember { mutableStateOf<String?>(null) }
     var restorePeek by remember { mutableStateOf<DriveBackup.Peek?>(null) }
     var accountOpen by remember { mutableStateOf(false) }
 
@@ -5503,10 +7122,24 @@ private fun DriveBackupSection() {
 
     /** Backup/Restore gate: signed out → explain, then start sign-in. */
     fun needsSignIn(): Boolean {
-        if (status.accountEmail != null) return false
-        note = "Add your Google account first — one sign-in, then backups go straight to Drive."
-        launchSignIn()
-        return true
+        if (status.accountEmail == null) {
+            note = "Add your Google account first — one sign-in, then backups go straight to Drive."
+            launchSignIn()
+            return true
+        }
+        // Account recorded but Drive scope missing (or the Play-services
+        // sign-in state is gone while the stored email lingers): the old
+        // code let Backup taps fall through to a "sign in again" message
+        // while tapping "Google account" only opened the account dialog
+        // (Sign out / Switch / Cancel — no re-consent) — a stuck loop
+        // with no way to re-allow Drive. Re-run sign-in instead, so the
+        // consent screen (with the Drive scope) appears again.
+        if (!GoogleDriveAuth.hasDrivePermission(ctx)) {
+            note = "Drive access wasn't allowed — sign in again and allow Drive access."
+            launchSignIn()
+            return true
+        }
+        return false
     }
 
     SettingsGroup("Drive Backup") {
@@ -5555,6 +7188,25 @@ private fun DriveBackupSection() {
             }
         }
 
+        // v191c: SESSION backup — tap-gated only, encrypted, own file pair.
+        // Never auto-syncs (unlike the settings backup above): a login copy
+        // must never leave the phone without an explicit tap.
+        ActionRow(
+            Icons.Filled.CloudUpload, CAT_AI, "Backup session",
+            "Encrypted copy of your WhatsApp login — restore it on a new phone without a QR scan"
+        ) {
+            if (!busy && !needsSignIn()) {
+                busy = true
+                scope.launch {
+                    val result = runCatching { withContext(Dispatchers.IO) { SessionBackup.backupSession(ctx) } }
+                    sessionNote = result.getOrElse { it.message ?: "Session backup failed" }
+                    busy = false
+                    refresh()
+                }
+            }
+        }
+
+
         val statusLine = when {
             busy -> "Working…"
             note != null -> note
@@ -5569,6 +7221,12 @@ private fun DriveBackupSection() {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 2.dp, top = 6.dp, bottom = 8.dp),
+        )
+        Text(
+            sessionNote ?: SessionBackup.statusLine(ctx),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 2.dp, bottom = 8.dp),
         )
     }
 
@@ -5661,7 +7319,7 @@ private fun AiLyricsSettings(settings: GatewayClient.Settings, onToggle: (JSONOb
         if (!migrated && settings.aiLyricsApis.isEmpty() && settings.aiApiKey.isNotBlank()) {
             migrated = true
             val entry = GatewayClient.LyricApi("Groq",
-                settings.aiApiUrl.ifBlank { "https://api.groq.com/openai/v1/chat/completions" },
+                settings.aiApiUrl.ifBlank { Env.GROQ_CHAT_URL },
                 settings.aiApiKey, settings.aiModel.ifBlank { "openai/gpt-oss-20b" })
             val arr = org.json.JSONArray().put(lyricApiJson(entry))
             onToggle(JSONObject().put("aiLyricsApis", arr))
@@ -5702,9 +7360,9 @@ private fun AiLyricsSettings(settings: GatewayClient.Settings, onToggle: (JSONOb
     Spacer(Modifier.height(4.dp))
     // Quick-add with sensible defaults. Agent Router keeps an EMPTY url — the user fills in its endpoint.
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        AssistChip(onClick = { dlgPrefill = GatewayClient.LyricApi("Groq", "https://api.groq.com/openai/v1/chat/completions", "", "openai/gpt-oss-20b") },
+        AssistChip(onClick = { dlgPrefill = GatewayClient.LyricApi("Groq", Env.GROQ_CHAT_URL, "", "openai/gpt-oss-20b") },
             label = { Text("+ Groq") })
-        AssistChip(onClick = { dlgPrefill = GatewayClient.LyricApi("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", "", "openai/gpt-oss-20b") },
+        AssistChip(onClick = { dlgPrefill = GatewayClient.LyricApi("OpenRouter", Env.OPENROUTER_CHAT_URL, "", "openai/gpt-oss-20b") },
             label = { Text("+ OpenRouter") })
         AssistChip(onClick = { dlgPrefill = GatewayClient.LyricApi("Agent Router", "", "", "") },
             label = { Text("+ Agent Router") })
@@ -5827,7 +7485,7 @@ private fun ImageAiSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             Text("PROVIDER 1", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             LinkRow(Icons.Filled.Language, Color(0xFF4DD07A), "Get Gemini key", "aistudio.google.com → tap to create key") { openUrl(ctx, "https://aistudio.google.com/apikey") }
             FilledTonalButton(onClick = {
-                visionUrl = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+                visionUrl = Env.GEMINI_CHAT_URL
                 vision = "gemini-flash-latest, gemini-3-flash, gemini-2.5-flash, gemini-2.0-flash"
                 Toast.makeText(ctx, "Gemini filled — paste your key and Save", Toast.LENGTH_LONG).show()
             }) { Text("Use Gemini (free)") }
@@ -5842,7 +7500,7 @@ private fun ImageAiSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             Text("PROVIDER 2 — fallback (jab pehla down ho)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
             LinkRow(Icons.Filled.Language, Color(0xFFFFB26B), "Get OpenRouter key", "openrouter.ai → tap to create key") { openUrl(ctx, "https://openrouter.ai/keys") }
             FilledTonalButton(onClick = {
-                vision2Url = "https://openrouter.ai/api/v1/chat/completions"
+                vision2Url = Env.OPENROUTER_CHAT_URL
                 vision2 = "google/gemini-2.0-flash-exp:free, qwen/qwen2.5-vl-72b-instruct:free, meta-llama/llama-3.2-11b-vision-instruct:free"
                 Toast.makeText(ctx, "OpenRouter filled — paste your key and Save", Toast.LENGTH_LONG).show()
             }) { Text("Use OpenRouter (free)") }
@@ -5920,11 +7578,39 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit) {
                 Surface(color = outSpec.first, shape = outSpec.third) { Text("Looks great 🎉", color = outSpec.second, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) }
             }
         }
+        // v272: every style shows its REAL bubbles (shape + colors) in a
+        // preview card instead of a plain text chip — no more guessing
+        // what "iOS Tail" vs "GB style" looks like before tapping it.
+        val recvGrey = if (dark) Color(0xFF2C2C2E) else Color(0xFFE9E9EB)
+        val recvText = if (dark) Color.White else Color.Black
         Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ChatStyle.bubbleStyles.chunked(2).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     row.forEach { (k, lbl) ->
-                        FilterChip(selected = ChatStyle.bubbleStyle.value == k, onClick = { ChatStyle.setBubble(k) }, label = { Text(lbl) }, modifier = Modifier.weight(1f))
+                        val isSel = ChatStyle.bubbleStyle.value == k
+                        val sent = styleSpec(true, dark, recvGrey, recvText, k)
+                        val recv = styleSpec(false, dark, recvGrey, recvText, k)
+                        Surface(
+                            modifier = Modifier.weight(1f).clickable { ChatStyle.setBubble(k) },
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (isSel) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
+                            border = androidx.compose.foundation.BorderStroke(if (isSel) 2.dp else 1.dp, if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                        ) {
+                            Box {
+                                Column(Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Surface(color = recv.first, shape = recv.third) { Text("Hey", color = recv.second, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) }
+                                        Spacer(Modifier.weight(1f))
+                                        Surface(color = sent.first, shape = sent.third) { Text("Hi", color = sent.second, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) }
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(lbl, style = MaterialTheme.typography.labelLarge, fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal, color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                                }
+                                if (isSel) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(20.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
+                                    AyxIcon(Icons.Filled.Done, "selected", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(12.dp))
+                                }
+                            }
+                        }
                     }
                     if (row.size == 1) Spacer(Modifier.weight(1f))
                 }
@@ -5934,13 +7620,50 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit) {
 
     SettingsGroup("Bubble color") {
         Text("Sent (right side)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp, start = 2.dp))
+        // v275: live bubble preview — the picked color as a real bubble
+        // in the current style, right where you pick it.
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.End) {
+            val spec = bubbleSpec(true, dark)
+            Surface(color = spec.first, shape = spec.third) { Text("Hi", color = spec.second, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) }
+        }
         BubbleColorRow(ChatStyle.sentColor.value) { ChatStyle.setSentColor(it) }
-        Text("Received (left side)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp, start = 2.dp))
+        Text("Received (left side)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp, start = 2.dp))
+        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.Start) {
+            val spec = bubbleSpec(false, dark)
+            Surface(color = spec.first, shape = spec.third) { Text("Hey", color = spec.second, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) }
+        }
         BubbleColorRow(ChatStyle.recvColor.value) { ChatStyle.setRecvColor(it) }
         Spacer(Modifier.height(4.dp))
     }
 
     SettingsGroup("Chat header blur") {
+        // v274: demo chat text behind the pill — the pill's frost comes
+        // from ChatStyle.headerAlpha(), so tapping 0→40dp visibly lets
+        // more of the text show through. That is how much blur each
+        // value gives.
+        // v275: no more rainbow gradient behind the preview — a plain
+        // dark chat background, so the frost + demo text read like the
+        // real chat.
+        Box(Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF111B21))) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Hey, kya haal hai?", color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.bodyMedium)
+                Text("Kal 5 baje milte hain", color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodyMedium)
+                Text("Photo bhej diya maine", color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.bodyMedium)
+                Text("Ok, done", color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodyMedium)
+            }
+            Row(Modifier.fillMaxWidth().padding(12.dp).clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = ChatStyle.headerAlpha())).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(34.dp).clip(CircleShape).background(Color(0xFF128C7E)), contentAlignment = Alignment.Center) {
+                    Text("R", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Raju", color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                    Text(if (ChatStyle.headerBlurDp.value == 0) "blur off" else "blur ${ChatStyle.headerBlurDp.value}dp", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
+                }
+                Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF4ADE80)))
+            }
+        }
+        Text("Peeche ka demo text — jitna blur, utna text dikhega", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
         Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ChatStyle.blurSteps.chunked(4).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -5956,6 +7679,17 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit) {
         }
     }
 
+    SettingsGroup("Header pill") {
+        UiToggleRow(
+            icon = Icons.Filled.BlurOn,
+            tint = Color(0xFF82AAFF),
+            title = "Rounded header pill",
+            desc = "Subtle dark glass pill behind the profile picture, name and menu. Applies instantly.",
+            checked = ChatStyle.headerPillEnabled.value,
+            onChange = { ChatStyle.setHeaderPillEnabled(it) },
+        )
+    }
+
     SettingsGroup("Message menu") {
         UiToggleRow(
             icon = Icons.Filled.Gesture,
@@ -5968,72 +7702,245 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit) {
     }
 }
 
-// horizontal swatch picker; first swatch (0) = follow the bubble-style default
+// v275: 5 per row — 3 even rows, no ragged last row with empty slots.
+// The live bubble preview sits above each grid (at the call site).
 @Composable
 private fun BubbleColorRow(selected: Int, onPick: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        ChatStyle.bubblePalette.forEach { argb ->
-            val isSel = selected == argb
-            val ring = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
-            Box(
-                Modifier.size(38.dp).clip(CircleShape)
-                    .background(if (argb == 0) MaterialTheme.colorScheme.surfaceVariant else Color(argb))
-                    .border(if (isSel) 3.dp else 1.dp, ring, CircleShape)
-                    .clickable { onPick(argb) },
-                contentAlignment = Alignment.Center
-            ) {
-                if (argb == 0) Text("A", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                else if (isSel) AyxIcon(Icons.Filled.Done, "selected", tint = ChatStyle.textOn(argb), modifier = Modifier.size(18.dp))
-            }
-        }
-    }
-}
-
-// Theme mode options. The standalone "Dark" option was removed (user
-// request, 2026-10-21) — a stored "dark" value migrates to AMOLED in
-// ThemeStore.init, so this list never has to render it. Shared by the
-// Appearance page and the Accent Color page so the two selectors can
-// never drift apart.
-private val THEME_MODES = listOf(
-    "system" to "System", "light" to "Light", "amoled" to "AMOLED"
-)
-
-@Composable
-private fun ThemeModeGrid() {
-    val mode = ThemeStore.mode.value
-    Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // grid of theme options — cleaner than a cramped chip row.
-        for (row in THEME_MODES.chunked(2)) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        ChatStyle.bubblePalette.chunked(5).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                for ((k, lbl) in row) {
-                    val sel = mode == k
-                    StyledSurface(
-                        onClick = { ThemeStore.setMode(k) },
-                        shape = uiShapeFor(16),
-                        color = if (sel) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
-                        modifier = Modifier.weight(1f),
+                row.forEach { argb ->
+                    val isSel = selected == argb
+                    val ring = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                    val pop by animateFloatAsState(if (isSel) 1.12f else 1f,
+                        animationSpec = spring(dampingRatio = 0.55f, stiffness = 320f), label = "bubbleSwatchPop")
+                    Box(
+                        Modifier.size(44.dp).graphicsLayer { scaleX = pop; scaleY = pop }.clip(CircleShape)
+                            .background(if (argb == 0) MaterialTheme.colorScheme.surfaceVariant else Color(argb))
+                            .border(if (isSel) 3.dp else 1.dp, ring, CircleShape)
+                            .clickable { onPick(argb) },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(10.dp).clip(CircleShape)
-                                .background(if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)))
-                            Spacer(Modifier.width(10.dp))
-                            Text(lbl, style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-                        }
+                        if (argb == 0) Text("A", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        else if (isSel) AyxIcon(Icons.Filled.Done, "selected", tint = ChatStyle.textOn(argb), modifier = Modifier.size(18.dp))
                     }
                 }
-                // Keep the grid aligned when the row has one item.
-                if (row.size == 1) Spacer(Modifier.weight(1f))
+                repeat(5 - row.size) { Spacer(Modifier.size(44.dp)) }
             }
         }
     }
 }
 
-private fun accentDisplayName(key: String): String = when (key) {
-    "deeppurple" -> "Deep Purple"
-    else -> key.replaceFirstChar { it.uppercase() }
+private fun themeModeLabel(mode: String): String = when (mode) {
+    "system" -> "System"
+    "light" -> "Light"
+    "dusk" -> "Dusk"
+    "dark" -> "Dark"
+    "amoled" -> "OLED"
+    else -> mode.replaceFirstChar { it.uppercase() }
+}
+
+// v270 Look & feel — Orion-style settings page (original Compose code;
+// design values reimplemented from Orion's public design, no Orion code).
+// Theme cards with live mini previews, palette swatches, Material You,
+// font, performance modes, motion & feel toggles.
+@Composable
+private fun LookFeelScreen(onOpenFont: () -> Unit) {
+    val ctx = LocalContext.current
+    val view = LocalView.current
+    // v271 Orion: the page glides in (fade + 16dp rise) on open.
+    val density = LocalDensity.current
+    val enter = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { enter.animateTo(1f, tween(350, easing = FastOutSlowInEasing)) }
+    val sysDark = isSystemInDarkTheme()
+    val mode = ThemeStore.mode.value
+    val palette = LookFeelStore.currentPalette()
+    val calm = LookFeelStore.isCalm(ctx)
+    val namedAccent = ThemeStore.accent.value != "palette"
+    // Effective theme (system resolves to the OS theme for highlighting).
+    val effectiveTheme = if (mode == "system") (if (sysDark) "dark" else "light") else mode
+
+    fun schemeFor(themeKey: String): ColorScheme {
+        val dark = themeKey != "light"
+        val acc = if (namedAccent) ThemeStore.accentColor()
+        else (if (dark) palette.dark else palette.light).primary
+        return lookFeelScheme(themeKey, palette, false, acc, ctx, dark)
+    }
+
+    // Hero: slow-spinning decorative ring + title.
+    val inf = rememberInfiniteTransition(label = "lookfeelHero")
+    val spin by inf.animateFloat(0f, 360f, infiniteRepeatable(tween(40000, easing = LinearEasing), RepeatMode.Restart), label = "lookfeelSpin")
+    Column(Modifier.fillMaxWidth().graphicsLayer { alpha = enter.value; translationY = (1f - enter.value) * with(density) { 16.dp.toPx() } }, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(64.dp)) {
+                Box(Modifier.size(56.dp).graphicsLayer { rotationZ = spin }
+                    .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f), CircleShape))
+                AyxIcon(Icons.Filled.Palette, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(30.dp))
+            }
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Look & feel", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text("Theme, palette, font, motion and performance", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+
+        SettingsGroup("Theme") {
+            // 4 live-preview cards (Orion's Light / Dusk / Dark / OLED).
+            Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("light" to "Light", "dusk" to "Dusk", "dark" to "Dark", "oled" to "OLED").forEach { (key, label) ->
+                    val sel = effectiveTheme == key
+                    val scheme = schemeFor(key)
+                    // v273 fix: old background read in @Composable scope —
+                    // MaterialTheme.colorScheme inside the clickable lambda
+                    // is a @Composable call outside @Composable context.
+                    val oldBg = MaterialTheme.colorScheme.background
+                    val (tapMod, tapCenter) = rememberAyxTapCenter()
+                    val radius by animateDpAsState(if (sel) 24.dp else 14.dp, label = "themeCardRadius")
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            Modifier.fillMaxWidth().aspectRatio(0.62f)
+                                .clip(RoundedCornerShape(radius))
+                                .background(scheme.surfaceContainer)
+                                .border(if (sel) 3.dp else 1.dp, if (sel) scheme.primary else scheme.outline.copy(alpha = 0.4f), RoundedCornerShape(radius))
+                                .then(tapMod)
+                                .clickable { lookFeelHaptic(view); AyxThemeReveal.show(tapCenter(), oldBg) { ThemeStore.setMode(key) } }
+                                .padding(8.dp),
+                        ) {
+                            // Live miniature drawn from the real scheme.
+                            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Box(Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(4.dp)).background(scheme.surfaceContainerHigh))
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Box(Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)).background(scheme.primaryContainer))
+                                    Box(Modifier.size(16.dp).clip(RoundedCornerShape(4.dp)).background(scheme.tertiaryContainer))
+                                }
+                                Box(Modifier.fillMaxWidth(0.7f).height(6.dp).clip(RoundedCornerShape(3.dp)).background(scheme.onSurface.copy(alpha = 0.5f)))
+                                Box(Modifier.fillMaxWidth(0.5f).height(6.dp).clip(RoundedCornerShape(3.dp)).background(scheme.onSurface.copy(alpha = 0.3f)))
+                                Spacer(Modifier.weight(1f))
+                                Box(Modifier.fillMaxWidth().height(14.dp).clip(RoundedCornerShape(7.dp)).background(scheme.primary))
+                            }
+                            if (sel) {
+                                Box(Modifier.size(18.dp).align(Alignment.TopEnd).clip(CircleShape).background(scheme.primary), contentAlignment = Alignment.Center) {
+                                    AyxIcon(Icons.Filled.Check, "selected", tint = scheme.onPrimary, modifier = Modifier.size(12.dp))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(label, style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            SettingRow(Icons.Filled.AutoAwesome, Color(0xFFA855F7), "Follow system", "Match the phone's light / dark setting", mode == "system") {
+                if (it) ThemeStore.setMode("system") else ThemeStore.setMode(if (sysDark) "dark" else "light")
+            }
+        }
+
+        SettingsGroup("Palette") {
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                AYX_PALETTES.forEach { p ->
+                    val sel = palette.id == p.id
+                    val roles = p.dark
+                    val (tapMod, tapCenter) = rememberAyxTapCenter()
+                    // v271 Orion: the selected swatch morphs toward the
+                    // 9-sided cookie (scale pop + cookie outline) instead
+                    // of just gaining a border; the check badge pops in.
+                    val selPop by animateFloatAsState(if (sel) 1.08f else 1f,
+                        animationSpec = spring(dampingRatio = 0.55f, stiffness = 320f), label = "paletteSelPop")
+                    val badgePop by animateFloatAsState(if (sel) 1f else 0f,
+                        animationSpec = spring(dampingRatio = 0.55f, stiffness = 320f), label = "paletteBadgePop")
+                    val newBg = when (effectiveTheme) {
+                        "light" -> p.light.background
+                        "dusk" -> p.duskBackground
+                        "oled" -> Color.Black
+                        else -> p.dark.background
+                    }
+                    // v273 fix: same as the theme cards — old background
+                    // captured here, not inside the clickable lambda.
+                    val oldBg = MaterialTheme.colorScheme.background
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(Modifier.size(60.dp).clip(CircleShape).background(roles.primary)
+                            .graphicsLayer { scaleX = selPop; scaleY = selPop }
+                            .then(tapMod)
+                            .clickable { lookFeelHaptic(view); AyxThemeReveal.show(tapCenter(), oldBg) { LookFeelStore.setPalette(p.id) } }
+                        ) {
+                            // 3-field swatch: primary top, container bottom-left, tertiary bottom-right.
+                            Column(Modifier.fillMaxSize()) {
+                                Spacer(Modifier.weight(1f))
+                                Row(Modifier.fillMaxWidth().weight(1f)) {
+                                    Box(Modifier.weight(1f).fillMaxHeight().background(roles.primaryContainer))
+                                    Box(Modifier.weight(1f).fillMaxHeight().background(roles.tertiary))
+                                }
+                            }
+                            if (sel) {
+                                // v271 fix #626: extension funs CANNOT be
+                                // called fully-qualified (the receiver must be
+                                // explicit there) — import translate instead,
+                                // same as Stroke above.
+                                val primary = MaterialTheme.colorScheme.primary
+                                Canvas(Modifier.matchParentSize()) {
+                                    val s = size.minDimension - 6.dp.toPx()
+                                    translate(3.dp.toPx(), 3.dp.toPx()) {
+                                        drawPath(ayxCookiePath(s), color = primary,
+                                            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.dp.toPx()))
+                                    }
+                                }
+                                Box(Modifier.size(24.dp).align(Alignment.BottomEnd).clip(CircleShape).background(MaterialTheme.colorScheme.surface)
+                                    .graphicsLayer { scaleX = badgePop; scaleY = badgePop }, contentAlignment = Alignment.Center) {
+                                    AyxIcon(Icons.Filled.Check, "selected", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        Text(p.name, style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+            Text("Picking a palette turns Material You off.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 6.dp))
+        }
+
+        SettingsGroup("Color & type") {
+            SettingRow(Icons.Filled.AutoAwesome, Color(0xFFA855F7), "Material You", "Dynamic wallpaper colors (Android 12+)", LookFeelStore.materialYou.value) {
+                if (it && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                    Toast.makeText(ctx, "Material You needs Android 12+", Toast.LENGTH_SHORT).show()
+                } else LookFeelStore.setMaterialYou(it)
+            }
+        }
+
+        SettingsGroup("Performance") {
+            val perf = LookFeelStore.perfMode.value
+            val resolved = LookFeelStore.resolvedPerf(ctx)
+            Text(
+                if (perf == "auto") "Auto picks ${resolved.replaceFirstChar { it.uppercase() }} for this phone. Lite stops decorative motion, Boost keeps more images ready."
+                else "Lite stops decorative motion, Boost keeps more images ready. Image changes apply after a restart.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(vertical = 4.dp),
+            )
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                listOf("auto" to "Auto", "lite" to "Lite", "balanced" to "Balanced", "boost" to "Boost").forEachIndexed { i, (id, label) ->
+                    SegmentedButton(
+                        selected = perf == id,
+                        onClick = { lookFeelHaptic(view); LookFeelStore.setPerfMode(id) },
+                        shape = SegmentedButtonDefaults.itemShape(index = i, count = 4),
+                        label = { Text(label, maxLines = 1) },
+                    )
+                }
+            }
+        }
+
+        SettingsGroup("Motion & feel") {
+            SettingRow(Icons.Filled.TouchApp, Color(0xFF4DD0C4), "Haptic feedback", "Tactile taps on buttons and toggles", LookFeelStore.haptic.value) { LookFeelStore.setHaptic(it) }
+            UiDivider()
+            SettingRow(Icons.Filled.Speed, Color(0xFF82AAFF), "Smooth motion", "Prefer high refresh rate scrolling", LookFeelStore.smoothMotion.value) { LookFeelStore.setSmoothMotion(it) }
+            UiDivider()
+            SettingRow(Icons.Filled.MotionPhotosOff, Color(0xFFFF7EB6), "Disable animations", "Every transition snaps instantly", LookFeelStore.disableAnimations.value) { LookFeelStore.setDisableAnimations(it) }
+            UiDivider()
+            SettingRow(Icons.Filled.Compress, Color(0xFFFFB26B), "Compact mode", "Smaller rows with denser spacing", LookFeelStore.compactMode.value) { LookFeelStore.setCompactMode(it) }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
 }
 
 // Settings → Appearance → Status style: renderer for the status viewer's
@@ -6115,45 +8022,20 @@ private fun VoiceNoteStyleGrid() {
 }
 
 @Composable
-private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -> Unit, onOpenIconStyle: () -> Unit, onOpenAccentColor: () -> Unit, onOpenBlurAnim: () -> Unit) {
-    val accent = ThemeStore.accent.value
-    val accentPair = ThemeStore.accents.firstOrNull { it.first == accent }
-    SettingsGroup("Theme") {
-        ThemeModeGrid()
-    }
-    SettingsGroup("Accent color") {
-        // The picker itself lives on its own page now (same pattern as
-        // Icon Style / Message Motion); this row shows the current color.
-        Row(
-            Modifier.fillMaxWidth().clip(uiShapeFor(12)).clickable { onOpenAccentColor() }
-                .padding(vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                Modifier.size(40.dp).clip(CircleShape)
-                    .background(accentPair?.second ?: MaterialTheme.colorScheme.primary)
-                    .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), CircleShape)
-            )
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Accent Color", style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    "Theme and accent apply instantly across the whole app",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Text(
-                accentPair?.first?.let { accentDisplayName(it) } ?: "",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Spacer(Modifier.width(6.dp))
-            AyxIcon(
-                Icons.AutoMirrored.Filled.KeyboardArrowRight, null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
+private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -> Unit, onOpenIconStyle: () -> Unit, onOpenBlurAnim: () -> Unit, onOpenFont: () -> Unit, onOpenEmoji: () -> Unit, onOpenLookFeel: () -> Unit) {
+    val ctx = LocalContext.current
+    // v271 (user): the old Accent Color page is gone — palettes on the
+    // Look & feel page are the only accent now. Theme + palette live on
+    // the Look & feel page (Orion-style cards); this row opens it.
+    SettingsGroup("Look & feel") {
+        UiNavRow(
+            icon = Icons.Filled.Palette,
+            tint = Color(0xFFA855F7),
+            title = "Look & feel",
+            desc = "Theme, palette, font, motion and performance",
+            value = "${LookFeelStore.currentPalette().name} · ${themeModeLabel(ThemeStore.mode.value)}",
+            onClick = onOpenLookFeel,
+        )
     }
     SettingsGroup("Effects") {
         UiNavRow(
@@ -6186,6 +8068,30 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         )
     }
 
+    // v190 (H): App font + Emoji + Message translation moved here from
+    // General — same rows, same stores/keys, only the location changed.
+    SettingsGroup("Font & Emoji") {
+        ActionRow(Icons.Filled.TextFields, CAT_GENERAL, "App font", "Current: ${FontStore.appFont}  ·  preview, pick or upload .ttf/.otf") { onOpenFont() }
+        ActionRow(Icons.Filled.EmojiEmotions, CAT_GENERAL, "Emoji", "Current: ${EmojiStore.selected}  ·  download & apply emoji style") { onOpenEmoji() }
+    }
+
+    SettingsGroup("Message translation") {
+        Text("Double-tap any message in a chat to translate it. Pick how it works:",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 4.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("off" to "Off", "manual" to "Double-tap", "auto" to "Auto (all)").forEach { (k, lbl) ->
+                FilterChip(selected = TranslateStore.mode == k, onClick = { TranslateStore.chooseMode(k) }, label = { Text(lbl) })
+            }
+        }
+        var tlang by remember { mutableStateOf(TranslateStore.lang) }
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(tlang, { tlang = it }, label = { Text("Translate to") }, singleLine = true,
+            placeholder = { Text("e.g. English, Hindi, Roman Hindi, Bangla") }, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            FilledTonalButton(onClick = { TranslateStore.chooseLang(tlang.trim().ifBlank { "English" }); Toast.makeText(ctx, "Translate language saved", Toast.LENGTH_SHORT).show() }) { Text("Save") }
+        }
+    }
+
     SettingsGroup("Icons") {
         UiNavRow(
             icon = Icons.Filled.Category,
@@ -6195,6 +8101,13 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             value = IconPackRegistry.nameOf(IconStyleSettings.style.value),
             onClick = onOpenIconStyle,
         )
+    }
+
+    // v299: App Icon picker — the v298 picker lived in the orphaned
+    // AyxAppearanceScreen (never called), so it never appeared in the app.
+    // Now reachable here, right after the in-app icon style.
+    SettingsGroup("App Icon") {
+        AppIconPicker()
     }
 
     SettingsGroup("Status") {
@@ -6222,90 +8135,6 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         VoiceNoteStyleGrid()
     }
 
-}
-
-// Settings → Appearance → Accent Color (opened from the Appearance page).
-// Overhauled 2026-10-21 (user: the old single swatch row clipped at the
-// right edge — last circle half-cut — and the page was nearly empty):
-// the theme-mode selector also lives here now (same ThemeStore prefs),
-// the swatches are a proper grid with names so nothing can clip, and a
-// live preview shows the accent on sample chat UI. Accent changes still
-// apply instantly via ThemeStore.setAccent, exactly as before.
-@Composable
-private fun AccentColorSettingsPage() {
-    val accent = ThemeStore.accent.value
-    SettingsGroup("Theme") {
-        ThemeModeGrid()
-    }
-    SettingsGroup("Accent color") {
-        Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            ThemeStore.accents.chunked(5).forEach { rowAccents ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    rowAccents.forEach { (key, color) ->
-                        AccentSwatch(key, color, selected = accent == key) { ThemeStore.setAccent(key) }
-                    }
-                }
-            }
-        }
-    }
-    SettingsGroup("Preview") {
-        AccentPreview()
-    }
-    Text("Theme and accent apply instantly across the whole app.", style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp, top = 2.dp))
-}
-
-@Composable
-private fun AccentSwatch(key: String, color: Color, selected: Boolean, onClick: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(48.dp).clip(CircleShape).background(color)
-            .border(if (selected) 3.dp else 1.dp,
-                if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
-                CircleShape)
-            .clickable { onClick() },
-            contentAlignment = Alignment.Center) {
-            if (selected) AyxIcon(Icons.Filled.Check, "selected", tint = Color.White, modifier = Modifier.size(22.dp))
-        }
-        Spacer(Modifier.height(5.dp))
-        Text(accentDisplayName(key), style = MaterialTheme.typography.labelSmall,
-            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1)
-    }
-}
-
-/** Live preview: sample chat UI rendered in the current accent (the
- *  app's colorScheme primary IS the accent, so this updates the moment
- *  a swatch is tapped — no apply step, same as everywhere else). */
-@Composable
-private fun AccentPreview() {
-    val scheme = MaterialTheme.colorScheme
-    Column(Modifier.padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
-            Surface(color = scheme.surfaceVariant, shape = uiShapeFor(16)) {
-                Text("This accent looks good!", color = scheme.onSurface, style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-            }
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            Surface(color = scheme.primary, shape = uiShapeFor(16)) {
-                Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Trying it right now", color = scheme.onPrimary, style = MaterialTheme.typography.bodyMedium)
-                    Spacer(Modifier.width(6.dp))
-                    AyxIcon(Icons.Filled.DoneAll, "read", tint = scheme.onPrimary, modifier = Modifier.size(16.dp))
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Button(onClick = {}, colors = ButtonDefaults.buttonColors(containerColor = scheme.primary, contentColor = scheme.onPrimary)) {
-                Text("Button")
-            }
-            Spacer(Modifier.weight(1f))
-            Text("Switch", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
-            Spacer(Modifier.width(8.dp))
-            Switch(checked = true, onCheckedChange = null,
-                colors = SwitchDefaults.colors(checkedTrackColor = scheme.primary, checkedThumbColor = scheme.onPrimary, checkedBorderColor = scheme.primary))
-        }
-    }
 }
 
 // Settings → Appearance → Blur & Animation (opened from the Appearance
@@ -6588,7 +8417,7 @@ private fun TextAnimationSettings() {
     val scaleA by cfg.scale
     val rotateA by cfg.rotate
     val delFade by cfg.deleteFade
-    val delScatter by cfg.deleteScatter
+    // v213: delScatter removed — scatter effect deleted.
     val style by cfg.burstStyle
     val amount by cfg.burstAmount
     val sendBurst by cfg.sendBurst
@@ -6660,24 +8489,7 @@ private fun TextAnimationSettings() {
             checked = delFade, onChange = { cfg.setDeleteFade(it) },
         )
         UiDivider()
-        UiToggleRow(
-            icon = Icons.Filled.Grain, tint = Color(0xFFE88BD0),
-            title = "Scatter", desc = "Deleted letters burst into particles",
-            checked = delScatter, onChange = { cfg.setDeleteScatter(it) },
-        )
-        UiDivider()
-        UiNavRow(
-            icon = Icons.Filled.Category, tint = Color(0xFFF48FB1),
-            title = "Scatter into", desc = "What deleted letters turn into",
-            value = cfg.STYLE_LABELS[style], onClick = { openSel = "style" },
-        )
-        UiDivider()
-        UiNavRow(
-            icon = Icons.Filled.Tune, tint = Color(0xFF6EA8FF),
-            title = "Particle amount", desc = "Particles per deleted letter",
-            value = cfg.AMOUNT_LABELS[amount], onClick = { openSel = "amount" },
-        )
-        UiDivider()
+        // v213: Scatter effect REMOVED per user order — too big/obtrusive, plain text only.
         UiToggleRow(
             icon = Icons.AutoMirrored.Filled.Send, tint = Color(0xFF4DD0C4),
             title = "Burst into send button", desc = "On send, the text flies into the send button",
@@ -6936,11 +8748,11 @@ private fun UiToggleRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(40.dp).clip(uiShapeFor(12))
+            Modifier.size(44.dp).clip(uiShapeFor(12))
                 .background(tint.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center,
         ) {
-            AyxIcon(icon, null, tint = tint, modifier = Modifier.size(21.dp))
+            AyxIcon(icon, null, tint = tint, modifier = Modifier.size(24.dp))
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -6966,11 +8778,11 @@ private fun UiNavRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(40.dp).clip(uiShapeFor(12))
+            Modifier.size(44.dp).clip(uiShapeFor(12))
                 .background(tint.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center,
         ) {
-            AyxIcon(icon, null, tint = tint, modifier = Modifier.size(21.dp))
+            AyxIcon(icon, null, tint = tint, modifier = Modifier.size(24.dp))
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
@@ -6990,15 +8802,20 @@ private fun UiNavRow(
 
 @Composable
 private fun UiDivider() {
-    Spacer(Modifier.height(2.dp))
-    Box(
-        Modifier.fillMaxWidth().height(1.dp)
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
-    )
+    // v271 Orion: no hairlines between settings rows — rows are
+    // separated by a 2dp gap of the section container behind them.
     Spacer(Modifier.height(2.dp))
 }
 
 private fun openUrl(ctx: Context, url: String) {
+    // v230: wa.me links — show toast with number (deep link not implemented yet)
+    val waMeRegex = Regex("""wa\.me/(\d+)""")
+    val waMatch = waMeRegex.find(url)
+    if (waMatch != null) {
+        val number = waMatch.groupValues[1]
+        android.widget.Toast.makeText(ctx, "Chat: " + number, android.widget.Toast.LENGTH_SHORT).show()
+        return
+    }
     runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
 }
 
@@ -7021,23 +8838,12 @@ private fun SupportSettings(ctx: Context) {
         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
 
     Text("SUPPORT · INDIA (UPI)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
-    // UPI is TEMPORARILY DISABLED: tapping shows the notice — no copy, no external app.
-    StyledSurface(shape = uiShapeFor(22), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f), modifier = Modifier.fillMaxWidth()
-        .clickable {
-            Toast.makeText(ctx, "upi id temporary not available please support using another option.", Toast.LENGTH_LONG).show()
-        }) {
-        Column(Modifier.padding(18.dp).fillMaxWidth().alpha(0.55f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("UPI", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.width(8.dp))
-                Surface(shape = uiShapeFor(8), color = WARN_AMBER.copy(alpha = 0.20f)) {
-                    Text("Temporarily unavailable", style = MaterialTheme.typography.labelSmall, color = WARN_AMBER,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-                }
-            }
-            Text("Tap for details", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
+    val upiId = "rajib@revolut"
+    val upiUri = "upi://pay?pa=$upiId&pn=Raju&cu=INR"
+    PayCard("UPI", "India — scan or tap to pay", upiUri, upiId,
+        actionLabel = "Open UPI App",
+        onAction = { openUrl(ctx, upiUri) },
+        onCopy = { copy(upiId) })
 
     Text("SUPPORT · OTHER COUNTRIES (USDT)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
     PayCard("USDT · BEP20", "BNB Smart Chain (BSC)", bep20, bep20, onCopy = { copy(bep20) })
@@ -7237,8 +9043,21 @@ private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
  * fully paired logins — trusting that field was the v148 lockup). Blocking
  * file IO — call from Dispatchers.IO. Never throws.
  */
-private fun localPairedSession(ctx: Context): Boolean = runCatching {
-    val creds = File(ctx.noBackupFilesDir, "auth/creds.json")
+/** v291: ensure the ACTIVE account's gateway is running before a send or a
+ * recovery attempt. Account 1 lives in the main process (NodeRuntime);
+ * account 2 lives in the :gateway2 process (Gateway2Service). Never
+ * starts the wrong account's gateway — starting account 2's node in the
+ * main process would be a second nativeStart and SIGABRT the app. */
+private fun ensureActiveGateway(ctx: Context) {
+    if (AccountStore.activeId() == "2") Gateway2Service.start(ctx) else NodeRuntime.ensureStarted(ctx)
+}
+
+/** v291: [authDir] is the account's auth dir ("auth" or "auth2") — the
+ * paired-session check must look at the ACTIVE account's creds, not
+ * always account 1's, or a paired account 2 would be shown the QR screen
+ * (and an unpaired account 1 would show "Restoring…" forever). */
+private fun localPairedSession(ctx: Context, authDir: String = "auth"): Boolean = runCatching {
+    val creds = File(ctx.noBackupFilesDir, "$authDir/creds.json")
     if (!creds.isFile || creds.length() == 0L) return false
     val me = JSONObject(creds.readText()).optJSONObject("me")
     !me?.optString("id").isNullOrBlank()
@@ -7252,8 +9071,13 @@ private fun localPairedSession(ctx: Context): Boolean = runCatching {
  * raising needRelogin.
  */
 @Composable
-private fun RestoringScreen(onReset: () -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+private fun RestoringScreen(onReset: () -> Unit, gatewayDown: Boolean = false, lastError: String? = null, onRestart: () -> Unit = {}) {
+    // v296: solid background — without it the chat list behind shows
+    // through during the restoring -> home AnimatedContent flip and the
+    // "Restoring your session…" text overlaps the "No chats yet" empty
+    // state (screenshot 1). The restoring text and the empty-state text
+    // must never be visible at the same time.
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(44.dp))
         Text(APP_NAME, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
@@ -7262,6 +9086,22 @@ private fun RestoringScreen(onReset: () -> Unit) {
         CircularProgressIndicator(color = AYX_GREEN, strokeWidth = 3.dp)
         Spacer(Modifier.height(20.dp))
         Text("Your WhatsApp login is saved on this device — no QR needed.\nConnecting to WhatsApp…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        // v198: "Connecting…" while the gateway itself is down is a lie
+        // by omission — after the 20 s grace, say so and offer the one
+        // recovery that works (fresh process). The 90 s timeout + QR
+        // fallback still fire on their own schedule.
+        if (gatewayDown) {
+            Spacer(Modifier.height(16.dp))
+            Text("The gateway isn't responding.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(12.dp))
+            Button(onClick = onRestart) { Text("Restart app") }
+        }
+        // v198: surface the gateway's own last error (e.g. 440/401) so
+        // "stuck at Connecting" stops being a black box.
+        if (lastError != null) {
+            Spacer(Modifier.height(16.dp))
+            Text("Last connection error: $lastError", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        }
         Spacer(Modifier.height(30.dp))
         TextButton(onClick = onReset) { Text("Taking too long? Log out and link again") }
         Spacer(Modifier.height(30.dp))
@@ -7269,8 +9109,26 @@ private fun RestoringScreen(onReset: () -> Unit) {
 }
 
 @Composable
-private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) -> Unit, onReset: () -> Unit) {
+private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) -> Unit, onReset: () -> Unit, zombieGateway: Boolean = false, onWebsitePair: () -> Unit = {}, onBack: (() -> Unit)? = null) {
+    // v201: the Drive session-restore button lived here until v200; per user
+    // order it is removed from the QR/link screen — session restore now
+    // lives only in Settings → Sync. Nothing on this screen touches
+    // Google/Drive anymore.
+    val ctx = LocalContext.current
+
+    // v292: second-account link screen only (onBack != null) — a visible
+    // back button AND the system back press both return to the original
+    // account (account 1's chats). Never exits the app from here. On
+    // first-time setup onBack is null: no account to return to, back
+    // exits as before.
+    if (onBack != null) BackHandler { onBack() }
+
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (onBack != null) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back") }
+            }
+        }
         Spacer(Modifier.height(44.dp))
         Box(Modifier.size(76.dp).clip(uiShapeFor(22)).background(Brush.linearGradient(listOf(AYX_GREEN, IOS_BLUE))), contentAlignment = Alignment.Center) {
             AyxIcon(Icons.Filled.QrCode2, null, tint = Color.White, modifier = Modifier.size(40.dp))
@@ -7285,8 +9143,19 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
                 Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(uiShapeFor(18)).background(MaterialTheme.colorScheme.surface), contentAlignment = Alignment.Center) {
                     if (qr != null) Image(qr, "QR", Modifier.fillMaxSize().padding(16.dp), contentScale = ContentScale.Fit)
                     else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = AYX_GREEN, strokeWidth = 3.dp)
-                        Spacer(Modifier.height(12.dp)); Text("Generating QR…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        if (zombieGateway) {
+                            // v196: the 90 s restore timeout fired but the gateway
+                            // is still down, so no QR can ever load — spinning on
+                            // "Generating QR…" here is a dead end. Offer the one
+                            // recovery that works: a fresh process, where the
+                            // v195 node gate is fresh and node can start again.
+                            Text("The gateway is not responding, so no QR can load.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            Spacer(Modifier.height(12.dp))
+                            Button(onClick = { SessionBackup.restartApp(ctx) }) { Text("Restart app") }
+                        } else {
+                            CircularProgressIndicator(color = AYX_GREEN, strokeWidth = 3.dp)
+                            Spacer(Modifier.height(12.dp)); Text("Generating QR…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
             }
@@ -7302,6 +9171,349 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
         Spacer(Modifier.height(16.dp))
         TextButton(onClick = onReset) { Text("QR not working? Get a fresh one") }
         Spacer(Modifier.height(30.dp))
+    }
+
+}
+
+// v204: website-backed pairing portal screen. Opt-in from LinkScreen's
+// "Website pairing" button; the default in-app QR is untouched and the
+// website never auto-opens. Flow:
+//  1. number dialog (prefilled) -> POST /v1/pairing/session (API key).
+//     Failure (no token/timeout/non-2xx) -> toast fallback, back to QR.
+//  2. show pair_url + copy -> poll authed GET every 3s.
+//  3. website sets name + "Generate code" -> status code_requested ->
+//     gateway POST /pair {number, deviceName} -> PUT {code, qr} to backend.
+//  4. user enters the code in official WhatsApp -> gateway registered flips
+//     -> POST paired -> the existing status poll navigates Home.
+// Back cancels polling; the session expires server-side on its own.
+// No WhatsApp credentials ever leave the phone.
+
+// ---- AyX backend helpers (top-level: used by both MainActivity members
+// ---- and top-level composables like WebsitePairScreen) ----
+
+// SPKI SHA-256 certificate pins for the AyX API (leaf, and the Google Trust
+// Services issuer as chain fallback) — bank-grade pinning: the payload/token
+// is only written after the presented chain matches one of the pins.
+private fun ayxPinOk(conn: javax.net.ssl.HttpsURLConnection): Boolean {
+    return try {
+        val certs = conn.serverCertificates
+        if (certs.isEmpty()) return false
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        fun spki(c: java.security.cert.Certificate): String =
+            android.util.Base64.encodeToString(md.digest(c.publicKey.encoded), android.util.Base64.NO_WRAP)
+        if (spki(certs[0]) == "240JyWTikJS+GftCUvTs0CVe9zNWlaAeD0Bt8vkHgWA=") return true
+        certs.any { spki(it) == "kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=" }
+    } catch (e: Exception) { false }
+}
+
+// v293 (live-data sync): the AyX Group backend lives on Render
+// (https://imayx.in, always-on) AND behind the phone's Cloudflare
+// Tunnel (https://api.imayx.in). The tunnel was DOWN (Cloudflare 1033)
+// so every install call failed silently and the admin panel showed 0
+// installations forever. Site base first, tunnel base as fallback.
+// The cert pin passes for both (leaf pin = api.imayx.in, issuer pin =
+// imayx.in's GTS chain) — verified against the live chains.
+internal fun ayxGroupBases(): List<String> {
+    val api = AyxEndpoints.base()
+    val site = api.replace("://api.", "://")
+    return if (site == api) listOf(api) else listOf(site, api)
+}
+
+// One pinned POST to a /v1/installations endpoint. The pin check runs after
+// connect() and BEFORE any body/token byte is written; a mismatch aborts
+// with an IOException (callers treat it as network-class). Returns
+// (httpCode, error.code from the JSON error body or null, success body or null).
+// v293: tries each AyX backend base in order; only a transport failure
+// (connect/pin/timeout) falls through to the next base — any HTTP
+// response counts as an answer and is returned as-is.
+internal fun ayxInstallPost(path: String, token: String?, body: String): Triple<Int, String?, String?> {
+    var lastErr: java.io.IOException? = null
+    for (base in ayxGroupBases()) {
+        try {
+            return ayxInstallPostOn(base, path, token, body)
+        } catch (e: java.io.IOException) {
+            lastErr = e
+        }
+    }
+    throw lastErr ?: java.io.IOException("no AyX backend reachable")
+}
+
+private fun ayxInstallPostOn(base: String, path: String, token: String?, body: String): Triple<Int, String?, String?> {
+    val conn = (java.net.URL("$base$path").openConnection()
+        as javax.net.ssl.HttpsURLConnection).apply {
+        requestMethod = "POST"; doOutput = true
+        connectTimeout = 8000; readTimeout = 10000
+        token?.let { setRequestProperty("Authorization", "Bearer $it") }
+        setRequestProperty("Content-Type", "application/json") }
+    conn.connect()
+    if (!ayxPinOk(conn)) { conn.disconnect(); throw java.io.IOException("cert pin mismatch") }
+    java.io.OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
+    val code = conn.responseCode
+    return if (code == 200 || code == 201) {
+        Triple(code, null, conn.inputStream.bufferedReader().use { it.readText() })
+    } else {
+        var errCode: String? = null
+        try {
+            val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
+            if (!err.isNullOrBlank())
+                errCode = org.json.JSONObject(err).optJSONObject("error")?.optString("code")?.ifBlank { null }
+        } catch (e: Exception) {}
+        Triple(code, errCode, null)
+    }
+}
+
+// v204: pinned GET twin of ayxInstallPost, for the website-pairing session
+// poll. Same cert pin, same auth header, same return triple.
+// v293: same dual-base fallback as the POST twin.
+internal fun ayxInstallGet(path: String, token: String?): Triple<Int, String?, String?> {
+    var lastErr: java.io.IOException? = null
+    for (base in ayxGroupBases()) {
+        try {
+            return ayxInstallGetOn(base, path, token)
+        } catch (e: java.io.IOException) {
+            lastErr = e
+        }
+    }
+    throw lastErr ?: java.io.IOException("no AyX backend reachable")
+}
+
+private fun ayxInstallGetOn(base: String, path: String, token: String?): Triple<Int, String?, String?> {
+    val conn = (java.net.URL("$base$path").openConnection()
+        as javax.net.ssl.HttpsURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 8000; readTimeout = 10000
+        token?.let { setRequestProperty("Authorization", "Bearer $it") } }
+    conn.connect()
+    if (!ayxPinOk(conn)) { conn.disconnect(); throw java.io.IOException("cert pin mismatch") }
+    val code = conn.responseCode
+    return if (code == 200 || code == 201) {
+        Triple(code, null, conn.inputStream.bufferedReader().use { it.readText() })
+    } else {
+        var errCode: String? = null
+        try {
+            val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
+            if (!err.isNullOrBlank())
+                errCode = org.json.JSONObject(err).optJSONObject("error")?.optString("code")?.ifBlank { null }
+        } catch (e: Exception) {}
+        Triple(code, errCode, null)
+    }
+}
+
+internal fun ayxInstallPrefs(ctx: Context, name: String): android.content.SharedPreferences {
+    val masterKey = androidx.security.crypto.MasterKeys.getOrCreate(
+        androidx.security.crypto.MasterKeys.AES256_GCM_SPEC)
+    return androidx.security.crypto.EncryptedSharedPreferences.create(
+        name, masterKey, ctx,
+        androidx.security.crypto.EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+        androidx.security.crypto.EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
+}
+
+// The own-account number in E.164 ("+919876543210"), taken from the same
+// gateway identity the header shows on its left side (GatewayClient
+// .getMe()). getMe returns the account JID: only a real phone JID carries
+// the number — "<number>@s.whatsapp.net", optionally "<number>:<device>@…".
+// An @lid identity, a foreign suffix or a not-yet-connected gateway means
+// "no number yet" -> null, and callers then SKIP the phone field entirely
+// (junk/empty numbers are never sent).
+internal fun ayxOwnPhoneE164(): String? {
+    return try {
+        val jid = kotlinx.coroutines.runBlocking { GatewayClient.getMe() }.trim()
+        if (jid.isEmpty()) return null
+        if (jid.contains("@") && !jid.endsWith("@s.whatsapp.net")) return null
+        val digits = jid.substringBefore("@").substringBefore(":").filter { it.isDigit() }
+        if (digits.length in 10..15) "+$digits" else null
+    } catch (e: Exception) { null }
+}
+@Composable
+private fun WebsitePairScreen(
+    token: String?,
+    prefillNumber: String,
+    doPost: (String, String) -> Triple<Int, String?, String?>,
+    doGet: (String) -> Triple<Int, String?, String?>,
+    doPair: suspend (String, String?) -> String,
+    getQrBytes: suspend () -> ByteArray?,
+    isRegistered: suspend () -> Boolean,
+    notify: (String) -> Unit,
+    onBack: () -> Unit,
+) {
+    val clipboard = LocalClipboardManager.current
+    val scope = rememberCoroutineScope()
+    var phase by remember { mutableStateOf("init") } // init|number|active|done|dead
+    var number by remember { mutableStateOf(prefillNumber) }
+    var sessionId by remember { mutableStateOf<String?>(null) }
+    var pairUrl by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("Preparing…") }
+    var busy by remember { mutableStateOf(false) }
+    var codeSent by remember { mutableStateOf(false) }
+
+    BackHandler { onBack() }
+
+    suspend fun backendPost(path: String, body: String): Triple<Int, String?, String?> =
+        withContext(Dispatchers.IO) { doPost(path, body) }
+    suspend fun backendGet(path: String): Triple<Int, String?, String?> =
+        withContext(Dispatchers.IO) { doGet(path) }
+
+    // Upload the pairing code (+ fresh gateway QR when available) once the
+    // website asks for it. The QR is fetched AFTER /pair so it matches the
+    // new socket; retried briefly because the fresh QR can lag the code.
+    suspend fun uploadCode(sid: String, code: String) {
+        var qrB64: String? = null
+        for (i in 0 until 6) {
+            try {
+                val b = getQrBytes()
+                if (b != null && b.isNotEmpty()) {
+                    qrB64 = android.util.Base64.encodeToString(b, android.util.Base64.NO_WRAP)
+                    break
+                }
+            } catch (_: Exception) {}
+            delay(1000)
+        }
+        val body = org.json.JSONObject().put("code", code)
+        if (qrB64 != null) body.put("qr", qrB64)
+        try { backendPost("/v1/pairing/session/$sid/code", body.toString()) } catch (_: Exception) {}
+        codeSent = true
+        note = "Code is on the website — in WhatsApp go to Settings → Linked devices → Link a device → Link with phone number instead, and enter it."
+    }
+
+    // 3s poll while the session is active.
+    LaunchedEffect(phase, sessionId) {
+        if (phase != "active" || sessionId == null) return@LaunchedEffect
+        val sid = sessionId!!
+        var pairStarted = false
+        var fails = 0
+        while (true) {
+            delay(3000)
+            // Paired meanwhile (gateway flipped)? Mark used and finish — the
+            // main status poll navigates Home on its own.
+            val reg = try { isRegistered() } catch (_: Exception) { false }
+            if (reg) {
+                try { backendPost("/v1/pairing/session/$sid/paired", "{}") } catch (_: Exception) {}
+                note = "Paired ✓"; phase = "done"; return@LaunchedEffect
+            }
+            val st = try { backendGet("/v1/pairing/session/$sid") } catch (_: Exception) { null }
+            if (st == null) {
+                if (++fails > 8) { note = "Website unreachable."; phase = "dead"; return@LaunchedEffect }
+                continue
+            }
+            fails = 0
+            val (sc, _, sb) = st
+            if (sc == 404) { note = "Session expired — start again from the app."; phase = "dead"; return@LaunchedEffect }
+            if (sc != 200 || sb == null) continue
+            val o = try { org.json.JSONObject(sb) } catch (_: Exception) { continue }
+            when (o.optString("status")) {
+                "code_requested" -> if (!pairStarted) {
+                    pairStarted = true
+                    val dn = o.optString("device_name", "").ifBlank { null }
+                    scope.launch {
+                        try {
+                            val code = doPair(number, dn)
+                            if (code == "registered") {
+                                try { backendPost("/v1/pairing/session/$sid/paired", "{}") } catch (_: Exception) {}
+                                note = "Paired ✓"; phase = "done"
+                            } else uploadCode(sid, code)
+                        } catch (e: Exception) {
+                            note = "Pairing failed: ${e.message}"
+                            pairStarted = false
+                        }
+                    }
+                }
+                "paired" -> { note = "Paired ✓"; phase = "done"; return@LaunchedEffect }
+                "expired" -> { note = "Session expired — start again from the app."; phase = "dead"; return@LaunchedEffect }
+            }
+        }
+    }
+
+    // Kick off: token check, then the number dialog.
+    LaunchedEffect(Unit) {
+        if (token.isNullOrBlank()) {
+            notify("Website unreachable — using direct QR"); onBack(); return@LaunchedEffect
+        }
+        phase = "number"
+    }
+
+    fun startSession() {
+        val digits = number.filter { it.isDigit() }
+        if (digits.length < 7) { notify("Enter a valid phone number"); return }
+        number = digits
+        busy = true
+        scope.launch {
+            val ok = try {
+                val (sc, _, sb) = withTimeout(10_000) {
+                    backendPost("/v1/pairing/session", org.json.JSONObject().put("phone_number", digits).toString())
+                }
+                if ((sc == 200 || sc == 201) && sb != null) {
+                    val o = org.json.JSONObject(sb)
+                    sessionId = o.getString("session_id")
+                    pairUrl = o.optString("pair_url", "")
+                    note = "Open the link on your other device, set a device name, then tap Generate code."
+                    phase = "active"
+                    true
+                } else false
+            } catch (_: Exception) { false }
+            busy = false
+            if (!ok) { notify("Website unreachable — using direct QR"); onBack() }
+        }
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(20.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back") }
+            Text("Website pairing", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(16.dp))
+        if (phase == "active" || phase == "done" || phase == "dead") {
+            StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f), modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Pair link", style = MaterialTheme.typography.labelLarge, color = AYX_GREEN, fontWeight = FontWeight.Bold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(pairUrl.ifBlank { "…" }, style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f), maxLines = 3,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                        IconButton(onClick = { clipboard.setText(AnnotatedString(pairUrl)) }) {
+                            AyxIcon(Icons.Filled.ContentCopy, "copy", tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    Text("1. Open the link on your other device\n2. Set a device name, tap Generate code\n3. Enter the code in WhatsApp → Settings → Linked devices → Link a device → Link with phone number instead",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+            if (phase == "active" && !codeSent) {
+                CircularProgressIndicator(color = AYX_GREEN, strokeWidth = 3.dp)
+                Spacer(Modifier.height(12.dp))
+            }
+            Text(note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (phase == "dead") {
+                Spacer(Modifier.height(16.dp))
+                Button(onClick = onBack) { Text("Back") }
+            }
+        } else {
+            Spacer(Modifier.height(40.dp))
+            CircularProgressIndicator(color = AYX_GREEN, strokeWidth = 3.dp)
+            Spacer(Modifier.height(12.dp))
+            Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Spacer(Modifier.height(30.dp))
+    }
+
+    if (phase == "number") {
+        AlertDialog(
+            onDismissRequest = { onBack() },
+            title = { Text("WhatsApp number") },
+            text = {
+                Column {
+                    Text("The pairing code will be generated for this number.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(number, { number = it.filter { c -> c.isDigit() || c == '+' } },
+                        placeholder = { Text("+91…") }, singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
+                }
+            },
+            confirmButton = { Button(onClick = { startSession() }, enabled = !busy) { Text(if (busy) "…" else "Continue") } },
+            dismissButton = { TextButton(onClick = { onBack() }) { Text("Cancel") } }
+        )
     }
 }
 
@@ -7375,7 +9587,7 @@ private fun NewChatScreen(contacts: List<DeviceContact>, loading: Boolean, dpCac
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<GatewayClient.ChatInfo> = emptyList(), statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}) {
+private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<GatewayClient.ChatInfo> = emptyList(), statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, pickerOpen: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}, listPresence: Map<String, GatewayClient.Presence> = emptyMap()) {
     val pager = rememberPagerState(initialPage = page) { 2 }
     // content scrolls BEHIND the glass header (topInset) and the floating bottom nav (bottom)
     val contentPad = androidx.compose.foundation.layout.PaddingValues(top = topInset + 6.dp, bottom = 118.dp)
@@ -7389,7 +9601,7 @@ private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<Gatew
         onPageChange(pager.currentPage)
         while (pager.currentPage == 1) { onLoadStatuses(); delay(5000) }
     }
-    // v156: while the premium update dialog is up, blur ONLY this content pager
+    // v156: while the update dialog is up, blur ONLY this content pager
     // (chats + status pages). The floating glass header is a sibling overlay in
     // GatewayApp, outside this pager, so it stays perfectly sharp.
     val updateBlurDp by animateDpAsState(if (updateBlur) 18.dp else 0.dp, label = "updateblur")
@@ -7400,7 +9612,9 @@ private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<Gatew
     // the scroll "lock" feel. Keeping 1 adjacent page composed preserves
     // both lists' state across tab switches; content, order and poll
     // frequency are unchanged.
-    HorizontalPager(state = pager, beyondViewportPageCount = 1, modifier = Modifier.fillMaxSize().blur(updateBlurDp)) { pg ->
+    // v268: same as ChatList — blur the pager ONLY while the update
+    // dialog is up (updateBlurDp > 0), never on a plain remount.
+    HorizontalPager(state = pager, beyondViewportPageCount = 1, modifier = Modifier.fillMaxSize().then(if (updateBlurDp > 0.dp) Modifier.blur(updateBlurDp) else Modifier)) { pg ->
         // Tab-switch settle: the newly active page animates with the chosen
         // Animation Style (not just a fade) so the setting visibly applies
         // on the home tabs. graphicsLayer-only (no layout change), skipped
@@ -7411,7 +9625,7 @@ private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<Gatew
         val isActive = pg == pager.currentPage || style == ayx.whatsapp.ui.AnimationStyle.NONE
         val tabAlpha by animateFloatAsState(
             targetValue = if (isActive) 1f else 0.6f,
-            animationSpec = tween(250), label = "tabFade",
+            animationSpec = tween(250, easing = FastOutSlowInEasing), label = "tabFade",
         )
         val tabScale by animateFloatAsState(
             targetValue = if (isActive) 1f else when (style) {
@@ -7419,7 +9633,7 @@ private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<Gatew
                 ayx.whatsapp.ui.AnimationStyle.SCALE -> 0.88f
                 else -> 1f
             },
-            animationSpec = tween(280), label = "tabScale",
+            animationSpec = tween(280, easing = FastOutSlowInEasing), label = "tabScale",
         )
         val tabOffsetY by animateFloatAsState(
             targetValue = if (isActive) 0f else when (style) {
@@ -7427,7 +9641,7 @@ private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<Gatew
                 ayx.whatsapp.ui.AnimationStyle.FADE_SLIDE -> 60f
                 else -> 0f
             },
-            animationSpec = tween(280), label = "tabSlide",
+            animationSpec = tween(280, easing = FastOutSlowInEasing), label = "tabSlide",
         )
         Box(Modifier.fillMaxSize().graphicsLayer {
             alpha = tabAlpha; scaleX = tabScale; scaleY = tabScale; translationY = tabOffsetY
@@ -7454,13 +9668,43 @@ private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<Gatew
                                     modifier = Modifier.fillMaxWidth().focusRequester(homeSearchFocus))
                             }
                         }
+                        // v262: searching "imayx" recommends imayx.in directly
+                        // (user order 2026-11-09) — tap opens the site in the browser.
+                        if (query.contains("imayx", ignoreCase = true)) {
+                            val ctx = LocalContext.current
+                            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 6.dp)
+                                .clip(uiShapeFor(14))
+                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
+                                .clickable { runCatching { openUrl(ctx, "https://imayx.in") } }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                AyxIcon(Icons.Filled.Language, null, tint = AYX_GREEN, modifier = Modifier.size(22.dp))
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text("IMAYX — Apps & Digital Experiences", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("imayx.in — Visit website", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                AyxIcon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            }
+                        }
                         Box(Modifier.weight(1f)) {
-                            ChatList(messages, chats, dpCache, query, androidx.compose.foundation.layout.PaddingValues(top = 6.dp, bottom = 118.dp), ayxSnippet, onToggleChatReveal, onDelete, onOpen, chatListState, clearedUnread)
+                            ChatList(messages, chats, dpCache, query, androidx.compose.foundation.layout.PaddingValues(top = 6.dp, bottom = 118.dp), ayxSnippet, onToggleChatReveal, onDelete, onOpen, chatListState, clearedUnread, listPresence)
                         }
                     }
-                } else ChatList(messages, chats, dpCache, query, contentPad, ayxSnippet, onToggleChatReveal, onDelete, onOpen, chatListState, clearedUnread)
+                } else ChatList(messages, chats, dpCache, query, contentPad, ayxSnippet, onToggleChatReveal, onDelete, onOpen, chatListState, clearedUnread, listPresence)
             }
-            else StatusScreen(statuses, contentPad, onOpenStatus, dpCache, onToggleStatusReveal)
+            else {
+                // v286 (user order 2026-11-15 23:59 IST): while the New Story
+                // picker is open, BLUR the status list behind it — but NOT
+                // the "WhatsAyX" header, which lives outside this pager and
+                // stays bright and sharp (the picker Dialog now has no dim).
+                // Same conditional-blur pattern as updateBlur (an unconditional
+                // .blur(0.dp) still routes the list through the blur layer).
+                val pickerBlur = if (pickerOpen) 20.dp else 0.dp
+                Box(Modifier.fillMaxSize().then(if (pickerBlur > 0.dp) Modifier.blur(pickerBlur) else Modifier)) {
+                    StatusScreen(statuses, contentPad, onOpenStatus, dpCache, onToggleStatusReveal)
+                }
+            }
         }
     }
 }
@@ -7571,17 +9815,63 @@ private fun StatusRow(sender: String, list: List<GatewayClient.StatusItem>, seen
 
 
 @Composable
-private fun LinkText(text: String, color: Color) {
+private fun LinkText(text: String, color: Color, onPhoneClick: ((String) -> Unit)? = null) {
+    val ctx = LocalContext.current
     val annotated = remember(text) {
         buildAnnotatedString {
-            val regex = Regex("(https?://\\S+|www\\.\\S+)")
+            // v225: URLs + phone numbers (91..., +91..., 10-digit)
+            val regex = Regex("""(https?://\S+|www\.\S+|\+?91\d{10}|\b\d{10}\b)""")
             var last = 0
             for (mt in regex.findAll(text)) {
                 if (mt.range.first > last) append(text.substring(last, mt.range.first))
                 val raw = mt.value
-                val url = if (raw.startsWith("http")) raw else "https://" + raw
-                withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = Color(0xFF4EA1FF), textDecoration = TextDecoration.Underline)))) {
-                    append(raw)
+                if (raw.matches(Regex("""\+?91\d{10}|\b\d{10}\b"""))) {
+                    // v227: Phone number — tappable, OPENS CHAT (not just toast)
+                    val number = raw.replace("+", "").replace(" ", "").replace("-", "")
+                    // Normalize to full international format
+                    val fullNumber = when {
+                        number.length == 10 -> "91$number"
+                        number.startsWith("91") && number.length == 12 -> number
+                        else -> number
+                    }
+                    withLink(LinkAnnotation.Clickable(
+                        tag = "phone:$fullNumber",
+                        styles = TextLinkStyles(SpanStyle(color = Color(0xFF4EA1FF), textDecoration = TextDecoration.Underline))
+                    ) {
+                        // v227: Actually open the chat via callback, fallback to toast
+                        if (onPhoneClick != null) {
+                            onPhoneClick(fullNumber)
+                        } else {
+                            android.widget.Toast.makeText(ctx, "Chat: $fullNumber", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }) {
+                        append(raw)
+                    }
+                } else {
+                    // v233: wa.me links — open chat via onPhoneClick (like number tap)
+                    val waMeCheck = Regex(""".*wa\.me/(\d+).*""").find(raw)
+                    if (waMeCheck != null) {
+                        val rawNum = waMeCheck.groupValues[1]
+                        val fullNumber = if (rawNum.length == 10) "91" + rawNum else rawNum
+                        withLink(LinkAnnotation.Clickable(
+                            tag = "wame:$fullNumber",
+                            styles = TextLinkStyles(SpanStyle(color = Color(0xFF4EA1FF), textDecoration = TextDecoration.Underline))
+                        ) {
+                            // v233: Open chat via callback (same as number tap)
+                            if (onPhoneClick != null) {
+                                onPhoneClick(fullNumber)
+                            } else {
+                                android.widget.Toast.makeText(ctx, "Chat: " + fullNumber, android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }) {
+                            append(raw)
+                        }
+                    } else {
+                        val url = if (raw.startsWith("http")) raw else "https://" + raw
+                        withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = Color(0xFF4EA1FF), textDecoration = TextDecoration.Underline)))) {
+                            append(raw)
+                        }
+                    }
                 }
                 last = mt.range.last + 1
             }
@@ -7631,13 +9921,21 @@ private fun LinkText(text: String, color: Color) {
 private fun StyledLyricLine(text: String, lineStart: Long, posMs: Long, style: Int, scale: Float, modifier: Modifier = Modifier, lineEndMs: Long = 0L) {
     val posAnim = remember(lineStart, text) { Animatable(posMs.toFloat()) }
     LaunchedEffect(posMs) {
-        if (posAnim.value != posMs.toFloat()) posAnim.animateTo(posMs.toFloat(), tween(durationMillis = 170, easing = LinearOutSlowInEasing))
+        // v276: 170 ms → 60 ms. The smoothing made the lyric clock trail
+        // the audio by up to ~170 ms; with the 450 ms reveal on top, lines
+        // read ~420 ms late. 60 ms still glides between 90 ms polls.
+        if (posAnim.value != posMs.toFloat()) posAnim.animateTo(posMs.toFloat(), tween(durationMillis = 60, easing = LinearOutSlowInEasing))
     }
     val dPos = posAnim.value
     val lyricColor = Color(LyricsStyleStore.activeColorArgb())
     val words = text.trim().uppercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
     if (words.isEmpty()) return
-    val ph = ((dPos - lineStart) / 450f).coerceIn(0f, 1f)
+    // v276: 450 ms → 200 ms entrance. The line now finishes revealing
+    // ~200 ms after its sung moment, which the +200 ms lookahead at the
+    // active-line pick cancels out — fully readable right on the beat.
+    // The bake (MediaTools) uses the same 200 ms window, so preview ==
+    // posted stays true.
+    val ph = ((dPos - lineStart) / 200f).coerceIn(0f, 1f)
     if (style == LyricsStyleStore.LETTERS) {
         // Letters: visible character count = progress through the
         // line's window (lineStart → lineEndMs) × the line's letter
@@ -7885,18 +10183,9 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
     // ---- Song tap toggles the AI Lyrics Translate button below the song row ----
     var showTranslateRow by remember { mutableStateOf(false) }
     var songQuery by remember { mutableStateOf("") }   // last song-search query (preserved across replace)
-    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u ->
-        if (u != null) { mediaUri = u; mediaType = "image"; editedBytes = null
-            // No stale video trim may leak onto the next media: clear it NOW,
-            // not only when the (async) duration effect below gets to run.
-            videoDuration = 0L; vTrimStart = 0L; vTrimEnd = 0L; videoPos = 0L; videoTrimOpen = false; videoPlaying = false }
-    }
-    val pickVideo = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { u ->
-        if (u != null) { mediaUri = u; mediaType = "video"; editedBytes = null
-            // Same anti-leak reset: the previous video's trim must never show
-            // against (or be sent with) the newly picked video.
-            videoDuration = 0L; vTrimStart = 0L; vTrimEnd = 0L; videoPos = 0L; videoTrimOpen = false; videoPlaying = false }
-    }
+    // v280: re-pick inside the editor uses the same in-app picker sheet
+    // (AyxStatusPickerSheet below) — no more system gallery here either.
+    var pickerOpen by remember { mutableStateOf(false) }
     // Video duration + trim defaults when the video (re)loads.
     LaunchedEffect(mediaUri, mediaType) {
         if (mediaType != "video" || mediaUri == null) { videoDuration = 0L; vTrimStart = 0L; vTrimEnd = 0L; videoPlaying = false; videoTrimOpen = false; return@LaunchedEffect }
@@ -8237,7 +10526,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
     // at a made-up pace unrelated to the video. Song removed → the remove
     // handler clears songLyrics, the overlay unmounts, and no driver is
     // left with anything to advance.
-    LaunchedEffect(videoPos, mediaType, song, playing) {
+    LaunchedEffect(videoPos, mediaType, song, playing, trimStart, trimEnd) {
         if (mediaType != "video" || song == null || playing) return@LaunchedEffect
         previewPos = (trimStart + (videoPos - vTrimStart)).coerceIn(trimStart, maxOf(trimStart, trimEnd))
     }
@@ -8253,7 +10542,11 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
         val view = LocalView.current
         Surface(Modifier.fillMaxSize(), color = Color.Black) {
             // ---- Full-bleed overlay layout: media fills the screen; top bar + controls float above it ----
-            Box(Modifier.fillMaxSize().blur(editorBlur)) {
+            // v191b (user: blur showed the image in header + navigation):
+            // the music-open blur no longer wraps the WHOLE editor —
+            // it now lives on the MEDIA layer only (below), so the
+            // header bar + bottom sheet stay sharp and clean.
+            Box(Modifier.fillMaxSize()) {
                 val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
                 val overlayTopPad = statusTop + 64.dp   // corner buttons sit below the overlaid top bar
                 // NOTE: the IME inset is deliberately NOT read in this scope
@@ -8269,7 +10562,10 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                 // imePadding, a layout-phase read that never recomposed.
                 // ---- Media layer: full-bleed, no crop (ContentScale.Fit — preview matches the uncropped upload) ----
                 // E3: tapping the media/background hides the keyboard (clears focus).
-                Box(Modifier.fillMaxSize().background(Color.Black).clickable(
+                // v191b: editorBlur (18.dp while the music sheet is open)
+                // blurs ONLY the photo/video + lyrics preview here —
+                // never the header bar or the bottom sheet above/below it.
+                Box(Modifier.fillMaxSize().background(Color.Black).blur(editorBlur).clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) { focusManager.clearFocus() }, contentAlignment = Alignment.Center) {
@@ -8280,8 +10576,8 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                 Text("Add a photo or video", color = Color.White.copy(alpha = 0.7f))
                                 Spacer(Modifier.height(10.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(onClick = { pickPhoto.launch("image/*") }) { Text("Add photo", color = Color.White) }
-                                    TextButton(onClick = { pickVideo.launch("video/*") }) { Text("Add video", color = Color.White) }
+                                    TextButton(onClick = { pickerOpen = true }) { Text("Add photo", color = Color.White) }
+                                    TextButton(onClick = { pickerOpen = true }) { Text("Add video", color = Color.White) }
                                 }
                             }
                         }
@@ -8593,35 +10889,31 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp))
                         }
                     }
+                    // v276: music sticker preview — what viewers will see
+                    // (top, under the header; lyrics default to 18% height,
+                    // so the two never overlap at rest).
+                    // v276: capture to a local val — `song` is a delegated
+                    // state property, so Kotlin can't smart-cast it after
+                    // the null check (build #641 failed on this).
+                    val sng = song
+                    if (sng != null) {
+                        MusicStickerChip(sng.title, sng.artist, Modifier.align(Alignment.TopCenter).padding(top = 104.dp))
+                    }
                 }   // media layer (full-bleed) done
-                // ---- Top bar overlay: rounded FROSTED BAR ----
-                // The sheet's treatment, mirrored to the top of the
-                // screen (user: "header button ki pichhe same round
-                // style blur add krde"): 28dp rounding on the free
-                // (bottom) edge, the frozen header snapshot blurred
-                // under a translucent scrim, and the same glass lip —
-                // the header zone reads as one frosted bar over the
-                // media instead of buttons floating on a fading black
-                // gradient. Buttons, their order and behavior are
-                // unchanged; only the backdrop behind them is new.
+                // ---- Top bar overlay: rounded bar, CLEAN (v191b) ----
+                // 28dp rounding on the free (bottom) edge, a dark
+                // scrim + the same glass lip — but NO photo bitmap
+                // behind it any more (user: blurred photo bled into
+                // the header). Buttons, order, behavior unchanged.
                 val headerShape = RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp)
                 Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()
                     .onGloballyPositioned { headerRect = it.boundsInWindow() }
                     .clip(headerShape)) {
-                    // Frosted backdrop layers (hidden for the one frame
-                    // a capture runs, so the snapshot sees the media
-                    // itself, not the bar's own rendering).
+                    // v191b (user: blurred photo bled into the header):
+                    // the header bar no longer draws the photo bitmap —
+                    // dark scrim + glass lip only, so the header zone
+                    // stays clean. Buttons, order, behavior unchanged.
                     Box(Modifier.matchParentSize().alpha(if (capturingHeader) 0f else 1f)) {
-                        val hb = headerBackdrop
-                        if (hb != null) {
-                            // v161: drawn at its CAPTURE height, top-anchored
-                            // — the bar's layout can never re-crop/re-blur it.
-                            Image(hb.asImageBitmap(), null,
-                                Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                                    .then(if (headerBackdropH > 0.dp) Modifier.height(headerBackdropH) else Modifier.fillMaxSize())
-                                    .ayxBlurBackground(true, 10.dp),
-                                contentScale = ContentScale.Crop)
-                        }
                         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
                             listOf(Color.Black.copy(alpha = 0.58f), Color.Black.copy(alpha = 0.40f)))))
                         // Glass lip: a faint light line on the bar's bottom edge.
@@ -8631,7 +10923,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                     Box(Modifier.statusBarsPadding()) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = onCancel) { AyxIcon(Icons.Filled.Close, "close", tint = Color.White) }
-                        Text("New status", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = 4.dp))
+                        Text("New Story", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = 4.dp))
                         // L: actions as header ICONS (no text chips): Crop for photos, Trim for videos, Music for both.
                         if (mediaType == "image" && mediaUri != null) {
                             IconButton(onClick = { cropOpen = true }) { AyxIcon(Icons.Filled.Crop, "crop", tint = Color.White) }
@@ -8657,12 +10949,12 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                     }
                     }
                 }
-                // ---- Bottom controls: rounded FROSTED SHEET over the media ----
-                // Sheet look: large rounded top corners + the blurred snapshot
-                // of the video behind the panel (captured above) under a
-                // translucent dark scrim — the app's frosted pattern (see
-                // BlurHelper). Same treatment with the IME open or closed:
-                // no more flat opaque black slab behind the caption box.
+                // ---- Bottom controls: rounded SHEET over the media (v191b) ----
+                // Sheet look: large rounded top corners + a translucent
+                // dark scrim — but NO photo bitmap behind the panel any
+                // more (user: blurred photo bled into the navigation
+                // area). The caption FIELD keeps its own frost below,
+                // untouched. Same treatment with the IME open or closed.
                 val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
                 Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .onGloballyPositioned { panelRect = it.boundsInWindow() }
@@ -8671,27 +10963,6 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                     // capture runs, so the snapshot sees the video itself,
                     // not the sheet's own rendering).
                     Box(Modifier.matchParentSize().alpha(if (capturingSheet) 0f else 1f)) {
-                        val sb = sheetBackdrop
-                        if (sb != null) {
-                            // v177 (user): the blurred snapshot now fills
-                            // the sheet's WHOLE current height. It used to
-                            // draw at its fixed CAPTURE height, top-anchored
-                            // (v161) — so when the keyboard opened and
-                            // imePadding() grew the sheet taller, the grown
-                            // bottom (caption) zone showed only the flat
-                            // gradient scrim: the background blur visibly
-                            // "removed" itself on every keyboard tap. The
-                            // bitmap itself is still the frozen
-                            // once-per-media snapshot (no re-capture, no
-                            // per-frame crop work — drawing it taller is
-                            // just a draw-time scale, so the v161 disco
-                            // discipline is untouched), and the blur now
-                            // stays whether the keyboard is open or not.
-                            Image(sb.asImageBitmap(), null,
-                                Modifier.fillMaxSize()
-                                    .ayxBlurBackground(true, 10.dp),
-                                contentScale = ContentScale.Crop)
-                        }
                         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
                             listOf(Color.Black.copy(alpha = 0.40f), Color.Black.copy(alpha = 0.58f)))))
                         // Glass lip: a faint light line on the sheet's top edge.
@@ -8827,17 +11098,17 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                     Box(Modifier.matchParentSize().background(CaptionFieldTint()))
                                     if (TextAnimSettings.enabled.value) {
                                         AnimatedOutlinedField(caption, { caption = it }, placeholderText = "Add a caption…", maxLines = 3, shape = uiShapeFor(24),
-                                            textColor = Color(0xFFFF4848), hintColor = Color.White.copy(alpha = 0.6f), accentColor = Color.White,
+                                            textColor = Color.White, hintColor = Color.White.copy(alpha = 0.6f), accentColor = Color.White,
                                             borderColor = Color.White.copy(alpha = 0.10f), focusedBorderColor = Color.White.copy(alpha = 0.22f),
                                             modifier = Modifier.fillMaxWidth())
                                     } else {
                                         OutlinedTextField(caption, { caption = it }, placeholder = { Text("Add a caption…", color = Color.White.copy(alpha = 0.6f)) }, maxLines = 3, shape = uiShapeFor(24),
                                             colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color.White.copy(alpha = 0.22f), unfocusedBorderColor = Color.White.copy(alpha = 0.10f),
                                                 focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
-                                                // v169 (user): his own typed text gets the
-                                                // same colored treatment as the lyrics —
-                                                // the lyric accent instead of plain white.
-                                                focusedTextColor = Color(0xFFFF4848), unfocusedTextColor = Color(0xFFFF4848), cursorColor = Color(0xFFFF4848)),
+                                                // v190 (user): typed caption back to plain
+                                                // white — the v169 lyric-accent red made
+                                                // typed text unreadable as input.
+                                                focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White),
                                             modifier = Modifier.fillMaxWidth())
                                     }
                                 }
@@ -8911,6 +11182,16 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
         )
     }
     if (musicOpen) MusicSearchSheet(initialQuery = songQuery, autoFocus = true, onQueryChange = { songQuery = it }, onSelect = { songToTrim = it; musicOpen = false }, onClose = { musicOpen = false })
+    // v280: in-app media picker sheet (same as the FAB entry). The old
+    // GetContent callbacks' anti-leak reset runs here on every pick.
+    if (pickerOpen) AyxStatusPickerSheet(
+        onPick = { u, t ->
+            pickerOpen = false
+            mediaUri = u; mediaType = t; editedBytes = null
+            videoDuration = 0L; vTrimStart = 0L; vTrimEnd = 0L; videoPos = 0L; videoTrimOpen = false; videoPlaying = false
+        },
+        onDismiss = { pickerOpen = false },
+    )
     if (aiEditOpen && mediaUri != null) AiImageEditSheet(ctx, mediaUri!!, onDone = { editedBytes = it; aiEditOpen = false }, onCancel = { aiEditOpen = false }, onOpenSettings = { aiEditOpen = false; showAiSettingsDlg = true })
     // V5: AI Edit temporarily paused — show the exact paused message.
     if (showAiPausedMsg) AlertDialog(
@@ -8933,7 +11214,12 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
         onCancel = { translateOpen = false },
         onOpenApiSettings = { translateOpen = false; showGroqDlg = true })
     songToTrim?.let { sng ->
-        AudioTrimmer(sng, initialStart = trimStart, initialEnd = trimEnd, onDone = { st, en, ly -> song = sng; trimStart = st; trimEnd = en; songLyrics = ly; translatedLyrics = null; translatedActive = false; showTranslateRow = false; songToTrim = null }, onCancel = { songToTrim = null; musicOpen = true })
+        AudioTrimmer(sng, initialStart = trimStart, initialEnd = trimEnd, onDone = { st, en, ly -> song = sng; trimStart = st; trimEnd = en; songLyrics = ly; translatedLyrics = null; translatedActive = false; showTranslateRow = false; songToTrim = null
+            // v276: the lyrics clock (previewPos) must jump to the new
+            // trim start — it used to stay at 0 (or the old position),
+            // so the overlay kept showing the FIRST lyric line after a
+            // trim until the user pressed play.
+            previewPos = st }, onCancel = { songToTrim = null; musicOpen = true })
     }
 }
 /**
@@ -9181,7 +11467,7 @@ private fun AiLyricsTranslateSheet(songTitle: String, lyrics: List<Pair<Long, St
 @Composable
 private fun GroqKeyDialog(ctx: Context, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var url by remember { mutableStateOf("https://api.groq.com/openai/v1/chat/completions") }
+    var url by remember { mutableStateOf(Env.GROQ_CHAT_URL) }
     var key by remember { mutableStateOf("") }
     var model by remember { mutableStateOf("openai/gpt-oss-20b") }
     var showKey by remember { mutableStateOf(false) }
@@ -9400,6 +11686,220 @@ private fun Modifier.viewerGestures(zoom: ViewerZoom, doubleTap: Boolean): Modif
         scaleY = zoom.scale
         translationX = zoom.offset.x
         translationY = zoom.offset.y
+    }
+}
+
+/**
+ * v202: pinch-zoom + pan for ONE page of the swipeable media viewer.
+ * Same zoom math as [viewerGestures], but gesture CONSUMPTION is conditional:
+ * a single-finger drag is consumed (pans the image) ONLY while zoomed in;
+ * at minimum zoom it is left unconsumed so the HorizontalPager wins the
+ * drag and swipes to the next/previous media. Pinch (2+ fingers) is always
+ * consumed, so pinch-to-zoom works from minimum zoom too. This is what
+ * makes "swipe = next photo" and "drag = pan" coexist like WhatsApp.
+ */
+private fun Modifier.pagedViewerGestures(zoom: ViewerZoom): Modifier {
+    var m = this.pointerInput(zoom) {
+        detectTapGestures(onDoubleTap = { tap ->
+            zoom.touchedAt = System.currentTimeMillis()
+            if (zoom.zoomed) {
+                zoom.reset()
+            } else {
+                zoom.scale = 2.5f
+                val maxX = size.width * (zoom.scale - 1f) / 2f
+                val maxY = size.height * (zoom.scale - 1f) / 2f
+                zoom.offset = Offset(
+                    ((size.width / 2f - tap.x) * zoom.scale).coerceIn(-maxX, maxX),
+                    ((size.height / 2f - tap.y) * zoom.scale).coerceIn(-maxY, maxY),
+                )
+            }
+        })
+    }
+    m = m.pointerInput(zoom) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false)
+            var pastTouchSlop = false
+            var slopPan = Offset.Zero
+            var slopZoom = 1f
+            val touchSlop = viewConfiguration.touchSlop
+            do {
+                val event = awaitPointerEvent()
+                if (event.changes.any { it.isConsumed }) break
+                val pressed = event.changes.filter { it.pressed }
+                if (pressed.size >= 2) {
+                    val zoomChange = event.calculateZoom()
+                    val panChange = event.calculatePan()
+                    if (!pastTouchSlop) {
+                        slopZoom *= zoomChange
+                        slopPan += panChange
+                        if (slopPan.getDistance() > touchSlop || kotlin.math.abs(slopZoom - 1f) > 0.02f) pastTouchSlop = true
+                    }
+                    if (pastTouchSlop) {
+                        event.changes.forEach { it.consume() }
+                        zoom.touchedAt = System.currentTimeMillis()
+                        applyPagedZoom(zoom, event.calculateCentroid(useCurrent = false), panChange, zoomChange, size)
+                    }
+                } else if (pressed.size == 1) {
+                    val c = pressed[0]
+                    val drag = c.position - c.previousPosition
+                    if (!pastTouchSlop) {
+                        slopPan += drag
+                        if (slopPan.getDistance() > touchSlop) pastTouchSlop = true
+                    }
+                    if (pastTouchSlop && zoom.zoomed) {
+                        c.consume()
+                        zoom.touchedAt = System.currentTimeMillis()
+                        val sc = zoom.scale
+                        val maxX = size.width * (sc - 1f) / 2f
+                        val maxY = size.height * (sc - 1f) / 2f
+                        zoom.offset = Offset(
+                            (zoom.offset.x + drag.x).coerceIn(-maxX, maxX),
+                            (zoom.offset.y + drag.y).coerceIn(-maxY, maxY),
+                        )
+                    }
+                    // NOT zoomed: the drag is deliberately left unconsumed so
+                    // the pager's scrollable wins it and swipes pages.
+                }
+            } while (event.changes.any { it.pressed })
+        }
+    }
+    return m.graphicsLayer {
+        scaleX = zoom.scale
+        scaleY = zoom.scale
+        translationX = zoom.offset.x
+        translationY = zoom.offset.y
+    }
+}
+
+/** Pinch math shared with [viewerGestures]: zoom anchored on the pinch centroid, pan clamped. */
+private fun applyPagedZoom(zoom: ViewerZoom, centroid: Offset, pan: Offset, gestureZoom: Float, size: IntSize) {
+    val old = zoom.scale
+    val new = (old * gestureZoom).coerceIn(1f, 5f)
+    if (new <= 1f) {
+        zoom.scale = 1f
+        zoom.offset = Offset.Zero
+    } else {
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val ratio = new / old
+        val maxX = size.width * (new - 1f) / 2f
+        val maxY = size.height * (new - 1f) / 2f
+        zoom.scale = new
+        zoom.offset = Offset(
+            ((centroid.x - cx) * (1f - ratio) + zoom.offset.x * ratio + pan.x).coerceIn(-maxX, maxX),
+            ((centroid.y - cy) * (1f - ratio) + zoom.offset.y * ratio + pan.y).coerceIn(-maxY, maxY),
+        )
+    }
+}
+
+/**
+ * v202: the swipeable chat media viewer. One HorizontalPager over the chat's
+ * photo+video messages (oldest first); the top bar (title/caption/download/
+ * share/forward) always binds to the CURRENT page's message. No wrap-around:
+ * the pager clamps at both ends. Back closes the whole viewer.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MediaPagerViewer(
+    mediaList: List<GatewayClient.Msg>,
+    startIndex: Int,
+    title: String,
+    onClose: () -> Unit,
+    onDownload: (GatewayClient.Msg) -> Unit,
+    onShare: (GatewayClient.Msg) -> Unit,
+    onForward: (GatewayClient.Msg) -> Unit,
+) {
+    val pager = rememberPagerState(
+        initialPage = startIndex.coerceIn(0, (mediaList.size - 1).coerceAtLeast(0))
+    ) { mediaList.size }
+    // Full-res bitmaps, loaded per page on demand (thumb shows meanwhile).
+    // Capped: a long swipe session must not pile up bitmaps.
+    val imgCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
+    val curMsg = mediaList.getOrNull(pager.currentPage)
+    Box(Modifier.fullscreenOverlay()) {
+        HorizontalPager(state = pager, beyondViewportPageCount = 1, modifier = Modifier.fillMaxSize()) { pg ->
+            val msg = mediaList[pg]
+            if (msg.mediaType == "video") {
+                PagerVideoPage(msg = msg, isCurrent = pg == pager.currentPage)
+            } else {
+                PagerImagePage(msg = msg, imgCache = imgCache)
+            }
+        }
+        ViewerTopBar(
+            title = title,
+            caption = curMsg?.text ?: "",
+            onBack = onClose,
+            onDownload = { curMsg?.let(onDownload) },
+            onShare = { curMsg?.let(onShare) },
+            onForward = { curMsg?.let(onForward) },
+            modifier = Modifier.align(Alignment.TopCenter),
+        )
+    }
+}
+
+/** One image page: thumb (or spinner) immediately, full-res swapped in when loaded. */
+@Composable
+private fun PagerImagePage(msg: GatewayClient.Msg, imgCache: MutableMap<String, ImageBitmap?>) {
+    val key = msg.id ?: "${msg.chat}:${msg.ts}:${msg.mediaName}"
+    val zoom = remember(key) { ViewerZoom() }
+    val thumb = remember(key) { decodeThumb(msg.thumb) }
+    val full = imgCache[key]
+    LaunchedEffect(key) {
+        if (!imgCache.containsKey(key) && msg.mediaName != null) {
+            val bytes = GatewayClient.mediaBytes(msg.mediaName)
+            val bmp = bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() }
+            imgCache[key] = bmp ?: thumb
+            while (imgCache.size > 12) {
+                val eldest = imgCache.keys.firstOrNull() ?: break
+                if (eldest == key) break
+                imgCache.remove(eldest)
+            }
+        }
+    }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        val show = full ?: thumb
+        if (show != null) {
+            Image(show, "image", Modifier.fillMaxSize().pagedViewerGestures(zoom), contentScale = ContentScale.Fit)
+        } else if (msg.mediaName == null) {
+            Text("turn on Save media to view full image", color = Color.White.copy(alpha = 0.7f))
+        } else {
+            CircularProgressIndicator(color = Color.White)
+        }
+    }
+}
+
+/**
+ * One video page: its own ExoPlayer, released when the page leaves the
+ * composition. Playback follows the pager — the newly current page plays,
+ * a page that stopped being current pauses. (ExoVideoPlayer only reads
+ * autoPlay at load time, so the play/pause is driven here via onPlayer.)
+ */
+@Composable
+private fun PagerVideoPage(msg: GatewayClient.Msg, isCurrent: Boolean) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val url = remember(msg.id, msg.mediaName) { msg.mediaName?.let { GatewayClient.mediaUrl(it) } }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        if (url != null) {
+            var player by remember { mutableStateOf<ExoPlayer?>(null) }
+            ExoVideoPlayer(
+                uri = Uri.parse(url),
+                headers = buildMap { GatewayAuth.token()?.let { put("X-Api-Token", it) } },
+                modifier = Modifier.fillMaxWidth(),
+                autoPlay = isCurrent,
+                showController = true,
+                onPlayer = { player = it },
+            )
+            LaunchedEffect(isCurrent, player) {
+                val p = player ?: return@LaunchedEffect
+                if (isCurrent) {
+                    if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) runCatching { p.play() }
+                } else {
+                    runCatching { p.pause() }
+                }
+            }
+        } else {
+            Text("turn on Save media to play video", color = Color.White.copy(alpha = 0.7f))
+        }
     }
 }
 
@@ -9659,8 +12159,31 @@ private fun statusTimeLabel(ts: Long): String {
     }
 }
 
+// v276: official-WhatsApp-style music sticker — ♪ title — artist chip
+// over the status media. Same chip in the editor preview (what viewers
+// will see) and in the viewer. Tap in the viewer just names the song
+// (v1 — no in-viewer audio player yet).
 @Composable
-private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: String, dpCache: MutableMap<String, ImageBitmap?>, onDownload: (GatewayClient.StatusItem) -> Unit, onDeleteStatus: (String) -> Unit, onReply: (String, String) -> Unit, onSeen: (GatewayClient.StatusItem) -> Unit, onForwardStatus: (String) -> Unit = {}, onClose: () -> Unit) {
+private fun MusicStickerChip(title: String, artist: String, modifier: Modifier = Modifier, onClick: (() -> Unit)? = null) {
+    Row(
+        modifier.clip(RoundedCornerShape(20.dp)).background(Color.Black.copy(alpha = 0.55f))
+            .then(if (onClick != null) Modifier.clickable(
+                interactionSource = remember { MutableInteractionSource() }, indication = null
+            ) { onClick() } else Modifier)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AyxIcon(Icons.Filled.MusicNote, "music", tint = Color.White, modifier = Modifier.size(16.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(
+            (title + if (artist.isNotBlank()) " — " + artist else "").trim(),
+            color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: String, dpCache: MutableMap<String, ImageBitmap?>, onDownload: (GatewayClient.StatusItem) -> Unit, onDeleteStatus: (String) -> Unit, onReply: (String, String) -> Unit, onSeen: (GatewayClient.StatusItem) -> Unit, onForwardStatus: (String) -> Unit = {}, onOpenChat: ((String) -> Unit)? = null, onClose: () -> Unit, startStatusId: String? = null) {
     val groups = remember(statuses) {
         statuses.groupBy { it.sender }.entries
             .sortedWith(compareByDescending<Map.Entry<String, List<GatewayClient.StatusItem>>> { e -> e.value.any { it.mine } }.thenByDescending { e -> e.value.maxOf { it.ts } })
@@ -9675,10 +12198,14 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
     // same one that buckets the list into "Viewed updates". Null-id items
     // count as seen here (same rule as StatusData.groupSeen, since they can
     // never be marked); if everything is viewed, fall back to 0 (replay).
-    var ii by remember {
+    var ii by remember(startGroup, startStatusId) {
         val startItems = groups.getOrNull(startGroup)?.second ?: emptyList()
+        // v290: opening from a status-reply preview jumps to THAT status,
+        // not the first unseen one. Falls back to first-unseen when the id
+        // is not in this sender's group (e.g. it expired).
+        val targetIdx = startStatusId?.let { id -> startItems.indexOfFirst { it.id == id } } ?: -1
         val firstUnseen = startItems.indexOfFirst { it.id != null && !StatusData.isSeen(it.id) }
-        mutableStateOf(if (firstUnseen >= 0) firstUnseen else 0)
+        mutableStateOf(if (targetIdx >= 0) targetIdx else if (firstUnseen >= 0) firstUnseen else 0)
     }
     val group = groups.getOrNull(si) ?: run { LaunchedEffect(Unit) { onClose() }; return }
     val items = group.second
@@ -9701,13 +12228,16 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
     // send a "seen" receipt for each status actually viewed (gated by the Hide-status-view setting upstream)
     LaunchedEffect(st.id, si, ii) { if (!st.mine && !st.id.isNullOrBlank()) onSeen(st) }
     var replyText by remember { mutableStateOf("") }
+    // v282 (Nagram): mute toggle for video statuses — ExoPlayer volume 0/1.
+    var muted by remember { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     // BUG2a: moving to another status/person (tap, auto-advance, video end)
     // must drop the reply keyboard — it used to stay open over the next
     // status. The draft text itself is kept; only the keyboard/focus goes.
-    LaunchedEffect(si, ii) { keyboard?.hide(); focusManager.clearFocus() }
+    // v282: mute also resets per item.
+    LaunchedEffect(si, ii) { keyboard?.hide(); focusManager.clearFocus(); muted = false }
     var progress by remember(si, ii) { mutableStateOf(0f) }
     var videoReady by remember(st.mediaName, si, ii) { mutableStateOf(false) }   // video prepared → drive bar from real position
     var exoPlayer by remember(st.mediaName, si, ii) { mutableStateOf<androidx.media3.exoplayer.ExoPlayer?>(null) }
@@ -9759,6 +12289,9 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
     var confirmDelete by remember { mutableStateOf<String?>(null) }
     var showViewers by remember { mutableStateOf(false) }
     val myMine = items.first().mine
+    // v259: local status-media cache (StatusMediaCache) — the viewer
+    // reads deleted statuses from the prefetched file on this device.
+    val ctx = LocalContext.current
     // viewers sheet open → blur the status behind it (like the rest of the UI) and freeze playback
     val statusBlur by animateDpAsState(if (showViewers && st.mediaType != "video") 18.dp else 0.dp, label = "statusblur")
 
@@ -9775,8 +12308,12 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
             // show thumbnail instantly so the viewer is never blank/"…"
             if (bmp == null) bmp = decodeThumb(st.thumb)
             imgLoading = true
+            // v259: deleted statuses play from the local prefetch cache —
+            // the gateway copy is gone after a revoke, so the local file
+            // is the only copy left. Fall back to the gateway for live
+            // statuses whose media was never prefetched.
+            var full: ImageBitmap? = StatusMediaCache.localBitmap(ctx, name)?.asImageBitmap()
             // full media may still be downloading on the gateway (it re-downloads from the raw msg) — retry a few times
-            var full: ImageBitmap? = null
             var tries = 0
             while (full == null && tries < 5) {
                 val bytes = GatewayClient.mediaBytes(name)
@@ -9793,7 +12330,8 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
         if (st.mediaType == "video" || st.mediaType == "audio") return@LaunchedEffect   // voice/video: let it play, don't auto-advance
         if (imgLoading && bmp == null) return@LaunchedEffect   // wait for media before counting down
         progress = 0f
-        val dur = 5000L; val step = 40L; var elapsed = 0L
+        // v282 (Nagram): a photo stays 10s, not 5s (IMAGE_LIVE_TIME).
+        val dur = 10000L; val step = 40L; var elapsed = 0L
         while (elapsed < dur) {
             delay(step)
             if (showViewers) continue   // paused while the viewers sheet is open
@@ -9822,14 +12360,25 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
         val pl = exoPlayer ?: return@LaunchedEffect
         if (showViewers || held || !foreground) runCatching { pl.pause() } else if (videoReady) runCatching { pl.play() }
     }
+    // v282 (Nagram): mute toggle drives the video player's volume.
+    LaunchedEffect(muted, exoPlayer) { exoPlayer?.let { runCatching { it.volume = if (muted) 0f else 1f } } }
 
     // K: overlay inside the activity window (not a Dialog) so it truly covers the status bar + nav bar zones.
     BackHandler(onBack = onClose)
     ForceLightSystemBarIcons()
+    // v282 (Nagram): swipe down closes the viewer; swipe up on my own
+    // status opens the viewers sheet. Both gated on !zoomed so a zoomed
+    // pan never closes anything.
+    val onCloseLive by rememberUpdatedState { onClose() }
     Box(Modifier.fullscreenOverlay()) {
         Surface(Modifier.fillMaxSize(), color = Color.Black) {
             Box(Modifier.fillMaxSize().blur(statusBlur).pointerInput(myMine) {
-                if (myMine) { var dyAcc = 0f; detectVerticalDragGestures(onDragEnd = { if (dyAcc < -80f && !zoom.zoomed) showViewers = true; dyAcc = 0f }) { _, dy -> dyAcc += dy } }
+                var dyAcc = 0f
+                detectVerticalDragGestures(onDragEnd = {
+                    if (dyAcc < -80f && myMine && !zoom.zoomed) showViewers = true
+                    else if (dyAcc > 100f && !zoom.zoomed) onCloseLive()
+                    dyAcc = 0f
+                }) { _, dy -> dyAcc += dy }
             }) {
                 // v146: a deleted status is NO LONGER a dead tombstone
                 // screen. The media was downloaded to this device when
@@ -9844,7 +12393,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
                             AyxIcon(Icons.Filled.GraphicEq, null, tint = Color.White, modifier = Modifier.size(56.dp))
                             Spacer(Modifier.height(18.dp))
-                            AudioPlayer(GatewayClient.mediaUrl(st.mediaName!!), Color.White, holdPause = held)
+                            AudioPlayer(StatusMediaCache.localUri(ctx, st.mediaName) ?: GatewayClient.mediaUrl(st.mediaName!!), Color.White, holdPause = held)
                         }
                     }
                 } else if (st.mediaType == "video" && st.mediaName != null) {
@@ -9855,7 +12404,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                         // player surface, playback untouched.
                         Box(Modifier.fillMaxSize().viewerGestures(zoom, doubleTap = false)) {
                             ExoVideoPlayer(
-                                uri = Uri.parse(GatewayClient.mediaUrl(st.mediaName!!)),
+                                uri = Uri.parse(StatusMediaCache.localUri(ctx, st.mediaName) ?: GatewayClient.mediaUrl(st.mediaName!!)),
                                 headers = buildMap { GatewayAuth.token()?.let { put("X-Api-Token", it) } },
                                 modifier = Modifier.fillMaxSize(),
                                 autoPlay = true,
@@ -9922,6 +12471,8 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                 // the CURRENT zoneTap, never its first-composition
                 // capture (see the skip fix at goNextLive). The link
                 // texts route through the same live handle.
+                // v282 (Nagram): tap zones split 1/3 left (prev) / 2/3 right
+                // (next) — was 1 : 1.6 (boundary 0.385).
                 val zoneTapLive by rememberUpdatedState { right: Boolean -> zoneTap(right) }
                 Row(Modifier.fillMaxSize()) {
                     Box(Modifier.weight(1f).fillMaxHeight().pointerInput(Unit) {
@@ -9931,7 +12482,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                             onPress = { tryAwaitRelease(); held = false },
                         )
                     })
-                    Box(Modifier.weight(1.6f).fillMaxHeight().pointerInput(Unit) {
+                    Box(Modifier.weight(2f).fillMaxHeight().pointerInput(Unit) {
                         detectTapGestures(
                             onTap = { zoneTapLive(true) },
                             onLongPress = { held = true },
@@ -9943,7 +12494,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                 // its links are tappable and its holds register (the zones
                 // would otherwise swallow every touch over the text). Plain
                 // taps forward to the same zone logic by x-fraction
-                // (zone weights 1 : 1.6 → boundary at 1/2.6 ≈ 0.385).
+                // (zone weights 1 : 2 → boundary at 1/3).
                 if (st.mediaType == null && st.mediaName == null) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         StatusLinkText(
@@ -9951,7 +12502,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                             style = MaterialTheme.typography.headlineSmall,
                             color = Color.White,
                             fontWeight = FontWeight.SemiBold,
-                            onNavTap = { f -> zoneTapLive(f >= 0.385f) },
+                            onNavTap = { f -> zoneTapLive(f >= 1f / 3f) },
                             onHoldChange = { held = it },
                             modifier = Modifier.padding(28.dp),
                         )
@@ -9987,7 +12538,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                     // segment sweeps a bright chunk (1100ms timing).
                     // Segmentation, fill fractions and the tap/hold zones
                     // around this row are unchanged — only drawing differs.
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                         items.indices.forEach { idx ->
                             val fillFrac: Float = when {
                                 idx < ii -> 1f
@@ -10015,24 +12566,31 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                         }
                     }
                     Spacer(Modifier.height(8.dp))
+                    // v282 (Nagram): header geometry — avatar 32dp, name
+                    // 14sp bold, time 12sp white; tap the avatar/name opens
+                    // that person's chat (own statuses: no-op); mute toggle
+                    // for video statuses sits before the ⋮ menu.
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(group.first, group.first.substringBefore("@"), dpCache, 36.dp)
-                        Spacer(Modifier.width(10.dp))
-                        // Name + THIS item's upload time under it (per-item:
-                        // st changes as the viewer advances, so the time
-                        // follows the item on screen, not the first one).
-                        Column(Modifier.weight(1f)) {
-                            Text(if (items.first().mine) "My Status" else (ContactStore.nameFor(group.first) ?: items.first().name.ifBlank { "Status" }), color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1)
-                            val timeLabel = statusTimeLabel(st.ts)
-                            // SD2: a tombstone item carries its "Status Deleted"
-                            // label right next to its upload time.
-                            val headerSub = when {
-                                st.deleted && timeLabel.isNotBlank() -> "$timeLabel · Status Deleted"
-                                st.deleted -> "Status Deleted"
-                                else -> timeLabel
+                        Row(Modifier.weight(1f).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = !myMine && onOpenChat != null) { onOpenChat?.invoke(group.first) }, verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(group.first, group.first.substringBefore("@"), dpCache, 32.dp)
+                            Spacer(Modifier.width(10.dp))
+                            // Name + THIS item's upload time under it (per-item:
+                            // st changes as the viewer advances, so the time
+                            // follows the item on screen, not the first one).
+                            Column(Modifier.weight(1f)) {
+                                Text(if (items.first().mine) "My Status" else (ContactStore.nameFor(group.first) ?: items.first().name.ifBlank { "Status" }), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
+                                val timeLabel = statusTimeLabel(st.ts)
+                                // SD2: a tombstone item carries its "Status Deleted"
+                                // label right next to its upload time.
+                                val headerSub = when {
+                                    st.deleted && timeLabel.isNotBlank() -> "$timeLabel · Status Deleted"
+                                    st.deleted -> "Status Deleted"
+                                    else -> timeLabel
+                                }
+                                if (headerSub.isNotBlank()) Text(headerSub, color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                             }
-                            if (headerSub.isNotBlank()) Text(headerSub, color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
+                        if (st.mediaType == "video") IconButton(onClick = { muted = !muted }) { AyxIcon(if (muted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, "mute", tint = Color.White) }
                         // V1/V2: 3-dot menu replaces the X button and inline actions.
                         var viewerMenu by remember { mutableStateOf(false) }
                         val vctx = LocalContext.current
@@ -10076,36 +12634,51 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                 // V4: bottom stack — caption in a rounded blur box ABOVE the
                 // reply input (others) / "Viewed by" (mine). Both mine and others.
                 // v146: chrome — invisible + touch-dead while held (chromeGone above).
+                // v291 (FIX 4): the whole stack rides a little higher
+                // (vertical 16.dp, was 10.dp) so the caption sits clearly
+                // above the reply pill.
                 Column(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                        .navigationBarsPadding().imePadding().padding(horizontal = 10.dp, vertical = 10.dp).then(chromeGone),
+                        .navigationBarsPadding().imePadding().padding(horizontal = 10.dp, vertical = 16.dp).then(chromeGone),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // v276: music sticker — above the caption, like official WhatsApp.
+                    if (st.songTitle.isNotBlank()) {
+                        MusicStickerChip(st.songTitle, st.songArtist, Modifier.padding(horizontal = 6.dp)) {
+                            Toast.makeText(ctx, "♪ " + st.songTitle + if (st.songArtist.isNotBlank()) " — " + st.songArtist else "", Toast.LENGTH_SHORT).show()
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
                     if (st.text.isNotBlank() && st.mediaType != null) {
                         Box(
                             Modifier.fillMaxWidth().padding(horizontal = 6.dp)
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(Color.Black.copy(alpha = 0.48f))
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             contentAlignment = Alignment.Center
                         ) {
+                            // v291 (FIX 4): caption BIGGER (17.sp, was 14.sp
+                            // bodyMedium) with one more visible line, so it
+                            // reads clearly without zooming.
                             // v146: links in the caption are tappable
                             // (StatusLinkText); plain taps forward to the
                             // viewer's zone logic, holds hold-to-pause.
                             StatusLinkText(
                                 text = st.text,
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp),
                                 color = Color.White,
-                                maxLines = 4,
-                                onNavTap = { f -> zoneTapLive(f >= 0.385f) },
+                                maxLines = 5,
+                                onNavTap = { f -> zoneTapLive(f >= 1f / 3f) },
                                 onHoldChange = { held = it },
                             )
                         }
                         // v146: extra clearance so the caption rides
                         // clearly ABOVE the reply pill / Viewed-by row
                         // and can never crowd or overlap it.
-                        Spacer(Modifier.height(10.dp))
+                        // v291 (FIX 4): 14.dp, was 10.dp — the caption box
+                        // sits a little higher above the reply input.
+                        Spacer(Modifier.height(14.dp))
                     }
                     if (myMine) {
                         Column(
@@ -10192,6 +12765,7 @@ private fun ProfileScreen(myJid: String?, dpCache: MutableMap<String, ImageBitma
 
 
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
 private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = false, onQueryChange: (String) -> Unit = {}, onSelect: (GatewayClient.Song) -> Unit, onClose: () -> Unit) {
     var q by remember { mutableStateOf(initialQuery) }
     val qState = rememberUpdatedState(q)
@@ -10206,12 +12780,40 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     val searchFocus = remember { FocusRequester() }
     // "Replace song" opens the search directly — focus the field immediately.
     LaunchedEffect(autoFocus) { if (autoFocus) { kotlinx.coroutines.delay(350); runCatching { searchFocus.requestFocus() } } }
-    // a reliable popular artist so the suggested list is never empty on open ("default songs")
-    val defaultQ = remember { listOf("arijit singh", "pritam", "atif aslam", "neha kakkar", "honey singh", "shreya ghoshal").random() }
     // ---- multi-provider search (JioSaavn full / iTunes preview / Spotify search-only; Deezer removed in v161) ----
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val musicPrefs = remember { ctx.getSharedPreferences("ayx_music", android.content.Context.MODE_PRIVATE) }
+    // v191 favourites: starred songs, persisted in the same "ayx_music"
+    // prefs as the provider choice (mirrors its putString pattern).
+    // One entry per line, "title|artist" — the same key the picker
+    // already uses for song identity. Titles are not sensitive, so
+    // plain prefs (not encrypted) is fine.
+    fun loadFavourites(): MutableList<Pair<String, String>> =
+        (musicPrefs.getString("favourites", "") ?: "").lines()
+            .mapNotNull { line -> val i = line.lastIndexOf("|"); if (i > 0) line.substring(0, i) to line.substring(i + 1) else null }
+            .toMutableList()
+    var favourites by remember { mutableStateOf(loadFavourites()) }
+    fun saveFavourites() {
+        runCatching { musicPrefs.edit().putString("favourites", favourites.joinToString("\n") { it.first + "|" + it.second }).apply() }
+    }
+    fun isFav(sg: GatewayClient.Song) = favourites.any { it.first == sg.title && it.second == sg.artist }
+    // v192: Saved songs page state (own screen, opened from the icon
+    // beside the Spotify chip).
+    var showSaved by remember { mutableStateOf(false) }
+    // v192: Saved page opens — if Drive is signed in and this phone
+    // has no favourites yet, adopt Drive's saved list (first-run
+    // restore). A non-empty local list always wins, so a debounced
+    // upload can never resurrect a song the user just unstarred.
+    LaunchedEffect(showSaved) {
+        if (!showSaved) return@LaunchedEffect
+        if (favourites.isNotEmpty()) return@LaunchedEffect
+        if (GoogleDriveAuth.signedInAccount(ctx) == null) return@LaunchedEffect
+        scope.launch {
+            val remote = withContext(Dispatchers.IO) { SavedSongsDrive.download(ctx) }
+            if (!remote.isNullOrEmpty()) { favourites = remote.toMutableList(); saveFavourites() }
+        }
+    }
     var provider by remember {
         // A persisted provider that no longer exists (Deezer, removed in
         // v161) must not strand the picker on a dead tab — fall back to JioSaavn.
@@ -10225,6 +12827,98 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     // preview) is cached per song so preview + apply share one resolution.
     val resolvedSongs = remember { mutableStateMapOf<String, GatewayClient.Song>() }
     var resolvingKey by remember { mutableStateOf<String?>(null) }
+    // v255: cover-art cache for song rows (URL -> bitmap). No image
+    // library in the app — small hand-rolled loader following the
+    // dpCache pattern: IO download + decode, memory cache only.
+    val coverCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
+    suspend fun loadCoverBitmap(url: String): ImageBitmap? = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = (java.net.URL(url).openConnection() as java.net.HttpURLConnection).apply {
+                connectTimeout = 10_000
+                readTimeout = 15_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+            }
+            if (conn.responseCode !in 200..299) return@runCatching null
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            conn.inputStream.use { input ->
+                while (true) {
+                    val n = input.read(buf)
+                    if (n <= 0) break
+                    total += n
+                    if (total > 2 * 1024 * 1024) return@runCatching null
+                    out.write(buf, 0, n)
+                }
+            }
+            val bytes = out.toByteArray()
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+    // v257: resolved cover URLs for catalog rows (title|artist -> image
+    // URL; null = looked up, none found). Bitmaps live in coverCache.
+    val coverUrlCache = remember { mutableStateMapOf<String, String?>() }
+    // v257: pull-to-refresh state — fresh trending songs + reshuffled
+    // Popular order. Standard Material3 pull-to-refresh animation.
+    var trending by remember { mutableStateOf<List<GatewayClient.Song>>(emptyList()) }
+    var popularOrder by remember { mutableStateOf(PopularSongs.LIST) }
+    var isRefreshing by remember { mutableStateOf(false) }
+    val pullRefreshState = rememberPullToRefreshState()
+    fun doRefresh() {
+        if (isRefreshing) return
+        isRefreshing = true
+        scope.launch {
+            if (q.trim().length >= 2) {
+                val r = MusicProviders.search(provider, q.trim(), ctx)
+                results = r.first; error = r.second
+            } else {
+                val fresh = runCatching { MusicProviders.getTrendingSongs() }.getOrNull()
+                if (!fresh.isNullOrEmpty()) trending = fresh
+                else popularOrder = PopularSongs.LIST.shuffled()
+            }
+            isRefreshing = false
+        }
+    }
+    // v256: resolveFavAudio + toggleFav moved HERE from above the
+    // provider declaration — Kotlin local declarations are only
+    // visible AFTER their declaration point, so a helper that needs
+    // provider + resolvedSongs (and the toggleFav that calls it)
+    // must live after those declarations. v255 had them before,
+    // which broke the build (unresolved references).
+    // v255: effective audio URL for a favourited song — mirrors
+    // selectSong's resolution (JioSaavn rows already carry the full
+    // track; Spotify resolves it through the JioSaavn matcher),
+    // falling back to the row's own URL.
+    // v276: iTunes is gone — no more resolveItunesFullAudio branch.
+    suspend fun resolveFavAudio(sg: GatewayClient.Song): String? {
+        val key = sg.title + "|" + sg.artist
+        resolvedSongs[key]?.url?.takeIf { it.isNotBlank() }?.let { return it }
+        if (provider == MusicProviders.SAAVN && sg.url.isNotBlank()) return sg.url
+        val r = if (provider == MusicProviders.SPOTIFY) MusicProviders.resolveSpotifyAudio(ctx, sg)
+            else MusicProviders.resolveFullAudio(ctx, sg)
+        return r?.url?.takeIf { it.isNotBlank() } ?: sg.url.takeIf { it.isNotBlank() }
+    }
+    fun toggleFav(sg: GatewayClient.Song) {
+        val wasFav = isFav(sg)
+        favourites = if (wasFav) (favourites - (sg.title to sg.artist)).toMutableList()
+            else (listOf(sg.title to sg.artist) + favourites).toMutableList()
+        saveFavourites()
+        // v192: debounced Drive upload of the saved-songs list
+        // (silent when Drive is not signed in).
+        SavedSongsDrive.onFavouritesChanged(ctx, favourites)
+        // v255: favouriting ALSO saves the song audio itself to Drive
+        // (AyX Backup folder, "Title - Artist.m4a"). Silent when
+        // Drive is not signed in or the audio can't be resolved.
+        if (!wasFav) {
+            scope.launch(Dispatchers.IO) {
+                val url = resolveFavAudio(sg)
+                if (!url.isNullOrBlank()) {
+                    runCatching { SavedSongsDrive.saveSongAudio(ctx, sg.title, sg.artist, url) }
+                }
+            }
+        }
+    }
     fun playPreview(url: String) {
         runCatching {
             player.reset(); player.setDataSource(url)
@@ -10258,11 +12952,11 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
         if (resolvingKey != null) return
         resolvingKey = key
         scope.launch {
-            // Spotify rows have no audio URL at all; iTunes rows
-            // only the 30 s preview. Both resolve the FULL song on
-            // JioSaavn before applying (v160). iTunes falls back
-            // to its own preview when JioSaavn has no match; Spotify
-            // keeps its "couldn't find audio" toast.
+            // Spotify rows have no audio URL at all; they resolve the
+            // FULL song on JioSaavn before applying (v160). Spotify
+            // keeps its "couldn't find audio" toast; other rows fall
+            // back to applying themselves.
+            // v276: iTunes is gone — no more resolveItunesFullAudio.
             val r = if (provider == MusicProviders.SPOTIFY) MusicProviders.resolveSpotifyAudio(ctx, sg)
                     else MusicProviders.resolveFullAudio(ctx, sg)
             resolvingKey = null
@@ -10271,22 +12965,160 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
             else { runCatching { player.stop() }; onSelect(sg) }
         }
     }
+    // v191: popular + favourite rows carry title+artist only (no audio
+    // URL) — resolve them through the EXISTING JioSaavn matcher
+    // (resolveFullAudio), the same path iTunes rows use on apply.
+    // No new audio pipeline; the provider tab is irrelevant here.
+    fun selectCatalogSong(sg: GatewayClient.Song) {
+        val key = sg.title + "|" + sg.artist
+        val cached = resolvedSongs[key]
+        if (cached != null) { runCatching { player.stop() }; onSelect(cached); return }
+        if (resolvingKey != null) return
+        resolvingKey = key
+        scope.launch {
+            val r = MusicProviders.resolveFullAudio(ctx, sg)
+            resolvingKey = null
+            if (r != null) { resolvedSongs[key] = r; runCatching { player.stop() }; onSelect(r) }
+            else Toast.makeText(ctx, "Couldn't find audio for this song", Toast.LENGTH_LONG).show()
+        }
+    }
+    // v257: shared cover tile (picker rows + Saved page). The cover
+    // photo IS the play/pause control (v255); catalog rows with no
+    // artwork resolve it once per title+artist and cache the URL.
+    @Composable
+    fun CoverTile(sg: GatewayClient.Song) {
+        val sKey = sg.title + "|" + sg.artist
+        val effUrl = (resolvedSongs[sKey] ?: sg).url
+        val isPlaying = previewUrl != null && previewUrl == effUrl
+        val coverUrl = sg.image ?: coverUrlCache[sKey]
+        if (sg.image.isNullOrBlank() && !coverUrlCache.containsKey(sKey)) {
+            LaunchedEffect(sKey) { coverUrlCache[sKey] = MusicProviders.resolveCoverArt(sg.title, sg.artist) }
+        }
+        val coverBmp = coverUrl?.let { coverCache[it] }
+        if (!coverUrl.isNullOrBlank() && !coverCache.containsKey(coverUrl)) {
+            LaunchedEffect(coverUrl) { coverCache[coverUrl] = loadCoverBitmap(coverUrl) }
+        }
+        Box(
+            Modifier.size(48.dp)
+                .clip(uiShapeFor(8))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .then(if (isPlaying) Modifier.border(2.dp, IOS_BLUE, uiShapeFor(8)) else Modifier)
+                .clickable { previewSong(sg) },
+            contentAlignment = Alignment.Center
+        ) {
+            if (coverBmp != null) {
+                Image(coverBmp, contentDescription = "cover", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            } else {
+                AyxIcon(Icons.Filled.MusicNote, "no cover", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (resolvingKey == sKey) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = IOS_BLUE)
+            }
+        }
+    }
+    // v191: shared song row. Search rows keep the existing "© lyrics"
+    // indicator; popular/favourite rows hide it (their lyrics probe
+    // never runs — the probe below still covers search results only).
+    // The star toggles the Favourites section; the row tap is the
+    // caller's existing select flow, unchanged.
+    @Composable
+    fun SongRow(sg: GatewayClient.Song, showLyrics: Boolean, onTap: () -> Unit) {
+        Row(Modifier.fillMaxWidth().clickable { onTap() }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            val sKey = sg.title + "|" + sg.artist
+            val effUrl = (resolvedSongs[sKey] ?: sg).url
+            // v255: NO play/pause icon — the cover photo IS the
+            // play/pause control (CoverTile). Playing row: blue
+            // border + blue title.
+            val isPlaying = previewUrl != null && previewUrl == effUrl
+            CoverTile(sg)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(sg.title, maxLines = 1, overflow = TextOverflow.Ellipsis, color = if (isPlaying) IOS_BLUE else Color.Unspecified)
+                Text(sg.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (showLyrics) {
+                when (lyricsAvail[sg.title + "|" + sg.artist]) {
+                    true -> Text("© lyrics", color = IOS_BLUE, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(end = 4.dp))
+                    null -> CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    else -> {}
+                }
+            }
+            IconButton(onClick = { toggleFav(sg) }) {
+                AyxIcon(if (isFav(sg)) Icons.Filled.Star else Icons.Filled.StarBorder, "favourite", tint = if (isFav(sg)) IOS_BLUE else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Text("Use", color = IOS_BLUE, modifier = Modifier.padding(horizontal = 6.dp))
+        }
+    }
+    // v192: Saved songs — its OWN screen (separate Dialog), not another
+    // picker section. Lists the ★ favourites; tap a row to use it
+    // (same catalog select flow), star button unstarring removes it
+    // (and debounced-uploads the new list via toggleFav).
+    @Composable
+    fun SavedSongsPage() {
+        Dialog(onDismissRequest = { showSaved = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                Surface(shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp), color = dialogBg(),
+                    tonalElevation = 3.dp, shadowElevation = 16.dp,
+                    modifier = Modifier.fillMaxWidth().fillMaxHeight(0.92f)) {
+                    Column(Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 14.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Saved songs", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                Text("tap a song to use it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            IconButton(onClick = { showSaved = false }) { AyxIcon(Icons.Filled.Close, "close") }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                        if (favourites.isEmpty()) {
+                            Text("No saved songs yet — tap ★ on any song to save it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
+                        } else {
+                            LazyColumn(Modifier.fillMaxSize()) {
+                                items(favourites) { fav ->
+                                    val sg = GatewayClient.Song(fav.first, fav.second, null, "", 0)
+                                    Row(Modifier.fillMaxWidth().clickable { showSaved = false; selectCatalogSong(sg) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        CoverTile(sg)
+                                        Spacer(Modifier.width(10.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(sg.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(sg.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        IconButton(onClick = { toggleFav(sg) }) {
+                                            AyxIcon(Icons.Filled.Star, "remove from saved", tint = IOS_BLUE)
+                                        }
+                                        Text("Use", color = IOS_BLUE, modifier = Modifier.padding(horizontal = 6.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     DisposableEffect(Unit) { onDispose { runCatching { player.release() }; onQueryChange(qState.value) } }
     LaunchedEffect(q, provider) {
         val query = q.trim()
         // Spotify search is free-route only inside MusicProviders —
         // no keys, no login, no gate here (v162).
         if (query.length >= 2) { loading = true; delay(450); val r = MusicProviders.search(provider, query, ctx); results = r.first; error = r.second; loading = false }
-        else { loading = true; val r = MusicProviders.search(provider, defaultQ, ctx); results = r.first; error = r.second; loading = false }   // default/suggested songs
+        else { results = emptyList(); error = ""; loading = false }   // v191: no default search — picker shows Favourites + Popular instead
     }
     // check lyrics availability for the visible songs (cached, throttled)
+    // v192-probe (user-approved 2026-10-27): probe with the SAME duration-gated
+    // criteria the trimmer fetch uses. The old loose no-duration query could match
+    // a different cut, so the badge said yes and the trimmer then said "not found".
     LaunchedEffect(results) {
         for (sg in results.take(14)) {
             val key = sg.title + "|" + sg.artist
             if (!lyricsAvail.containsKey(key)) {
                 // LyricsCache first — no network for songs already fetched.
-                lyricsAvail[key] = LyricsCache.get(sg.title, sg.artist, sg.durationSec)?.isNotEmpty()
-                    ?: runCatching { GatewayClient.getLyrics(sg.title, sg.artist).isNotEmpty() }.getOrDefault(false)
+                // No usable duration: never badge on an un-gated loose query.
+                lyricsAvail[key] = if (sg.durationSec > 0) {
+                    LyricsCache.get(sg.title, sg.artist, sg.durationSec)?.isNotEmpty()
+                        ?: runCatching { GatewayClient.getLyrics(sg.title, sg.artist, sg.durationSec).isNotEmpty() }.getOrDefault(false)
+                } else {
+                    false
+                }
                 delay(60)
             }
         }
@@ -10309,7 +13141,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("Add music", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                                Text("tap ▶ to preview, tap song to use", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("tap cover to preview, tap song to use", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             IconButton(onClick = { runCatching { player.stop() }; onClose() }) { AyxIcon(Icons.Filled.Close, "close") }
                         }
@@ -10325,6 +13157,8 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                     }
                                 }, label = { Text(p.second) })
                             }
+                            // v192: saved-songs page (own screen) — icon beside the Spotify chip.
+                            IconButton(onClick = { showSaved = true }) { AyxIcon(Icons.Filled.Bookmark, "Saved songs", tint = MaterialTheme.colorScheme.primary) }
                         }
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(q, { q = it }, placeholder = { Text("Search songs…") }, leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, singleLine = true, shape = uiShapeFor(16), modifier = Modifier.fillMaxWidth().focusRequester(searchFocus))
@@ -10333,7 +13167,6 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
                         }
                         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
-                        if (q.trim().length < 2) Text("Suggested", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 2.dp))
                         // v161: a failed search shows its REAL reason in EVERY
                         // state — the Suggested (default) list used to fail
                         // silently, so a broken provider (e.g. Spotify's
@@ -10345,31 +13178,123 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                         }
                     }
                     Spacer(Modifier.height(6.dp))
-                    LazyColumn(Modifier.fillMaxSize()) {
-                        itemsIndexed(results) { _, sg ->
-                        Row(Modifier.fillMaxWidth().clickable { selectSong(sg) }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            val sKey = sg.title + "|" + sg.artist
-                            val effUrl = (resolvedSongs[sKey] ?: sg).url
-                            IconButton(onClick = { previewSong(sg) }, enabled = resolvingKey != sKey) {
-                                if (resolvingKey == sKey) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = IOS_BLUE)
-                                else AyxIcon(if (previewUrl != null && previewUrl == effUrl) Icons.Filled.Close else Icons.Filled.PlayArrow, "preview", tint = IOS_BLUE)
+                    // v257: pull down to refresh — standard Material3
+                    // pull-to-refresh animation; refresh brings new
+                    // songs (search re-runs, or fresh Trending).
+                    PullToRefreshBox(
+                        isRefreshing = isRefreshing,
+                        onRefresh = { doRefresh() },
+                        state = pullRefreshState,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        LazyColumn(Modifier.fillMaxSize()) {
+                            if (q.trim().length < 2) {
+                                // v257: fresh trending songs (from the
+                                // last pull-to-refresh) on top, then the
+                                // Popular list. Favourites live only in
+                                // the Saved page (bookmark icon).
+                                if (trending.isNotEmpty()) {
+                                    item { Text("Trending", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
+                                    items(trending) { sg ->
+                                        SongRow(sg, showLyrics = false, onTap = { runCatching { player.stop() }; onSelect(sg) })
+                                    }
+                                }
+                                item { Text("Popular", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
+                                items(popularOrder) { entry ->
+                                    val sg = GatewayClient.Song(entry.first, entry.second, null, "", 0)
+                                    SongRow(sg, showLyrics = false, onTap = { selectCatalogSong(sg) })
+                                }
+                            } else {
+                                itemsIndexed(results) { _, sg ->
+                                    SongRow(sg, showLyrics = true, onTap = { selectSong(sg) })
+                                }
                             }
-                            Column(Modifier.weight(1f)) {
-                                Text(sg.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(sg.artist, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                            when (lyricsAvail[sg.title + "|" + sg.artist]) {
-                                true -> Text("© lyrics", color = IOS_BLUE, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(end = 4.dp))
-                                null -> CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                else -> {}
-                            }
-                            Text("Use", color = IOS_BLUE, modifier = Modifier.padding(horizontal = 6.dp))
                         }
                     }
-                }
             }
         }
     }
+    }
+    // v192: Saved songs page renders above the picker while open.
+    if (showSaved) SavedSongsPage()
+}
+
+// v272: REAL waveform amplitudes — decodes the audio file (MediaExtractor
+// + MediaCodec) and returns RMS per bucket, normalized to 0.18..1. Runs
+// off the UI thread with a 20s guard; ANY failure returns null and the
+// trimmer keeps the seeded fallback bars, so a bad URL can never break
+// trimming. Codec/extractor are always released (try/finally).
+private suspend fun ayxWaveformBars(url: String, count: Int): FloatArray? = withContext(Dispatchers.IO) {
+    var extractor: android.media.MediaExtractor? = null
+    var codec: android.media.MediaCodec? = null
+    try {
+        extractor = android.media.MediaExtractor()
+        extractor.setDataSource(url)
+        var track = -1
+        var format: android.media.MediaFormat? = null
+        for (i in 0 until extractor.trackCount) {
+            val f = extractor.getTrackFormat(i)
+            if ((f.getString(android.media.MediaFormat.KEY_MIME) ?: "").startsWith("audio/")) { track = i; format = f; break }
+        }
+        if (track < 0 || format == null) return@withContext null
+        val mime = format.getString(android.media.MediaFormat.KEY_MIME) ?: return@withContext null
+        val durationUs = try { format.getLong(android.media.MediaFormat.KEY_DURATION) } catch (_: Exception) { 0L }
+        if (durationUs <= 0L) return@withContext null
+        extractor.selectTrack(track)
+        codec = android.media.MediaCodec.createDecoderByType(mime)
+        codec.configure(format, null, null, 0)
+        codec.start()
+        val buckets = DoubleArray(count)
+        val bucketSamples = LongArray(count)
+        val info = android.media.MediaCodec.BufferInfo()
+        val deadline = android.os.SystemClock.uptimeMillis() + 20000L
+        var inputEos = false
+        var outputEos = false
+        while (!outputEos && android.os.SystemClock.uptimeMillis() < deadline) {
+            if (!inputEos) {
+                val inIdx = codec.dequeueInputBuffer(10000L)
+                if (inIdx >= 0) {
+                    val inBuf = codec.getInputBuffer(inIdx)
+                    if (inBuf == null) { codec.queueInputBuffer(inIdx, 0, 0, 0, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputEos = true }
+                    else {
+                        val n = extractor.readSampleData(inBuf, 0)
+                        if (n < 0) { codec.queueInputBuffer(inIdx, 0, 0, 0, android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM); inputEos = true }
+                        else { codec.queueInputBuffer(inIdx, 0, n, extractor.sampleTime, 0); extractor.advance() }
+                    }
+                }
+            }
+            val outIdx = codec.dequeueOutputBuffer(info, 10000L)
+            if (outIdx >= 0) {
+                val outBuf = codec.getOutputBuffer(outIdx)
+                if (outBuf != null && info.size > 0) {
+                    val bi = ((info.presentationTimeUs.toDouble() / durationUs) * count).toInt().coerceIn(0, count - 1)
+                    outBuf.order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                    val samples = info.size / 2
+                    var sum = 0.0
+                    var s = 0
+                    while (s < samples) {
+                        val v = outBuf.getShort(info.offset + s * 2).toDouble() / 32768.0
+                        sum += v * v
+                        s++
+                    }
+                    buckets[bi] += sum
+                    bucketSamples[bi] += samples.toLong()
+                }
+                codec.releaseOutputBuffer(outIdx, false)
+                if (info.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputEos = true
+            }
+        }
+        if (bucketSamples.sum() == 0L) return@withContext null
+        val rms = DoubleArray(count) { i -> if (bucketSamples[i] > 0) kotlin.math.sqrt(buckets[i] / bucketSamples[i]) else 0.0 }
+        val peak = rms.maxOrNull() ?: 0.0
+        if (peak <= 0.0) return@withContext null
+        FloatArray(count) { i -> (0.18f + 0.82f * (rms[i] / peak)).toFloat().coerceIn(0.12f, 1f) }
+    } catch (_: Exception) {
+        null
+    } finally {
+        runCatching { codec?.stop() }
+        runCatching { codec?.release() }
+        runCatching { extractor?.release() }
     }
 }
 
@@ -10399,7 +13324,16 @@ private fun AudioTrimmer(song: GatewayClient.Song, initialStart: Long = 0L, init
     // unchanged — it always accepted a duration; it now receives the true one.)
     var lyricsFetchDurSec by remember { mutableStateOf(song.durationSec) }
     var manualOpen by remember { mutableStateOf(false) }
-    val bars = remember(song.url) { val r = java.util.Random(song.url.hashCode().toLong()); FloatArray(64) { 0.22f + r.nextFloat() * 0.78f } }
+    // v272: the waveform is REAL now — decoded amplitudes from the file
+    // (ayxWaveformBars); the seeded random bars are only the first-paint
+    // fallback until the decode lands.
+    val fakeBars = remember(song.url) { val r = java.util.Random(song.url.hashCode().toLong()); FloatArray(64) { 0.22f + r.nextFloat() * 0.78f } }
+    var realBars by remember { mutableStateOf<FloatArray?>(null) }
+    LaunchedEffect(song.url) {
+        realBars = null
+        realBars = ayxWaveformBars(song.url, 64)
+    }
+    val bars = realBars ?: fakeBars
     DisposableEffect(Unit) {
         runCatching {
             player.setDataSource(song.url)
@@ -10455,7 +13389,9 @@ private fun AudioTrimmer(song: GatewayClient.Song, initialStart: Long = 0L, init
     val karaokeLyrics = remember(lyrics, startMs) { reanchorUntimedLyrics(lyrics, startMs) }
     val curLyric = karaokeLyrics.indexOfLast { it.first <= posMs }
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = Color(0xFF0A0A0A)) {
+        // v273: the trimmer sits on a soft vertical gradient instead of a
+        // flat black slab.
+        Surface(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF1C1C22), Color(0xFF0A0A0A), Color(0xFF0A0A0A)))), color = Color.Transparent) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onCancel) { AyxIcon(Icons.Filled.Close, "close", tint = Color.White) }
@@ -10491,11 +13427,13 @@ private fun AudioTrimmer(song: GatewayClient.Song, initialStart: Long = 0L, init
                 }
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { if (playing) { runCatching { player.pause() }; playing = false } else runCatching { player.seekTo(startMs.toInt()); posMs = startMs; player.start(); playing = true } }, enabled = ready) {
-                        AyxIcon(if (playing) Icons.Filled.Close else Icons.Filled.PlayArrow, "play", tint = IOS_BLUE)
+                        AyxIcon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, "play", tint = IOS_BLUE)
                     }
-                    Text(fmtMs(posMs - startMs) + " / " + fmtMs(endMs - startMs), color = Color.White, style = MaterialTheme.typography.labelMedium)
+                    Text(fmtMs(posMs) + " / " + fmtMs(durationMs), color = Color.White, style = MaterialTheme.typography.labelMedium)
                 }
-                WaveformTrimmer(bars, durationMs, startMs, endMs, posMs) { ns, ne ->
+                // v272: edge handles ON — the song trimmer can resize the
+                // window from its edges now, not just slide it around.
+                WaveformTrimmer(bars, durationMs, startMs, endMs, posMs, edgeHandles = true) { ns, ne ->
                     startMs = ns; endMs = ne
                     // The preview FOLLOWS the window the moment it moves:
                     // seek the player onto the new window start and put
@@ -10524,11 +13462,11 @@ private fun AudioTrimmer(song: GatewayClient.Song, initialStart: Long = 0L, init
                             // preview/playhead goes with it immediately.
                             if (ready) { runCatching { player.seekTo(startMs.toInt()) }; posMs = startMs }
                         }, valueRange = 5000f..maxLen.toFloat(), modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
-                        colors = SliderDefaults.colors(thumbColor = IOS_BLUE, activeTrackColor = IOS_BLUE))
+                        colors = SliderDefaults.colors(thumbColor = IOS_BLUE, activeTrackColor = IOS_BLUE, inactiveTrackColor = Color.White.copy(alpha = 0.25f)))
                         Text(fmtMs(selLen), color = Color.White, style = MaterialTheme.typography.labelMedium)
                     }
                 }
-                Text(fmtMs(startMs) + "  →  " + fmtMs(endMs) + "   •   swipe the waveform to move", color = Color.White.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
+                Text(fmtMs(startMs) + "  →  " + fmtMs(endMs) + "   •   drag edges to trim, swipe to move", color = Color.White.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
             }
         }
         if (manualOpen) ManualLyricsDialog(
@@ -10856,6 +13794,19 @@ private fun convertToJpeg(bytes: ByteArray): ByteArray? = runCatching {
 }.getOrNull()
 
 /**
+ * OOM fix (2026-11-12): copy a content-URI to a cache temp file so the
+ * status upload can STREAM it instead of readBytes()ing a whole video
+ * into RAM. Returns the temp file, or null if it could not be read.
+ */
+private fun copyUriToTempFile(ctx: android.content.Context, uri: android.net.Uri): java.io.File? = runCatching {
+    val tmp = java.io.File(ctx.cacheDir, "vorig_${System.currentTimeMillis()}.mp4")
+    ctx.contentResolver.openInputStream(uri)?.use { input ->
+        java.io.FileOutputStream(tmp).use { out -> input.copyTo(out) }
+    } ?: return null
+    if (tmp.exists() && tmp.length() > 0L) tmp else null
+}.getOrNull()
+
+/**
  * Untimed (plain/manual) lyrics carry fabricated `i * 4000ms` timestamps anchored at song start (0).
  * Playback, however, starts at the trim window — so without re-anchoring, the karaoke/preview shows
  * lines from the wrong part of the song ("another"/wrong lyrics) whenever trimStart > 0.
@@ -10964,4 +13915,5 @@ object AyxServiceConfigLoader {
             AyxServiceConfig().also { cached = it }
         }
     }
+
 }

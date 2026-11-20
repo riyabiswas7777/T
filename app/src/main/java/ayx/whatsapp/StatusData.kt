@@ -88,6 +88,8 @@ object StatusData {
                     id = o.optString("id").ifEmpty { null },
                     bg = o.optString("bg").ifEmpty { null },
                     deleted = o.optBoolean("deleted", false),
+                    songTitle = o.optString("songTitle"),
+                    songArtist = o.optString("songArtist"),
                 )
             }
         } catch (e: Exception) { emptyList() }
@@ -111,12 +113,17 @@ object StatusData {
             // the local copy under its "Status Deleted" label instead of
             // losing the media the moment the sender deletes.
             val prev = map[keyOf(s)]
+            // v288 ANTI-DELETE: a deleted status still shows/plays — the cached
+            // media is preserved AND the deleted flag is cleared, so it renders
+            // as a normal status (no "Status Deleted" label). A status the app
+            // never saw live (prev == null) has no media to show and stays a tombstone.
             map[keyOf(s)] = if (s.deleted && prev != null) s.copy(
                 mediaName = s.mediaName ?: prev.mediaName,
                 mediaType = s.mediaType ?: prev.mediaType,
                 thumb = s.thumb ?: prev.thumb,
                 text = s.text.ifBlank { prev.text },
                 bg = s.bg ?: prev.bg,
+                deleted = false,
             ) else s
         }
         val merged = map.values.sortedByDescending { it.ts }.take(150)
@@ -155,6 +162,8 @@ object StatusData {
                     put("id", s.id ?: "")
                     put("bg", s.bg ?: "")
                     put("deleted", s.deleted)
+                    put("songTitle", s.songTitle)
+                    put("songArtist", s.songArtist)
                 })
             }
             prefs?.edit()?.putString("items", arr.toString())?.apply()

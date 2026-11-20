@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -38,10 +39,9 @@ import javax.crypto.spec.SecretKeySpec
  */
 object MusicProviders {
     const val SAAVN = "saavn"
-    const val ITUNES = "itunes"
     const val SPOTIFY = "spotify"
     val PROVIDERS: List<Pair<String, String>> = listOf(
-        SAAVN to "JioSaavn", ITUNES to "iTunes", SPOTIFY to "Spotify")
+        SAAVN to "JioSaavn", SPOTIFY to "Spotify")
 
     private const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
 
@@ -98,7 +98,6 @@ object MusicProviders {
         withContext(Dispatchers.IO) {
             try {
                 when (provider) {
-                    ITUNES -> searchItunesList(q) to ""
                     SPOTIFY -> searchSpotifyWithFallback(q) to ""
                     else -> searchSaavnList(q) to ""   // unknown/persisted ids (e.g. removed providers) land on JioSaavn
                 }
@@ -108,10 +107,31 @@ object MusicProviders {
         }
 
     // ---------- JioSaavn (full-length) ----------
+    // v191: a singer search returns hundreds of matches, but the API
+    // hands out one page at a time — the old code fetched page 1 only
+    // (30 rows), so singer results always looked capped. Fetch up to
+    // 5 pages (150 rows); a short page means the catalog is exhausted.
+    // The 5-page bound keeps a keystroke search fast instead of
+    // paging forever. No matcher/filtering change — pages are only
+    // deduped by audio URL (exact same file twice).
+    private const val MAX_SEARCH_PAGES = 5
+    private const val SEARCH_PAGE_SIZE = 30
+
     private fun searchSaavnList(q: String): List<GatewayClient.Song> {
-        val url = "https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&q=" +
-            enc(q) + "&p=1&n=30"
-        val body = httpText(url, headers = mapOf("Referer" to "https://www.jiosaavn.com/", "Accept" to "application/json"))
+        val out = ArrayList<GatewayClient.Song>()
+        val seen = HashSet<String>()
+        for (page in 1..MAX_SEARCH_PAGES) {
+            val rows = runCatching { searchSaavnPage(q, page) }.getOrDefault(emptyList())
+            for (s in rows) if (seen.add(s.url)) out.add(s)
+            if (rows.size < SEARCH_PAGE_SIZE) break
+        }
+        return out
+    }
+
+    private fun searchSaavnPage(q: String, page: Int): List<GatewayClient.Song> {
+        val url = Env.JIOSAAVN_API + "?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&q=" +
+            enc(q) + "&p=" + page + "&n=" + SEARCH_PAGE_SIZE
+        val body = httpText(url, headers = mapOf("Referer" to Env.JIOSAAVN_REFERER, "Accept" to "application/json"))
         val data = try { JSONObject(body) } catch (pe: Exception) { JSONObject(body.replace(Regex("^[^\\{\\[]*"), "")) }
         val results = data.optJSONArray("results") ?: return emptyList()
         val out = ArrayList<GatewayClient.Song>()
@@ -151,24 +171,54 @@ object MusicProviders {
         plain.replace("_96.mp4", "_320.mp4").takeIf { it.startsWith("http") }
     } catch (e: Exception) { null }
 
-    // ---------- iTunes (30 s preview) ----------
-    private fun searchItunesList(q: String): List<GatewayClient.Song> {
-        val url = "https://itunes.apple.com/search?term=" + enc(q) + "&media=music&entity=song&limit=30"
-        val data = JSONObject(httpText(url))
-        val results = data.optJSONArray("results") ?: return emptyList()
-        val out = ArrayList<GatewayClient.Song>()
-        for (i in 0 until results.length()) {
-            val it = results.optJSONObject(i) ?: continue
-            val preview = it.optString("previewUrl")
-            if (preview.isBlank()) continue
-            out.add(GatewayClient.Song(
-                it.optString("trackName"),
-                it.optString("artistName"),
-                it.optString("artworkUrl100").replace("100x100bb.jpg", "600x600bb.jpg").ifEmpty { null },
-                preview,
-                (it.optLong("trackTimeMillis", 0L) / 1000L).toInt()))
+    // ---------- v257: cover art for catalog rows + trending ----------
+    // Catalog rows (Popular / Favourites / Saved) carry title+artist
+    // only — no artwork URL. Resolve one from a JioSaavn single-page
+    // search (v276: the iTunes leg was removed with the provider).
+    // Null when nothing matches; the caller keeps its placeholder tile.
+    suspend fun resolveCoverArt(title: String, artist: String): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val q = (title + " " + artist).trim()
+            if (q.isBlank()) return@runCatching null
+            val rows = runCatching { searchSaavnPage(q, 1) }.getOrDefault(emptyList())
+            rows.firstOrNull()?.image?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
+    // v257: fresh songs for pull-to-refresh — JioSaavn trending,
+    // song items only (albums/playlists need a second fetch each).
+    // Same mapping as the search parser (decrypted audio, 500px art).
+    suspend fun getTrendingSongs(): List<GatewayClient.Song> = withContext(Dispatchers.IO) {
+        try {
+            val url = Env.JIOSAAVN_API + "?__call=content.getTrending&ctx=web6dot0&api_version=4&_format=json&_marker=0"
+            val body = httpText(url, headers = mapOf("Referer" to Env.JIOSAAVN_REFERER, "Accept" to "application/json"))
+            val arr = JSONArray(body)
+            val out = ArrayList<GatewayClient.Song>()
+            for (i in 0 until arr.length()) {
+                val it = arr.optJSONObject(i) ?: continue
+                if (it.optString("type") != "song") continue
+                val mi = it.optJSONObject("more_info") ?: continue
+                val audio = saavnDecrypt(mi.optString("encrypted_media_url")) ?: continue
+                var artist = ""
+                try {
+                    val prim = mi.optJSONObject("artistMap")?.optJSONArray("primary_artists")
+                    if (prim != null && prim.length() > 0) {
+                        artist = (0 until prim.length()).mapNotNull { j -> prim.optJSONObject(j)?.optString("name") }.joinToString(", ")
+                    }
+                } catch (e: Exception) {}
+                if (artist.isBlank()) artist = it.optString("subtitle")
+                val dur = (mi.optString("duration") ?: "").toIntOrNull() ?: 0
+                out.add(GatewayClient.Song(
+                    deEnt(it.optString("title")),
+                    deEnt(artist),
+                    it.optString("image").replace("150x150", "500x500").ifEmpty { null },
+                    audio,
+                    dur))
+            }
+            out
+        } catch (e: Exception) {
+            emptyList()
         }
-        return out
     }
 
     /**
@@ -192,8 +242,8 @@ object MusicProviders {
         fun addAll(list: List<GatewayClient.Song>) {
             for (s in list) if (seen.add(songKey(s))) out.add(s)
         }
+        // v276: iTunes fallback removed with the provider — JioSaavn only.
         addAll(runCatching { searchSaavnList(q) }.getOrDefault(emptyList()))
-        addAll(runCatching { searchItunesList(q) }.getOrDefault(emptyList()))
         return out
     }
 
@@ -202,11 +252,22 @@ object MusicProviders {
     // ---------- Spotify (search only; audio resolved separately) ----------
     // v162: the ONLY route is the free anonymous one below — no login,
     // no user keys (the Client Credentials path was removed).
-    private fun searchSpotifyList(q: String): List<GatewayClient.Song> = spotifyAnonSearch(q)
+    private fun searchSpotifyList(q: String): List<GatewayClient.Song> {
+        // v191: same 30-row page-1-only cap — paginate with offset.
+        // Spotify rows carry no audio URL, so dedupe is title+artist+duration.
+        val out = ArrayList<GatewayClient.Song>()
+        val seen = HashSet<String>()
+        for (page in 0 until MAX_SEARCH_PAGES) {
+            val rows = runCatching { spotifyAnonSearchPage(q, page * SEARCH_PAGE_SIZE) }.getOrDefault(emptyList())
+            for (s in rows) if (seen.add(songKey(s) + "|" + s.durationSec)) out.add(s)
+            if (rows.size < SEARCH_PAGE_SIZE) break
+        }
+        return out
+    }
 
     // The Web API search parse path for the anonymous token.
-    private fun spotifySearchWithToken(token: String, q: String): List<GatewayClient.Song> {
-        val url = "https://api.spotify.com/v1/search?q=" + enc(q) + "&type=track&limit=30"
+    private fun spotifySearchWithToken(token: String, q: String, offset: Int = 0): List<GatewayClient.Song> {
+        val url = Env.SPOTIFY_SEARCH_API + "?q=" + enc(q) + "&type=track&limit=" + SEARCH_PAGE_SIZE + "&offset=" + offset
         val data = JSONObject(httpText(url, headers = mapOf("Authorization" to "Bearer $token")))
         val items = data.optJSONObject("tracks")?.optJSONArray("items") ?: return emptyList()
         val out = ArrayList<GatewayClient.Song>()
@@ -267,11 +328,11 @@ object MusicProviders {
     @Volatile private var spAnonExpMs: Long = 0L
     @Volatile private var spAnonQuotaUntilMs: Long = 0L
 
-    private fun spotifyAnonSearch(q: String): List<GatewayClient.Song> {
+    private fun spotifyAnonSearchPage(q: String, offset: Int): List<GatewayClient.Song> {
         if (System.currentTimeMillis() < spAnonQuotaUntilMs)
             throw java.io.IOException("Spotify free search is rate-limited (HTTP 429) — try again later, or use the JioSaavn tab")
         try {
-            return spotifySearchWithToken(spotifyAnonToken(), q)
+            return spotifySearchWithToken(spotifyAnonToken(), q, offset)
         } catch (e: java.io.IOException) {
             when {
                 e.message?.startsWith("HTTP 429") == true -> {
@@ -284,7 +345,7 @@ object MusicProviders {
                 e.message?.startsWith("HTTP 401") == true -> {
                     // cached token rejected → drop it, refetch once, retry once
                     synchronized(this) { spAnonToken = ""; spAnonExpMs = 0L }
-                    return spotifySearchWithToken(spotifyAnonToken(), q)
+                    return spotifySearchWithToken(spotifyAnonToken(), q, offset)
                 }
                 else -> throw e
             }
@@ -301,7 +362,7 @@ object MusicProviders {
             // desktop browser UA the live verification used (it replaces
             // httpText's default UA via the headers map).
             val html = try {
-                httpText("https://open.spotify.com/embed/track/4uLU6hMCjMI75M1A2tKUQC",
+                httpText(Env.SPOTIFY_EMBED_TRACK,
                     headers = mapOf("User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"))
             } catch (e: java.io.IOException) {
                 throw java.io.IOException("Spotify token fetch failed — " + (e.message ?: "network error"))
@@ -321,8 +382,8 @@ object MusicProviders {
 
     /**
      * A picked Spotify track → a Song with real audio: best JioSaavn
-     * match (same base title, closest duration), else the iTunes
-     * preview for the same title+artist, else null (picker toasts).
+     * match (same base title, closest duration), else null (picker
+     * toasts). v276: the iTunes-preview fallback is gone with iTunes.
      */
     suspend fun resolveSpotifyAudio(ctx: Context, song: GatewayClient.Song): GatewayClient.Song? =
         withContext(Dispatchers.IO) {
@@ -333,11 +394,6 @@ object MusicProviders {
                 if (best != null) return@withContext song.copy(
                     url = best.url,
                     durationSec = if (best.durationSec > 0) best.durationSec else song.durationSec)
-                val itunes = runCatching { searchItunesList(q) }.getOrDefault(emptyList())
-                val iBest = pickMatch(song, itunes) ?: itunes.firstOrNull()
-                if (iBest != null) return@withContext song.copy(
-                    url = iBest.url,
-                    durationSec = if (iBest.durationSec > 0) iBest.durationSec else song.durationSec)
                 null
             } catch (e: Exception) { null }
         }

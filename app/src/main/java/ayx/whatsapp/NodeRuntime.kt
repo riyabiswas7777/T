@@ -11,114 +11,208 @@ import java.util.zip.ZipInputStream
  * Owns the single embedded node process: extracts the bundled node project on
  * first run (or after an app update), sets the env node needs on Android, and
  * starts it exactly once per OS process.
+ *
+ * v195: the once-per-process rule is load-bearing, not aspirational.
+ * Embedded node::Start asserts (SIGABRT, whole app dies) if called twice in
+ * one OS process — V8/platform globals from the first Start are still live.
+ * The old code reset the start flag when node exited so the next
+ * ensureStarted() restarted node in-process; that second Start is the
+ * 2026-10-27 tombstone crash class (assert directly inside node::Start,
+ * thread "nodejs", seconds after launch: node exits fast, then the 3 s
+ * status-poll loop re-ensures). So the start gate below is NEVER reset once
+ * nativeStart has been invoked. After a node exit the gateway stays down
+ * until a FRESH process starts it (app relaunch, or a NodeRestartReceiver
+ * alarm, which always runs in a fresh process). A dead gateway is
+ * recoverable; a SIGABRT is not.
  */
 object NodeRuntime {
     private const val TAG = "NodeRuntime"
     private val started = AtomicBoolean(false)
+    // v195: permanent per-process gate for nativeStart. Set by CAS on the
+    // first ensureStarted(); reset ONLY if setup throws before nativeStart
+    // ever runs (V8 never initialized, so a retry is safe). Never reset
+    // after nativeStart has been invoked.
+    private val startAttempted = AtomicBoolean(false)
 
     const val PORT = 8765
+    // v291: the second account's gateway port. Fixed per account:
+    // account 1 → 8765 (main process), account 2 → 8766 (:gateway2
+    // process). The gateway reads WAGW_PORT from env (main.js:26), so
+    // no main.js change is needed — NodeRuntime just sets the env var.
+    const val PORT2 = 8766
 
     /** True while the embedded Node thread is believed alive. */
     fun isStarted(): Boolean = started.get()
 
-    fun ensureStarted(ctx: Context) {
+    /** True once nativeStart has been invoked in this process (even if node later exited). Lets a second-process service detect a dead gateway that cannot be revived in-process (v195 gate). */
+    fun startWasAttempted(): Boolean = startAttempted.get()
+
+    /**
+     * v291: [accountId] is the account this process owns. The MAIN process
+     * always runs account "1" (null defaults to "1"); the :gateway2
+     * process passes "2". Fixed mapping — neither process ever changes
+     * role, so switching accounts is a UI concern only (GatewayClient
+     * re-points at the other port) and NEVER restarts/kills any process.
+     */
+    fun ensureStarted(ctx: Context, accountId: String? = null) {
         // Integrity gate: the gateway engine never starts on a failed
         // verdict (re-signed/modded build), no matter which entry point
         // asks — service, receiver or UI retry.
         if (!AyxIntegrity.ok(ctx)) return
-        if (!started.compareAndSet(false, true)) return
+        // v195: the old `started` CAS was reset when node exited, so the
+        // next ensureStarted() (e.g. the 3 s status-poll loop, a send path,
+        // or a service redelivery) invoked nativeStart a SECOND time in
+        // this process — and embedded node::Start asserts on a second call
+        // (2026-10-27 tombstones: assert directly inside node::Start,
+        // thread "nodejs", seconds after launch). startAttempted is the
+        // permanent gate: once nativeStart has been invoked, every later
+        // ensureStarted() in this process is a no-op.
+        if (!startAttempted.compareAndSet(false, true)) return
 
-        // v148 session privacy: BEFORE node reads the auth dir, run the
-        // one-time migration/purge of the legacy public session backup
-        // (Download/WhatsAyX/session). A stranded backup is imported into
-        // the private auth dir only when no private session exists, and
-        // the public copy is then deleted for good. Synchronous on
-        // purpose — extractIfNeeded() below already does blocking IO here.
-        SessionMigration.runBlockingOnce(ctx)
-
-        // SECURITY: Generate per-installation gateway auth token BEFORE starting Node,
-        // so it can be passed via environment (process-private, not on command line).
-        val apiToken = GatewayAuth.init(ctx)
-
-        // Smart AI reminders: static app context for the reminder store/scheduler.
-        // (Chat composer and .vv are frozen — this init lives at app startup.)
-        Reschedule.init(ctx.applicationContext)
-
-        // v168: cache the app context for AiKeyStore (app-side encrypted copy
-        // of the real aiApiKey) so context-less callers (GatewayClient) can
-        // read it. Runs before the gateway serves any settings.
-        AiKeyStore.init(ctx)
-
-        // v170: same early init for the settings mirror (Drive backup's
-        // encrypted source of real key/prompt values, fed by the
-        // GatewayClient.patchSettings choke point) and DriveBackup itself.
-        SettingsMirror.init(ctx)
-        DriveBackup.init(ctx)
-
+        // Setup may throw (extraction, migration, auth init). If it throws
+        // BEFORE nativeStart runs, V8 was never initialized, so reset the
+        // gate and let a later ensureStarted() retry. projectDir/mainJs are
+        // pure path constructions and stay outside the try.
         val projectDir = File(ctx.filesDir, "nodejs-project")
-        extractIfNeeded(ctx, projectDir)
+        try {
+            // v148 session privacy: BEFORE node reads the auth dir, run the
+            // one-time migration/purge of the legacy public session backup
+            // (Download/WhatsAyX/session). A stranded backup is imported into
+            // the private auth dir only when no private session exists, and
+            // the public copy is then deleted for good. Synchronous on
+            // purpose — extractIfNeeded() below already does blocking IO here.
+            SessionMigration.runBlockingOnce(ctx)
 
-        // Android has no /tmp and no HOME — node/npm code assumes both exist.
-        val authDir = File(ctx.noBackupFilesDir, "auth").apply { mkdirs() }
-        val compileCache = File(ctx.cacheDir, "node-compile-cache").apply { mkdirs() }
+            // SECURITY: Generate per-installation gateway auth token BEFORE starting Node,
+            // so it can be passed via environment (process-private, not on command line).
+            val apiToken = GatewayAuth.init(ctx)
 
-        NodeBridge.nativeSetenv("TMPDIR", ctx.cacheDir.absolutePath)
-        NodeBridge.nativeSetenv("HOME", ctx.filesDir.absolutePath)
-        NodeBridge.nativeSetenv("NODE_COMPILE_CACHE", compileCache.absolutePath)
-        // V8 sizes old-space from total RAM; cap it so the OS doesn't OOM-kill the app.
-        NodeBridge.nativeSetenv("NODE_OPTIONS", "--max-old-space-size-percentage=50")
-        NodeBridge.nativeSetenv("WAGW_AUTH_DIR", authDir.absolutePath)
-        NodeBridge.nativeSetenv("WAGW_PORT", PORT.toString())
-        // SECURITY: Gateway API token — the Node.js gateway requires this on
-        // sensitive routes. Passed via env (not argv) to avoid /proc/cmdline exposure.
-        // Never log this value.
-        NodeBridge.nativeSetenv("WAGW_API_TOKEN", apiToken)
-        val mediaDir = File(ctx.filesDir, "media").apply { mkdirs() }
-        NodeBridge.nativeSetenv("WAGW_MEDIA_DIR", mediaDir.absolutePath)
+            // Smart AI reminders: static app context for the reminder store/scheduler.
+            // (Chat composer and .vv are frozen — this init lives at app startup.)
+            Reschedule.init(ctx.applicationContext)
+
+            // v168: cache the app context for AiKeyStore (app-side encrypted copy
+            // of the real aiApiKey) so context-less callers (GatewayClient) can
+            // read it. Runs before the gateway serves any settings.
+            AiKeyStore.init(ctx)
+
+            // v170: same early init for the settings mirror (Drive backup's
+            // encrypted source of real key/prompt values, fed by the
+            // GatewayClient.patchSettings choke point) and DriveBackup itself.
+            SettingsMirror.init(ctx)
+            DriveBackup.init(ctx)
+
+            extractIfNeeded(ctx, projectDir)
+
+            // v291: FIXED per-account mapping (Design A). The main process
+            // always runs account 1; the :gateway2 process always runs
+            // account 2. Each account gets its OWN auth dir + data dir +
+            // media dir AND its own port, so the two Baileys sockets never
+            // share a file or a port. Account 1 keeps the historic "auth"/
+            // "media" dirs and no WAGW_DATA_DIR (so its messages.json/
+            // chats.json/lidmap.json stay exactly where they have always
+            // been). Account 2 uses auth2/auth2-data/media2 on port 8766.
+            // Switching the ACTIVE account never touches this: the UI just
+            // re-points GatewayClient at the other (already live) gateway.
+            AccountStore.init(ctx)
+            val account = (if (accountId != null) AccountStore.accountById(accountId) else AccountStore.accountById("1"))
+                ?: throw IllegalStateException("no account $accountId")
+            val port = if (account.id == "2") PORT2 else PORT
+
+            // Android has no /tmp and no HOME — node/npm code assumes both exist.
+            val authDir = File(ctx.noBackupFilesDir, account.authDir).apply { mkdirs() }
+            // v291: per-account V8 compile cache — the two node processes
+            // must not share one (concurrent access to the same cache dir).
+            val compileCache = File(ctx.cacheDir, if (account.id == "2") "node-compile-cache2" else "node-compile-cache").apply { mkdirs() }
+
+            NodeBridge.nativeSetenv("TMPDIR", ctx.cacheDir.absolutePath)
+            NodeBridge.nativeSetenv("HOME", ctx.filesDir.absolutePath)
+            NodeBridge.nativeSetenv("NODE_COMPILE_CACHE", compileCache.absolutePath)
+            // V8 sizes old-space from total RAM; cap it so the OS doesn't OOM-kill the app.
+            NodeBridge.nativeSetenv("NODE_OPTIONS", "--max-old-space-size-percentage=50")
+            NodeBridge.nativeSetenv("WAGW_AUTH_DIR", authDir.absolutePath)
+            // v290: only account 2 sets a data dir (account 1 keeps the
+            // historic dirname-of-auth location). The gateway's DATA_DIR
+            // falls back to dirname(AUTH_DIR) when this is unset.
+            val dataDirName = account.dataDir
+            if (dataDirName != null) {
+                val dataDir = File(ctx.noBackupFilesDir, dataDirName).apply { mkdirs() }
+                NodeBridge.nativeSetenv("WAGW_DATA_DIR", dataDir.absolutePath)
+            }
+            NodeBridge.nativeSetenv("WAGW_PORT", port.toString())
+            // SECURITY: Gateway API token — the Node.js gateway requires this on
+            // sensitive routes. Passed via env (not argv) to avoid /proc/cmdline exposure.
+            // Never log this value.
+            NodeBridge.nativeSetenv("WAGW_API_TOKEN", apiToken)
+            val mediaDir = File(ctx.filesDir, account.mediaDir).apply { mkdirs() }
+            NodeBridge.nativeSetenv("WAGW_MEDIA_DIR", mediaDir.absolutePath)
+        } catch (e: Exception) {
+            startAttempted.set(false)
+            Log.w(TAG, "node setup failed before start, will retry on next ensureStarted(): ${e.message}")
+            return
+        }
 
         val mainJs = File(projectDir, "main.js").absolutePath
+        started.set(true)
         Thread({
             Log.i(TAG, "starting node: $mainJs")
             val rc = NodeBridge.nativeStart(arrayOf("node", mainJs), projectDir.absolutePath)
-            // BUG FIX: previously `started` stayed true forever after Node
-            // exited, so ensureStarted() became a permanent no-op and the
-            // gateway never came back until the whole app process died.
-            // Resetting here lets the next ensureStarted() restart Node.
+            // v195: do NOT reset startAttempted here. A second nativeStart
+            // in this process asserts inside node::Start and SIGABRTs the
+            // app (2026-10-27 tombstones). `started` is liveness only, so
+            // it still drops — but the gateway only comes back in a FRESH
+            // process (app relaunch / NodeRestartReceiver alarm).
             started.set(false)
-            Log.w(TAG, "node exited rc=$rc — will restart on next ensureStarted()")
+            Log.w(TAG, "node exited rc=$rc — gateway stays down until a fresh process starts it again (app relaunch / restart alarm)")
         }, "nodejs").start()
     }
 
     private fun extractIfNeeded(ctx: Context, projectDir: File) {
-        val marker = File(projectDir, ".version")
-        val current = ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime.toString()
-        if (marker.exists() && marker.readText() == current) return
+        // v291: the main process and the :gateway2 process can start at
+        // once on a fresh install/update — both would see "no marker" and
+        // extract into the same dir concurrently, corrupting main.js. A
+        // file lock serializes extraction; the second process waits, then
+        // sees the marker and skips. The lock is released when the channel
+        // closes (the `.use` blocks).
+        val lockFile = File(ctx.filesDir, "nodejs-project.lock")
+        java.io.RandomAccessFile(lockFile, "rw").channel.use { ch ->
+            // FileLock is AutoCloseable, not Closeable — no `.use` on it;
+            // release explicitly in finally.
+            val lock = ch.lock()
+            try {
+                val marker = File(projectDir, ".version")
+                val current = ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime.toString()
+                if (marker.exists() && marker.readText() == current) return
 
-        Log.i(TAG, "extracting nodejs-project.zip (v=$current)")
-        projectDir.deleteRecursively()
-        projectDir.mkdirs()
+                Log.i(TAG, "extracting nodejs-project.zip (v=$current)")
+                projectDir.deleteRecursively()
+                projectDir.mkdirs()
 
-        ctx.assets.open("nodejs-project.zip").use { raw ->
-            ZipInputStream(raw).use { zip ->
-                var e = zip.nextEntry
-                val buf = ByteArray(64 * 1024)
-                while (e != null) {
-                    val out = File(projectDir, e.name)
-                    if (e.isDirectory) {
-                        out.mkdirs()
-                    } else {
-                        out.parentFile?.mkdirs()
-                        FileOutputStream(out).use { fos ->
-                            var n = zip.read(buf)
-                            while (n >= 0) { fos.write(buf, 0, n); n = zip.read(buf) }
+                ctx.assets.open("nodejs-project.zip").use { raw ->
+                    ZipInputStream(raw).use { zip ->
+                        var e = zip.nextEntry
+                        val buf = ByteArray(64 * 1024)
+                        while (e != null) {
+                            val out = File(projectDir, e.name)
+                            if (e.isDirectory) {
+                                out.mkdirs()
+                            } else {
+                                out.parentFile?.mkdirs()
+                                FileOutputStream(out).use { fos ->
+                                    var n = zip.read(buf)
+                                    while (n >= 0) { fos.write(buf, 0, n); n = zip.read(buf) }
+                                }
+                            }
+                            zip.closeEntry()
+                            e = zip.nextEntry
                         }
                     }
-                    zip.closeEntry()
-                    e = zip.nextEntry
                 }
+                marker.writeText(current)
+                Log.i(TAG, "extraction done")
+            } finally {
+                lock.release()
             }
         }
-        marker.writeText(current)
-        Log.i(TAG, "extraction done")
     }
 }

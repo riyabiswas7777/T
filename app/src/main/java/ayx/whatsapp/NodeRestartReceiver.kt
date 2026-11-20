@@ -15,12 +15,14 @@ import android.util.Log
  * WHY A RECEIVER + ALARM (not just NodeService.onTaskRemoved):
  * the Node engine runs INSIDE the app process (NodeBridge thread). When
  * the user swipes the app away, Android kills the process — a direct
- * startForegroundService() call from the dying process is blocked on
- * Android 12+ (ForegroundServiceStartNotAllowedException) and the
+ * start from the dying process is unreliable on Android 12+ and the
  * service never comes back. An AlarmManager alarm, however, fires in a
- * fresh process, and a BroadcastReceiver IS allowed to start a
- * foreground service. So the swipe path is: onTaskRemoved schedules a
+ * fresh process. So the swipe path is: onTaskRemoved schedules a
  * 5s exact alarm (+ a 30s inexact backup) -> this receiver -> NodeService.
+ * v292: the services are plain background services now (no foreground
+ * notice) — a restart from the background can be blocked by the system,
+ * so live notifications resume only when the app is opened again; the
+ * alarm path is best-effort.
  *
  * HONEST LIMITS (not faked): Force-Stop blocks ALL restarts until the app
  * is reopened (Android rule, cannot be bypassed). Xiaomi/Oppo/Vivo
@@ -44,6 +46,9 @@ class NodeRestartReceiver : BroadcastReceiver() {
             }
             Log.i(TAG, "restart triggered by ${intent?.action}")
             NodeService.start(ctx.applicationContext)
+            // v291: the second account's gateway lives in its own process —
+            // restart it too, whenever account 2 exists.
+            Gateway2Service.start(ctx.applicationContext)
         } catch (e: Exception) {
             Log.w(TAG, "restart failed: ${e.message}")
         }

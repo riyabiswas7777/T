@@ -8,9 +8,26 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** Tiny REST client for the in-process node server on 127.0.0.1. */
+/** Tiny REST client for the on-device node gateways on 127.0.0.1. */
 object GatewayClient {
-    private val base = "http://127.0.0.1:${NodeRuntime.PORT}"
+    /**
+     * v291: which gateway this client talks to. Fixed per account:
+     * account 1 → 8765 (main process), account 2 → 8766 (:gateway2
+     * process). Set once at app startup from the active account and
+     * again on every in-process account switch — switching never
+     * restarts any process, it just re-points this client. All the
+     * existing call sites keep working: they use [base], which reads
+     * the current port. Cross-port calls (notification polling, inline
+     * replies for the other account) use the explicit `*On` variants.
+     */
+    @Volatile
+    var activePort: Int = NodeRuntime.PORT
+
+    fun setGatewayPort(port: Int) { activePort = port }
+
+    fun portForAccount(id: String): Int = if (id == "2") NodeRuntime.PORT2 else NodeRuntime.PORT
+
+    private val base get() = Env.gatewayBase(activePort)
 
     data class Status(
         val connection: String = "?",
@@ -22,6 +39,8 @@ object GatewayClient {
         val reachable: Boolean = false,
         /** True when the Baileys session is logged out / expired — user must scan QR again. */
         val needRelogin: Boolean = false,
+        /** v304: gateway data revision — increments on every message/chat/receipt change. 0 = the gateway predates dataRev (always fetch). */
+        val dataRev: Int = 0,
     )
 
     data class Rule(val match: String, val reply: String, val mode: String = "contains")
@@ -64,17 +83,52 @@ object GatewayClient {
         val aiLyricsApis: List<LyricApi> = emptyList(),
     )
     data class Contact(val jid: String, val name: String, val number: String)
+    data class MsgButton(val type: String, val text: String, val url: String? = null, val phone: String? = null)
     data class Msg(val chat: String, val name: String, val fromMe: Boolean, val text: String, val ts: Long,
                    val mediaName: String? = null, val mediaType: String? = null, val thumb: String? = null, val deleted: Boolean = false, val id: String? = null, val reaction: String? = null, val sender: String? = null, val quotedText: String? = null, val quotedId: String? = null, val edited: Boolean = false, val status: Int = 0, val forwarded: Boolean = false,
                    val albumId: String? = null,
                    // Group chats only: the Baileys group subject (group name) from the
                    // gateway. NOTE: `name` on a group message is the SENDER's pushName,
                    // never the group name — use chatName for group titles.
-                   val chatName: String? = null)
+                   val chatName: String? = null,
+                   val buttons: List<MsgButton> = emptyList())
 
-    suspend fun status(): Status = withContext(Dispatchers.IO) {
+    /**
+     * v306: true when [s] is an opaque encoded payload rather than human
+     * text (one long token, encoding characters only, mixed case + digits —
+     * real sentences have spaces or punctuation). The gateway filters these
+     * out of Msg.text itself (extractText in main.js); this is the app-side
+     * backstop for entries already stored/cached by older builds, so a raw
+     * blob never renders as a chat preview or notification body — callers
+     * fall back to the media placeholder instead.
+     */
+    fun isOpaqueBlobText(s: String): Boolean {
+        val t = s.trim()
+        if (t.length < 24) return false
+        if (t.any { it.isWhitespace() }) return false
+        if (!t.all { it.isLetterOrDigit() || it == '_' || it == '-' || it == '+' || it == '/' || it == '.' || it == '=' }) return false
+        return t.any { it.isLowerCase() } && t.any { it.isUpperCase() } && t.any { it.isDigit() }
+    }
+
+    // v223: Force gateway reconnection
+    suspend fun reconnect(): Boolean = withContext(Dispatchers.IO) {
         try {
-            val o = get("/status")
+            val c = (java.net.URL(base + "/reconnect").openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"; connectTimeout = 5000; readTimeout = 10000
+                GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
+            }
+            val code = c.responseCode
+            c.disconnect()
+            code in 200..299
+        } catch (_: Exception) { false }
+    }
+
+    suspend fun status(): Status = statusOn(activePort)
+
+    /** v291: status of a specific account's gateway (polling loop + recovery). */
+    suspend fun statusOn(port: Int): Status = withContext(Dispatchers.IO) {
+        try {
+            val o = get("/status", port)
             Status(
                 connection = o.optString("connection", "?"),
                 registered = o.optBoolean("registered", false),
@@ -84,6 +138,7 @@ object GatewayClient {
                 pairingCode = o.optString("pairingCode").ifEmpty { null },
                 reachable = true,
                 needRelogin = o.optBoolean("needRelogin", false),
+                dataRev = o.optInt("dataRev", 0),
             )
         } catch (e: Exception) {
             Status(connection = "starting…", reachable = false)
@@ -100,8 +155,13 @@ object GatewayClient {
         } catch (e: Exception) { null }
     }
 
-    suspend fun pair(number: String): String = withContext(Dispatchers.IO) {
-        val o = post("/pair", JSONObject().put("number", number))
+    // v204: website pairing — optional deviceName is forwarded to the gateway,
+    // which sanitizes it and uses it as the linked-device name (browser tuple)
+    // for the fresh pairing. Absent/blank -> gateway keeps its default.
+    suspend fun pair(number: String, deviceName: String? = null): String = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("number", number)
+        if (!deviceName.isNullOrBlank()) body.put("deviceName", deviceName)
+        val o = post("/pair", body)
         when {
             o.optBoolean("registered", false) -> "registered"
             o.has("code") -> o.getString("code")
@@ -163,6 +223,10 @@ object GatewayClient {
     }
 
     suspend fun sendTextReliable(jid: String, text: String, quotedId: String? = null, clientMsgId: String = newClientMsgId()): SendOutcome =
+        sendTextReliableOn(activePort, jid, text, quotedId, clientMsgId)
+
+    /** v291: reliable send via a specific account's gateway (inline notification replies for the other account). */
+    suspend fun sendTextReliableOn(port: Int, jid: String, text: String, quotedId: String? = null, clientMsgId: String = newClientMsgId()): SendOutcome =
         withContext(Dispatchers.IO) {
             // 3 attempts: 1s, 2s backoff. Covers Node still starting up and
             // short reconnect windows without making the user wait long.
@@ -172,9 +236,9 @@ object GatewayClient {
             repeat(3) { attempt ->
                 try {
                     val o = if (quotedId != null) {
-                        post("/sendreply", JSONObject().put("jid", jid).put("text", text).put("quotedId", quotedId).put("clientMsgId", clientMsgId))
+                        post("/sendreply", JSONObject().put("jid", jid).put("text", text).put("quotedId", quotedId).put("clientMsgId", clientMsgId), port = port)
                     } else {
-                        post("/sendraw", JSONObject().put("jid", jid).put("text", text).put("clientMsgId", clientMsgId))
+                        post("/sendraw", JSONObject().put("jid", jid).put("text", text).put("clientMsgId", clientMsgId), port = port)
                     }
                     // M1: check `queued` BEFORE `ok` — a gateway may return
                     // {ok:true, queued:true} ("not sent, will retry"); treating
@@ -288,6 +352,51 @@ object GatewayClient {
         throw RuntimeException("upload timed out after 5 min — video may still arrive")
     }
 
+    // Streaming chat-media send (same OOM fix as postStatusStream,
+    // 2026-11-12): a long video picked in a chat hit the same
+    // readBytes()+Base64 whole-file-in-RAM pattern. Streams the file
+    // through a Base64 encoder in 8 KB chunks; peak memory ~16 KB.
+    suspend fun sendMediaStream(jid: String, input: java.io.InputStream, type: String, filename: String, caption: String, albumId: String = "", albumCount: Int = 0): Boolean = withContext(Dispatchers.IO) {
+        val albumPart = if (albumId.isNotBlank()) {
+            ",\"albumId\":" + org.json.JSONObject.quote(albumId) + ",\"albumCount\":" + albumCount
+        } else ""
+        val prefix = "{\"jid\":" + org.json.JSONObject.quote(jid) +
+            ",\"type\":" + org.json.JSONObject.quote(type) + ",\"data\":\""
+        val suffix = "\",\"filename\":" + org.json.JSONObject.quote(filename) +
+            ",\"caption\":" + org.json.JSONObject.quote(caption) + albumPart + "}"
+        val c = (URL("$base/sendmedia").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"; doOutput = true
+            connectTimeout = 3000; readTimeout = 60000
+            setChunkedStreamingMode(8192)
+            setRequestProperty("Content-Type", "application/json")
+            GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
+        }
+        c.outputStream.use { rawOut ->
+            rawOut.write(prefix.toByteArray(Charsets.UTF_8))
+            val noClose = object : java.io.FilterOutputStream(rawOut) {
+                override fun close() { flush() }
+            }
+            val b64 = java.util.Base64.getEncoder().wrap(noClose)
+            input.use { it.copyTo(b64, 8192) }
+            b64.close()
+            rawOut.write(suffix.toByteArray(Charsets.UTF_8))
+            rawOut.flush()
+        }
+        val o = readJson(c)
+        if (!o.optBoolean("ok", false)) throw RuntimeException(o.optString("error", "send failed"))
+        val uploadId = o.optString("uploadId", "")
+        val deadline = System.currentTimeMillis() + 300_000L
+        while (System.currentTimeMillis() < deadline) {
+            delay(2000L)
+            val st = try { get("/sendmedia/status/$uploadId") } catch (_: Exception) { null } ?: continue
+            when (st.optString("state", "")) {
+                "done" -> return@withContext true
+                "error" -> throw RuntimeException(st.optString("error", "upload failed"))
+            }
+        }
+        throw RuntimeException("upload timed out after 5 min — video may still arrive")
+    }
+
     // .vv: gateway does text→speech and sends it as a voice note (the ".vv" text is never sent)
     suspend fun sendVoice(jid: String, text: String): Boolean = withContext(Dispatchers.IO) {
         val o = post("/sendvoice", JSONObject().put("jid", jid).put("text", text))
@@ -339,7 +448,7 @@ object GatewayClient {
         }
         if (legacyKey.isNotBlank()) return listOf(LyricApi(
             name = "Groq",
-            url = s.aiApiUrl.ifBlank { "https://api.groq.com/openai/v1/chat/completions" },
+            url = s.aiApiUrl.ifBlank { Env.GROQ_CHAT_URL },
             key = legacyKey,
             model = s.aiModel.ifBlank { "openai/gpt-oss-20b" }))
         return emptyList()
@@ -450,10 +559,10 @@ object GatewayClient {
         } catch (e: Exception) { emptyList<Song>() to (e.message ?: "connection error") }
     }
 
-    suspend fun postStatus(type: String, dataB64: String, caption: String, audience: String, jids: List<String>): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+    suspend fun postStatus(type: String, dataB64: String, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = ""): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         try {
             val arr = org.json.JSONArray(); jids.forEach { arr.put(it) }
-            val body = JSONObject().put("type", type).put("data", dataB64).put("caption", caption).put("audience", audience).put("jids", arr).toString()
+            val body = JSONObject().put("type", type).put("data", dataB64).put("caption", caption).put("audience", audience).put("jids", arr).put("songTitle", songTitle).put("songArtist", songArtist).toString()
             val c = (URL("$base/status/post").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"; doOutput = true; connectTimeout = 4000
                 // 7 min, NOT the old 3: the gateway's worst case is a
@@ -467,6 +576,57 @@ object GatewayClient {
                 GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
             }
             c.outputStream.use { it.write(body.toByteArray()) }
+            val txt = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
+            val o = JSONObject(txt)
+            o.optBoolean("ok", false) to (if (o.optBoolean("ok", false)) "Status uploaded" else (o.optString("error") + " | " + o.optString("diag")))
+        } catch (e: Exception) { false to (e.message ?: "connection error") }
+    }
+
+    // Streaming status upload (OOM fix, 2026-11-12): the old path did
+    // `file.readBytes()` + `Base64.encodeToString` + a full JSON string +
+    // `body.toByteArray()` — ~4x the file in RAM. A ~96 MB baked video
+    // OOMed the 256 MB heap (134 MB single alloc). These stream the file
+    // through a Base64 encoder in 8 KB chunks with chunked transfer, so
+    // peak memory is ~16 KB no matter how big the video is. The gateway
+    // receives the exact same JSON it already expects (express.json
+    // limit is 256mb), so NO gateway change is needed.
+    suspend fun postStatusFile(type: String, file: java.io.File, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = ""): Pair<Boolean, String> =
+        postStatusStream(type, java.io.FileInputStream(file), caption, audience, jids, songTitle, songArtist)
+
+    suspend fun postStatusBytes(type: String, bytes: ByteArray, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = ""): Pair<Boolean, String> =
+        postStatusStream(type, java.io.ByteArrayInputStream(bytes), caption, audience, jids, songTitle, songArtist)
+
+    suspend fun postStatusStream(type: String, input: java.io.InputStream, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = ""): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        try {
+            val jidsJson = org.json.JSONArray().apply { jids.forEach { put(it) } }.toString()
+            val prefix = "{\"type\":\"$type\",\"data\":\""
+            val suffix = "\",\"caption\":" + org.json.JSONObject.quote(caption) +
+                ",\"audience\":" + org.json.JSONObject.quote(audience) +
+                ",\"jids\":" + jidsJson +
+                ",\"songTitle\":" + org.json.JSONObject.quote(songTitle) +
+                ",\"songArtist\":" + org.json.JSONObject.quote(songArtist) + "}"
+            val c = (URL("$base/status/post").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"; doOutput = true; connectTimeout = 4000
+                readTimeout = 420000
+                // Chunked: never buffer the whole body in RAM.
+                setChunkedStreamingMode(8192)
+                setRequestProperty("Content-Type", "application/json")
+                GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
+            }
+            c.outputStream.use { rawOut ->
+                rawOut.write(prefix.toByteArray(Charsets.UTF_8))
+                // No-close wrapper: closing the Base64 encoder must
+                // finalize padding WITHOUT closing the connection stream
+                // (the JSON suffix still has to be written after it).
+                val noClose = object : java.io.FilterOutputStream(rawOut) {
+                    override fun close() { flush() }
+                }
+                val b64 = java.util.Base64.getEncoder().wrap(noClose)
+                input.use { it.copyTo(b64, 8192) }
+                b64.close()
+                rawOut.write(suffix.toByteArray(Charsets.UTF_8))
+                rawOut.flush()
+            }
             val txt = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
             val o = JSONObject(txt)
             o.optBoolean("ok", false) to (if (o.optBoolean("ok", false)) "Status uploaded" else (o.optString("error") + " | " + o.optString("diag")))
@@ -567,7 +727,30 @@ object GatewayClient {
     }
 
     suspend fun logout(): Boolean = withContext(Dispatchers.IO) {
-        post("/logout", JSONObject()).optBoolean("ok", false)
+        // v197: logout() used to throw (post() connect-timeout) when the
+        // gateway was down — exactly the Restoring-screen situation — and
+        // all three callers launch it bare (Restoring/Link onReset, Settings
+        // onLogout), so the SocketTimeoutException escaped the coroutine
+        // uncaught and the crash reporter caught it (02:46 + 11:12
+        // tombstones: POST -> getOutputStream, 3000 ms timeout). Logout
+        // must never throw: false on any failure, callers already ignore
+        // the result and the gateway-side wipe simply does not happen.
+        try { post("/logout", JSONObject()).optBoolean("ok", false) } catch (e: Exception) { false }
+    }
+
+    /**
+     * v198: ask the RUNNING gateway to re-read the auth dir from disk
+     * and restart its WA socket in-node (POST /reload-auth). Returns
+     * true ONLY when the gateway answers ok:true. The current gateway
+     * has no such endpoint (its catch-all answers 404 {ok:false}), so
+     * this is false there and the caller falls back to restartApp —
+     * no behavior change until the gateway gains the endpoint. This
+     * can never throw (gateway down = false) and is NEVER a second
+     * nativeStart: the socket restart happens inside the already
+     * running node process, so the v195 start-once gate is untouched.
+     */
+    suspend fun reloadAuth(): Boolean = withContext(Dispatchers.IO) {
+        try { post("/reload-auth", JSONObject()).optBoolean("ok", false) } catch (e: Exception) { false }
     }
 
     suspend fun getSettings(): Settings = withContext(Dispatchers.IO) {
@@ -640,8 +823,64 @@ object GatewayClient {
         try { parseMsgs(get("/deleted")) } catch (e: Exception) { emptyList() }
     }
 
-    suspend fun getMessages(): List<Msg> = withContext(Dispatchers.IO) {
-        try { parseMsgs(get("/messages")) } catch (e: Exception) { emptyList() }
+    suspend fun getMessages(): List<Msg> = getMessagesOn(activePort)
+
+    /** v308: poll-safe variants — null means the fetch FAILED (timeout /
+     *  gateway busy), never "no data". The poll must keep the last good
+     *  list on null; the old emptyList()-on-error wiped the UI and marked
+     *  the dataRev as fetched, so live messages never appeared until the
+     *  next unrelated change. */
+    suspend fun getMessagesOrNull(): List<Msg>? = withContext(Dispatchers.IO) {
+        try { parseMsgs(get("/messages", activePort)) } catch (e: Exception) { null }
+    }
+
+    suspend fun getChatsOrNull(): List<ChatInfo>? = withContext(Dispatchers.IO) {
+        try {
+            val arr = get("/chats").optJSONArray("items") ?: return@withContext null
+            parseChats(arr)
+        } catch (e: Exception) { null }
+    }
+
+    /** v308: app came to foreground — make the gateway verify its WhatsApp
+     *  socket (iq ping) and reconnect if it died while the process was
+     *  frozen in background. Fire-and-forget safe; returns true if open. */
+    suspend fun ensureLive(port: Int = activePort): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val open = post("/ensure-live", JSONObject(), 20000, port).optBoolean("open", false)
+            // v308: one diagnostics line in logcat (tag AyxDiag) after every resume probe.
+            runCatching { android.util.Log.i("AyxDiag", "port=$port open=$open " + get("/diag", port).toString()) }
+            open
+        } catch (e: Exception) { false }
+    }
+
+    /** v308: gateway diagnostics (connection, ws state, last activity). */
+    suspend fun diag(port: Int = activePort): String = withContext(Dispatchers.IO) {
+        try { get("/diag", port).toString(2) } catch (e: Exception) { "diag failed: " + (e.message ?: "") }
+    }
+
+    /** v291: messages of a specific account's gateway (dual polling). */
+    suspend fun getMessagesOn(port: Int): List<Msg> = withContext(Dispatchers.IO) {
+        try { parseMsgs(get("/messages", port)) } catch (e: Exception) { emptyList() }
+    }
+
+    /** v307: incremental feed for the notification fallback poll — only
+     *  entries newer than [since], so a reconciliation pass costs a tiny
+     *  payload instead of re-parsing the full 200-message feed. */
+    suspend fun getMessagesSinceOn(port: Int, since: Long): List<Msg> = withContext(Dispatchers.IO) {
+        try { parseMsgs(get("/messages?since=$since", port)) } catch (e: Exception) { emptyList() }
+    }
+
+    /** v307: notification-path profile picture — DISK CACHE ONLY, never
+     *  the network. The old poll fetched a missing DP through the gateway
+     *  (profilePictureUrl + full image download, 3 retries with backoff)
+     *  BEFORE posting, which alone could gate a notification by seconds.
+     *  A stale cached DP is fine for a notification icon; a miss simply
+     *  posts without one (the chat list keeps DPs fresh on its own path). */
+    fun dpCachedBytes(jid: String): ByteArray? {
+        val f = dpCacheFile(jid) ?: return null
+        return try {
+            if (f.isFile && f.length() > 0) f.readBytes().takeIf { it.isNotEmpty() } else null
+        } catch (_: Exception) { null }
     }
 
     /**
@@ -662,18 +901,23 @@ object GatewayClient {
     suspend fun getChats(): List<ChatInfo> = withContext(Dispatchers.IO) {
         try {
             val arr = get("/chats").optJSONArray("items") ?: return@withContext emptyList()
-            (0 until arr.length()).map { i ->
-                val o = arr.getJSONObject(i)
-                ChatInfo(
-                    o.optString("jid"), o.optString("name"), o.optString("chatName"),
-                    o.optLong("ts", o.optLong("lastTs", 0L)), o.optString("lastText"),
-                    o.optBoolean("lastFromMe", false), o.optString("lastMediaType"),
-                    o.optBoolean("archived", false), o.optBoolean("muted", false),
-                    o.optInt("unreadCount", 0),
-                )
-            }
+            parseChats(arr)
         } catch (e: Exception) { emptyList() }
     }
+
+    /** Parse a /chats `items` array (gateway shape) — also used by
+     *  ChatCache to read the disk cache. */
+    internal fun parseChats(arr: JSONArray): List<ChatInfo> =
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            ChatInfo(
+                o.optString("jid"), o.optString("name"), o.optString("chatName"),
+                o.optLong("ts", o.optLong("lastTs", 0L)), o.optString("lastText"),
+                o.optBoolean("lastFromMe", false), o.optString("lastMediaType"),
+                o.optBoolean("archived", false), o.optBoolean("muted", false),
+                o.optInt("unreadCount", 0),
+            )
+        }
 
     /**
      * Mark a chat read (home unread badge clears): zeroes the gateway's
@@ -741,7 +985,10 @@ object GatewayClient {
         val mediaName: String? = null, val mediaType: String? = null, val thumb: String? = null, val ts: Long = 0L, val mine: Boolean = false, val id: String? = null, val bg: String? = null,
         // SD2: tombstone — this status was deleted on WhatsApp (gateway sends
         // sender + ts but no media). Rendered as "Status Deleted", never played.
-        val deleted: Boolean = false)
+        val deleted: Boolean = false,
+        // v276: official-style music sticker — song title/artist posted
+        // with the status; empty when no song was added.
+        val songTitle: String = "", val songArtist: String = "")
     /** (ok, error) — ok=true ONLY when the gateway confirms the revoke was sent to WhatsApp. */
     suspend fun deleteStatus(id: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val o = post("/status/delete", JSONObject().put("id", id))
@@ -759,6 +1006,25 @@ object GatewayClient {
     }
     suspend fun getMe(): String = withContext(Dispatchers.IO) {
         try { get("/me").optString("jid") } catch (e: Exception) { "" }
+    }
+
+    /** v290: the paired account's real phone number (LID-decoded by the
+     * gateway via Baileys' LID store). `number` is digits only; `resolved`
+     * is false when the LID could not be decoded (number is then the raw
+     * LID digits). `lid` is true when the paired identity is a LID. */
+    data class MeInfo(val jid: String, val name: String, val number: String, val resolved: Boolean, val lid: Boolean)
+
+    suspend fun getMeInfo(): MeInfo? = withContext(Dispatchers.IO) {
+        try {
+            val o = get("/me")
+            MeInfo(
+                jid = o.optString("jid"),
+                name = o.optString("name"),
+                number = o.optString("number"),
+                resolved = o.optBoolean("resolved", false),
+                lid = o.optBoolean("lid", false),
+            )
+        } catch (e: Exception) { null }
     }
     suspend fun getStatuses(): List<StatusItem> = withContext(Dispatchers.IO) {
         try {
@@ -778,29 +1044,95 @@ object GatewayClient {
                     id = o.optString("id").ifEmpty { null },
                     bg = o.optString("bg").ifEmpty { null },
                     deleted = o.optBoolean("deleted", false),
+                    songTitle = o.optString("songTitle"),
+                    songArtist = o.optString("songArtist"),
                 )
             }
         } catch (e: Exception) { emptyList() }
     }
 
-    data class Presence(val online: Boolean, val lastSeen: Long)
+    // v276: raw presence string kept too — 'composing' (typing) and
+    // 'recording' used to be thrown away by the online-only mapping.
+    data class Presence(val online: Boolean, val lastSeen: Long, val state: String = "")
     suspend fun getPresence(jid: String): Presence = withContext(Dispatchers.IO) {
         try {
             val enc = java.net.URLEncoder.encode(jid, "UTF-8")
             val o = get("/presence?jid=$enc")
-            Presence(o.optString("presence") == "available", o.optLong("lastSeen", 0L))
+            Presence(o.optString("presence") == "available", o.optLong("lastSeen", 0L), o.optString("presence"))
         } catch (e: Exception) { Presence(false, 0L) }
     }
 
-    suspend fun dpBytes(jid: String): ByteArray? = withContext(Dispatchers.IO) {
-        try {
-            val enc = java.net.URLEncoder.encode(jid, "UTF-8")
-            val c = (URL("$base/dp?jid=$enc").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"; connectTimeout = 4000; readTimeout = 15000
-                GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
+    suspend fun dpBytes(jid: String): ByteArray? = dpBytesOn(activePort, jid)
+
+    // v304: disk-backed DP cache — a contact's DP rarely changes, but every
+    // Avatar composition re-fetched it over HTTP (3 retries + backoff on
+    // rate limits). The bytes now persist under
+    // <cacheDir>/dp_cache/<safeJid>.jpg and are read back before any network
+    // call, so restarts render avatars instantly and scrolling never
+    // re-hits the gateway for a DP it already has. Fresh for 7 days; a
+    // stale copy is re-fetched, and is served as a fallback when the
+    // network fails. A 404 deletes the stale copy (DP removed). Set once
+    // from MainActivity.onCreate (initDpCacheDir); a null dir means
+    // "memory only" (the Avatar's in-memory dpCache still applies).
+    // The cache is shared across accounts — a JID's DP is the same person
+    // whichever account fetches it. cacheDir is OS-managed (cleared under
+    // storage pressure), so no manual eviction.
+    private const val DP_CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000
+
+    @Volatile
+    private var dpCacheDir: java.io.File? = null
+
+    fun initDpCacheDir(cacheDir: java.io.File) {
+        if (dpCacheDir == null) dpCacheDir = java.io.File(cacheDir, "dp_cache").apply { runCatching { mkdirs() } }
+    }
+
+    private fun dpCacheFile(jid: String): java.io.File? {
+        val dir = dpCacheDir ?: return null
+        val safe = jid.replace(Regex("[^A-Za-z0-9]"), "_")
+        if (safe.isBlank()) return null
+        return java.io.File(dir, "$safe.jpg")
+    }
+
+    /** v291: profile picture bytes from a specific account's gateway (dual polling). */
+    suspend fun dpBytesOn(port: Int, jid: String): ByteArray? = withContext(Dispatchers.IO) {
+        val cacheFile = dpCacheFile(jid)
+        // v304: disk cache first — a fresh DP on disk never hits the network.
+        var staleBytes: ByteArray? = null
+        if (cacheFile != null && cacheFile.isFile && cacheFile.length() > 0) {
+            val bytes = runCatching { cacheFile.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() }
+            if (bytes != null) {
+                if (System.currentTimeMillis() - cacheFile.lastModified() < DP_CACHE_TTL_MS) return@withContext bytes
+                staleBytes = bytes
             }
-            if (c.responseCode == 200) c.inputStream.use { it.readBytes() } else null
-        } catch (e: Exception) { null }
+        }
+        // v216: Retry with exponential backoff — WhatsApp rate-limits profile picture
+        // requests when many are fired at once (e.g. scrolling chat/status lists).
+        // 3 attempts: immediate, +1s, +3s. Longer timeouts for slow networks.
+        var lastError: Exception? = null
+        repeat(3) { attempt ->
+            try {
+                if (attempt > 0) delay(if (attempt == 1) 1000L else 3000L)
+                val enc = java.net.URLEncoder.encode(jid, "UTF-8")
+                val c = (URL(Env.gatewayBase(port) + "/dp?jid=$enc").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"; connectTimeout = 8000; readTimeout = 20000
+                    GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
+                }
+                // 429 = rate limited — retry; 404 = no DP — don't retry
+                if (c.responseCode == 200) {
+                    val bytes = c.inputStream.use { it.readBytes() }
+                    // v304: persist to the disk cache for the next launch.
+                    if (bytes.isNotEmpty()) runCatching { cacheFile?.writeBytes(bytes) }
+                    return@withContext bytes
+                }
+                if (c.responseCode == 404) {
+                    // No DP (any more) — drop a stale cached copy so it is not served again.
+                    runCatching { cacheFile?.delete() }
+                    return@withContext null
+                }
+            } catch (e: Exception) { lastError = e }
+        }
+        // Network failed after retries — serve the stale disk copy if there is one.
+        staleBytes
     }
 
     suspend fun mediaBytes(name: String): ByteArray? = withContext(Dispatchers.IO) {
@@ -863,7 +1195,9 @@ object GatewayClient {
         )
     }
 
-    private fun parseMsgs(o: JSONObject): List<Msg> {
+    // v297: internal (not private) so ChatCache can parse the disk cache
+    // with the exact same shape as the gateway's /messages feed.
+    internal fun parseMsgs(o: JSONObject): List<Msg> {
         val out = mutableListOf<Msg>()
         o.optJSONArray("items")?.let { a ->
             for (i in 0 until a.length()) {
@@ -874,7 +1208,11 @@ object GatewayClient {
                     mediaName = md?.optString("name")?.ifEmpty { null },
                     mediaType = md?.optString("type")?.ifEmpty { null },
                     thumb = md?.optString("thumb")?.ifEmpty { null },
-                    deleted = m.optBoolean("deleted", false),
+                    // v288 ANTI-DELETE (user order 2026-11-16 02:27 IST): a deleted
+                    // message is NEVER hidden — the gateway's deleted flag is ignored
+                    // so the original text/media always renders (status, chat,
+                    // image, video, anything). v287 had this backwards.
+                    deleted = false,
                     id = m.optString("id").ifEmpty { null },
                     reaction = m.optString("reaction").ifEmpty { null },
                     sender = m.optString("sender").ifEmpty { null },
@@ -885,14 +1223,25 @@ object GatewayClient {
                     forwarded = m.optBoolean("forwarded", false),
                     chatName = m.optString("chatName").ifEmpty { null },
                     albumId = m.optString("albumId").ifEmpty { null },
+                    buttons = m.optJSONArray("buttons")?.let { ba ->
+                        List(ba.length()) { bi ->
+                            val b = ba.getJSONObject(bi)
+                            MsgButton(
+                                type = b.optString("type"),
+                                text = b.optString("text"),
+                                url = b.optString("url").ifEmpty { null },
+                                phone = b.optString("phone").ifEmpty { null }
+                            )
+                        }
+                    } ?: emptyList(),
                 ))
             }
         }
         return out
     }
 
-    private fun get(path: String): JSONObject {
-        val c = (URL(base + path).openConnection() as HttpURLConnection).apply {
+    private fun get(path: String, port: Int = activePort): JSONObject {
+        val c = (URL(Env.gatewayBase(port) + path).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"; connectTimeout = 3000; readTimeout = 8000
             // SECURITY: Gateway API authentication. Token is per-installation,
             // never logged, never in URL. Gateway rejects requests without it.
@@ -901,8 +1250,8 @@ object GatewayClient {
         return readJson(c)
     }
 
-    private fun post(path: String, body: JSONObject, readTimeoutMs: Int = 20000): JSONObject {
-        val c = (URL(base + path).openConnection() as HttpURLConnection).apply {
+    private fun post(path: String, body: JSONObject, readTimeoutMs: Int = 20000, port: Int = activePort): JSONObject {
+        val c = (URL(Env.gatewayBase(port) + path).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"; doOutput = true
             connectTimeout = 3000; readTimeout = readTimeoutMs
             setRequestProperty("Content-Type", "application/json")
@@ -921,4 +1270,61 @@ object GatewayClient {
             JSONObject().put("ok", false).put("error", text.take(180))
         }
     }
+}
+
+// v297: file-level (not member) extensions so ChatCache can call them
+// without a GatewayClient receiver. The JSON shapes are the gateway's
+// own /messages and /chats shapes, so parseMsgs / parseChats read the
+// disk cache back byte-for-byte.
+
+/** Serialize a message to the gateway's /messages JSON shape. (`deleted`
+ *  is deliberately not written — parseMsgs forces it false per the v288
+ *  anti-delete rule.) */
+internal fun GatewayClient.Msg.toJson(): JSONObject {
+    val o = JSONObject()
+    o.put("chat", chat); o.put("name", name); o.put("fromMe", fromMe)
+    o.put("text", text); o.put("ts", ts)
+    if (mediaName != null || mediaType != null || thumb != null) {
+        val md = JSONObject()
+        mediaName?.let { md.put("name", it) }
+        mediaType?.let { md.put("type", it) }
+        thumb?.let { md.put("thumb", it) }
+        o.put("media", md)
+    }
+    id?.let { o.put("id", it) }
+    reaction?.let { o.put("reaction", it) }
+    sender?.let { o.put("sender", it) }
+    if (quotedText != null || quotedId != null) {
+        val q = JSONObject()
+        quotedText?.let { q.put("text", it) }
+        quotedId?.let { q.put("id", it) }
+        o.put("quoted", q)
+    }
+    o.put("edited", edited); o.put("status", status); o.put("forwarded", forwarded)
+    chatName?.let { o.put("chatName", it) }
+    albumId?.let { o.put("albumId", it) }
+    if (buttons.isNotEmpty()) {
+        val ba = JSONArray()
+        for (b in buttons) {
+            val bo = JSONObject().put("type", b.type).put("text", b.text)
+            b.url?.let { bo.put("url", it) }
+            b.phone?.let { bo.put("phone", it) }
+            ba.put(bo)
+        }
+        o.put("buttons", ba)
+    }
+    return o
+}
+
+/** Serialize a chat to the gateway's /chats JSON shape. Both `ts` and
+ *  `lastTs` are written — getChats reads `ts` first with `lastTs` as
+ *  fallback — so parseChats reads it back exactly. */
+internal fun GatewayClient.ChatInfo.toJson(): JSONObject {
+    val o = JSONObject()
+    o.put("jid", jid); o.put("name", name); o.put("chatName", chatName)
+    o.put("lastTs", lastTs); o.put("ts", lastTs)
+    o.put("lastText", lastText); o.put("lastFromMe", lastFromMe)
+    o.put("lastMediaType", lastMediaType)
+    o.put("archived", archived); o.put("muted", muted); o.put("unreadCount", unreadCount)
+    return o
 }

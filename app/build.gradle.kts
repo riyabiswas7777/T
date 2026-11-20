@@ -11,8 +11,8 @@ android {
         applicationId = "ayx.whatsapp"
         minSdk = 24
         targetSdk = 34
-        versionCode = 182
-        versionName = "7.18"
+        versionCode = 307
+        versionName = "8.43"
 
         ndk {
             // Ship arm64 only for the spike (covers essentially all modern phones).
@@ -99,6 +99,14 @@ android {
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
+    // v297: system splash is made invisible (transparent icon, dark bg) so
+    // only the Compose splash shows — core-splashscreen drives it.
+    // v304: 1.2.0 REVERTED to 1.0.1 — 1.2.0 pins kotlin-stdlib 2.0.21
+    // (metadata 2.0), which the Kotlin 1.9.24 compiler cannot read
+    // ("Incompatible classes", CI run 44362281349 failed). 1.0.1 pins
+    // kotlin-stdlib 1.6.21 and still defines every unprefixed
+    // windowSplashScreen* attr used by the themes, so Patch 1 is unaffected.
+    implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
     implementation("androidx.activity:activity-compose:1.9.1")
@@ -112,6 +120,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended")
     implementation("com.google.zxing:core:3.5.3")   // QR generation for Support Development
     implementation("androidx.emoji2:emoji2:1.5.0")   // consistent colour emoji (downloadable, no APK size)
+    // v209: CameraX removed — back to system default camera per user order.
     implementation("androidx.security:security-crypto:1.0.0")       // EncryptedSharedPreferences for the AyX Group token
     implementation("com.google.android.gms:play-services-auth:21.3.0")   // Google sign-in + Drive token for Drive Backup (v171; no web client ID needed — resolves the Android OAuth client by package + SHA-1)
     implementation("androidx.work:work-runtime-ktx:2.9.0")          // periodic AyX updates sync (no Firebase in this app)

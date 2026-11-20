@@ -3,11 +3,16 @@
     xmlns:tools="http://schemas.android.com/tools">
 
         <uses-permission android:name="android.permission.CAMERA" />
+        <!-- v280: in-app status media picker reads device photos/videos -->
+        <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+        <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+        <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- v274: direct Vibrator haptics (lookFeelHaptic) — normal permission, auto-granted -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
@@ -16,6 +21,25 @@
          and OEM battery savers can still block them. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- v234: notification permission re-added per user order (was removed in v199) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- v197: Android 11+ package visibility — without <queries>, intent
+         resolution is blind and resolveActivity() returns null even with
+         mail apps installed (the v196 crash-dialog "No mail app found"
+         toast on a device that HAS Gmail/Proton/Hotmail). These entries
+         let the crash-report mail chooser see every mail app. Not a
+         permission; no new data access. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.SENDTO" />
+            <data android:scheme="mailto" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="message/rfc822" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="false"
@@ -30,6 +54,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:theme="@style/Theme.WhatsAyX.Starting"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -51,14 +76,129 @@
             </intent-filter>
         </activity>
 
+        <!-- v298: alternate app icons (Settings → Appearance → App Icon).
+             Each alias is a separate launcher entry pointing at MainActivity;
+             only one component (MainActivity or one alias) is enabled at a
+             time — AppIconManager toggles them. All start disabled except
+             MainActivity itself. -->
+        <activity-alias
+            android:name=".IconAxAurora"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ax_aurora"
+            android:roundIcon="@mipmap/ic_launcher_ax_aurora"
+            android:label="WhatsAyX">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconAyxAurora"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ayx_aurora"
+            android:roundIcon="@mipmap/ic_launcher_ayx_aurora"
+            android:label="WhatsAyX">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconAyxGreen"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ayx_green"
+            android:roundIcon="@mipmap/ic_launcher_ayx_green"
+            android:label="WhatsAyX">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconAxPeri"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ax_peri"
+            android:roundIcon="@mipmap/ic_launcher_ax_peri"
+            android:label="WhatsAyX">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconAyxPeri"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ayx_peri"
+            android:roundIcon="@mipmap/ic_launcher_ayx_peri"
+            android:label="WhatsAyX">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".IconAxGreen"
+            android:targetActivity=".MainActivity"
+            android:enabled="false"
+            android:exported="true"
+            android:icon="@mipmap/ic_launcher_ax_green"
+            android:roundIcon="@mipmap/ic_launcher_ax_green"
+            android:label="WhatsAyX">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
+        <!-- v307: PLAIN background service (v292-style lifecycle). v306
+             made it a foreground service, but the user ordered BOTH
+             persistent notices removed ("Dono hata de", 2026-11-19) with
+             the delay trade-off explained and accepted — so there is NO
+             foreground service for the gateways anymore: no
+             foregroundServiceType, no persistent notification. While the
+             process lives, notifications are event-driven and instant;
+             if the process is killed they wait for the next app open.
+             stopWithTask=false stays (not an FGS attribute): a recents
+             swipe does not stop the service. -->
         <service
             android:name=".NodeService"
+            android:exported="false"
+            android:stopWithTask="false" />
+        <!-- v289: Broadcast sending keeps going after Back / app-close.
+             Foreground service with a specialUse subtype; the subtype
+             describes the user-started broadcast send loop. -->
+        <service
+            android:name=".BroadcastService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Self-hosted WhatsApp gateway engine kept alive for the user's own account" />
+                android:value="User-started WhatsApp broadcast kept alive until every message is sent" />
         </service>
+        <!-- v291: second WhatsApp account's gateway in its own process
+             (:gateway2). Embedded node::Start asserts if called twice in
+             one OS process, so the second gateway cannot live in the main
+             process.
+             v307: PLAIN background service (v306 made it a foreground
+             service too, but the user ordered BOTH persistent notices
+             removed — there is no gateway foreground service anymore).
+             Kept alive by its allowed start contexts + NodeService's
+             watchdog restarts while the main process lives. -->
+        <service
+            android:name=".Gateway2Service"
+            android:exported="false"
+            android:process=":gateway2"
+            android:stopWithTask="false" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -100,3 +240,4 @@
         </provider>
     </application>
 </manifest>
+

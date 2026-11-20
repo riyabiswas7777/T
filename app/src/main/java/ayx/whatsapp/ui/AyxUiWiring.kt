@@ -89,15 +89,23 @@ fun ayxDialogAlpha(baseAlpha: Float = 1f): Float =
 fun <T> AyxAnimatedScreen(
     targetState: T,
     isChat: Boolean = false,
+    // v268: when true for the incoming target, the switch is instant (no
+    // enter/exit animation, no motion blur). Used for returning to the
+    // home chat list from Settings/Profile: the full-screen scale+fade
+    // ran on every return and the list inside the animating container
+    // dropped the first scroll gestures — read as a scroll "lock".
+    instantWhenTarget: (T) -> Boolean = { false },
     content: @Composable (T) -> Unit,
 ) {
     val style = UiAnimationSettings.animationStyle.value
     val motionBlur = UiAnimationSettings.motionBlurEnabled.value && !isChat
+    val instant = instantWhenTarget(targetState)
     // Transient motion-blur: max radius at switch, decays to 0 over ~300ms.
-    // Skipped for chat screens (see isChat) and for non-Zoom styles.
-    var blurActive by remember(targetState) { mutableStateOf(motionBlur && style == AnimationStyle.ZOOM) }
+    // Skipped for chat screens (see isChat), for non-Zoom styles, and for
+    // instant targets (no transition = nothing to blur).
+    var blurActive by remember(targetState) { mutableStateOf(motionBlur && style == AnimationStyle.ZOOM && !instant) }
     LaunchedEffect(targetState) {
-        if (motionBlur && style == AnimationStyle.ZOOM) {
+        if (motionBlur && style == AnimationStyle.ZOOM && !instant) {
             blurActive = true
             delay(300)
             blurActive = false
@@ -107,7 +115,10 @@ fun <T> AyxAnimatedScreen(
     }
     AnimatedContent(
         targetState = targetState,
-        transitionSpec = { ayxTransitionFor(if (isChat) AnimationStyle.FADE else style) },
+        transitionSpec = {
+            if (instantWhenTarget(targetState)) EnterTransition.None togetherWith ExitTransition.None
+            else ayxTransitionFor(if (isChat) AnimationStyle.FADE else style)
+        },
         label = "ayxScreen",
     ) { slotState ->
         Box(
@@ -124,61 +135,65 @@ fun <T> AyxAnimatedScreen(
 fun AyxAnimatedScreen(
     screenKey: Any,
     isChat: Boolean = false,
+    instantWhenTarget: (Any) -> Boolean = { false },
     content: @Composable () -> Unit,
 ) {
-    AyxAnimatedScreen(targetState = screenKey, isChat = isChat) { content() }
+    AyxAnimatedScreen(targetState = screenKey, isChat = isChat, instantWhenTarget = instantWhenTarget) { content() }
 }
 
 private fun ayxTransitionFor(style: AnimationStyle) =
+    // v190 (A): every fade companion uses the same FastOutSlowInEasing as
+    // its slide/scale partner (durations/distances unchanged) — a linear
+    // fade under an eased slide read as uneven motion on every open.
     when (style) {
         AnimationStyle.ZOOM -> (
             scaleIn(
                 animationSpec = tween(300, easing = FastOutSlowInEasing),
                 initialScale = 0.95f,
-            ) + fadeIn(animationSpec = tween(250))
+            ) + fadeIn(animationSpec = tween(250, easing = FastOutSlowInEasing))
             ) togetherWith (
             scaleOut(
                 animationSpec = tween(300, easing = FastOutSlowInEasing),
                 targetScale = 0.95f,
-            ) + fadeOut(animationSpec = tween(250))
+            ) + fadeOut(animationSpec = tween(250, easing = FastOutSlowInEasing))
             )
-        AnimationStyle.FADE -> fadeIn(animationSpec = tween(250)) togetherWith
-            fadeOut(animationSpec = tween(250))
+        AnimationStyle.FADE -> fadeIn(animationSpec = tween(250, easing = FastOutSlowInEasing)) togetherWith
+            fadeOut(animationSpec = tween(250, easing = FastOutSlowInEasing))
         AnimationStyle.SLIDE -> (
             slideInHorizontally(
                 animationSpec = tween(300, easing = FastOutSlowInEasing),
-            ) { it / 4 } + fadeIn(animationSpec = tween(250))
+            ) { it / 4 } + fadeIn(animationSpec = tween(250, easing = FastOutSlowInEasing))
             ) togetherWith (
             slideOutHorizontally(
                 animationSpec = tween(300, easing = FastOutSlowInEasing),
-            ) { -it / 4 } + fadeOut(animationSpec = tween(250))
+            ) { -it / 4 } + fadeOut(animationSpec = tween(250, easing = FastOutSlowInEasing))
             )
         AnimationStyle.SLIDE_UP -> (
             slideInVertically(
                 animationSpec = tween(320, easing = FastOutSlowInEasing),
-            ) { it / 3 } + fadeIn(animationSpec = tween(250))
+            ) { it / 3 } + fadeIn(animationSpec = tween(250, easing = FastOutSlowInEasing))
             ) togetherWith (
             slideOutVertically(
                 animationSpec = tween(320, easing = FastOutSlowInEasing),
-            ) { it / 3 } + fadeOut(animationSpec = tween(250))
+            ) { it / 3 } + fadeOut(animationSpec = tween(250, easing = FastOutSlowInEasing))
             )
         AnimationStyle.SCALE -> (
             scaleIn(
                 animationSpec = tween(320, easing = FastOutSlowInEasing),
                 initialScale = 0.85f,
-            ) + fadeIn(animationSpec = tween(250))
+            ) + fadeIn(animationSpec = tween(250, easing = FastOutSlowInEasing))
             ) togetherWith (
             scaleOut(
                 animationSpec = tween(320, easing = FastOutSlowInEasing),
                 targetScale = 1.08f,
-            ) + fadeOut(animationSpec = tween(250))
+            ) + fadeOut(animationSpec = tween(250, easing = FastOutSlowInEasing))
             )
         AnimationStyle.FADE_SLIDE -> (
             slideInVertically(
                 animationSpec = tween(300, easing = FastOutSlowInEasing),
-            ) { it / 5 } + fadeIn(animationSpec = tween(280))
+            ) { it / 5 } + fadeIn(animationSpec = tween(280, easing = FastOutSlowInEasing))
             ) togetherWith (
-            fadeOut(animationSpec = tween(280)) +
+            fadeOut(animationSpec = tween(280, easing = FastOutSlowInEasing)) +
                 slideOutVertically(animationSpec = tween(300, easing = FastOutSlowInEasing)) { -it / 5 }
             )
         AnimationStyle.NONE -> EnterTransition.None togetherWith ExitTransition.None

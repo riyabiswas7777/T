@@ -25,14 +25,32 @@ const {
 
 const PORT = parseInt(process.env.WAGW_PORT || '8765', 10)
 const AUTH_DIR = process.env.WAGW_AUTH_DIR || './auth'
-const SETTINGS_FILE = path.join(path.dirname(AUTH_DIR), 'settings.json')
-const MEDIA_DIR = process.env.WAGW_MEDIA_DIR || path.join(path.dirname(AUTH_DIR), 'media')
-const MESSAGES_FILE = path.join(path.dirname(AUTH_DIR), 'messages.json')
-const NAMES_FILE = path.join(path.dirname(AUTH_DIR), 'names.json')
-const STATUS_FILE = path.join(path.dirname(AUTH_DIR), 'statuses.json')
-const STATUS_DELETED_FILE = path.join(path.dirname(AUTH_DIR), 'status-deleted.json')
-const STATUS_VIEWERS_FILE = path.join(path.dirname(AUTH_DIR), 'status-viewers.json')
-const AIMEM_FILE = path.join(path.dirname(AUTH_DIR), 'aimemory.json')
+// v290: multi-account data dir. Account 1 leaves WAGW_DATA_DIR unset, so
+// DATA_DIR is the historic dirname(AUTH_DIR) and every file stays exactly
+// where it has always been. Account 2 sets WAGW_DATA_DIR to its own folder
+// so its messages/chats/lidmap never mix with account 1.
+const DATA_DIR = process.env.WAGW_DATA_DIR || path.dirname(AUTH_DIR)
+const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json')
+const MEDIA_DIR = process.env.WAGW_MEDIA_DIR || path.join(DATA_DIR, 'media')
+const MESSAGES_FILE = path.join(DATA_DIR, 'messages.json')
+const NAMES_FILE = path.join(DATA_DIR, 'names.json')
+const STATUS_FILE = path.join(DATA_DIR, 'statuses.json')
+const STATUS_DELETED_FILE = path.join(DATA_DIR, 'status-deleted.json')
+const STATUS_VIEWERS_FILE = path.join(DATA_DIR, 'status-viewers.json')
+const AIMEM_FILE = path.join(DATA_DIR, 'aimemory.json')
+// v204: website pairing — custom linked-device name. Stored OUTSIDE AUTH_DIR
+// because POST /pair wipes AUTH_DIR on every fresh pairing.
+const DEVICE_NAME_FILE = path.join(DATA_DIR, 'device_name')
+
+// v204: website pairing — reads the custom device name at socket-creation
+// time (no process restart needed). Sanitized; falls back to 'imayx'.
+function readDeviceName() {
+  try {
+    const raw = fs.readFileSync(DEVICE_NAME_FILE, 'utf8').trim().replace(/\s+/g, ' ')
+    if (/^[A-Za-z0-9 ._-]{1,24}$/.test(raw)) return raw
+  } catch (_) {}
+  return 'imayx'
+}
 
 const logger = pino({ level: 'warn' })
 
@@ -84,6 +102,17 @@ let pairingNumber = null
 let presenceTimer = null
 
 let status = { connection: 'close', registered: false, me: null, lastError: null, needRelogin: false }
+// v304: data revision — increments on every message/chat/receipt change
+// (touchChat, edits, deletes, receipt advances). The app's 1s poll reads
+// it from GET /status and only re-fetches /messages + /chats when it
+// moved, instead of re-fetching + re-parsing both lists every second.
+let _dataRev = 1
+// v298: when status.connection last changed — the watchdog only restarts a
+// 'close'/'connecting' socket that has been stuck in that state for a while,
+// never a healthy handshake that is merely slow.
+let _connStateSince = Date.now()
+// v223: Track chats that received the template (to avoid resending)
+const templateSentChats = new Set()
 
 // v149: the paired identity in modern Baileys is creds.me — creds.registered
 // stays false even for a fully paired, working login (proven against a real
@@ -96,9 +125,14 @@ let settings = {
   alwaysOnline: false,
   autoRead: false,
   autoReplyEnabled: false,
+  templatesEnabled: false,
+  templateMain: '',
+  templateImage: '',
+  templateLang: 'en',
+  templateButtons: '[]',
   autoReplyRules: [],
   aiReplyEnabled: false,
-  aiApiUrl: 'https://api.groq.com/openai/v1/chat/completions',
+  aiApiUrl: process.env.AYX_GROQ_CHAT_URL || 'https://api.groq.com/openai/v1/chat/completions',
   aiApiKey: '',
   aiModel: 'openai/gpt-oss-20b',
   groupAiEnabled: false,
@@ -129,7 +163,7 @@ let settings = {
   // "How do I download AyX WhatsApp?" auto-answer. Always on (no toggle): whoever asks gets the link
   // directly in chat. The real values are pushed from the app's encrypted AyxHere store on connect;
   // this public releases URL is only a safe fallback so it works even before the first sync.
-  ayxDownloadUrl: 'https://github.com/ayxhere/AyXWhatsapp/releases/latest',
+  ayxDownloadUrl: process.env.AYX_DOWNLOAD_URL || 'https://github.com/ayxhere/AyXWhatsapp/releases/latest',
   ayxShareMsg: 'AyX WhatsApp — a smarter WhatsApp with on-device AI (auto-reply, voice notes, AI status). Download the latest APK here:',
 }
 
@@ -165,7 +199,7 @@ async function baileysGetMessage(key) {
 // persist to disk (debounced) so decrypt-retries (getMessage above) keep
 // working after a gateway restart.
 const RAWSTORE_CAP = 2000
-const RAWSTORE_FILE = path.join(path.dirname(AUTH_DIR), 'rawstore.json')
+const RAWSTORE_FILE = path.join(DATA_DIR, 'rawstore.json')
 const RAWSTORE_DISK_CAP = 500
 const _outgoingRawIds = []   // oldest-first ids of OUTGOING sends (the disk list)
 let _rawStoreDirty = false
@@ -254,6 +288,7 @@ const chatHistory = new Map()  // jid -> [{ role:'user'|'assistant', content }] 
 const dpCache = new Map()      // jid -> profile picture url (or null)
 const contacts = new Map()     // jid -> { name, notify }
 const presences = new Map()
+const presenceSubscribed = new Set()   // v281: JIDs already subscribed (subscribe once, not per poll)
 let statusViewers = {}  // statusId -> { viewerJid: lastViewMs }    // jid -> { presence, lastSeen }
 // v146: statusViewers is PERSISTED (status-viewers.json) like every
 // other dataset here. It used to live in RAM only — the one dataset
@@ -300,6 +335,7 @@ try {
   const loaded = JSON.parse(fs.readFileSync(STATUS_FILE, 'utf8'))
   const cutoff = Date.now() - 24 * 3600 * 1000
   if (Array.isArray(loaded)) statuses = loaded.filter(x => x && x.ts && x.ts > cutoff)
+  for (const x of statuses) if (x && looksLikeOpaqueBlob(x.text)) x.text = ''   // v306: same blob heal as loadMessages
 } catch (_) { statuses = [] }
 // SD2: tombstones for statuses deleted on WhatsApp (by the contact, or by me on
 // another device). Sender + name + ts survive; media does not. Persisted so a
@@ -325,7 +361,26 @@ try {
 //  - every stored message (remember() + history) updates last-*
 // Persisted to chats.json so the list survives restarts. Contacts are
 // NEVER turned into chat rows (address book != chat list).
-const CHATS_FILE = path.join(path.dirname(AUTH_DIR), 'chats.json')
+const CHATS_FILE = path.join(DATA_DIR, 'chats.json')
+// v297: initial-sync flag — the first messaging-history.set after pairing
+// is the ONLY bulk history apply. On later restarts the history payload
+// is NOT re-applied in bulk: the dedupe in handleHistory already skips
+// every message already in msgStore, so only genuinely-new messages are
+// added, and the sort below is skipped when nothing new arrived. New
+// messages otherwise arrive via the live messages.upsert / chats.update
+// events. (The loop is deliberately NOT skipped outright — messages that
+// arrived while the app was dead live in the history payload and would
+// be lost if it were ignored.) syncFullHistory:false in the socket
+// config already means the app never REQUESTS a full history.
+// Cleared on logout / cleardata.
+const INITIAL_SYNC_FILE = path.join(DATA_DIR, 'initial-sync.json')
+let initialSyncDone = false
+function loadInitialSyncFlag() {
+  try { initialSyncDone = !!JSON.parse(fs.readFileSync(INITIAL_SYNC_FILE, 'utf8')).done } catch (_) { initialSyncDone = false }
+}
+function saveInitialSyncFlag() {
+  try { fs.writeFileSync(INITIAL_SYNC_FILE, JSON.stringify({ done: true })) } catch (_) {}
+}
 const chatMap = new Map()
 function loadChats() {
   try {
@@ -348,6 +403,7 @@ function touchChat(jid, f) {
     next.lastTs = prev.lastTs; next.lastText = prev.lastText; next.lastFromMe = prev.lastFromMe; next.lastMediaType = prev.lastMediaType
   }
   chatMap.set(jid, next)
+  _dataRev++  // v304: a chat row changed — the app's poll re-fetches on this
   saveChatsDebounced()
 }
 function chatsList() { return [...chatMap.values()].sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0)) }
@@ -376,10 +432,22 @@ function saveStatusDeletedDebounced() {
   _statusDelTimer = setTimeout(() => { _statusDelTimer = null; try { fs.writeFileSync(STATUS_DELETED_FILE, JSON.stringify(statusDeleted.slice(0, 120))) } catch (_) {} }, 1500)
 }
 // SD2: record a deleted status as a tombstone (idempotent by id).
+// v266: keep the MEDIA linkage on the tombstone (name/type/thumb from
+// the live entry). Without it the app could only keep a status it had
+// already seen live — a status posted and deleted between Status-tab
+// polls arrived as a bare shell and the viewer showed an empty teal
+// "…" screen. The media file itself survives in MEDIA_DIR (25h
+// protect) and /media/:name re-downloads from the kept raw message if
+// the file is gone, so the tombstone's media name is enough for the
+// app to fetch and keep playing the deleted status.
 function tombstoneStatus(entry) {
   if (!entry || !entry.id) return
   if (!statusDeleted.find(x => x.id === entry.id)) {
-    statusDeleted.unshift({ id: entry.id, sender: entry.sender, name: entry.name || '', ts: entry.ts, mine: !!entry.mine })
+    const mn = entry.mediaName || (entry.media && entry.media.name) || ''
+    const mt = entry.mediaType || (entry.media && entry.media.type) || ''
+    const th = entry.thumb || (entry.media && entry.media.thumb) || ''
+    statusDeleted.unshift({ id: entry.id, sender: entry.sender, name: entry.name || '', ts: entry.ts, mine: !!entry.mine,
+      ...(mn ? { mediaName: mn, mediaType: mt, ...(th ? { thumb: th } : {}) } : {}) })
     if (statusDeleted.length > 120) statusDeleted.length = 120
   }
   saveStatusDeletedDebounced()
@@ -393,7 +461,7 @@ function tombstoneStatus(entry) {
 // app queues + flushes. Legacy outbox.json entries (from older builds)
 // are dropped at startup WITHOUT sending — the app's SendQueue already
 // holds those same messages, so sending them here would duplicate them.
-const OUTBOX_FILE = path.join(path.dirname(AUTH_DIR), 'outbox.json')
+const OUTBOX_FILE = path.join(DATA_DIR, 'outbox.json')
 try { if (fs.existsSync(OUTBOX_FILE)) { fs.unlinkSync(OUTBOX_FILE); log('legacy outbox.json dropped (SendQueue owns queue now)') } } catch (_) {}
 function isLoggedOutError(e) { const m = String(e?.message || e || '').toLowerCase(); return m.includes('logged out') || m.includes('logged_out') || m.includes('401') || m.includes('session expired') }
 // Send dedupe: one clientMsgId per LOGICAL send, reused across the app's
@@ -516,7 +584,7 @@ function rememberName(jid, name) {
 // subject, and the app had no group-name source at all. Now every group
 // message entry carries chatName (the Baileys group subject), and the app
 // can also fetch it on demand via GET /groupname.
-const GROUP_SUBJECTS_FILE = path.join(path.dirname(AUTH_DIR), 'group-subjects.json')
+const GROUP_SUBJECTS_FILE = path.join(DATA_DIR, 'group-subjects.json')
 let groupSubjects = {}   // group jid -> { subject, participants, ts } (participants added v164)
 try { groupSubjects = JSON.parse(fs.readFileSync(GROUP_SUBJECTS_FILE, 'utf8')) || {} } catch (_) { groupSubjects = {} }
 let _groupSubjTimer = null
@@ -579,6 +647,11 @@ function loadMessages() {
     if (Array.isArray(arr)) {
       const seenIds = new Set()
       msgLog = arr.filter(e => { if (!e) return false; if (!e.id) return true; if (seenIds.has(e.id)) return false; seenIds.add(e.id); return true })
+      // v306: heal entries stored by older builds whose "text" is a raw
+      // encoded payload (see looksLikeOpaqueBlob) — blanking it makes the
+      // chat list / notifications fall back to the media placeholder
+      // instead of showing the blob forever.
+      for (const e of msgLog) if (e && looksLikeOpaqueBlob(e.text)) e.text = ''
       for (const e of msgLog) { if (e && e.chat && String(e.chat).endsWith('@lid') && lidToPn.has(baseJid(e.chat))) e.chat = lidToPn.get(baseJid(e.chat)); if (e && e.id) msgStore.set(e.id, e) }
       // Rebuild chat last-* from the persisted log so the chat list is
       // complete even before Baileys re-syncs chats on reconnect.
@@ -597,13 +670,37 @@ async function loadAuth() {
   log('auth loaded from', AUTH_DIR, 'paired=', status.registered, 'me=', status.me)
 }
 
+// v306: an opaque encoded token is NOT message text. Some incoming message
+// types carry long base64/base64url payloads in nested fields (key material,
+// hashes, ids, secrets); the old deepText() harvester below could surface
+// one of those as the message "text", so the chat list and the notification
+// showed a raw blob (user report 2026-11-19: a 54-char "AQ.…" string as a
+// chat's last message, in both the list and the notification shade). A
+// string is treated as an opaque blob when it is one long token made only
+// of encoding characters, with the mixed-case + digit mix that real
+// sentences never have (real text has spaces or punctuation).
+function looksLikeOpaqueBlob(s) {
+  if (typeof s !== 'string') return false
+  const t = s.trim()
+  if (t.length < 24) return false
+  if (/\s/.test(t)) return false
+  if (!/^[A-Za-z0-9_\-+/.=]+$/.test(t)) return false
+  return /[a-z]/.test(t) && /[A-Z]/.test(t) && /[0-9]/.test(t)
+}
+// The string when it is plausible human text, '' otherwise.
+function cleanText(s) {
+  return (typeof s === 'string' && s.trim() && !looksLikeOpaqueBlob(s)) ? s : ''
+}
+
 // last-resort: dig through nested message objects for any readable text field
 function deepText(obj, depth) {
   if (!obj || typeof obj !== 'object' || depth > 6) return ''
   const keys = ['conversation', 'text', 'caption', 'hydratedContentText', 'contentText', 'selectedDisplayText', 'displayText', 'title', 'description']
-  for (const k of keys) if (typeof obj[k] === 'string' && obj[k].trim()) return obj[k].trim()
+  for (const k of keys) if (typeof obj[k] === 'string' && obj[k].trim() && !looksLikeOpaqueBlob(obj[k])) return obj[k].trim()
   for (const k of Object.keys(obj)) {
-    if (k === 'contextInfo' || k === 'key' || k === 'jpegThumbnail') continue
+    // v306: never harvest from key material / protocol subtrees — they hold
+    // encoded payloads, never user-visible text.
+    if (k === 'contextInfo' || k === 'key' || k === 'jpegThumbnail' || k === 'messageContextInfo' || k === 'senderKeyDistributionMessage' || k === 'deviceListMetadata') continue
     const v = obj[k]
     if (v && typeof v === 'object') { const r = deepText(v, depth + 1); if (r) return r }
   }
@@ -627,6 +724,41 @@ function buttonLines(m) {
     }
     const bb = m.buttonsMessage?.buttons
     if (Array.isArray(bb)) for (const b of bb) { const t = b.buttonText?.displayText; if (t) out.push('• ' + t) }
+  } catch (_) {}
+  return out
+}
+
+// v221: Structured button data for app rendering (interactive templates like official WhatsApp).
+// Returns [{type:'url'|'quick_reply'|'call', text, url?, phone?}]
+function extractButtons(m) {
+  const out = []
+  try {
+    const nf = m.interactiveMessage?.nativeFlowMessage?.buttons
+    if (Array.isArray(nf)) for (const b of nf) {
+      try {
+        const p = JSON.parse(b.buttonParamsJson || '{}')
+        if (p.display_text) {
+          if (p.url) out.push({ type: 'url', text: p.display_text, url: p.url })
+          else if (b.name === 'cta_call') out.push({ type: 'call', text: p.display_text, phone: p.phone_number || '' })
+          else out.push({ type: 'quick_reply', text: p.display_text })
+        } else if (b.name) {
+          out.push({ type: 'quick_reply', text: b.name })
+        }
+      } catch (_) {
+        if (b.name) out.push({ type: 'quick_reply', text: b.name })
+      }
+    }
+    const hb = m.templateMessage?.hydratedTemplate?.hydratedButtons || m.templateMessage?.hydratedFourRowTemplate?.hydratedButtons
+    if (Array.isArray(hb)) for (const b of hb) {
+      if (b.urlButton) out.push({ type: 'url', text: b.urlButton.displayText || 'Open', url: b.urlButton.url || '' })
+      else if (b.callButton) out.push({ type: 'call', text: b.callButton.displayText || b.callButton.phoneNumber || '', phone: b.callButton.phoneNumber || '' })
+      else if (b.quickReplyButton) out.push({ type: 'quick_reply', text: b.quickReplyButton.displayText || '' })
+    }
+    const bb = m.buttonsMessage?.buttons
+    if (Array.isArray(bb)) for (const b of bb) {
+      const t = b.buttonText?.displayText
+      if (t) out.push({ type: 'quick_reply', text: t })
+    }
   } catch (_) {}
   return out
 }
@@ -660,21 +792,29 @@ function extractText(m) {
     || ''
   // business/interactive messages: body may be nested deeper — dig for it
   if (!base) base = deepText(m, 0)
+  // v306: never surface an opaque encoded payload as message text, whichever
+  // field it arrived in — blank text falls back to the media placeholder.
+  if (looksLikeOpaqueBlob(base)) base = ''
   const footer = m.interactiveMessage?.footer?.text
     || m.templateMessage?.hydratedTemplate?.hydratedFooterText
     || m.templateMessage?.hydratedFourRowTemplate?.hydratedFooterText
     || m.buttonsMessage?.footerText || ''
-  const btns = buttonLines(m)
+  // v221: Button lines NOT appended — app renders structured buttons from extractButtons().
+  // (buttonLines kept for backward compat if needed, but not used in text)
   let full = base
-  if (footer && footer.trim() && footer.trim() !== base) full += (full ? '\n' : '') + footer.trim()
-  if (btns.length) full += (full ? '\n' : '') + btns.join('\n')
+  if (footer && footer.trim() && footer.trim() !== base && !looksLikeOpaqueBlob(footer)) full += (full ? '\n' : '') + footer.trim()
   return full
 }
 
 function resolveName(msg, jid) {
   if (typeof msg === 'string') { jid = msg; msg = {} }   // (callers sometimes pass only the jid)
   msg = msg || {}
-  const n = msg.pushName || msg.verifiedBizName || nameOf(jid) || ''
+  // v223: Better business name capture — check multiple locations
+  const n = msg.pushName
+    || msg.verifiedBizName
+    || msg.key?.verifiedBizName
+    || msg.message?.verifiedBizName
+    || nameOf(jid) || ''
   if (n && !(msg.key && msg.key.fromMe)) rememberName(baseJid(jid), n)
   return n
 }
@@ -728,7 +868,7 @@ function aiExcluded(jid) {
 // WhatsApp now delivers the SAME person under a hidden @lid id OR a phone-number id (and per device: 123:5@lid).
 // We keep one persisted map so every chat / status / viewer is stored under ONE canonical id (the phone
 // number when known) → no duplicate chats, no raw LID digits shown, device-contact names always match.
-const LIDMAP_FILE = path.join(path.dirname(AUTH_DIR), 'lidmap.json')
+const LIDMAP_FILE = path.join(DATA_DIR, 'lidmap.json')
 const lidToPn = new Map(), pnToLid = new Map()
 try { const o = JSON.parse(fs.readFileSync(LIDMAP_FILE, 'utf8')); for (const [l, pn] of Object.entries(o)) { lidToPn.set(l, pn); pnToLid.set(pn, l); learnAlias(l, pn) } } catch (_) {}
 let _lidSave = null
@@ -1008,7 +1148,7 @@ function splitModels(s, def) {
 // ordered list of vision providers to try: primary (e.g. Gemini) -> fallback (e.g. OpenRouter) -> main Groq API.
 // Each has {url, key, models[]}. "Out of service" on one automatically moves to the next.
 // Pollinations: free vision with no key (best-effort — they are moving to paid tiers, so may fail).
-const POLLINATIONS_VISION_URL = 'https://text.pollinations.ai/openai?referrer=ayxwhatsapp'
+const POLLINATIONS_VISION_URL = process.env.AYX_POLLINATIONS_VISION_URL || 'https://text.pollinations.ai/openai?referrer=ayxwhatsapp'
 const POLLINATIONS_VISION_MODELS = ['openai', 'gemini']
 function visionProviders() {
   const list = []
@@ -1223,7 +1363,7 @@ async function describeAsPrompt(name) {
 async function generateImage(prompt) {
   try {
     const seed = Math.floor(Math.random() * 1e6)
-    const url = 'https://image.pollinations.ai/prompt/' + encodeURIComponent(prompt) +
+    const url = (process.env.AYX_POLLINATIONS_IMAGE_URL || 'https://image.pollinations.ai/prompt/') + encodeURIComponent(prompt) +
       '?width=1024&height=1024&nologo=true&model=flux&seed=' + seed
     const ctrl = new AbortController()
     const to = setTimeout(() => ctrl.abort(), 70000)
@@ -1288,7 +1428,7 @@ async function edgeTtsOgg(text, voice) {
 async function streamElementsTts(text, voice) {
   try {
     const v = (voice && /^[A-Za-z]+$/.test(voice)) ? voice : 'Aditi'
-    const url = 'https://api.streamelements.com/kappa/v2/speech?voice=' + encodeURIComponent(v) + '&text=' + encodeURIComponent(text.slice(0, 480))
+    const url = (process.env.AYX_STREAMELEMENTS_TTS_URL || 'https://api.streamelements.com/kappa/v2/speech') + '?voice=' + encodeURIComponent(v) + '&text=' + encodeURIComponent(text.slice(0, 480))
     const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 25000)
     const res = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'Mozilla/5.0' } }); clearTimeout(to)
     if (!res.ok) { log('se tts http', res.status); return null }
@@ -1300,7 +1440,7 @@ async function streamElementsTts(text, voice) {
 // Google Translate TTS fallback (free, no key) — MP3, short text only.
 async function googleTts(text) {
   try {
-    const url = 'https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=hi&q=' + encodeURIComponent(text.slice(0, 190))
+    const url = (process.env.AYX_GOOGLE_TTS_URL || 'https://translate.google.com/translate_tts') + '?ie=UTF-8&client=tw-ob&tl=hi&q=' + encodeURIComponent(text.slice(0, 190))
     const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 15000)
     const res = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'Mozilla/5.0' } }); clearTimeout(to)
     if (!res.ok) return null
@@ -1354,7 +1494,7 @@ async function sarvamTts(text, speaker, lang, codec) {
   const body = { text: text.slice(0, 480), target_language_code: lang || 'hi-IN', speaker: sp, model: 'bulbul:v3', pace: 1.0, output_audio_codec: codec || 'mp3' }
   const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 30000)
   try {
-    const res = await fetch('https://api.sarvam.ai/text-to-speech', {
+    const res = await fetch(process.env.AYX_SARVAM_TTS_URL || 'https://api.sarvam.ai/text-to-speech', {
       method: 'POST', signal: ctrl.signal,
       headers: { 'Content-Type': 'application/json', 'api-subscription-key': settings.aiSarvamKey },
       body: JSON.stringify(body),
@@ -1550,8 +1690,12 @@ async function presenceAfter(jid) {
 
 function handleConnUpdate(u) {
   const { connection, lastDisconnect, qr } = u
+  if (connection === 'close') { _diagLastClose = { code: lastDisconnect?.error?.output?.statusCode || null, msg: String(lastDisconnect?.error?.message || '').slice(0, 120), at: Date.now() }; _diagCloses++ }
   if (qr) { currentQr = qr; log('qr updated') }
-  if (connection) status.connection = connection
+  if (connection) {
+    if (connection !== status.connection) _connStateSince = Date.now()
+    status.connection = connection
+  }
 
   if (connection === 'open') {
     status.registered = true
@@ -1583,11 +1727,36 @@ function handleConnUpdate(u) {
     // loggedOut path gives: needRelogin, and the app's existing escape.
     // Reconnect/backoff behaviour is untouched.
     if (alreadyLinked) {
-      _closeStreak++
-      if (_closeStreak >= 5 && !status.needRelogin) {
-        status.needRelogin = true
-        log('close streak', _closeStreak, 'with no open -> needRelogin (dead session)')
+      // v304: the streak counts ONLY closes that look like a dead
+      // session — auth rejections (401/403/411/428) or an unknown
+      // non-network code. A network blip / timeout (408/500/515/440,
+      // no code, ENOTFOUND/ETIMEDOUT/ECONNRESET/EAI_AGAIN, or a
+      // timeout message) must NEVER earn needRelogin: five network
+      // blips in a row used to declare a healthy session dead and kick
+      // the user to the QR screen. Network closes reset the streak.
+      // (badSession / loggedOut / handlePermanentDisconnect do not
+      // exist in this file — the classification is applied to the
+      // actual _closeStreak block, which is the only dead-session
+      // verdict here.)
+      const msg = (lastDisconnect?.error?.message || '').toString()
+      const isNetwork = code === 408 || code === 500 || code === 515 || code === 440 || code == null ||
+        /ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|ECONNABORTED|EPIPE|timeout|timed out/i.test(msg)
+      const isAuth = code === 401 || code === 403 || code === 411 || code === 428
+      if (isNetwork) {
+        _closeStreak = 0
+      } else if (isAuth || code != null) {
+        // Auth rejection, or an unknown (non-network) code: count it
+        // toward the dead-session verdict.
+        _closeStreak++
+        if (_closeStreak >= 5 && !status.needRelogin) {
+          status.needRelogin = true
+          log('close streak', _closeStreak, 'with no open -> needRelogin (dead session)')
+        }
       }
+      // code == null and the message is not a network error: an unknown
+      // close with no code — not counted (a missing code is a transport
+      // failure far more often than a dead session), and the streak is
+      // left as-is.
     }
 
     if (code === DisconnectReason.loggedOut) {
@@ -1604,14 +1773,21 @@ function handleConnUpdate(u) {
         setTimeout(async () => { await loadAuth(); startSocket().catch(e => log('fresh start err', e?.message)) }, 5000)
       }
     } else {
-      // backoff: fast first retries, then up to 30s; 515 (restartRequired) retries immediately.
-      // 440 (connectionReplaced) = another session took over -> wait longer so we don't fight it in a tight loop.
-      _retry = Math.min(_retry + 1, 8)
-      let wait = Math.min(2000 * Math.pow(1.6, _retry - 1), 30000)
-      if (code === DisconnectReason.restartRequired) wait = 300
-      else if (code === DisconnectReason.connectionReplaced) wait = 20000
-      else if (!alreadyLinked) wait = Math.max(wait, 8000)
-      scheduleReconnect(wait)
+      // v298: dead session — stop retrying. If needRelogin is set (close
+      // streak >= 5 or loggedOut), scheduleReconnect would retry a dead
+      // session forever and keep the app stuck on "Reconnecting…".
+      if (status.needRelogin) {
+        log('close with needRelogin — NOT scheduling reconnect (session needs re-login)')
+      } else {
+        // backoff: fast first retries, then up to 30s; 515 (restartRequired) retries immediately.
+        // 440 (connectionReplaced) = another session took over -> wait longer so we don't fight it in a tight loop.
+        _retry = Math.min(_retry + 1, 8)
+        let wait = Math.min(2000 * Math.pow(1.6, _retry - 1), 30000)
+        if (code === DisconnectReason.restartRequired) wait = 300
+        else if (code === DisconnectReason.connectionReplaced) wait = 20000
+        else if (!alreadyLinked) wait = Math.max(wait, 8000)
+        scheduleReconnect(wait)
+      }
     }
   }
 }
@@ -1619,6 +1795,8 @@ function handleConnUpdate(u) {
 let _retry = 0
 let _closeStreak = 0   // v175: consecutive 'close' events with no 'open' between (paired sessions only)
 let _reconnTimer = null
+// v298: manual /reconnect in flight until this timestamp — the watchdog stays out while it runs.
+let _manualReconnectUntil = 0
 function scheduleReconnect(wait) {
   if (_reconnTimer) return                      // one pending reconnect at a time (no parallel sockets)
   _reconnTimer = setTimeout(() => {
@@ -1639,6 +1817,7 @@ function applyEdit(origId, contentMsg, ts) {
     e.text = newText
     e.edited = true
     if (ts) e.editedTs = ts
+    _dataRev++  // v304: an edit changed a message — the app's poll re-fetches on this
     saveMessagesDebounced()
     log('edited msg', origId)
   }
@@ -1648,13 +1827,14 @@ function captureDelete(delId) {
   const orig = delId ? msgStore.get(delId) : null
   if (orig && !orig.deleted) {
     orig.deleted = true // same object lives in msgLog too -> marked in place, no duplicate
+    _dataRev++  // v304: a delete changed a message — the app's poll re-fetches on this
     saveMessagesDebounced()
     log('marked deleted:', JSON.stringify(orig.text))
   }
   // a REVOKE can also be for a STATUS — SD2: TOMBSTONE it instead of silently
-  // dropping it. The entry leaves the live list (media is gone for good) but a
-  // { id, sender, name, ts } shell stays, so the app renders "Status Deleted"
-  // next to the time instead of its union-merge resurrecting the cached copy
+  // dropping it. The entry leaves the live list but its media linkage rides
+  // on the tombstone (v266), so the app keeps playing the saved copy under
+  // "Status Deleted" instead of the union-merge resurrecting the cached copy
   // as if the status were still alive (the user's re-report).
   if (delId) {
     const stEntry = statuses.find(x => x.id === delId)
@@ -1728,7 +1908,9 @@ async function enrichMedia(msg, entry) {
   const [type, node, ext] = kind
   const name = (msg.key.id || Date.now()) + '.' + ext
   const thumb = node.jpegThumbnail ? Buffer.from(node.jpegThumbnail).toString('base64') : null
-  const caption = node.caption || node.fileName || ''
+  // v306: caption/fileName become the entry text when there is none — keep
+  // encoded payloads out of there too (see looksLikeOpaqueBlob).
+  const caption = cleanText(node.caption) || cleanText(node.fileName)
   entry.media = { name, type, thumb, saved: false }
   if (!entry.text) entry.text = caption
   if (settings.saveMedia || type === 'image' || type === 'video' || type === 'sticker' || (type === 'audio' && settings.aiReplyVoice)) {
@@ -1789,11 +1971,39 @@ function isForwarded(message) {
   return false
 }
 
+// v307: notification event stream. The app used to POLL /messages every
+// ~4s (+ full-feed parse time), so notifications landed 15-25s after the
+// message even with the gateway connected. Now, the moment an incoming
+// message is stored (remember() in handleMessagesBatch), it is pushed to
+// every connected GET /events client as one NDJSON line — the app's
+// NodeService holds that stream open and posts the notification on
+// receipt (sub-second). /events replays entries newer than ?since= on
+// connect, so a reconnect never loses a message; the app's slow poll
+// remains only as a reconciliation fallback.
+const _notifClients = new Set()
+function notifPayload(e) {
+  return {
+    chat: e.chat || '', name: e.name || '', chatName: e.chatName || '',
+    sender: e.sender || '', text: e.text || '',
+    mediaType: (e.media && e.media.type) || '',
+    ts: e.ts || 0, id: e.id || '',
+  }
+}
+function emitNotifEvent(entry) {
+  if (!entry || entry.fromMe || !entry.chat || entry.chat === 'status@broadcast') return
+  if (_notifClients.size === 0) return
+  const line = JSON.stringify(notifPayload(entry)) + '\n'
+  for (const res of _notifClients) {
+    try { res.write(line) } catch (_) { _notifClients.delete(res) }
+  }
+}
+
 // Every incoming message is handled in order PER CHAT (queue) — before, 4 quick messages ran in parallel,
 // fought over presence/AI limits and only 1 got a reply. Now each gets its own swipe-reply, none skipped.
 const _chatQ = new Map()
 const _handled = new Set()
 function handleMessages(ev) {
+  _diagLastUpsert = { at: Date.now(), type: ev && ev.type, n: ((ev && ev.messages) || []).length }
   markSocketActive()  // F3: incoming traffic proves the socket is alive
   for (const msg of (ev && ev.messages) || []) {
     const key = (msg.key && msg.key.remoteJid) || '_'
@@ -1861,11 +2071,14 @@ async function handleMessagesBatch({ messages, type }) {
         continue
       }
       const ts = msg.messageTimestamp ? Number(msg.messageTimestamp) * 1000 : Date.now()
-      const entry = { chat: chatJid, name: resolveName(msg, chatJid), sender, fromMe, text: extractText(msg.message), ts, id }
+      const entry = { chat: chatJid, name: resolveName(msg, chatJid), sender, fromMe, text: extractText(msg.message), buttons: extractButtons(msg.message), ts, id }
       // Group chats: attach the Baileys GROUP SUBJECT as chatName. entry.name
       // is the SENDER's pushName for group messages — the app must use
       // chatName (never name) for group titles, or rows show a person's name.
-      if (from && String(from).endsWith('@g.us')) entry.chatName = await fetchGroupSubject(from)
+      // v306: never let a slow/hung groupMetadata stall this chat's queue —
+      // a stalled queue means no notifications for that chat until the app
+      // is reopened. The subject backfills from the cache in remember().
+      if (from && String(from).endsWith('@g.us')) entry.chatName = await Promise.race([fetchGroupSubject(from), new Promise(r => setTimeout(() => r(''), 4000))])
       if (fromMe) entry.status = (typeof msg.status === 'number' ? msg.status : 1)  // 1 pending,2 sent,3 delivered,4 read
       if (isForwarded(msg.message)) entry.forwarded = true
       entry.quoted = quotedOf(msg.message)
@@ -1887,6 +2100,9 @@ async function handleMessagesBatch({ messages, type }) {
 
       // store EVERY message (both directions) for anti-delete + history
       remember(id, entry)
+      // v307: push the notification event NOW — before the auto-read /
+      // auto-reply / AI work below, which must never delay it.
+      if (!fromMe) emitNotifEvent(entry)
       if (id) storeRaw(id, msg.key, msg.message)   // A+: unified 2000 cap (was 400 here)
 
       // auto-read + auto-reply: only incoming personal chats
@@ -1995,6 +2211,78 @@ async function handleMessagesBatch({ messages, type }) {
           } else if (text) {
             // TEXT → keyword rule, then AI (master toggle)
             pushHistory(from, 'user', text)
+            // v223: Template auto-send (first message from user, if enabled)
+if (settings.templatesEnabled && settings.templateMain && !templateSentChats.has(from) && !from.endsWith('@g.us')) {
+              try {
+                let tpl = settings.templateMain.replace(/\{name\}/g, nameOf(from) || 'there')
+                // v228: Send template with image and buttons if configured
+                let buttons = []
+                try {
+                  const btnArr = JSON.parse(settings.templateButtons || '[]')
+                  buttons = btnArr.slice(0, 3)
+                } catch (e) {}
+
+                if (buttons.length > 0) {
+                  // v231: Use Baileys interactive buttons format (not templateButtons)
+                  const baileysButtons = buttons.map((b, i) => {
+                    if (b.type === 'url') {
+                      return {
+                        buttonId: 'tpl_url_' + i,
+                        buttonText: { displayText: b.text },
+                        type: 1,
+                        url: b.value
+                      }
+                    } else if (b.type === 'call') {
+                      return {
+                        buttonId: 'tpl_call_' + i,
+                        buttonText: { displayText: b.text },
+                        type: 2,
+                        phoneNumber: b.value
+                      }
+                    } else {
+                      return {
+                        buttonId: 'tpl_qr_' + i,
+                        buttonText: { displayText: b.text },
+                        type: 1
+                      }
+                    }
+                  })
+                  let msgContent = {
+                    text: tpl,
+                    footer: 'AyX Business',
+                    buttons: baileysButtons,
+                    headerType: 1
+                  }
+                  if (settings.templateImage) {
+                    try {
+                      const imgBuffer = Buffer.from(settings.templateImage, 'base64')
+                      msgContent = {
+                        image: imgBuffer,
+                        caption: tpl,
+                        footer: 'AyX Business',
+                        buttons: baileysButtons,
+                        headerType: 4
+                      }
+                    } catch (e) { log('template image err', e && e.message) }
+                  }
+                  await sock.sendMessage(from, msgContent, q)
+                  log('template with buttons sent to', from)
+                } else {
+                  if (settings.templateImage) {
+                    try {
+                      const imgBuffer = Buffer.from(settings.templateImage, 'base64')
+                      await sock.sendMessage(from, { image: imgBuffer, caption: tpl }, q)
+                    } catch (e) {
+                      await sock.sendMessage(from, { text: tpl }, q)
+                    }
+                  } else {
+                    await sock.sendMessage(from, { text: tpl }, q)
+                  }
+                }
+                templateSentChats.add(from)
+                log('template sent to', from)
+              } catch (e) { log('template send err', e && e.message) }
+            }
             let reply = null
             if (settings.autoReplyEnabled) reply = matchReply(text)
             if (!reply && settings.aiReplyEnabled) reply = await aiReply(from)
@@ -2059,7 +2347,7 @@ function handleUpdates(updates) {
         const e = msgStore.get(u.key.id)
         if (e && e.fromMe) {
           const s = upd.status | 0
-          if (s > (e.status | 0)) { e.status = s; saveMessagesDebounced() }
+          if (s > (e.status | 0)) { e.status = s; _dataRev++; saveMessagesDebounced() }  // v304: a tick advanced — the app's poll re-fetches on this
         } else if (!e && u.key.fromMe) {
           // I: entry not stored yet (media echo still downloading) — keep the receipt for when it is
           const s = upd.status | 0
@@ -2099,7 +2387,7 @@ async function handleHistory({ messages, contacts: cts }) {
       }
       const fromMe = !!msg.key.fromMe
       const ts = msg.messageTimestamp ? Number(msg.messageTimestamp) * 1000 : Date.now()
-      const entry = { chat: from, name: resolveName(msg, from), fromMe, text: extractText(msg.message), ts, id: msg.key.id }
+      const entry = { chat: from, name: resolveName(msg, from), fromMe, text: extractText(msg.message), buttons: extractButtons(msg.message), ts, id: msg.key.id }
       if (fromMe) entry.status = (typeof msg.status === 'number' ? msg.status : 0)
       if (msg.key.id) msgStore.set(msg.key.id, entry)
       msgLog.push(entry)
@@ -2107,12 +2395,53 @@ async function handleHistory({ messages, contacts: cts }) {
       n++
     } catch (_) {}
   }
-  msgLog.sort((a, b) => b.ts - a.ts)
-  if (msgLog.length > 3000) msgLog = msgLog.slice(0, 3000)
+  // v297: only re-sort when something new actually arrived — on a
+  // restart the payload is almost entirely already-known ids (skipped
+  // by the dedupe above), so the sort + slice is pure churn.
+  if (n > 0) {
+    msgLog.sort((a, b) => b.ts - a.ts)
+    if (msgLog.length > 3000) msgLog = msgLog.slice(0, 3000)
+  }
+  // v297: the first history sync is done — persist the flag so later
+  // restarts know the bulk history was already applied once.
+  if (!initialSyncDone) { initialSyncDone = true; saveInitialSyncFlag() }
   log('history.set added', n)
 }
 
+// v304: fast Baileys version fetch — 2.5s race (not 8s) + 6h in-process
+// cache, so a slow version endpoint no longer stalls every socket
+// (re)start. Falls back to the cached version, else undefined —
+// makeWASocket handles an undefined version with its bundled default.
+let _baileysVersionCache = null
+let _baileysVersionCacheAt = 0
+const BAILEYS_VERSION_CACHE_MS = 6 * 60 * 60 * 1000
+async function getBaileysVersionFast() {
+  if (_baileysVersionCache && Date.now() - _baileysVersionCacheAt < BAILEYS_VERSION_CACHE_MS) return _baileysVersionCache
+  try {
+    const v = await Promise.race([
+      fetchLatestBaileysVersion(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 2500)),
+    ])
+    _baileysVersionCache = v.version
+    _baileysVersionCacheAt = Date.now()
+    log('WA version', _baileysVersionCache.join('.'))
+    return _baileysVersionCache
+  } catch (e) {
+    log('version fetch failed, using ' + (_baileysVersionCache ? 'cached' : 'bundled'))
+    return _baileysVersionCache || undefined
+  }
+}
+
+// v298: one startSocket at a time — concurrent callers share the same
+// in-flight run instead of creating two sockets. The watchdog uses this
+// to know a startSocket is already running.
+let _startSocketFlight = null
 async function startSocket() {
+  if (_startSocketFlight) return _startSocketFlight
+  _startSocketFlight = _startSocketInner()
+  try { return await _startSocketFlight } finally { _startSocketFlight = null }
+}
+async function _startSocketInner() {
   // tear down any previous socket first so old listeners / zombie websockets can't fire duplicate closes
   if (sock) {
     const old = sock
@@ -2123,18 +2452,21 @@ async function startSocket() {
     try { old.end(undefined) } catch (_) {}
     try { old.ws && old.ws.close() } catch (_) {}
   }
-  let version
-  try {
-    const v = await Promise.race([fetchLatestBaileysVersion(), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000))])
-    version = v.version; log('WA version', version.join('.'))
-  } catch (e) { log('version fetch failed, using bundled') }
+  // v304: fast cached version fetch (2.5s race, 6h cache) — a slow
+  // version endpoint no longer stalls the socket start. undefined =
+  // makeWASocket's bundled default.
+  const version = await getBaileysVersionFast()
 
   sock = makeWASocket({
     version,
     auth: state,
     logger,
     printQRInTerminal: false,
-    browser: Browsers.ubuntu('imayx.in'),
+    // v205: custom name in browser[0] (DeviceProps.os) so Linked Devices shows
+    // "Google Chrome (<name>)". browser[1] is NEVER transmitted in the QR flow
+    // (only used for the PlatformType logo lookup + pairing-code display), so
+    // 'Chrome' there keeps the Chrome logo explicit instead of fallback.
+    browser: [readDeviceName(), 'Chrome', '22.04.4'],
     markOnlineOnConnect: settings.alwaysOnline && !settings.stayOffline,
     syncFullHistory: false,
     keepAliveIntervalMs: 25000,   // proper websocket keepalive so the socket doesn't idle-drop (stops reconnect flapping)
@@ -2209,10 +2541,26 @@ async function startSocket() {
       } catch (_) {}
     }
   })
-  sock.ev.on('presence.update', ({ id, presences: p }) => {
+  // v281: WhatsApp delivers presence under the hidden @lid id for many
+  // contacts — the app queries by phone number, so every update is stored
+  // under its canonical (phone) id too via resolveLid, plus the raw key.
+  // The old code stored only Object.values(p)[0] under the raw event id,
+  // so LID-keyed updates were never found by /presence → header/list
+  // presence showed nothing at all.
+  sock.ev.on('presence.update', async ({ id, presences: p }) => {
     if (!id || !p) return
+    for (const [key, val] of Object.entries(p)) {
+      if (!val) continue
+      const rec = { presence: val.lastKnownPresence || 'unavailable', lastSeen: val.lastSeen || null }
+      presences.set(baseJid(key), rec)
+      try { const c = await resolveLid(key); if (c && c !== baseJid(key)) presences.set(c, rec) } catch (_) {}
+    }
     const first = Object.values(p)[0]
-    if (first) presences.set(id, { presence: first.lastKnownPresence || 'unavailable', lastSeen: first.lastSeen || null })
+    if (first) {
+      const rec = { presence: first.lastKnownPresence || 'unavailable', lastSeen: first.lastSeen || null }
+      presences.set(baseJid(id), rec)
+      try { const c = await resolveLid(id); if (c && c !== baseJid(id)) presences.set(c, rec) } catch (_) {}
+    }
   })
 }
 
@@ -2252,7 +2600,40 @@ app.get('/status', (req, res) => res.json({
   hasQr: !!currentQr,
   pairingCode: pairingCode,
   needRelogin: !!status.needRelogin,
+  dataRev: _dataRev,  // v304: increments on every message/chat/receipt change
 }))
+
+// v223: Force reconnection (for "Reconnecting..." stuck state)
+app.post('/reconnect', async (req, res) => {
+  try {
+    log('manual reconnect requested')
+    _manualReconnectUntil = Date.now() + 20000  // v298: watchdog stays out while this runs
+    if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
+    // v298: NEVER logout() on a reconnect path — Baileys logout() is the
+    // destructive unlink (ends the session / wipes creds), NOT a reconnect.
+    // Use the same non-destructive teardown startSocket() uses: drop
+    // listeners, end the socket, close the ws. Creds on disk are untouched.
+    try {
+      if (sock) {
+        const old = sock
+        try { old.ev.removeAllListeners('connection.update') } catch (_) {}
+        try { old.ev.removeAllListeners('messages.upsert') } catch (_) {}
+        try { old.ev.removeAllListeners('messages.update') } catch (_) {}
+        try { old.end(undefined) } catch (_) {}
+        try { old.ws && old.ws.close() } catch (_) {}
+      }
+    } catch (_) {}
+    sock = null
+    status.connection = 'close'
+    // Start fresh connection
+    setTimeout(async () => {
+      try { await startSocket() } catch (e) { log('manual reconnect err', e?.message) }
+    }, 1000)
+    res.json({ ok: true, message: 'reconnecting' })
+  } catch (e) {
+    res.json({ ok: false, error: e?.message })
+  }
+})
 
 app.get('/qr.png', async (req, res) => {
   if (!currentQr) return res.status(204).end()
@@ -2267,6 +2648,14 @@ app.post('/pair', async (req, res) => {
     const number = String(req.body?.number || '').replace(/\D/g, '')
     if (isPaired()) return res.json({ registered: true })
     if (!number) return res.status(400).json({ error: 'number required' })
+    // v204: website pairing — custom device name. Sanitized with the same
+    // rule as readDeviceName(); written BEFORE the wipe/reconnect flow so
+    // startSocket() picks it up. Invalid/absent -> keep any previously set
+    // name (never delete here).
+    try {
+      const dn = String(req.body?.deviceName || '').trim().replace(/\s+/g, ' ')
+      if (/^[A-Za-z0-9 ._-]{1,24}$/.test(dn)) fs.writeFileSync(DEVICE_NAME_FILE, dn)
+    } catch (_) {}
     if (pairingCode && pairingNumber === number && sock) return res.json({ code: pairingCode })
     try { await sock?.ws?.close() } catch (_) {}
     try { fs.rmSync(AUTH_DIR, { recursive: true, force: true }) } catch (_) {}
@@ -2319,8 +2708,10 @@ app.post('/send', async (req, res) => {
 app.get('/presence', async (req, res) => {
   const jid = String(req.query.jid || '')
   if (!jid || !sock) return res.json({ presence: 'unavailable', lastSeen: null })
-  try { await sock.presenceSubscribe(jid) } catch (_) {}
-  const p = presences.get(jid) || { presence: 'unavailable', lastSeen: null }
+  // v281: subscribe ONCE per JID — the old code re-subscribed on every poll
+  // (every 2 s per open chat + 1.5 s per list row), flooding WhatsApp.
+  if (!presenceSubscribed.has(jid)) { presenceSubscribed.add(jid); try { await sock.presenceSubscribe(jid) } catch (_) {} }
+  const p = presences.get(canon(jid)) || presences.get(baseJid(jid)) || presences.get(jid) || { presence: 'unavailable', lastSeen: null }
   res.json(p)
 })
 
@@ -2541,11 +2932,19 @@ app.get('/dp', async (req, res) => {
   const jid = String(req.query.jid || '')
   if (!jid || !sock) return res.status(404).end()
   try {
-    if (!dpCache.has(jid)) {
-      const url = await sock.profilePictureUrl(jid, 'image').catch(() => null)
-      dpCache.set(jid, url || null)
+    // v220: Don't permanently cache nulls — if profilePictureUrl fails (rate limit),
+    // retry next time instead of returning 404 forever. Only cache successful URLs.
+    // Cache entries expire after 1 hour to pick up DP changes.
+    const cached = dpCache.get(jid)
+    const now = Date.now()
+    let url = null
+    if (cached && cached.url && (now - cached.ts) < 3600000) {
+      url = cached.url
+    } else {
+      url = await sock.profilePictureUrl(jid, 'image').catch(() => null)
+      if (url) dpCache.set(jid, { url, ts: now })
+      // v220: if url is null, don't cache — next request will retry
     }
-    const url = dpCache.get(jid)
     if (!url) return res.status(404).end()
     const r = await fetch(url)
     if (!r.ok) return res.status(404).end()
@@ -2559,7 +2958,7 @@ app.get('/dp', async (req, res) => {
 function httpGet(url, headers) {
   return new Promise((resolve, reject) => {
     try {
-      const req = https.get(url, { headers: headers || { 'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json' }, rejectUnauthorized: false, timeout: 15000 }, (res) => {
+      const req = https.get(url, { headers: headers || { 'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json' }, timeout: 15000 }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume(); return httpGet(res.headers.location, headers).then(resolve).catch(reject)
         }
@@ -2605,8 +3004,8 @@ app.get('/music/search', async (req, res) => {
     let items = []
     // JioSaavn official API (direct) + DES decrypt
     try {
-      const url = 'https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&q=' + encodeURIComponent(q) + '&p=1&n=30'
-      const body = await httpGet(url, { 'User-Agent': 'Mozilla/5.0 (Linux; Android 12)', 'Accept': 'application/json', 'Referer': 'https://www.jiosaavn.com/' })
+      const url = (process.env.AYX_JIOSAAVN_API || 'https://www.jiosaavn.com/api.php') + '?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&q=' + encodeURIComponent(q) + '&p=1&n=30'
+      const body = await httpGet(url, { 'User-Agent': 'Mozilla/5.0 (Linux; Android 12)', 'Accept': 'application/json', 'Referer': (process.env.AYX_JIOSAAVN_REFERER || 'https://www.jiosaavn.com/') })
       let data
       try { data = JSON.parse(body) } catch (pe) { data = JSON.parse(body.replace(/^[^{\[]*/, '')) }
       const results = (data && data.results) ? data.results : []
@@ -2679,7 +3078,7 @@ app.get('/music/lyrics', async (req, res) => {
     }
     let data = {}
     try {
-      const body = await httpGet('https://lrclib.net/api/get?track_name=' + encodeURIComponent(title) + '&artist_name=' + encodeURIComponent(firstArtist) + (wantDur > 0 ? '&duration=' + wantDur : ''), { 'User-Agent': 'AyXWhatsApp/1.0', 'Accept': 'application/json' })
+      const body = await httpGet((process.env.AYX_LRCLIB_API || 'https://lrclib.net/api/get') + '?track_name=' + encodeURIComponent(title) + '&artist_name=' + encodeURIComponent(firstArtist) + (wantDur > 0 ? '&duration=' + wantDur : ''), { 'User-Agent': 'AyXWhatsApp/1.0', 'Accept': 'application/json' })
       data = JSON.parse(body)
       // v176: /api/get can also return an approximate match — verify it
       // against the same gates before trusting it, else fall through to
@@ -2830,6 +3229,61 @@ const _zombieTimer = setInterval(() => {
 }, 30000)
 if (_zombieTimer.unref) _zombieTimer.unref()
 
+// v298: gateway connection watchdog — keeps the WhatsApp socket stable.
+// The B+ zombie check above only watches sockets that still read 'open';
+// it does nothing when the connection has already dropped to 'close' /
+// 'connecting' with no reconnect pending (the stuck "Reconnecting…" on
+// the app), and it never looks at ws.readyState. This watchdog closes
+// that gap: every 30s it checks whether the socket is truly alive and
+// forces a fresh (non-destructive) startSocket() when it is not.
+// Guards: never fights scheduleReconnect (_reconnTimer), never runs on a
+// dead session (needRelogin), never runs during a manual /reconnect,
+// never overlaps itself, a B+ probe, or a startSocket already running,
+// and restarts at most once per minute. A 'close'/'connecting' state
+// must have persisted 30s first, so a healthy-but-slow handshake is
+// never killed. Complements keepAliveIntervalMs and the B+ probe —
+// neither is changed.
+let _watchdogRunning = false
+let _watchdogLastRestart = 0
+const WATCHDOG_INTERVAL_MS = 30 * 1000
+const WATCHDOG_MIN_RESTART_GAP_MS = 60 * 1000
+const WATCHDOG_STUCK_MS = 30 * 1000
+const _watchdogTimer = setInterval(() => {
+  if (_watchdogRunning) return
+  if (!sock) return                              // no socket (boot / logout) — startSocket owns that
+  if (status.needRelogin) return                 // dead session — retrying is pointless
+  if (_reconnTimer || _ensureLiveFlight) return  // a reconnect is already pending/in flight
+  if (_zombieCheckRunning) return                // B+ probe in flight — don't pile on
+  if (Date.now() < _manualReconnectUntil) return // manual /reconnect in flight
+  if (_startSocketFlight) return                 // a startSocket is already running
+  const now = Date.now()
+  const conn = status.connection
+  const wsOpen = !!sock.ws && sock.ws.readyState === 1
+  const idleMs = now - _lastSocketActivity
+  // (a) stuck non-open state with no reconnect pending — but only once it
+  // has persisted a full interval, so a slow handshake is never killed.
+  const stuckClosed = (conn === 'close' || conn === 'connecting') && (now - _connStateSince >= WATCHDOG_STUCK_MS)
+  // (b) claims 'open' but the ws is not OPEN, or no activity for longer
+  // than the probe idle window (zombie socket). v304: the idle threshold
+  // is 4x the probe window — a quiet-but-alive socket (no messages for
+  // a few minutes) is NOT a zombie; only 4 minutes of silence means it
+  // is really stuck. The old 1x threshold restarted the socket on every
+  // quiet spell, which dropped the connection the user was reading.
+  const zombieOpen = conn === 'open' && (!wsOpen || idleMs > PROBE_IDLE_MS * 2)
+  if (!stuckClosed && !zombieOpen) return
+  if (now - _watchdogLastRestart < WATCHDOG_MIN_RESTART_GAP_MS) return  // at most one restart per minute
+  _watchdogRunning = true
+  _watchdogLastRestart = now
+  ;(async () => {
+    try {
+      log('watchdog: socket ' + (stuckClosed ? ('stuck ' + conn + ' for ' + Math.round((now - _connStateSince) / 1000) + 's') : ('zombie open (wsOpen=' + wsOpen + ', idleMs=' + idleMs + ')')) + ' — forcing fresh startSocket()')
+      await startSocket()
+    } catch (e) { log('watchdog restart err', e?.message) }
+    finally { _watchdogRunning = false }
+  })()
+}, WATCHDOG_INTERVAL_MS)
+if (_watchdogTimer.unref) _watchdogTimer.unref()
+
 app.post('/status/post', async (req, res) => {
   const diag = []
   try {
@@ -2874,7 +3328,9 @@ app.post('/status/post', async (req, res) => {
       fs.writeFileSync(path.join(MEDIA_DIR, mediaName), buf)
       const meJid = (sock && sock.user && sock.user.id) || 'me'
       statuses = statuses.filter(x => !(x.mine && x.id === id))
-      statuses.unshift({ sender: meJid, name: 'My Status', mine: true, id, text: caption, ts: Date.now(), mediaName, mediaType: type === 'video' ? 'video' : 'image' })
+      // v276: official-style music sticker — the posted song's title/
+      // artist ride on the status so viewers see the sticker.
+      statuses.unshift({ sender: meJid, name: 'My Status', mine: true, id, text: caption, ts: Date.now(), mediaName, mediaType: type === 'video' ? 'video' : 'image', songTitle: String(req.body?.songTitle || ''), songArtist: String(req.body?.songArtist || '') })
       if (statuses.length > 120) statuses.length = 120
       saveStatusesDebounced()
     } catch (_) {}
@@ -3083,7 +3539,7 @@ app.post('/cleardata', async (req, res) => {
     groupSubjects = {}
     for (const k of Object.keys(statusViewers)) delete statusViewers[k]
     wipeDirContents(MEDIA_DIR)
-    for (const F of [MESSAGES_FILE, STATUS_FILE, NAMES_FILE, SETTINGS_FILE, GROUP_SUBJECTS_FILE, CHATS_FILE, RAWSTORE_FILE, STATUS_VIEWERS_FILE, STATUS_DELETED_FILE]) { try { fs.rmSync(F, { force: true }) } catch (_) {} }
+    for (const F of [MESSAGES_FILE, STATUS_FILE, NAMES_FILE, SETTINGS_FILE, GROUP_SUBJECTS_FILE, CHATS_FILE, RAWSTORE_FILE, STATUS_VIEWERS_FILE, STATUS_DELETED_FILE, INITIAL_SYNC_FILE]) { try { fs.rmSync(F, { force: true }) } catch (_) {} }
     wipeDirContents(AUTH_DIR)
     status.registered = false
     res.json({ ok: true })
@@ -3363,6 +3819,11 @@ app.post('/settings', (req, res) => {
   if (typeof b.autoRead === 'boolean') settings.autoRead = b.autoRead
   if (typeof b.hideStatusRead === 'boolean') settings.hideStatusRead = b.hideStatusRead
   if (typeof b.autoReplyEnabled === 'boolean') settings.autoReplyEnabled = b.autoReplyEnabled
+  if (typeof b.templatesEnabled === 'boolean') settings.templatesEnabled = b.templatesEnabled
+  if (typeof b.templateMain === 'string') settings.templateMain = b.templateMain
+  if (typeof b.templateImage === 'string') settings.templateImage = b.templateImage
+  if (typeof b.templateLang === 'string') settings.templateLang = b.templateLang
+  if (typeof b.templateButtons === 'string') settings.templateButtons = b.templateButtons
   if (Array.isArray(b.autoReplyRules)) settings.autoReplyRules = b.autoReplyRules
   if (typeof b.aiReplyEnabled === 'boolean') settings.aiReplyEnabled = b.aiReplyEnabled
   if (typeof b.aiApiUrl === 'string') settings.aiApiUrl = b.aiApiUrl
@@ -3582,9 +4043,38 @@ app.get('/status/viewers', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e && e.message, viewers: [] }) }
 })
 
-app.get('/me', (req, res) => {
-  const jid = (sock && sock.user && sock.user.id) ? sock.user.id.split(':')[0] + '@s.whatsapp.net' : ''
-  res.json({ jid, name: (sock && sock.user && sock.user.name) || '' })
+// v290: also returns the real phone number. sock.user.id may be a LID
+// (e.g. "12345:1@lid") — the number is decoded via Baileys' own LID
+// store (resolveLid) so the app can save ONLY the number. When the LID
+// cannot be resolved, number is "" and resolved=false; the app then saves
+// the raw LID digits flagged unresolved — a number is never invented.
+// The `jid` field keeps the historic computation untouched.
+app.get('/me', async (req, res) => {
+  const fullId = (sock && sock.user && sock.user.id) ? sock.user.id : ''
+  const numPart = fullId.split(':')[0]
+  const jid = numPart ? numPart + '@s.whatsapp.net' : ''
+  let number = ''
+  let resolved = false
+  const isLid = fullId.includes('@lid')
+  if (numPart) {
+    if (!isLid) { number = numPart; resolved = true }
+    else {
+      // Rebuild the full LID JID (the ":device" split stripped "@lid").
+      const lidJid = numPart + '@lid'
+      const c = canon(lidJid)
+      if (c && c.endsWith('@s.whatsapp.net')) { number = c.split('@')[0]; resolved = true }
+      else {
+        try {
+          const pn = await resolveLid(lidJid)
+          if (pn && pn.endsWith('@s.whatsapp.net')) { number = pn.split('@')[0]; resolved = true }
+        } catch (_) {}
+      }
+      // Unresolvable LID: fall back to the raw LID digits so the caller can
+      // still save SOMETHING (flagged unresolved) instead of nothing.
+      if (!resolved) number = numPart
+    }
+  }
+  res.json({ jid, name: (sock && sock.user && sock.user.name) || '', number, resolved, lid: isLid })
 })
 app.get('/statuses', (req, res) => {
   const cutoff = Date.now() - 24 * 3600 * 1000
@@ -3597,6 +4087,7 @@ app.get('/statuses', (req, res) => {
     const out = { sender: s.sender, name: s.name || '', text: s.text || '', ts: s.ts, mine: !!s.mine, id: s.id || '' }
     if (mn) out.media = { name: mn, type: mt, thumb: th }
     if (s.bg) out.bg = s.bg   // coloured text status background
+    if (s.songTitle) { out.songTitle = s.songTitle; out.songArtist = s.songArtist || '' }   // v276: music sticker
     return out
   })
   // SD2: deleted statuses ride along as tombstones (deleted:true, NO media) so
@@ -3606,15 +4097,63 @@ app.get('/statuses', (req, res) => {
   const liveIds = new Set(items.map(x => x.id))
   for (const d of statusDeleted) {
     if (!d || !d.id || liveIds.has(d.id) || !(d.ts > cutoff)) continue
-    items.push({ sender: d.sender, name: d.name || '', text: '', ts: d.ts, mine: !!d.mine, id: d.id, deleted: true })
+    // v266: carry the media linkage on the tombstone so the app can
+    // still play a status it never saw live (posted + deleted between
+    // Status-tab polls). Without the name the app had no way to fetch it.
+    const dOut = { sender: d.sender, name: d.name || '', text: '', ts: d.ts, mine: !!d.mine, id: d.id, deleted: true }
+    if (d.mediaName) dOut.media = { name: d.mediaName, type: d.mediaType || '', thumb: d.thumb || '' }
+    items.push(dOut)
   }
   res.json({ items })
+})
+// v307: notification event stream (see emitNotifEvent). The client holds
+// this GET open; on connect it first gets a replay of stored incoming
+// messages newer than ?since= (oldest first, so notifications post in
+// order), then one NDJSON line per new incoming message the moment it is
+// stored. A heartbeat line every 15s keeps dead connections detectable.
+app.get('/events', (req, res) => {
+  const since = Number(req.query.since || 0) || 0
+  res.writeHead(200, { 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-cache', 'Connection': 'keep-alive' })
+  try { req.socket.setNoDelay(true) } catch (_) {}
+  if (since > 0) {
+    const missed = msgLog.filter(m => m && !m.fromMe && (m.ts || 0) > since).slice(0, 200).reverse()
+    for (const e of missed) { try { res.write(JSON.stringify(notifPayload(e)) + '\n') } catch (_) {} }
+  }
+  _notifClients.add(res)
+  const hb = setInterval(() => { try { res.write('{"hb":true}\n') } catch (_) {} }, 15000)
+  req.on('close', () => { clearInterval(hb); _notifClients.delete(res) })
+})
+
+// v308: diagnostics + app-resume liveness check.
+let _diagLastClose = null, _diagCloses = 0, _diagLastUpsert = null
+app.get('/diag', (req, res) => {
+  const now = Date.now()
+  res.json({
+    connection: status.connection, registered: !!status.registered, needRelogin: !!status.needRelogin,
+    wsReadyState: sock && sock.ws ? sock.ws.readyState : null,
+    idleSec: Math.round((now - _lastSocketActivity) / 1000),
+    lastUpsert: _diagLastUpsert ? { agoSec: Math.round((now - _diagLastUpsert.at) / 1000), type: _diagLastUpsert.type, n: _diagLastUpsert.n } : null,
+    lastClose: _diagLastClose ? { code: _diagLastClose.code, msg: _diagLastClose.msg, agoSec: Math.round((now - _diagLastClose.at) / 1000) } : null,
+    closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
+  })
+})
+app.post('/ensure-live', async (req, res) => {
+  try {
+    if (!sock) return res.json({ ok: false, open: false })
+    if (status.needRelogin) return res.json({ ok: false, open: false, needRelogin: true })
+    // force a real probe when the socket was silent (process may have been frozen in background)
+    if (Date.now() - _lastSocketActivity > 20000) _lastSocketActivity = 0
+    const ok = await ensureLive()
+    res.json({ ok: true, open: !!ok && status.connection === 'open' })
+  } catch (e) { res.json({ ok: false, open: false, error: String(e && e.message || e) }) }
 })
 app.get('/messages', (req, res) => {
   // Per-chat pagination for the open chat (ChatDetail "load older"):
   // ?chat=<jid>&before=<ts>&limit=<n> returns that chat's messages older
   // than `before` (newest-first, max 500). Without ?chat, behaviour is
   // unchanged (newest 200 across all chats — the 3s poll feed).
+  // ?since=<ts> (v307, notification fallback poll): only entries newer
+  // than the watermark — a tiny payload instead of the full 200 feed.
   const chat = String(req.query.chat || '')
   if (chat) {
     const before = Number(req.query.before || 0) || Infinity
@@ -3622,6 +4161,8 @@ app.get('/messages', (req, res) => {
     const items = msgLog.filter(m => m && m.chat === chat && (m.ts || 0) < before).slice(0, limit)
     return res.json({ items })
   }
+  const since = Number(req.query.since || 0) || 0
+  if (since > 0) return res.json({ items: msgLog.filter(m => m && (m.ts || 0) > since).slice(0, 200) })
   res.json({ items: msgLog.slice(0, 200) })
 })
 // FULL CHAT LIST: every chat Baileys knows (1:1 + groups, incl. chats
@@ -3657,8 +4198,10 @@ app.post('/logout', async (req, res) => {
     msgStore.clear(); rawStore.clear(); deletedList = []; msgLog = []; chatHistory.clear(); dpCache.clear(); presences.clear(); statuses = []
     _outgoingRawIds.length = 0
     chatMap.clear()
+    initialSyncDone = false // v297: logout → next pairing re-does the one bulk history sync
     try { fs.rmSync(MESSAGES_FILE, { force: true }) } catch (_) {}
     try { fs.rmSync(CHATS_FILE, { force: true }) } catch (_) {}
+    try { fs.rmSync(INITIAL_SYNC_FILE, { force: true }) } catch (_) {} // v297: logout → next pairing re-does the one bulk history sync
     try { fs.rmSync(RAWSTORE_FILE, { force: true }) } catch (_) {}  // A+: auth wiped → persisted outgoing msgs are stale
     status = { connection: 'close', registered: false, me: null, lastError: null }
     await loadAuth(); await startSocket()
@@ -3671,7 +4214,7 @@ app.use((err, req, res, next) => { log('http err', err?.message); res.status(500
 
 app.listen(PORT, '127.0.0.1', async () => {
   log('server on 127.0.0.1:' + PORT, 'auth=', AUTH_DIR)
-  loadSettings(); loadChats(); loadMessages(); loadAiMem(); loadRawStoreDisk(); await loadAuth()
+  loadSettings(); loadChats(); loadMessages(); loadInitialSyncFlag(); loadAiMem(); loadRawStoreDisk(); await loadAuth()
   startSocket().catch(e => log('initial start err', e?.message))
 })
 

@@ -5,6 +5,292 @@ Implemented against the copy at `~/workspace/ayxwa-work/impl/AyXwhatsapp`
 Follows `docs/ANDROID_CONTRACT.md` **except FCM** (this app has no Firebase;
 delivery is polling + local notifications — see "Deliberate deviations").
 
+## v308 (8.43, versionCode 307)
+
+- STATUS BAR GREY BAND: Theme.WAGateway (Light parent) showed its default #757575
+  status bar until Compose's SideEffect ran. Bars are now transparent at THEME
+  level (values + values-v29: statusBarColor/navigationBarColor transparent,
+  enforceStatus/NavigationBarContrast=false, cutout shortEdges) + SideEffect
+  disables contrast enforcement. enableEdgeToEdge() NOT re-added; header code untouched.
+- LIVE MESSAGES: poll used getMessages()/getChats() that returned emptyList() on ANY
+  error, wiping the UI and marking dataRev as fetched (no retry until the next change).
+  Now nullable variants: a failed fetch keeps the last good list and retries next cycle.
+- NO-FGS LIVENESS: onResume -> POST /ensure-live on both gateways (iq-ping probe, forced
+  reconnect if the socket died while frozen). New GET /diag (ws state, idle, last upsert,
+  last close code) logged to logcat tag AyxDiag. Watchdog zombie idle 4min -> 2min.
+- CACHE: save throttle 10s -> 3s, forced on onStop, MAX_MSGS 500 -> 2000.
+- MOTION: AyxMotion.kt (tokens + ayxPress/ayxPressClick, iOS press-scale 0.985 on chat
+  rows) and AyxFab/AyxSmallFab (0.95/0.92) on all FABs. FGS intentionally NOT restored (v307 user decision).
+- .gitignore: .env.local, *.jks, *.keystore, keystore.properties.
+
+## v307 (8.42, versionCode 306)
+
+- **HOME HEADER STILL "SEPARATED" IN v306 — REAL ROOT CAUSE FOUND.** The
+  v303/v306 revert was faithful: v295→v306 header code is identical. The
+  bar's only container was a StyledSurface filled with the PAGE
+  BACKGROUND at ayxGlassAlpha(0.80) = 0.50 under the default/persisted
+  blur setting, and StyledSurface's glassmorphism branch (persisted
+  UiStyle) multiplies face alpha ×0.55 → ~0.27 of the exact page colour:
+  invisible on a black theme at rest. The visible remains (bare avatar,
+  bare centred title, the actions row's own 0.06-alpha pill) ARE the
+  "separated layout" in the user's screenshots (measured: status band
+  #757575 = the LIGHT platform parent theme's grey showing where the
+  sheet should read; app bg #0F1012). Fix: same v8.30 geometry and
+  TopAppBar content, but the sheet is now a plain Surface with FIXED
+  parameters, so no persisted style/blur/theme state can hide the pill
+  again. Style (user order, from his exteraGram BlurBGMessage plugin,
+  spec extracted from its dex): frosted glass on the home pill ONLY —
+  surfaceContainer tint @ 0.50 (the plugin's ~50% theme tint), the app
+  glass branch's diagonal sheen, and a 1dp white @ 0.28 (0x48) outline,
+  both themes. Honest limit: the app has no true backdrop-blur sampler
+  (StyledSurface glass = alpha + sheen; BlurHelper blurs a provided
+  background layer, a Scaffold topBar has none), so the list behind the
+  pill is tinted, not blur-sampled — a real backdrop blur would need a
+  new dependency (e.g. Haze), flagged for the user's decision.
+- **NOTIFICATIONS ~15-25s LATE IN v306 — NOW EVENT-DRIVEN.** The FGS
+  worked, but NodeService's poll re-fetched and re-parsed the FULL
+  200-message feed (base64 thumbs, org.json) for BOTH accounts every
+  cycle, then slept 4s: effective period 15-25s. Also, a cache-miss DP
+  fetch (3 retries, up to 20s timeouts) ran BEFORE notify. Fix: the
+  gateway pushes each incoming message to NodeService the moment it is
+  stored (GET /events NDJSON stream, replay-on-connect via ?since=,
+  emitted in handleMessagesBatch right after remember(), before any
+  auto-read/AI work); NodeService posts on receipt (designed latency
+  sub-second), DP from the disk cache only, message-id dedupe shared
+  with a 15s since-based reconciliation poll (kept as fallback, also
+  carries the send-queue flush + AyxSync tick). /messages?since= added.
+- **BOTH PERSISTENT NOTICES REMOVED (user order "Dono hata de").**
+  The user saw the two v306 foreground-service notices ("WhatsAyX —
+  Connected" + "Account 2 connected"), was told plainly that removing
+  them means the services can die and the delay returns (v292 state),
+  and still ordered full removal. So: NO foreground service and NO
+  persistent notification for the gateways — NodeService and
+  Gateway2Service are plain background services again (startForeground
+  calls, startForegroundService starts and the manifest
+  foregroundServiceType/specialUse declarations from v306 all removed;
+  stopWithTask=false kept — not an FGS attribute). Behaviour split:
+  while the process is alive, both accounts connect and notifications
+  are event-driven/instant (above); if the process is killed,
+  notifications wait until the app next runs — the accepted
+  consequence of this decision. BroadcastService is untouched (its
+  transient broadcast-progress FGS is separate and pre-existing).
+
+## v306 (8.41, versionCode 305)
+
+- **NOTIFICATIONS ONLY ARRIVED AFTER OPENING THE APP (user report 2026-11-19 20:07 IST).**
+  Root cause: since v292 the gateway services (NodeService, Gateway2Service)
+  were PLAIN background services (the "AyX running" foreground notice had
+  been removed on user order). A plain background service dies with the app
+  process (recents swipe / Doze / OEM cleaner), and on Android 12+ it
+  cannot restart itself from the background — `startService` throws
+  `BackgroundServiceStartNotAllowedException` — so the START_STICKY /
+  onDestroy / alarm restarts were best-effort and the gateway (Node socket
+  + the 4 s notification poll loop) stayed dead until the user reopened
+  the app. Everything received in that window only surfaced on reopen.
+  Fix: both services are FOREGROUND services again (manifest
+  `foregroundServiceType="specialUse"` + `stopWithTask="false"`, the
+  already-declared FOREGROUND_SERVICE / _SPECIAL_USE permissions),
+  started via `startForegroundService`, calling `startForeground` first
+  in `onStartCommand`; restarts go through the same path (the exact-alarm
+  NodeRestartReceiver delivery is exempt from the Android 12+ background
+  FGS-start ban). The notice is the quietest Android allows: a dedicated
+  IMPORTANCE_LOW channel, no sound, no badge
+  (`NotificationHelper.gatewayNotification`). This deliberately reverses
+  the v292 "no persistent notice" choice — on modern Android there is no
+  other way to keep a gateway alive; WhatsApp itself runs one.
+- **RAW BLOB AS MESSAGE TEXT (same report — a 54-char "AQ.…" string shown
+  as a chat's last message and in its notification).** Root cause: the
+  gateway's `extractText` falls back to `deepText`, a heuristic harvester
+  that returns the first string found under keys like text/caption/title
+  at ANY depth of the message object; for uncommon message types that is
+  an encoded protocol payload (base64/base64url), not user text. Fix
+  (gateway, `nodejs-project/main.js`): `looksLikeOpaqueBlob` — a single
+  long token of encoding characters with a mixed-case + digit mix is
+  never text; `deepText` no longer descends into `messageContextInfo` /
+  `senderKeyDistributionMessage` / `deviceListMetadata` and rejects blob
+  candidates; `extractText` blanks a blob body/footer; `enrichMedia`
+  captions go through `cleanText`; entries already stored on disk with a
+  blob text are healed (blanked → media placeholder) on load, for both
+  messages and statuses. App-side backstop with the same heuristic
+  (`GatewayClient.isOpaqueBlobText`) in the chat-list preview and the
+  notification poll, so even a cached blob never renders. Also defensive:
+  a hung `groupMetadata` can no longer stall a group chat's processing
+  queue (4 s race; the subject backfills from cache).
+- **HOME HEADER BROKE AFTER APP RESTART (same report — correct right
+  after the update, ruined after restarting: avatar / title / action
+  icons floating as separate pieces instead of the single v8.30 glass
+  pill).** Root cause: the v304 header "overlap fix" cluster — Scaffold
+  `contentWindowInsets = 0`, `WindowInsets.statusBars` on the
+  CenterAlignedTopAppBar, the -4dp offset removed, `topBorder = false`
+  (new border-skipping-top drawing), plus `enableEdgeToEdge()` and the
+  window-background drop in onCreate. v303's header (the exact v8.30
+  build the user approved) had none of it. Fix: the whole cluster is
+  reverted — the header block, Scaffold insets and startup window
+  behaviour are byte-for-byte v303 again (v305's splash-exit NPE fix,
+  myJid seeding, isSessionActive and the connection hardening all stay).
+  StyledSurface keeps its `topBorder` parameter (default = full border);
+  nothing passes `false` anymore.
+
+## v305 (8.40, versionCode 304)
+
+- **STARTUP CRASH FIX (user-reported 2026-11-19 00:23 IST, Nothing Phone / Android 17, v304).**
+  `java.lang.NullPointerException` in the v304 Orion M3 splash exit listener
+  (`MainActivity.onCreate$lambda$25$lambda$24`, `S.d.onSplashScreenExit`).
+  Root cause: `SplashScreenViewProvider.iconView` is NULLABLE — the OS returns
+  null when the splash has no icon view — and the v304 listener called
+  `p.iconView.animate()` with no null check and no try-catch at all (the
+  `runCatching` in the fix doc was never actually in the code), so the NPE
+  crashed the app on splash exit. Fix: `p.iconView?.animate()?.let { ... }`
+  (icon scale only when the icon view exists), the whole listener body in an
+  explicit `try { ... } catch (t: Throwable) { runCatching { p.remove() } }`,
+  and `withEndAction { runCatching { p.remove() } }` — `p.remove()` is now
+  always called even if animation setup throws. Orion M3 behaviour unchanged
+  when the icon view exists (1.6x scale, 320ms, PathInterpolator
+  0.3/0/0.8/0.15, view alpha fade). Nothing else changed.
+
+## v303 (8.38, versionCode 302)
+
+- **v8.30 home header RESTORED verbatim (user order 2026-11-18 21:04 IST — v302 got it WRONG).**
+  v302 replaced the pill style with a solid rectangular bar + left-aligned title; the
+  user says that is wrong — the v8.30 header had the "WhatsAyX" name in its v8.30 place
+  AND a TRANSPARENT pill style. Restored from the v295 commit (`deeb05a`, vc 294,
+  8.30) byte-for-byte: glass header — page background at 0.80 glass alpha
+  (`ayxGlassAlpha(0.80f, BlurElement.NAVIGATION)`), rounded bottom corners 26dp,
+  -4dp offset, `CenterAlignedTopAppBar` (CENTERED bold "WhatsAyX" title, double-tap
+  broadcast reveal), avatar (tap = profile, long-press = account switcher) /
+  back button navigation icon, and the search/settings icons inside a pill container
+  (`uiShapeFor(22)`, onSurface 0.06 alpha). Bottom nav is back to the FLOATING
+  rounded glass pill overlaid on the content (`uiShapeFor(30)`, surface at 0.92 glass
+  alpha, 14dp shadow, 1dp 0.08-alpha border, 12dp bottom gap, two 104dp Home/Status
+  columns) with an empty Scaffold `bottomBar = {}`. The chat screen header
+  (locked `ChatGlassHeader`) is untouched — the restored topBar only renders when
+  `openChat == null`, exactly as in v8.30.
+- **KEPT from v302 (user did not complain about these):** Orion-store splash screen
+  (`ic_splash.xml` / `ic_splash_animated.xml`, system splash, 900ms) and the data
+  reload + lag fix (poll assigns only on real change; no forced splash hold).
+
+## v302 (8.37, versionCode 301)
+
+- **ORIGINAL home header restored, pill style removed (user order 2026-11-18 20:30 IST).**
+  The chats-list home header is back to the classic WhatsApp AyX layout:
+  a single full-width rectangular bar, flush to the notification bar
+  (solid page background, no glass, no rounded bottom, no -4dp offset),
+  title "WhatsAyX" on the LEFT, plain search/settings icon buttons on
+  the right — no pill container around the actions, no centered title.
+  The bottom nav is the same treatment: a full-width rectangular bar
+  docked at the bottom (solid surface, no rounded corners, no floating
+  glass pill, no gap), now in the Scaffold `bottomBar` slot so the FAB
+  docks above it. Home/Status tabs keep the same icons, labels and tap
+  behaviour; the title double-tap (broadcast reveal), avatar tap
+  (profile) / long-press (account switcher) and search mode are all
+  unchanged. The chat screen header is untouched (permanent lock).
+  Reference: git history only goes back to v254, so no pre-pill home
+  header could be recovered from it; the restoration follows the
+  classic WhatsApp layout + the v188 single-box (one full-width
+  rectangular bar) design language.
+- **Orion-store splash screen (user order, same message).** The Android
+  12 system splash now shows Orion's animated icon, AyX branded:
+  `ic_splash.xml` (Orion's exact cookie blob in AyX teal #4DD0C4, white
+  AyX X inside) + `ic_splash_animated.xml` (blob springs open while
+  turning -120°→0, X pops in — 900ms, hardware-accelerated on the
+  RenderThread, no main-thread work). `Theme.WhatsAyX.Starting` points
+  at it (was an invisible blank icon); `installSplashScreen()` holds
+  only until the local chat cache is ready (capped 1200ms) and fades
+  out in 250ms. The Compose splash is now a static brand screen (blob
+  + AX emblem + name, no entrance pops) — the two infinite transitions
+  (continuously-spinning blob, pulsing dots) are removed.
+- **Data reload + lag on restart fixed (user report, same message).**
+  (1) The 1s poll no longer replaces the whole `messages`/`chats`
+  lists on every cycle: it assigns only when the fetched data actually
+  differs (structural equality — Msg/ChatInfo are data classes), so an
+  unchanged fetch skips the assignment and the merged/sorted list is
+  not rebuilt + the LazyColumn not recomposed every second. (2) The
+  forced 700ms splash hold is gone — the splash exits the moment the
+  disk cache is ready; the Orion system splash carries the launch
+  animation. Chats render from the local cache on the first frame and
+  live sync replaces them in the background only when they change.
+
+## v301 (8.36, versionCode 300)
+
+- **Launcher icon white-circle fix (user report 2026-11-18 13:05 IST).**
+  The 6 new launcher icons (v298) are legacy PNGs; the Nothing launcher
+  puts a legacy icon on a white circular background, so the black-square
+  icon showed inside a big white circle on the home screen. Fix: each
+  icon is now an **adaptive icon** (`mipmap-anydpi-v26/
+  ic_launcher_<id>.xml`, 6 files) — background black, foreground the
+  512px preview PNG (`@drawable/ic_preview_<id>`). All 6 previews are
+  black squares with a circular logo (corner pixel #000000, verified),
+  so the launcher's circular mask now shows a clean circle with the
+  logo and no white ring. The manifest aliases (`@mipmap/
+  ic_launcher_<id>`) resolve to the adaptive XML on API 26+ and fall
+  back to the PNG on older APIs; no change to `AppIconManager`, the
+  picker, or the icon resources themselves.
+
+## v300 (8.35, versionCode 299)
+
+- **CRASH FIX — Appearance screen crashed on open (v299).**
+  `IllegalArgumentException: Only VectorDrawables and rasterized asset
+  types are supported` from `painterResource()` in the App Icon picker.
+  Root cause: the Default icon's preview was `R.mipmap.ic_launcher`,
+  which resolves to the `<adaptive-icon>` XML in `mipmap-anydpi-v26`
+  (not a raster image), and Compose `painterResource()` cannot load
+  adaptive-icon XML. v298 never crashed because the picker lived in the
+  orphaned screen (never rendered); v299 made it reachable, so opening
+  Appearance crashed. Fix: Default preview is now the adaptive icon's
+  foreground raster PNG (`R.drawable.ic_launcher_teal`). One-line change
+  in `AppIconManager.kt`; no change to the picker UI, the toggle, the
+  manifest, or the other 6 icons (their previews were already PNGs).
+
+## v299 (8.34, versionCode 298)
+
+- **App Icon picker now reachable — Settings → Appearance → App Icon.**
+  v298 put the picker in `AyxAppearanceScreen.kt`, but that screen is
+  orphaned (defined, never called), so the picker never appeared in the
+  app. Fixed: the picker is now a public Material-themed composable
+  (`AppIconPicker()` in `AyxAppearanceScreen.kt`, using
+  `MaterialTheme.colorScheme` like the rest of the Appearance hub) and is
+  shown in `AppearanceSettings` as a new `SettingsGroup("App Icon")`,
+  right after the "Icons" (Icon Style) group and before "Status". Same
+  7 icons (Default + 6), same `AppIconManager` toggle — no change to the
+  manager, the manifest aliases, or the icon resources.
+- **Duplicate Font row removed from Look & feel.** Two rows opened the
+  identical font picker (`.ttf` select): "Font" under Look & feel →
+  Color & type, and "App font" under Appearance → Font & Emoji. The
+  Look & feel duplicate is gone (Material You stays in that group);
+  "App font" in Appearance is now the only font entry. No change to
+  `FontStore`, the font picker page, or any font behaviour.
+
+## v298 (8.33, versionCode 297)
+
+- **App icons — Settings → Appearance → App Icon.** 6 new launcher icons
+  plus the current Default (7 total): AX Aurora, AyX Aurora, AyX Green Glow,
+  AX Periwinkle, AyX Periwinkle, AX Green Glow. Picking one swaps the
+  launcher icon via a manifest `<activity-alias>` toggle
+  (`PackageManager.setComponentEnabledSetting`, DONT_KILL_APP — no restart);
+  the choice persists in SharedPreferences (`ayx_prefs` / `app_icon`).
+  New: `AppIconManager.kt`, `ic_launcher_<id>.png` in every mipmap density,
+  `ic_preview_<id>.png` (512px) in drawable, 6 alias entries in
+  `AndroidManifest.xml`, App Icon grid in `AyxAppearanceScreen.kt`.
+- **Reconnect fix — no more stuck "Reconnecting…".**
+  Gateway `POST /reconnect` no longer calls `sock.logout()` (Baileys
+  logout is the destructive unlink, not a reconnect); it now uses the same
+  non-destructive teardown `startSocket()` uses (drop listeners, `end()`,
+  close ws). `handleConnUpdate` no longer retries a dead session: once
+  `needRelogin` is set, `scheduleReconnect` is skipped. The Settings
+  status card is honest now: dead session → "Session expired / Scan the QR
+  again to link" with a Relink button (existing unlink flow → QR screen);
+  QR waiting → "Scan QR to link / Engine up · waiting for QR scan".
+  `startSocket()` is now single-flight (concurrent callers share one run).
+- **Gateway connection watchdog keeps the WhatsApp socket stable**
+  (`nodejs-project/main.js`, every 30s): restarts a socket stuck on
+  'close'/'connecting' with no reconnect pending, or an 'open' socket whose
+  ws is not OPEN / idle past `PROBE_IDLE_MS` (zombie). Guards: never fights
+  `scheduleReconnect`, never runs on `needRelogin`, never during a manual
+  `/reconnect`, at most one restart per minute, and never kills a
+  healthy-but-slow handshake (stuck state must persist 30s first).
+  `keepAliveIntervalMs` and the B+ probe are unchanged — the watchdog
+  complements them.
+
 ## New files
 
 - `app/src/main/java/ayx/whatsapp/group/AyxModels.kt`

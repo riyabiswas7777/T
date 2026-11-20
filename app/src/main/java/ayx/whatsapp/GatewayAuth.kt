@@ -5,6 +5,8 @@ import android.util.Base64
 import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKeys
+import java.io.File
+import java.io.RandomAccessFile
 import java.security.SecureRandom
 
 /**
@@ -38,9 +40,27 @@ object GatewayAuth {
     @Synchronized
     fun init(ctx: Context): String {
         cachedToken?.let { return it }
-        val token = loadOrGenerate(ctx)
-        cachedToken = token
-        return token
+        // v291: the main process and the :gateway2 process can init at
+        // once on a fresh install — both would see "no token", generate
+        // DIFFERENT tokens, and the last writer would win, leaving one
+        // gateway's env token unmatched (its requests would 401). A file
+        // lock makes load-or-generate atomic across processes. (In
+        // practice account 2 only exists after the app has run once, so
+        // the token already exists by then — this is belt and braces.)
+        val lockFile = File(ctx.filesDir, "gateway_auth.lock")
+        RandomAccessFile(lockFile, "rw").channel.use { ch ->
+            // FileLock is AutoCloseable, not Closeable — no `.use` on it;
+            // release explicitly in finally.
+            val lock = ch.lock()
+            try {
+                cachedToken?.let { return it }
+                val token = loadOrGenerate(ctx)
+                cachedToken = token
+                return token
+            } finally {
+                lock.release()
+            }
+        }
     }
 
     /**

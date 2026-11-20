@@ -28,6 +28,10 @@ private fun appIconBitmap(c: android.content.Context): Bitmap? = runCatching {
 
 object AppNav {
     val pendingOpenChat = mutableStateOf<String?>(null)
+    // v291: the account a tapped notification belongs to. When it is not
+    // the active account, MainActivity switches to it in-process first;
+    // the pending chat then opens once the new account is registered.
+    val pendingOpenAccount = mutableStateOf<String?>(null)
     val pendingOpenAyxUpdates = mutableStateOf(false)
 }
 
@@ -35,10 +39,67 @@ object NotificationHelper {
     const val CHANNEL = "messages"
     const val KEY_REPLY = "key_reply"
     const val EXTRA_JID = "jid"
+    // v291: which account a notification belongs to ("1" or "2"). The
+    // reply goes to that account's gateway, and tapping the notification
+    // switches to that account first when it is not active.
+    const val EXTRA_ACCOUNT = "account"
+    const val EXTRA_OPEN_ACCOUNT = "openAccount"
 
     /** AyX Group system channel — dedicated "✦ AyX updates" announcements, NOT a chat. */
     const val CHANNEL_UPDATES = "ayx_updates"
     const val EXTRA_OPEN_AYX_UPDATES = "open_ayx_updates"
+
+    /** v306: quiet channel for the gateway foreground-service notice. */
+    const val CHANNEL_GATEWAY = "gateway"
+
+    /**
+     * v307: the ONE persistent notice for the whole app lives on this
+     * channel at IMPORTANCE_MIN — no status-bar icon, no badge, no sound
+     * or vibration, collapsed at the very bottom of the shade. A NEW
+     * channel id is required: channel importance is locked at creation,
+     * so the v306 "gateway" channel would stay IMPORTANCE_LOW forever on
+     * devices that already created it. The old channel is left unused.
+     */
+    const val CHANNEL_GATEWAY_MIN = "gateway_min"
+
+    fun ensureGatewayChannel(ctx: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = ctx.getSystemService(NotificationManager::class.java)
+            if (mgr.getNotificationChannel(CHANNEL_GATEWAY_MIN) == null) {
+                val ch = NotificationChannel(CHANNEL_GATEWAY_MIN, "Background connection", NotificationManager.IMPORTANCE_MIN)
+                ch.setShowBadge(false)
+                ch.setSound(null, null)
+                ch.enableVibration(false)
+                mgr.createNotificationChannel(ch)
+            }
+        }
+    }
+
+    /**
+     * v307: UNUSED by the gateway services — the user ordered BOTH
+     * persistent notices removed ("Dono hata de", 2026-11-19) and
+     * accepted the v292 trade-off, so NodeService and Gateway2Service
+     * are plain background services and nothing calls this anymore.
+     * Retained (with the gateway_min channel) only so reinstating a
+     * foreground service later is a one-line change; it posts nothing
+     * while uncalled.
+     */
+    fun gatewayNotification(ctx: Context, text: String): android.app.Notification {
+        ensureGatewayChannel(ctx)
+        val openIntent = Intent(ctx, MainActivity::class.java)
+            .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+        val openPending = PendingIntent.getActivity(ctx, 4200, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        return NotificationCompat.Builder(ctx, CHANNEL_GATEWAY_MIN)
+            .setSmallIcon(notifIcon(ctx))
+            .setContentTitle("WhatsAyX")
+            .setContentText(text)
+            .setColor(NOTIF_COLOR)
+            .setOngoing(true)
+            .setContentIntent(openPending)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .build()
+    }
 
     fun ensureChannel(ctx: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -87,20 +148,32 @@ object NotificationHelper {
         try { NotificationManagerCompat.from(ctx).notify(id, n) } catch (_: SecurityException) {}
     }
 
-    fun notifyMessage(ctx: Context, jid: String, name: String, text: String, dp: Bitmap?) {
+    /**
+     * v291: [accountId] is the account this message arrived on ("1" or
+     * "2"). The notification id is namespaced per account (the same chat
+     * JID can exist on both accounts — without namespacing, one account's
+     * notification would overwrite the other's). The inline reply is
+     * routed to that account's gateway, tapping the notification switches
+     * to that account first, and [accountLabel] (e.g. the account's saved
+     * number) shows as a subtext so the user can tell which account a
+     * message is for. Account 1 keeps the exact old behaviour (same id,
+     * no subtext).
+     */
+    fun notifyMessage(ctx: Context, jid: String, name: String, text: String, dp: Bitmap?, accountId: String = "1", accountLabel: String? = null) {
         ChatFlags.ensure(ctx)
         if (ChatFlags.isMuted(jid)) return   // chat muted (timed or permanent) → no notification
         ensureChannel(ctx)
-        val id = jid.hashCode()
+        val id = if (accountId == "2") ("2:$jid").hashCode() else jid.hashCode()
         val remoteInput = RemoteInput.Builder(KEY_REPLY).setLabel("Reply").build()
-        val replyIntent = Intent(ctx, ReplyReceiver::class.java).setPackage(ctx.packageName).putExtra(EXTRA_JID, jid)
+        val replyIntent = Intent(ctx, ReplyReceiver::class.java).setPackage(ctx.packageName)
+            .putExtra(EXTRA_JID, jid).putExtra(EXTRA_ACCOUNT, accountId)
         val replyPending = PendingIntent.getBroadcast(ctx, id, replyIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
         val replyAction = NotificationCompat.Action.Builder(notifIcon(ctx), "Reply", replyPending)
             .addRemoteInput(remoteInput).build()
 
         val openIntent = Intent(ctx, MainActivity::class.java)
-            .putExtra("openChat", jid)
+            .putExtra("openChat", jid).putExtra(EXTRA_OPEN_ACCOUNT, accountId)
             .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
         val openPending = PendingIntent.getActivity(ctx, id + 1, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
@@ -115,11 +188,13 @@ object NotificationHelper {
             .addAction(replyAction)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .apply { if (dp != null) setLargeIcon(dp) }
+            .apply { if (accountLabel != null) setSubText(accountLabel) }
             .build()
         try { NotificationManagerCompat.from(ctx).notify(id, n) } catch (_: SecurityException) {}
     }
 
-    fun cancel(ctx: Context, jid: String) {
-        try { NotificationManagerCompat.from(ctx).cancel(jid.hashCode()) } catch (_: Exception) {}
+    fun cancel(ctx: Context, jid: String, accountId: String = "1") {
+        val id = if (accountId == "2") ("2:$jid").hashCode() else jid.hashCode()
+        try { NotificationManagerCompat.from(ctx).cancel(id) } catch (_: Exception) {}
     }
 }

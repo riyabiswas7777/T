@@ -1,8 +1,5 @@
 package ayx.whatsapp
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -19,13 +16,31 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.delay
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONObject
 
-/** Foreground service that keeps the node process (and the WhatsApp socket) alive. */
-private fun notifIcon(c: android.content.Context): Int {
-    val id = c.resources.getIdentifier("ic_notification", "drawable", c.packageName)
-    return if (id != 0) id else android.R.drawable.ic_dialog_email
-}
-
+/** v292: plain background service keeping the node process (and the WhatsApp socket) alive while the app runs. The "AyX running" foreground notice was removed on user order — no persistent notification anymore, so the gateway lives only while the app process lives.
+ *
+ * v306: FOREGROUND service again (user report 2026-11-19: notifications
+ * only arrived after opening the app). The v292 design could not work on
+ * modern Android: a plain background service dies with the process (swipe
+ * / Doze / OEM cleaner), and on Android 12+ a dead background service
+ * cannot restart itself — startService from the background throws, so the
+ * START_STICKY / onDestroy / alarm paths below were best-effort at best
+ * and the gateway stayed dead until the next manual app open. A
+ * foreground service is the only normal-Android mechanism that keeps the
+ * process (Node socket + the notification poll loop below) alive; the
+ * notice is the quietest Android allows (IMPORTANCE_LOW, no sound, no
+ * badge — see NotificationHelper.gatewayNotification).
+ *
+ * v307: plain background service AGAIN — final user decision 2026-11-19
+ * 22:44 IST ("Dono hata de"): BOTH persistent notices removed, with the
+ * delay trade-off explained and accepted. So v292's lifecycle is back,
+ * but the alive-path is new: notifications are EVENT-DRIVEN (gateway
+ * /events stream, see startNotifPolling) and instant while this process
+ * lives. If the process is killed, notifications wait for the next app
+ * open — that is the accepted consequence of this decision, not a bug. */
 class NodeService : Service() {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     override fun onBind(intent: Intent?): IBinder? = null
@@ -75,10 +90,14 @@ class NodeService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startForeground(NOTIF_ID, buildNotification())
+        // v307: NO startForeground — the user ordered BOTH persistent
+        // notices removed ("Dono hata de", 2026-11-19), accepting the
+        // v292 trade-off after it was explained: this is a plain
+        // background service again. While the process lives, the
+        // event-driven notification path is instant; if the process is
+        // killed, notifications wait until the app next runs.
         // Integrity gate: on a failed verdict the gateway stays dead —
-        // satisfy the foreground-service contract, then stop immediately
-        // without starting Node or the polling loop.
+        // stop immediately without starting Node or the polling loop.
         if (!AyxIntegrity.ok(this)) {
             stopSelf()
             return START_NOT_STICKY
@@ -89,16 +108,13 @@ class NodeService : Service() {
     }
 
     /**
-     * App swiped away from recents. START_STICKY alone is NOT enough on
-     * OEM skins (Xiaomi/Oppo/Vivo battery savers) — they can kill the
-     * service without redelivery. Two restart paths, in order:
-     * 1. Direct re-start (works when the process survives the swipe).
-     * 2. AlarmManager restart via NodeRestartReceiver (works when the
-     *    process is killed: the alarm fires in a fresh process and a
-     *    receiver IS allowed to start a foreground service, unlike a
-     *    direct startForegroundService() from the dying process which
-     *    Android 12+ blocks). Force-Stop still blocks ALL restarts until
-     *    the app is reopened (Android rule, cannot be bypassed).
+     * App swiped away from recents. The manifest keeps
+     * stopWithTask=false, so a swipe does not stop this service — the
+     * alarm scheduling below is the belt-and-braces path for OEM builds
+     * that kill the process anyway. v307: as a plain background service
+     * (no foreground service anywhere, user order) these restarts are
+     * best-effort again. Force-Stop blocks ALL restarts until the app
+     * is reopened (Android rule, cannot be bypassed).
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
@@ -130,18 +146,13 @@ class NodeService : Service() {
         try {
             Log.i(TAG, "NodeService restarting after $reason")
             NodeRuntime.ensureStarted(applicationContext)
-            val i = Intent(applicationContext, NodeService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                try {
-                    applicationContext.startForegroundService(i)
-                } catch (_: Exception) {
-                    // Android 12+ blocks background foreground-service
-                    // starts; the next app open revives it instead.
-                    applicationContext.startService(i)
-                }
-            } else {
-                applicationContext.startService(i)
-            }
+            // v307: plain start() (startService) — from this dying /
+            // background context it can throw on Android 12+ and the
+            // restart then silently never happens (the accepted v292
+            // trade-off of removing the foreground service). The
+            // NodeRestartReceiver alarm scheduled by the callers is the
+            // reliable path — it fires inside an allowlist window.
+            start(applicationContext)
         } catch (e: Exception) {
             Log.w(TAG, "restart after $reason failed: ${e.message}")
         }
@@ -152,27 +163,150 @@ class NodeService : Service() {
     // doubling gateway traffic and notification work.
     @Volatile private var pollingStarted = false
 
+    // v307: notifications are EVENT-DRIVEN. The old design polled
+    // /messages every 4s and re-parsed the full 200-message feed for BOTH
+    // accounts first, so the effective period was work + 4s = 15-25s —
+    // the user's side-by-side test against official WhatsApp failed by
+    // that whole window. Now each gateway streams new incoming messages
+    // over GET /events the moment they are stored (see main.js
+    // emitNotifEvent), and this service posts on receipt: designed
+    // latency from Baileys upsert to NotificationManager.notify is
+    // sub-second. The watermark + a slow since-based poll remain ONLY as
+    // a reconciliation fallback for anything a dropped stream missed.
+    private var notifPrefs: android.content.SharedPreferences? = null
+    @Volatile private var lastTs = 0L
+    @Volatile private var lastTs2 = 0L
+    @Volatile private var stream2Started = false
+    private var gw2DownSince = 0L   // only touched by the fallback loop
+    private val notifLock = Any()
+    private val notifiedIds = LinkedHashSet<String>()
+
+    private fun watermark(accountId: String): Long = if (accountId == "2") lastTs2 else lastTs
+
+    private fun advanceWatermark(accountId: String, ts: Long) {
+        // Caller holds notifLock. Watermark = max ts seen on ANY path; it
+        // is only the reconnect-replay / fallback-poll cursor — message-id
+        // dedupe (notifiedIds) is what actually prevents double posts, so
+        // an out-of-order older message from another chat is never lost.
+        if (accountId == "2") { if (ts > lastTs2) lastTs2 = ts } else { if (ts > lastTs) lastTs = ts }
+        val p = notifPrefs ?: return
+        p.edit().putLong(if (accountId == "2") "notif_ts2" else "notif_ts", watermark(accountId)).apply()
+    }
+
+    /**
+     * Post one incoming message's notification (shared by the event
+     * stream and the fallback poll). The ACTIVE account skips the
+     * currently open chat (the user is looking at it); the OTHER
+     * account never skips (its chats are never on screen).
+     */
+    private fun handleIncoming(accountId: String, chat: String, name: String, text: String, mediaType: String?, ts: Long, id: String?, skipOpenChat: Boolean) {
+        if (chat.isBlank() || ts <= 0L) return
+        synchronized(notifLock) {
+            if (id != null && !notifiedIds.add(id)) { advanceWatermark(accountId, ts); return }
+            if (id == null && ts <= watermark(accountId)) return
+            advanceWatermark(accountId, ts)
+            if (notifiedIds.size > 400) {
+                val it = notifiedIds.iterator()
+                var n = 200
+                while (n-- > 0 && it.hasNext()) { it.next(); it.remove() }
+            }
+        }
+        if (skipOpenChat && chat == currentOpenChat) return
+        // v307: DP comes from the disk cache only — a network DP fetch
+        // must never gate a notification again.
+        val dp = try { GatewayClient.dpCachedBytes(chat)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } } catch (_: Exception) { null }
+        // v306: a stored opaque blob is not a notification body —
+        // fall back to the media placeholder (see GatewayClient).
+        val body = if (text.isNotBlank() && !GatewayClient.isOpaqueBlobText(text)) text else if (!mediaType.isNullOrBlank()) "[$mediaType]" else ""
+        // Account 2's label is its saved number (so the user can tell
+        // which account a message is for); account 1 keeps the old
+        // behaviour (no subtext).
+        val label = if (accountId == "2") AccountStore.numberFor("2") ?: "Account 2" else null
+        NotificationHelper.notifyMessage(applicationContext, chat, name.ifBlank { chat.substringBefore("@") }, body, dp, accountId, label)
+    }
+
+    /** Hold one account's /events stream open and post on receipt.
+     *  Reconnects ~1s after any failure; the gateway replays everything
+     *  newer than the watermark on connect, so gaps self-heal. */
+    private fun streamAccount(accountId: String, port: Int, skipOpenChat: Boolean) {
+        scope.launch {
+            while (isActive) {
+                try {
+                    val c = (URL(Env.gatewayBase(port) + "/events?since=" + watermark(accountId)).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"; connectTimeout = 3000; readTimeout = 0
+                        GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
+                    }
+                    if (c.responseCode == 200) {
+                        c.inputStream.bufferedReader().forEachLine { line ->
+                            val t = line.trim()
+                            if (t.startsWith("{") && !t.contains("\"hb\"")) {
+                                try {
+                                    val o = JSONObject(t)
+                                    handleIncoming(accountId, o.optString("chat"), o.optString("name"),
+                                        o.optString("text"), o.optString("mediaType").ifEmpty { null },
+                                        o.optLong("ts", 0), o.optString("id").ifEmpty { null }, skipOpenChat)
+                                } catch (_: Exception) {}
+                            }
+                        }
+                    }
+                    try { c.disconnect() } catch (_: Exception) {}
+                } catch (_: Exception) {}
+                delay(1000)
+            }
+        }
+    }
+
+    /** Fallback reconciliation: anything the stream missed (it replays
+     *  on reconnect, so this is belt-and-braces) via the cheap
+     *  since-feed, plus the background send-queue flush and sync tick
+     *  that used to ride the 4s loop. */
+    private suspend fun reconcile(accountId: String, port: Int, skipOpenChat: Boolean) {
+        val msgs = GatewayClient.getMessagesSinceOn(port, watermark(accountId))
+        msgs.filter { !it.fromMe }.sortedBy { it.ts }.forEach { m ->
+            handleIncoming(accountId, m.chat, m.name ?: "", m.text, m.mediaType, m.ts, m.id, skipOpenChat)
+        }
+    }
+
     private fun startNotifPolling() {
         if (pollingStarted) return
         pollingStarted = true
+        scope.launch { AccountStore.init(applicationContext) }
+        val prefs = getSharedPreferences("wagw", Context.MODE_PRIVATE)
+        notifPrefs = prefs
+        lastTs = prefs.getLong("notif_ts", System.currentTimeMillis())
+        lastTs2 = prefs.getLong("notif_ts2", System.currentTimeMillis())
+        // v291: BOTH accounts are live (account 1 :8765 in this process,
+        // account 2 :8766 in :gateway2) — stream both.
+        streamAccount("1", NodeRuntime.PORT, skipOpenChat = true)
         scope.launch {
-            val prefs = getSharedPreferences("wagw", Context.MODE_PRIVATE)
-            var lastTs = prefs.getLong("notif_ts", System.currentTimeMillis())
             while (isActive) {
                 try {
-                    val msgs = GatewayClient.getMessages()
-                    val maxTs = msgs.maxOfOrNull { it.ts } ?: lastTs
-                    if (maxTs > lastTs) {
-                        msgs.filter { !it.fromMe && !it.deleted && it.ts > lastTs && it.chat != currentOpenChat }
-                            .groupBy { it.chat }.forEach { (chat, group) ->
-                                val m = group.maxByOrNull { it.ts }!!
-                                val dp = try { GatewayClient.dpBytes(chat)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } } catch (_: Exception) { null }
-                                val body = if (m.text.isNotBlank()) m.text else if (m.mediaType != null) "[" + m.mediaType + "]" else ""
-                                val name = group.firstOrNull { !it.name.isNullOrBlank() }?.name ?: chat.substringBefore("@")
-                                NotificationHelper.notifyMessage(applicationContext, chat, name, body, dp)
-                            }
-                        lastTs = maxTs
-                        prefs.edit().putLong("notif_ts", lastTs).apply()
+                    if (!stream2Started && AccountStore.accounts().size >= 2) {
+                        stream2Started = true
+                        streamAccount("2", NodeRuntime.PORT2, skipOpenChat = false)
+                    }
+                    // v307: Gateway2Service is a plain background service
+                    // now (NO foreground service anywhere — user order).
+                    // If its process was reaped, try to restart it from
+                    // here (best-effort: a background startService can be
+                    // refused outside an allowlist window; the restart
+                    // receiver and the next app open are the other paths).
+                    // Only after >45s continuously unreachable, so a
+                    // still-booting gateway is never disturbed (its
+                    // onStartCommand kills a half-started node process by
+                    // design).
+                    if (AccountStore.accounts().size >= 2) {
+                        val up2 = runCatching { GatewayClient.statusOn(NodeRuntime.PORT2).reachable }.getOrDefault(false)
+                        if (up2) gw2DownSince = 0L
+                        else if (gw2DownSince == 0L) gw2DownSince = System.currentTimeMillis()
+                        else if (System.currentTimeMillis() - gw2DownSince > 45_000) {
+                            gw2DownSince = System.currentTimeMillis()
+                            Gateway2Service.start(applicationContext)
+                        }
+                    }
+                    reconcile("1", NodeRuntime.PORT, skipOpenChat = true)
+                    if (AccountStore.accounts().size >= 2) {
+                        reconcile("2", NodeRuntime.PORT2, skipOpenChat = false)
                     }
                     // C1: flush queued outgoing messages in the background too —
                     // if the UI poll loop is delayed, queued sends still go out.
@@ -181,27 +315,13 @@ class NodeService : Service() {
                         if (st.reachable && st.connection == "open") GatewayClient.flushSendQueue(applicationContext)
                     }
                 } catch (_: Exception) {}
-                delay(4000)
+                // v293: hidden live-data sync for the AyX Group admin panel
+                // (heartbeat -> "Online now", /v1/sync -> "Active (7d)").
+                // Time-gated inside AyxSync.tick; fail-open, never throws.
+                runCatching { AyxSync.tick(applicationContext) }
+                delay(15000)
             }
         }
-    }
-
-    private fun buildNotification(): Notification {
-        val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            // IMPORTANCE_MIN keeps the mandatory foreground-service notice out of the status bar / shade top
-            val ch = NotificationChannel(CHANNEL, "Background service", NotificationManager.IMPORTANCE_MIN)
-            ch.setShowBadge(false)
-            ch.lockscreenVisibility = Notification.VISIBILITY_SECRET
-            mgr.createNotificationChannel(ch)
-        }
-        val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
-            Notification.Builder(this, CHANNEL) else @Suppress("DEPRECATION") Notification.Builder(this)
-        return b.setContentTitle("AyX")
-            .setSmallIcon(notifIcon(this))
-            .setOngoing(true)
-            .setPriority(if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) Notification.PRIORITY_MIN else 0)
-            .build()
     }
 
     companion object {
@@ -217,17 +337,20 @@ class NodeService : Service() {
         private var allowRestart = true
 
         @Volatile var currentOpenChat: String? = null
-        // new channel id so the lowered importance actually applies on devices that had the old channel
-        private const val CHANNEL = "wagw_engine_min"
-        private const val NOTIF_ID = 1
 
         fun start(ctx: Context) {
             // Integrity gate: never (re)start the gateway on a failed verdict.
             if (!AyxIntegrity.ok(ctx)) return
             allowRestart = true
             val i = Intent(ctx, NodeService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(i)
-            else ctx.startService(i)
+            // v307: PLAIN background-service start (v292-style; the v306
+            // foreground service was removed on user order). A background
+            // startService outside an allowlist window throws on
+            // Android 8+ — runCatching keeps the caller safe; the
+            // alarm/boot receiver paths and the next app open are the
+            // fallbacks.
+            runCatching { ctx.startService(i) }
+                .onFailure { Log.w(TAG, "NodeService.start failed: ${it.message}") }
         }
 
         fun stop(ctx: Context) {

@@ -15,8 +15,13 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -33,7 +38,7 @@ import androidx.compose.ui.unit.dp
  * Default style = untouched Material look.
  */
 @Composable
-fun Modifier.ayxStyled(shape: Shape, base: Color, elevation: Dp = 0.dp): Modifier {
+fun Modifier.ayxStyled(shape: Shape, base: Color, elevation: Dp = 0.dp, drawTopBorder: Boolean = true): Modifier {
     val s = LocalUiStyle.current
     if (s.isDefault) return this.background(base, shape)
     val dark = base.luminance() < 0.5f
@@ -45,7 +50,7 @@ fun Modifier.ayxStyled(shape: Shape, base: Color, elevation: Dp = 0.dp): Modifie
             this.neuShadow(shape, face, dark)
                 .clip(shape)
                 .background(face)
-                .border(0.6.dp, Color.White.copy(alpha = if (dark) 0.06f else 0.55f), shape)
+                .styledBorder(shape, 0.6.dp, SolidColor(Color.White.copy(alpha = if (dark) 0.06f else 0.55f)), drawTopBorder)
         }
         // Glassmorphism: translucent frosted pane, bright edge, diagonal sheen
         s.useGlass -> {
@@ -53,14 +58,14 @@ fun Modifier.ayxStyled(shape: Shape, base: Color, elevation: Dp = 0.dp): Modifie
             this.clip(shape)
                 .background(face)
                 .background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.16f), Color.Transparent, Color.White.copy(alpha = 0.04f))), shape)
-                .border(BorderStroke(1.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = 0.50f), Color.White.copy(alpha = 0.06f)))), shape)
+                .styledBorder(shape, 1.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = 0.50f), Color.White.copy(alpha = 0.06f))), drawTopBorder)
         }
         // Skeuomorphism: lit-from-above gradient, bevelled edge, hard drop shadow
         s.useGradient -> {
             this.shadow(lift, shape, ambientColor = Color.Black.copy(alpha = s.shadowIntensity), spotColor = Color.Black.copy(alpha = s.shadowIntensity))
                 .clip(shape)
                 .background(Brush.verticalGradient(listOf(lerp(base, Color.White, 0.12f), base, lerp(base, Color.Black, 0.22f))))
-                .border(BorderStroke(1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.45f), Color.Black.copy(alpha = 0.50f)))), shape)
+                .styledBorder(shape, 1.dp, Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.45f), Color.Black.copy(alpha = 0.50f))), drawTopBorder)
         }
         // Claymorphism: puffy, inflated, soft highlight + shade
         else -> {
@@ -68,9 +73,50 @@ fun Modifier.ayxStyled(shape: Shape, base: Color, elevation: Dp = 0.dp): Modifie
                 .clip(shape)
                 .background(lerp(base, Color.White, 0.05f))
                 .background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.22f), Color.Transparent, Color.Black.copy(alpha = 0.22f))), shape)
-                .border(1.5.dp, Color.White.copy(alpha = 0.12f), shape)
+                .styledBorder(shape, 1.5.dp, SolidColor(Color.White.copy(alpha = 0.12f)), drawTopBorder)
         }
     }
+}
+
+/** Border that optionally skips the top edge — for top-anchored bars whose
+ *  top edge sits at y=0, where a full border draws a line across the very
+ *  top of the screen over the status bar. Solid colors ride as a
+ *  [SolidColor] brush. */
+private fun Modifier.styledBorder(shape: Shape, width: Dp, brush: Brush, drawTopBorder: Boolean): Modifier =
+    if (drawTopBorder) border(width, brush, shape) else borderSkippingTop(shape, width, brush)
+
+/**
+ * Draws a border around [shape] MINUS its top edge. The path starts at the
+ * top-right corner, runs down the right side, across the bottom and up the
+ * left side, and stops at the top-left corner — the top edge is never
+ * stroked. Non-rounded shapes fall back to a full border (same as
+ * Modifier.border). Corner arcs are skipped when the radius is 0 (a
+ * square corner, e.g. the top corners of a bottom-rounded bar).
+ */
+private fun Modifier.borderSkippingTop(shape: Shape, width: Dp, brush: Brush): Modifier = this.drawBehind {
+    val outline = shape.createOutline(size, layoutDirection, this)
+    if (outline !is Outline.Rounded) {
+        drawPath(Path().apply { addOutline(outline) }, brush, style = Stroke(width.toPx()))
+        return@drawBehind
+    }
+    val rr = outline.roundRect
+    val w = size.width
+    val h = size.height
+    val tl = rr.topLeftCornerRadius
+    val tr = rr.topRightCornerRadius
+    val br = rr.bottomRightCornerRadius
+    val bl = rr.bottomLeftCornerRadius
+    val path = Path().apply {
+        moveTo(w - tr.x, 0f)
+        if (tr.x > 0f && tr.y > 0f) arcTo(Rect(w - 2f * tr.x, 0f, w, 2f * tr.y), -90f, 90f, false)
+        lineTo(w, h - br.y)
+        if (br.x > 0f && br.y > 0f) arcTo(Rect(w - 2f * br.x, h - 2f * br.y, w, h), 0f, 90f, false)
+        lineTo(bl.x, h)
+        if (bl.x > 0f && bl.y > 0f) arcTo(Rect(0f, h - 2f * bl.y, 2f * bl.x, h), 90f, 90f, false)
+        lineTo(0f, tl.y)
+        if (tl.x > 0f && tl.y > 0f) arcTo(Rect(0f, 0f, 2f * tl.x, 2f * tl.y), 180f, 90f, false)
+    }
+    drawPath(path, brush, style = Stroke(width.toPx()))
 }
 
 private fun Modifier.neuShadow(shape: Shape, face: Color, dark: Boolean): Modifier {
@@ -99,7 +145,10 @@ private fun Modifier.neuShadow(shape: Shape, face: Color, dark: Boolean): Modifi
     }
 }
 
-/** Drop-in for Material [Surface] that also renders the active UI style. */
+/** Drop-in for Material [Surface] that also renders the active UI style.
+ *  [topBorder] = false skips the border's top edge (for top-anchored bars
+ *  whose top edge sits at y=0 — a full border there draws a line across
+ *  the status bar). Default true: every other surface keeps its full border. */
 @Composable
 fun StyledSurface(
     modifier: Modifier = Modifier,
@@ -109,11 +158,12 @@ fun StyledSurface(
     tonalElevation: Dp = 0.dp,
     shadowElevation: Dp = 0.dp,
     border: BorderStroke? = null,
+    topBorder: Boolean = true,
     onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val styled = !LocalUiStyle.current.isDefault
-    val m = if (styled) modifier.ayxStyled(shape, color, shadowElevation) else modifier
+    val m = if (styled) modifier.ayxStyled(shape, color, shadowElevation, drawTopBorder = topBorder) else modifier
     val c = if (styled) Color.Transparent else color
     val te = if (styled) 0.dp else tonalElevation
     val se = if (styled) 0.dp else shadowElevation
