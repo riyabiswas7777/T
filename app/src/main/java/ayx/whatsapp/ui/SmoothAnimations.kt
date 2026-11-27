@@ -22,19 +22,19 @@ import kotlinx.coroutines.delay
 
 // Slide up + fade in (for page content)
 private val SlideUpFade = slideInVertically(
-    animationSpec = tween(300, easing = FastOutSlowInEasing),
-    initialOffsetY = { it / 3 }
-) + fadeIn(animationSpec = tween(250))
+    animationSpec = tween(200),
+    initialOffsetY = { it / 2 }
+) + fadeIn(animationSpec = tween(200))
 
 // Slide in from right (for chat/settings pages)
 private val SlideRightFade = slideInHorizontally(
-    animationSpec = tween(300, easing = FastOutSlowInEasing),
-    initialOffsetX = { it / 4 }
-) + fadeIn(animationSpec = tween(250))
+    animationSpec = tween(200),
+    initialOffsetX = { it / 2 }
+) + fadeIn(animationSpec = tween(200))
 
 // Scale + fade (for dialogs, popups)
 private val ScaleFade = scaleIn(
-    animationSpec = tween(250, easing = FastOutSlowInEasing),
+    animationSpec = tween(200),
     initialScale = 0.9f
 ) + fadeIn(animationSpec = tween(200))
 

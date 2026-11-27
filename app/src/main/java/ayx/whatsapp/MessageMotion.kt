@@ -272,48 +272,22 @@ fun MessageMotionItem(
     }
     if (!plan.animated) { content(); return }
 
-    val density = LocalDensity.current
-    val shiftPx = with(density) { 48.dp.toPx() }
-    val scale = remember(chatKey, motionKey, session) { Animatable(cfg.startScale(plan.style)) }
+    // v309: md animation — fade + scale 0.8 -> 1.0, 200ms (AyxAnim). The old
+    // per-style pop/smooth/slide/fade tracks are gone; plan.animated /
+    // delay (cascade, live-only) still decide WHICH bubbles animate.
+    val scale = remember(chatKey, motionKey, session) { Animatable(0.8f) }
     val alphaA = remember(chatKey, motionKey, session) { Animatable(0f) }
-    val shift = remember(chatKey, motionKey, session) {
-        Animatable(if (plan.style == MessageMotionSettings.SLIDE) (if (fromMe) shiftPx else -shiftPx) else 0f)
-    }
     LaunchedEffect(chatKey, motionKey, session) {
         if (plan.delayMs > 0) delay(plan.delayMs.toLong())
-        val f = plan.factor
-        launch {
-            alphaA.animateTo(
-                1f,
-                tween(
-                    durationMillis = (cfg.alphaDurationMs(plan.style) * f).toInt().coerceAtLeast(1),
-                    easing = FastOutSlowInEasing,
-                ),
-            )
-        }
-        when (plan.style) {
-            MessageMotionSettings.POP -> launch {
-                // Damped spring ≈ the pop: quick grow with a soft overshoot.
-                scale.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 300f / (f * f)))
-            }
-            MessageMotionSettings.SMOOTH -> launch {
-                scale.animateTo(1f, tween(durationMillis = (320 * f).toInt().coerceAtLeast(1), easing = MotionEaseOutQuint))
-            }
-            MessageMotionSettings.SLIDE -> launch {
-                shift.animateTo(0f, tween(durationMillis = (340 * f).toInt().coerceAtLeast(1), easing = MotionEaseOutQuint))
-            }
-        }
+        launch { alphaA.animateTo(1f, tween(AyxAnim.DUR)) }
+        scale.animateTo(1f, tween(AyxAnim.DUR))
     }
     Box(
         Modifier.graphicsLayer {
             this.alpha = alphaA.value
             scaleX = scale.value
             scaleY = scale.value
-            translationX = shift.value
-            transformOrigin = when (plan.style) {
-                MessageMotionSettings.POP -> TransformOrigin(if (fromMe) 1f else 0f, 0.5f)
-                else -> TransformOrigin(0.5f, 0.5f)
-            }
+            transformOrigin = TransformOrigin(0.5f, 0.5f)
         },
     ) { content() }
 }
@@ -360,39 +334,14 @@ fun MessageMotionPreview() {
 @Composable
 private fun DemoMotionBubble(text: String, out: Boolean, startDelayMs: Int, replay: Int) {
     val cfg = MessageMotionSettings
-    val style = if (out) cfg.outStyle.value else cfg.inStyle.value
-    val factor = cfg.factor(if (out) cfg.outSpeed.value else cfg.inSpeed.value)
-    val active = cfg.enabled.value && style != MessageMotionSettings.OFF
-    val density = LocalDensity.current
-    val shiftPx = with(density) { 48.dp.toPx() }
-    val scale = remember(replay, style, out) { Animatable(if (active) cfg.startScale(style) else 1f) }
-    val alphaA = remember(replay, style, out) { Animatable(if (active) 0f else 1f) }
-    val shift = remember(replay, style, out) {
-        Animatable(if (active && style == MessageMotionSettings.SLIDE) (if (out) shiftPx else -shiftPx) else 0f)
-    }
-    LaunchedEffect(replay, style, factor, active) {
+    val active = cfg.enabled.value
+    val scale = remember(replay, out) { Animatable(if (active) 0.8f else 1f) }
+    val alphaA = remember(replay, out) { Animatable(if (active) 0f else 1f) }
+    LaunchedEffect(replay, active) {
         if (!active) return@LaunchedEffect
         if (startDelayMs > 0) delay(startDelayMs.toLong())
-        launch {
-            alphaA.animateTo(
-                1f,
-                tween(
-                    durationMillis = (cfg.alphaDurationMs(style) * factor).toInt().coerceAtLeast(1),
-                    easing = FastOutSlowInEasing,
-                ),
-            )
-        }
-        when (style) {
-            MessageMotionSettings.POP -> launch {
-                scale.animateTo(1f, spring(dampingRatio = 0.55f, stiffness = 300f / (factor * factor)))
-            }
-            MessageMotionSettings.SMOOTH -> launch {
-                scale.animateTo(1f, tween(durationMillis = (320 * factor).toInt().coerceAtLeast(1), easing = MotionEaseOutQuint))
-            }
-            MessageMotionSettings.SLIDE -> launch {
-                shift.animateTo(0f, tween(durationMillis = (340 * factor).toInt().coerceAtLeast(1), easing = MotionEaseOutQuint))
-            }
-        }
+        launch { alphaA.animateTo(1f, tween(AyxAnim.DUR)) }
+        scale.animateTo(1f, tween(AyxAnim.DUR))
     }
     val shape = if (out) RoundedCornerShape(16.dp, 16.dp, 4.dp, 16.dp)
     else RoundedCornerShape(16.dp, 16.dp, 16.dp, 4.dp)
@@ -401,11 +350,7 @@ private fun DemoMotionBubble(text: String, out: Boolean, startDelayMs: Int, repl
             this.alpha = alphaA.value
             scaleX = scale.value
             scaleY = scale.value
-            translationX = shift.value
-            transformOrigin = when (style) {
-                MessageMotionSettings.POP -> TransformOrigin(if (out) 1f else 0f, 0.5f)
-                else -> TransformOrigin(0.5f, 0.5f)
-            }
+            transformOrigin = TransformOrigin(0.5f, 0.5f)
         }
             .clip(shape)
             .background(if (out) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface)

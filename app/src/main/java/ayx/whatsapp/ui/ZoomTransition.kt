@@ -35,9 +35,9 @@ import kotlinx.coroutines.delay
  * visual approximation, not true optical motion blur.
  */
 
-private const val ZOOM_DURATION_MS = 300
-private const val ZOOM_FADE_MS = 250
-private const val ZOOM_START_SCALE = 0.95f
+private const val ZOOM_DURATION_MS = 200
+private const val ZOOM_FADE_MS = 200
+private const val ZOOM_START_SCALE = 0.8f
 
 /** Enter transition for zoom-style navigation. */
 val AyxZoomEnter: EnterTransition = scaleIn(

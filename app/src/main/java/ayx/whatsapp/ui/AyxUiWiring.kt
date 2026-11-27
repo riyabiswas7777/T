@@ -1,5 +1,7 @@
 package ayx.whatsapp.ui
 
+import ayx.whatsapp.AyxAnim
+import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -141,63 +143,29 @@ fun AyxAnimatedScreen(
     AyxAnimatedScreen(targetState = screenKey, isChat = isChat, instantWhenTarget = instantWhenTarget) { content() }
 }
 
-private fun ayxTransitionFor(style: AnimationStyle) =
-    // v190 (A): every fade companion uses the same FastOutSlowInEasing as
-    // its slide/scale partner (durations/distances unchanged) — a linear
-    // fade under an eased slide read as uneven motion on every open.
-    when (style) {
-        AnimationStyle.ZOOM -> (
-            scaleIn(
-                animationSpec = tween(300, easing = FastOutSlowInEasing),
-                initialScale = 0.95f,
-            ) + fadeIn(animationSpec = tween(250, easing = FastOutSlowInEasing))
-            ) togetherWith (
-            scaleOut(
-                animationSpec = tween(300, easing = FastOutSlowInEasing),
-                targetScale = 0.95f,
-            ) + fadeOut(animationSpec = tween(250, easing = FastOutSlowInEasing))
-            )
-        AnimationStyle.FADE -> fadeIn(animationSpec = tween(250, easing = FastOutSlowInEasing)) togetherWith
-            fadeOut(animationSpec = tween(250, easing = FastOutSlowInEasing))
-        AnimationStyle.SLIDE -> (
-            slideInHorizontally(
-                animationSpec = tween(300, easing = FastOutSlowInEasing),
-            ) { it / 4 } + fadeIn(animationSpec = tween(250, easing = FastOutSlowInEasing))
-            ) togetherWith (
-            slideOutHorizontally(
-                animationSpec = tween(300, easing = FastOutSlowInEasing),
-            ) { -it / 4 } + fadeOut(animationSpec = tween(250, easing = FastOutSlowInEasing))
-            )
-        AnimationStyle.SLIDE_UP -> (
-            slideInVertically(
-                animationSpec = tween(320, easing = FastOutSlowInEasing),
-            ) { it / 3 } + fadeIn(animationSpec = tween(250, easing = FastOutSlowInEasing))
-            ) togetherWith (
-            slideOutVertically(
-                animationSpec = tween(320, easing = FastOutSlowInEasing),
-            ) { it / 3 } + fadeOut(animationSpec = tween(250, easing = FastOutSlowInEasing))
-            )
-        AnimationStyle.SCALE -> (
-            scaleIn(
-                animationSpec = tween(320, easing = FastOutSlowInEasing),
-                initialScale = 0.85f,
-            ) + fadeIn(animationSpec = tween(250, easing = FastOutSlowInEasing))
-            ) togetherWith (
-            scaleOut(
-                animationSpec = tween(320, easing = FastOutSlowInEasing),
-                targetScale = 1.08f,
-            ) + fadeOut(animationSpec = tween(250, easing = FastOutSlowInEasing))
-            )
-        AnimationStyle.FADE_SLIDE -> (
-            slideInVertically(
-                animationSpec = tween(300, easing = FastOutSlowInEasing),
-            ) { it / 5 } + fadeIn(animationSpec = tween(280, easing = FastOutSlowInEasing))
-            ) togetherWith (
-            fadeOut(animationSpec = tween(280, easing = FastOutSlowInEasing)) +
-                slideOutVertically(animationSpec = tween(300, easing = FastOutSlowInEasing)) { -it / 5 }
-            )
+private fun ayxTransitionFor(style: AnimationStyle): ContentTransform {
+    // v309: every style is now one of the COMPLETE_ANIMATION_A2Z.md transitions
+    // (200ms standard; fragment transitions 200ms alpha + 250ms translate).
+    val d = AyxAnim.DUR
+    return when (style) {
+        // md m3_motion_fade_enter: scale 0.8 -> 1.0 + fade
+        AnimationStyle.ZOOM -> AyxAnim.fadeScaleEnter togetherWith AyxAnim.fadeScaleExit
+        // md fade_in / fade_out
+        AnimationStyle.FADE -> fadeIn(tween(d)) togetherWith fadeOut(tween(d))
+        // md slide_in_end / slide_out_start (translate + alpha)
+        AnimationStyle.SLIDE -> (slideInHorizontally(tween(d)) { it } + fadeIn(tween(d))) togetherWith
+            (slideOutHorizontally(tween(d)) { -it } + fadeOut(tween(d)))
+        // md slide_in_bottom / slide_out_bottom (50%p + alpha)
+        AnimationStyle.SLIDE_UP -> AyxAnim.slideBottomEnter togetherWith AyxAnim.slideBottomExit
+        // md grow_fade_in_from_bottom-like scale 0.9 -> 1 + fade
+        AnimationStyle.SCALE -> (scaleIn(tween(d), initialScale = 0.9f) + fadeIn(tween(d))) togetherWith
+            (scaleOut(tween(d), targetScale = 0.9f) + fadeOut(tween(d)))
+        // md fade_in_fragments / fade_out_fragments: alpha 200 + translate 250 (40%p in, 60%p out)
+        AnimationStyle.FADE_SLIDE -> (slideInVertically(tween(250)) { (it * 0.4f).toInt() } + fadeIn(tween(d))) togetherWith
+            (fadeOut(tween(d)) + slideOutVertically(tween(250)) { (it * 0.6f).toInt() })
         AnimationStyle.NONE -> EnterTransition.None togetherWith ExitTransition.None
     }
+}
 
 /**
  * List-item wrapper: fade-in + slide-up on first appearance when scroll

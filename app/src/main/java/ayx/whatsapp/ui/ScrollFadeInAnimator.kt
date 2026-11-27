@@ -1,5 +1,6 @@
 package ayx.whatsapp.ui
 
+import ayx.whatsapp.AyxAnim
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -80,17 +81,17 @@ fun AyxFadeInItem(
     }
     val alpha by animateFloatAsState(
         targetValue = if (targetVisible) 1f else 0f,
-        animationSpec = tween(250, delayMillis = delayMs, easing = FastOutSlowInEasing),
+        animationSpec = tween(AyxAnim.DUR, delayMillis = delayMs, easing = FastOutSlowInEasing),
         label = "ayxFadeInAlpha",
     )
     val slideY by animateFloatAsState(
-        targetValue = if (targetVisible) 0f else 32f,
+        targetValue = if (targetVisible) 0f else 0.4f,   // md: fromYDelta 40%p
         animationSpec = tween(250, delayMillis = delayMs, easing = FastOutSlowInEasing),
         label = "ayxFadeInSlide",
     )
     // graphicsLayer changes ONLY how the item is drawn, never its layout
     // size — neighbours stay put, so no overlap / jump / flicker.
-    Box(Modifier.graphicsLayer { this.alpha = alpha; translationY = slideY }) {
+    Box(Modifier.graphicsLayer { this.alpha = alpha; translationY = slideY * size.height }) {
         content()
     }
 }

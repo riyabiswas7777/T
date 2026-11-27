@@ -206,7 +206,7 @@ private fun MemCard(c: GatewayClient.MemContact, expanded: Boolean, onToggle: ()
                 }
                 AyxIcon(Icons.Filled.KeyboardArrowDown, "expand", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.rotate(arrow))
             }
-            AnimatedVisibility(expanded, enter = fadeIn(tween(180)) + expandVertically(tween(200)), exit = fadeOut(tween(140)) + shrinkVertically(tween(180))) {
+            AnimatedVisibility(expanded, enter = fadeIn(tween(AyxAnim.DUR)) + expandVertically(tween(AyxAnim.DUR)), exit = fadeOut(tween(AyxAnim.DUR)) + shrinkVertically(tween(AyxAnim.DUR))) {
                 Column {
                     Spacer(Modifier.height(10.dp))
                     HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))

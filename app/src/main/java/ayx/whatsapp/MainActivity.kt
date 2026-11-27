@@ -755,6 +755,7 @@ class MainActivity : ComponentActivity() {
         FontStore.init(applicationContext)
         UiStyleStore.init(applicationContext)
         ChatStyle.init(applicationContext)
+        AyxHeaderSettings.init(applicationContext)
         EmojiStore.init(applicationContext)
         LyricsStyleStore.init(applicationContext)
         IconStyleSettings.init(applicationContext)
@@ -2775,18 +2776,18 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     // v284 (user order 2026-11-15): original WhatsApp style —
                     // TWO separate buttons, no popup menu. Pencil (text)
                     // above, camera (photo/video) below, over the nav bar.
-                    AyxSmallFab(
+                    SmallFloatingActionButton(
                         onClick = { ensureContacts(); textStatusDlg = true },
                         containerColor = MaterialTheme.colorScheme.surfaceVariant,
                         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     ) { AyxIcon(Icons.Filled.Edit, "text status") }
-                    AyxFab(
+                    FloatingActionButton(
                         onClick = { ensureContacts(); statusPickerOpen = true },
                         containerColor = AYX_GREEN,
                         contentColor = Color.White,
                     ) { AyxIcon(Icons.Filled.PhotoCamera, "photo/video status") }
                 }
-                else AyxFab(onClick = { screen = "newchat"; ensureContacts() }) { AyxIcon(Icons.Filled.Add, "new chat") }
+                else FloatingActionButton(onClick = { screen = "newchat"; ensureContacts() }) { AyxIcon(Icons.Filled.Add, "new chat") }
             }
         },
         bottomBar = {},   // Home/Status nav is a FLOATING rounded glass bar overlaid on the content (see below)
@@ -2826,6 +2827,68 @@ fun GatewayApp(updateBlur: Boolean = false) {
             // backdrop blur needs a new dependency (e.g. Haze); flagged
             // in the v307 report, not silently faked.
             if (openChat == null) {
+            if (AyxHeaderSettings.floating.value) {
+                // v310: floating glass header — avatar | title pill | search + settings.
+                AyxFloatingHeader(
+                    leading = {
+                        if (screen == "settings" || screen == "newchat" || screen == "profile")
+                            AyxGlassCircle(onClick = { if (screen == "settings" && settingsPage != "home") settingsPage = settingsParent(settingsPage) else screen = "chats" }) {
+                                AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
+                            }
+                        else if (isSessionActive && myJid != null)
+                            Box(Modifier.size(44.dp).clip(CircleShape).combinedClickable(
+                                interactionSource = remember { MutableInteractionSource() }, indication = null,
+                                onClick = { screen = "profile" },
+                                onLongClick = { showAccountSwitcher = true })) { Avatar(myJid!!, "Me", dpCache, 44.dp) }
+                        else Spacer(Modifier.size(1.dp))
+                    },
+                    center = {
+                        Text(title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() }, indication = null,
+                        onClick = {},
+                        // v289: double-tap the WhatsAyX title to reveal hidden
+                        // (broadcast) chats. Double-tap is ONLY for this
+                        // broadcast reveal — chat names have no double-tap
+                        // action.
+                        // v290 (Feature 3): the title has NO long-press any
+                        // more. The old title long-press toggled the same
+                        // global reveal, so a long press ALSO showed the
+                        // broadcast — the user wants long press to ONLY
+                        // reveal a single chat (Unhide/Unlock via the chat
+                        // row's long-press menu) and the broadcast to show
+                        // ONLY on double-tap. So: long press = per-chat
+                        // reveal only, double tap = broadcast only.
+                        onDoubleClick = {
+                            if (chatsPage == 1) {
+                                if (StatusFlags.reveal) StatusFlags.reveal = false
+                                else {
+                                    val km = ctx.getSystemService(KeyguardManager::class.java)
+                                    if (km != null && km.isKeyguardSecure) statusRevealUnlock.launch(km.createConfirmDeviceCredentialIntent("Show hidden statuses", "Verify to reveal"))
+                                    else StatusFlags.reveal = true
+                                }
+                            } else {
+                                if (ChatFlags.reveal) ChatFlags.reveal = false
+                                else {
+                                    val km = ctx.getSystemService(KeyguardManager::class.java)
+                                    if (km != null && km.isKeyguardSecure) revealUnlock.launch(km.createConfirmDeviceCredentialIntent("Show hidden chats", "Verify to reveal"))
+                                    else ChatFlags.reveal = true
+                                }
+                            }
+                        },
+                        onLongClick = {}))
+                    },
+                    trailing = {
+                        if (isSessionActive && screen == "chats") {
+                            if (searchMode) {
+                                AyxGlassCircle(onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
+                            } else {
+                                AyxGlassCircle(onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
+                                AyxGlassCircle(onClick = { settingsPage = "home"; screen = "settings" }) { AyxIcon(Icons.Filled.Settings, "settings") }
+                            }
+                        }
+                    },
+                )
+            } else {
             Surface(color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.50f), shadowElevation = 6.dp, tonalElevation = 0.dp,
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
                 shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp), modifier = Modifier.fillMaxWidth().offset(y = (-4).dp)) {
@@ -2939,6 +3002,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     }
                 }
             )
+            }
             }
             }
             }
@@ -3176,7 +3240,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 onSelectAll = { selActions?.selectAll?.invoke() },
             )
         } else {
-        Box(Modifier.fillMaxSize().consumeWindowInsets(pad)) {
+        Box(Modifier.fillMaxSize().ayxTopBlur(pad.calculateTopPadding() + 12.dp, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.blurDp.intValue.dp).consumeWindowInsets(pad)) {
             // chatsPage intentionally NOT in the key: the HorizontalPager
             // already animates Chats<->Status swipes. Including it made
             // every pager swipe ALSO run a full-screen scale+fade
@@ -3596,7 +3660,7 @@ private fun ProfilePhotoViewer(jid: String, name: String, onDownload: () -> Unit
                 Text(name, color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             // download FAB
-            if (full != null) AyxFab(onClick = onDownload, containerColor = AYX_GREEN,
+            if (full != null) FloatingActionButton(onClick = onDownload, containerColor = AYX_GREEN,
                 modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(20.dp)) {
                 AyxIcon(Icons.Filled.Download, "download", tint = Color.White)
             }
@@ -3734,7 +3798,7 @@ private fun ChatList(messages: List<GatewayClient.Msg>, chats: List<GatewayClien
             // appearance still fades in (graphicsLayer-only, seen-set),
             // but nothing ever waits before appearing.
             AyxFadeInListItem(key = "$homeMountKey:${entry.jid}", index = itemIndex, delayMs = 0) {
-            Row(Modifier.fillMaxWidth().ayxPressClick(pressedScale = 0.985f, onClick = { onOpen(entry.jid) }, onLongClick = { menuChat = entry.jid }).then(rowCard).padding(horizontal = 14.dp, vertical = 12.dp),
+            Row(Modifier.fillMaxWidth().then(rowCard).combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = { onOpen(entry.jid) }, onLongClick = { menuChat = entry.jid }).padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Avatar(entry.jid, name, dpCache, 50.dp)
                 Spacer(Modifier.width(12.dp))
@@ -4450,7 +4514,7 @@ private fun ChatDetail(
     }
 
     Box(Modifier.fillMaxSize()) {
-      Box(Modifier.fillMaxSize().blur(menuBlur)) {
+      Box(Modifier.fillMaxSize().ayxTopBlur(topClear, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.blurDp.intValue.dp).blur(menuBlur)) {
         wallpaper?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         // full-bleed column; only bottom (nav bar + keyboard) is inset, top stays under the floating header
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
@@ -4578,10 +4642,10 @@ private fun ChatDetail(
         val showJumpLatest by remember(listState) { derivedStateOf { listState.firstVisibleItemIndex > 2 } }
         androidx.compose.animation.AnimatedVisibility(
             visible = showJumpLatest,
-            enter = fadeIn() + scaleIn(), exit = fadeOut() + scaleOut(),
+            enter = AyxAnim.fabEnter, exit = AyxAnim.fabExit,
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 16.dp)
         ) {
-            AyxSmallFab(
+            SmallFloatingActionButton(
                 onClick = { jumpScope.launch { listState.animateScrollToItem(0) } },
                 containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                 contentColor = MaterialTheme.colorScheme.onSurface
@@ -4597,7 +4661,7 @@ private fun ChatDetail(
         // smoothly instead of vanishing the frame replyTo clears.
         var lastReply by remember { mutableStateOf<GatewayClient.Msg?>(null) }
         LaunchedEffect(replyTo) { if (replyTo != null) lastReply = replyTo }
-        AnimatedVisibility(visible = replyTo != null, enter = fadeIn() + expandVertically(), exit = fadeOut() + shrinkVertically()) {
+        AnimatedVisibility(visible = replyTo != null, enter = AyxAnim.slideBottomEnter, exit = AyxAnim.slideBottomExit) {
             lastReply?.let { rt ->
                 Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 2.dp)
                     .clip(uiShapeFor(16)).background(MaterialTheme.colorScheme.surface.copy(alpha = ayxGlassAlpha(0.90f, BlurElement.BOTTOM_SHEET)))
@@ -5105,7 +5169,42 @@ private fun ChatGlassHeader(
                 IconButton(onClick = onSelectAll) { AyxIcon(Icons.Filled.Checklist, "Select all", tint = onBar) }
                 IconButton(onClick = onDeleteSel) { AyxIcon(Icons.Filled.Delete, "Delete", tint = AYX_RED) }
             } else {
-                if (pillOn) {
+                if (AyxHeaderSettings.floating.value) {
+                    // v310: floating glass chat header — back | avatar+name pill | menu.
+                    AyxGlassCircle(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = onBar) }
+                    Spacer(Modifier.width(8.dp))
+                    Row(Modifier.weight(1f).height(44.dp).ayxGlass(RoundedCornerShape(24.dp)).padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.clip(CircleShape).clickable { onAvatarClick() }) { Avatar(jid, name, dpCache, 38.dp, CircleShape) }
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f).clickable { onInfo() }) {
+                                // v279 (user screenshot): presence sits NEXT TO the name,
+                                // same line — the red-marked spot. No subtitle line
+                                // anymore, so the status never shows twice.
+                                val pres = presence?.let { pr -> when (pr.state) { "composing" -> "typing..."; "recording" -> "recording..."; else -> if (pr.online) "online" else if (pr.lastSeen > 0) "last seen " + fmt(pr.lastSeen * 1000) else "" } } ?: ""
+                                val presColor = if (presence?.state == "composing" || presence?.state == "recording") AYX_GREEN else onBar.copy(alpha = 0.7f)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(name, maxLines = 1, fontWeight = FontWeight.Bold, color = onBar,
+                                        style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, false).basicMarquee())
+                                    if (pres.isNotEmpty()) {
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(pres, style = MaterialTheme.typography.labelSmall, color = presColor, maxLines = 1)
+                                    }
+                                }
+                            }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Box {
+                        AyxGlassCircle(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    DropdownMenuItem(text = { Text("Info") }, onClick = { menu = false; onInfo() })
+                                    DropdownMenuItem(text = { Text("Search") }, leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, onClick = { menu = false; onSearch() })
+                                    DropdownMenuItem(text = { Text("Set name") }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null) }, onClick = { menu = false; onEdit() })
+                                    DropdownMenuItem(text = { Text("Change wallpaper") }, onClick = { menu = false; onWallpaper() })
+                                    if (!isBlocked) DropdownMenuItem(text = { Text("Block contact") }, onClick = { menu = false; onBlock() })
+                                    else DropdownMenuItem(text = { Text("Unblock contact") }, onClick = { menu = false; onUnblock() })
+                                }
+                    }
+                } else if (pillOn) {
                     Box(Modifier.weight(1f).clip(pillShape).background(pillBg).border(BorderStroke(1.dp, onBar.copy(alpha = 0.20f)), pillShape)) {
                         Row(Modifier.padding(start = 2.dp, end = 2.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = onBar) }
@@ -7688,6 +7787,33 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit) {
             checked = ChatStyle.headerPillEnabled.value,
             onChange = { ChatStyle.setHeaderPillEnabled(it) },
         )
+    }
+
+    SettingsGroup("Floating header") {
+        UiToggleRow(
+            icon = Icons.Filled.BlurOn,
+            tint = Color(0xFF82AAFF),
+            title = "Floating glass header",
+            desc = "Profile picture, title pill and round search / settings buttons float on top (home, chat, settings). OFF = the old header.",
+            checked = AyxHeaderSettings.floating.value,
+            onChange = { AyxHeaderSettings.setFloating(it) },
+        )
+        UiToggleRow(
+            icon = Icons.Filled.BlurOn,
+            tint = Color(0xFF82AAFF),
+            title = "Blur content under header",
+            desc = "Chats and messages blur progressively as they scroll up under the header (Android 12+).",
+            checked = AyxHeaderSettings.scrollBlur.value,
+            onChange = { AyxHeaderSettings.setScrollBlur(it) },
+        )
+        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            AyxHeaderSettings.steps.forEach { dp ->
+                FilterChip(selected = AyxHeaderSettings.blurDp.intValue == dp, onClick = { AyxHeaderSettings.setBlurDp(dp) },
+                    label = { Text(dp.toString() + "dp") }, modifier = Modifier.weight(1f))
+            }
+        }
+        Text("Blur strength. Higher = stronger blur behind the header. Applies instantly.",
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 
     SettingsGroup("Message menu") {

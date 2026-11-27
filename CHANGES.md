@@ -5,6 +5,45 @@ Implemented against the copy at `~/workspace/ayxwa-work/impl/AyXwhatsapp`
 Follows `docs/ANDROID_CONTRACT.md` **except FCM** (this app has no Firebase;
 delivery is polling + local notifications — see "Deliberate deviations").
 
+## v310 (8.45, versionCode 309) — floating glass header + scroll blur
+
+Reference: user's Revolut-style screenshots/video (layout + behaviour only; all code original).
+- NEW AyxHeader.kt: AyxHeaderSettings (prefs "ayxheader"), AyxGlassCircle / AyxGlassPill /
+  AyxFloatingHeader, Modifier.ayxGlass, Modifier.ayxTopBlur.
+- HOME header (settings/profile/new-chat too): [profile avatar] [WhatsAyX title pill]
+  [search circle] [settings circle]. Title keeps the double-tap hidden-chat reveal; avatar
+  tap = profile, long-press = account switcher; back circle on sub-screens; search mode
+  shows a close circle. No bar behind it - glass pieces float over a blurred strip.
+- CHAT header: [back circle] [avatar + name/presence pill] [menu circle]; selection mode
+  header unchanged.
+- SCROLL BLUR: content scrolling up under the header is blurred progressively (2 passes,
+  gradient-masked) on home and chat. GraphicsLayer + RenderEffect, no library; Android 12+
+  only (older: normal content, no crash).
+- SETTINGS: Chat style -> "Floating header": Floating glass header ON/OFF (OFF = the old
+  v307 header + old chat pill), Blur content under header ON/OFF, blur strength 8/12/18/24dp.
+- Old headers kept as the OFF fallback; splash, status bar and v309 animations untouched.
+
+## v309 (8.44, versionCode 308) — animation system replaced
+
+Source: COMPLETE_ANIMATION_A2Z.md (parameters; original code, no third-party assets).
+- NEW AyxAnimations.kt: AyxAnim specs (200ms fade+scale 0.8->1, slide-bottom 50% + fade,
+  FAB scale+fade, shake 550ms, tab wobble +-1.2deg/200ms, splash reveal 400ms, status icons,
+  chart loading, confetti, shimmer + header skeleton, balance header). Lottie replaced by
+  Canvas drawing (no new dependency).
+- NEW res/anim (54), res/animator (14), res/interpolator (6), AVD arrow bounce. Every
+  resource is prefixed ayx_ so nothing overrides appcompat/material/fragment resources.
+  Only parameters fully listed in the md were generated; checkbox/radio path-morph
+  anims, truncated entries and Lottie JSONs are not in the md and are not included.
+- REMOVED old animation: v308 AyxMotion.kt (press-scale + AyxFab), per-style bubble
+  pop/smooth/slide/fade tracks in MessageMotion.kt, old screen-transition curves
+  (ayxTransitionFor: 300/320ms FastOutSlowIn zoom/slide/scale), Zoom/Smooth/ScrollFade
+  durations. All of them now use the md values (screen styles map to md anims).
+- Wired: chat bubbles (fade+scale), screen transitions, jump-to-latest FAB (scale+fade),
+  reply box (slide-bottom+fade), expandable cards, list fade-in (md fade_in_fragments).
+- Settings pages/prefs are unchanged; Message Motion style/speed choices are now
+  ignored (single md animation), master switch + Off still work.
+- Splash/header/status bar untouched.
+
 ## v308 (8.43, versionCode 307)
 
 - STATUS BAR GREY BAND: Theme.WAGateway (Light parent) showed its default #757575
