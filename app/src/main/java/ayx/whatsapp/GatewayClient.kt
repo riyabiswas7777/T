@@ -1093,12 +1093,13 @@ object GatewayClient {
         return java.io.File(dir, "$safe.jpg")
     }
 
-    fun invalidateDp(jid: String) {
-        runCatching { dpCacheFile(jid)?.delete() }
+    fun saveDp(jid: String, bytes: ByteArray) {
+        if (bytes.isEmpty()) return
+        runCatching { dpCacheFile(jid)?.writeBytes(bytes) }
         val at = jid.indexOf('@')
         if (at > 0 && jid.contains(':')) {
             val norm = jid.substringBefore(':') + jid.substring(at)
-            runCatching { dpCacheFile(norm)?.delete() }
+            runCatching { dpCacheFile(norm)?.writeBytes(bytes) }
         }
     }
 
@@ -1135,8 +1136,10 @@ object GatewayClient {
                     return@withContext bytes
                 }
                 if (c.responseCode == 404) {
-                    // No DP (any more) — drop a stale cached copy so it is not served again.
-                    runCatching { cacheFile?.delete() }
+                    // No DP (any more) — drop a stale cached copy on normal fetches,
+                    // but don't wipe a locally saved DP on background fresh=true checks
+                    // if WhatsApp returns a transient item-not-found for own JID.
+                    if (!fresh) runCatching { cacheFile?.delete() }
                     return@withContext null
                 }
             } catch (e: Exception) { lastError = e }

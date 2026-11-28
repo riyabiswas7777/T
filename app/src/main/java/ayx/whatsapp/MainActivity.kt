@@ -2034,7 +2034,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     if (ok) {
                         val me = myJid ?: status.me
                         if (me != null) {
-                            GatewayClient.invalidateDp(me)
+                            GatewayClient.saveDp(me, bytes)
                             val at = me.indexOf('@')
                             val norm = if (at > 0 && me.contains(':')) me.substringBefore(':') + me.substring(at) else me
                             val bmp = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
