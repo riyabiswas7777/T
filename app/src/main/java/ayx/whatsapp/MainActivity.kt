@@ -3298,7 +3298,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 onSelectAll = { selActions?.selectAll?.invoke() },
             )
         } else {
-        Box(Modifier.fillMaxSize().ayxTopBlur(pad.calculateTopPadding() + 12.dp, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp()).consumeWindowInsets(pad)) {
+        Box(Modifier.fillMaxSize().ayxTopBlur(pad.calculateTopPadding() + 28.dp, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp()).consumeWindowInsets(pad)) {
             // chatsPage intentionally NOT in the key: the HorizontalPager
             // already animates Chats<->Status swipes. Including it made
             // every pager swipe ALSO run a full-screen scale+fade

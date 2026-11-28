@@ -79,7 +79,7 @@ fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false): Modifier {
     return this
         .clip(shape)
         .background(tint)
-        .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)), shape)
+        .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)), shape)
 }
 
 /** 44dp round glass button. */
@@ -147,8 +147,8 @@ fun Modifier.ayxTopBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Modif
         strong.record { drawLayer(content) }; strong.renderEffect = BlurEffect(r, r, TileMode.Clamp)
         soft.record { drawLayer(content) }; soft.renderEffect = BlurEffect(r * 0.4f, r * 0.4f, TileMode.Clamp)
         val passes = listOf(
-            soft to arrayOf(0f to Color.Black, 0.50f to Color.Black, 0.95f to Color.Transparent, 1f to Color.Transparent),
-            strong to arrayOf(0f to Color.Black, 0.25f to Color.Black, 0.65f to Color.Transparent, 1f to Color.Transparent),
+            soft to arrayOf(0f to Color.Black, 0.45f to Color.Black, 0.90f to Color.Transparent, 1f to Color.Transparent),
+            strong to arrayOf(0f to Color.Black, 0.20f to Color.Black, 0.60f to Color.Transparent, 1f to Color.Transparent),
         )
         for ((layer, stops) in passes) {
             drawIntoCanvas { canvas ->
@@ -156,7 +156,7 @@ fun Modifier.ayxTopBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Modif
                 drawLayer(layer)
                 drawRect(
                     Brush.verticalGradient(*stops, startY = 0f, endY = h),
-                    size = androidx.compose.ui.geometry.Size(w, h),
+                    size = androidx.compose.ui.geometry.Size(w, h + 2f),
                     blendMode = BlendMode.DstIn,
                 )
                 canvas.restore()
