@@ -90,6 +90,9 @@ class NodeService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // v312: optional silent foreground notification (Settings > Background & battery). OFF by default.
+        // Must run first: startForegroundService() requires startForeground within 5 seconds.
+        AyxKeepAlive.sync(this)
         // v307: NO startForeground — the user ordered BOTH persistent
         // notices removed ("Dono hata de", 2026-11-19), accepting the
         // v292 trade-off after it was explained: this is a plain
@@ -352,8 +355,14 @@ class NodeService : Service() {
             // Android 8+ — runCatching keeps the caller safe; the
             // alarm/boot receiver paths and the next app open are the
             // fallbacks.
-            runCatching { ctx.startService(i) }
-                .onFailure { Log.w(TAG, "NodeService.start failed: ${it.message}") }
+            // v312: with the optional keep-alive ON the service starts as a foreground service.
+            if (AyxKeepAlive.enabled(ctx) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                runCatching { ctx.startForegroundService(i) }
+                    .onFailure { runCatching { ctx.startService(i) } }
+            } else {
+                runCatching { ctx.startService(i) }
+                    .onFailure { Log.w(TAG, "NodeService.start failed: ${it.message}") }
+            }
         }
 
         fun stop(ctx: Context) {

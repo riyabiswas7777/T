@@ -5,6 +5,26 @@ Implemented against the copy at `~/workspace/ayxwa-work/impl/AyXwhatsapp`
 Follows `docs/ANDROID_CONTRACT.md` **except FCM** (this app has no Firebase;
 delivery is polling + local notifications — see "Deliberate deviations").
 
+## v312 (8.47, versionCode 311) — header search swap, deleted statuses, background diagnostics
+
+- HEADER: default = "WhatsAyX" title in the pill (double-tap / long-press hidden-chat reveal
+  untouched). Right buttons = search + settings (the "+" is gone). Tap search -> the title fades
+  out and the search field grows in the same pill (AnimatedContent 220ms); X restores the title.
+- SEARCH MODE transparency: results used to start BELOW the header so it looked opaque over
+  black; now the list scrolls UNDER the header like the other tabs (blur strip applies).
+- DELETED STATUS: the tombstone kept only media, so a deleted TEXT status lost its text and
+  showed nothing. Gateway now keeps text / background / music on the tombstone and /statuses
+  returns them. UI: "deleted it" sits beside the NAME (list rows + viewer header); the time stays
+  under it. Photo/video tombstones use the same label.
+- BACKGROUND KILL: Settings > Background & battery > "Connection diagnostics" shows WHY Android
+  stopped the process (ApplicationExitInfo history: FREEZER / SIGNALED / LOW_MEMORY / USER_REQUESTED
+  ...), battery-optimisation, background-restricted, standby bucket and the gateway /diag - copyable.
+- OPTIONAL KEEP-ALIVE: "Keep connected (silent notification)" (OFF by default - v307 user order).
+  ON = NodeService runs as a foreground service with an IMPORTANCE_MIN silent notification, the
+  only reliable way to stop Android freezing/killing the connection. Manifest: NodeService now
+  declares foregroundServiceType=specialUse. "Run in background" row text corrected (it never
+  showed a notification any more).
+
 ## v311 (8.46, versionCode 310) — reconnect fix, header v2, DP, dialogs
 
 - RECONNECT (root cause): my v308 changes made the watchdog treat 2 minutes of silence as a

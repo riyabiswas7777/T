@@ -446,7 +446,11 @@ function tombstoneStatus(entry) {
     const mn = entry.mediaName || (entry.media && entry.media.name) || ''
     const mt = entry.mediaType || (entry.media && entry.media.type) || ''
     const th = entry.thumb || (entry.media && entry.media.thumb) || ''
+    // v312: a deleted TEXT status used to lose its text here (the tombstone only kept media), so
+    // the app had nothing to show. Keep text + background + music so it is shown as "deleted it".
     statusDeleted.unshift({ id: entry.id, sender: entry.sender, name: entry.name || '', ts: entry.ts, mine: !!entry.mine,
+      ...(entry.text ? { text: entry.text } : {}), ...(entry.bg ? { bg: entry.bg } : {}),
+      ...(entry.songTitle ? { songTitle: entry.songTitle, songArtist: entry.songArtist || '' } : {}),
       ...(mn ? { mediaName: mn, mediaType: mt, ...(th ? { thumb: th } : {}) } : {}) })
     if (statusDeleted.length > 120) statusDeleted.length = 120
   }
@@ -4131,7 +4135,9 @@ app.get('/statuses', (req, res) => {
     // v266: carry the media linkage on the tombstone so the app can
     // still play a status it never saw live (posted + deleted between
     // Status-tab polls). Without the name the app had no way to fetch it.
-    const dOut = { sender: d.sender, name: d.name || '', text: '', ts: d.ts, mine: !!d.mine, id: d.id, deleted: true }
+    const dOut = { sender: d.sender, name: d.name || '', text: d.text || '', ts: d.ts, mine: !!d.mine, id: d.id, deleted: true }
+    if (d.bg) dOut.bg = d.bg
+    if (d.songTitle) { dOut.songTitle = d.songTitle; dOut.songArtist = d.songArtist || '' }
     if (d.mediaName) dOut.media = { name: d.mediaName, type: d.mediaType || '', thumb: d.thumb || '' }
     items.push(dOut)
   }

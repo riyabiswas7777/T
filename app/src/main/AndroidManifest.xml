@@ -173,7 +173,12 @@
         <service
             android:name=".NodeService"
             android:exported="false"
-            android:stopWithTask="false" />
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Optional silent notification that keeps the user's WhatsApp gateway connection alive in the background" />
+        </service>
         <!-- v289: Broadcast sending keeps going after Back / app-close.
              Foreground service with a specialUse subtype; the subtype
              describes the user-started broadcast send loop. -->

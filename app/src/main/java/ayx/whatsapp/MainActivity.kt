@@ -2847,35 +2847,8 @@ fun GatewayApp(updateBlur: Boolean = false) {
                         else Spacer(Modifier.size(1.dp))
                     },
                     center = {
-                        if (screen == "chats" && isSessionActive) {
-                            // v311: the pill IS the search bar (Revolut-style) — tap to search, type in place.
-                            if (searchMode) {
-                                val searchFr = remember { FocusRequester() }
-                                LaunchedEffect(Unit) { delay(120); runCatching { searchFr.requestFocus() } }
-                                androidx.compose.foundation.text.BasicTextField(
-                                    value = searchQuery, onValueChange = { searchQuery = it }, singleLine = true,
-                                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                                    cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusRequester(searchFr),
-                                    decorationBox = { inner ->
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            AyxIcon(Icons.Filled.Search, "search", tint = MaterialTheme.colorScheme.onSurface)
-                                            Spacer(Modifier.width(10.dp))
-                                            Box(Modifier.weight(1f)) {
-                                                if (searchQuery.isEmpty()) Text("Search WhatsAyX", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                                inner()
-                                            }
-                                        }
-                                    },
-                                )
-                            } else {
-                                Row(Modifier.fillMaxSize().clickable { searchMode = true }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    AyxIcon(Icons.Filled.Search, "search", tint = MaterialTheme.colorScheme.onSurface)
-                                    Spacer(Modifier.width(10.dp))
-                                    Text("Search WhatsAyX", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                }
-                            }
-                        } else {
+                        // title = default (double-tap / long-press on it still reveals hidden chats)
+                        val titleC: @Composable () -> Unit = {
                             Text(title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.combinedClickable(
                         interactionSource = remember { MutableInteractionSource() }, indication = null,
                         onClick = {},
@@ -2910,13 +2883,43 @@ fun GatewayApp(updateBlur: Boolean = false) {
                         },
                         onLongClick = {}))
                         }
+                        if (screen == "chats" && isSessionActive) {
+                            // v312: tap the search icon -> the title fades out and the search field
+                            // grows in place (AnimatedContent); close puts the title back.
+                            AnimatedContent(
+                                targetState = searchMode,
+                                transitionSpec = { (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.92f)) togetherWith fadeOut(tween(150)) },
+                                label = "headerSearch",
+                            ) { inSearch ->
+                                if (inSearch) {
+                                    val searchFr = remember { FocusRequester() }
+                                    LaunchedEffect(Unit) { delay(120); runCatching { searchFr.requestFocus() } }
+                                    androidx.compose.foundation.text.BasicTextField(
+                                        value = searchQuery, onValueChange = { searchQuery = it }, singleLine = true,
+                                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                                        cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusRequester(searchFr),
+                                        decorationBox = { inner ->
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                AyxIcon(Icons.Filled.Search, "search", tint = MaterialTheme.colorScheme.onSurface)
+                                                Spacer(Modifier.width(10.dp))
+                                                Box(Modifier.weight(1f)) {
+                                                    if (searchQuery.isEmpty()) Text("Search chats", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                                    inner()
+                                                }
+                                            }
+                                        },
+                                    )
+                                } else titleC()
+                            }
+                        } else titleC()
                     },
                     trailing = {
                         if (isSessionActive && screen == "chats") {
                             if (searchMode) {
                                 AyxGlassCircle(onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
                             } else {
-                                AyxGlassCircle(onClick = { screen = "newchat"; ensureContacts() }) { AyxIcon(Icons.Filled.Add, "new chat") }
+                                AyxGlassCircle(onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
                                 AyxGlassCircle(onClick = { settingsPage = "home"; screen = "settings" }) { AyxIcon(Icons.Filled.Settings, "settings") }
                             }
                         }
@@ -6602,7 +6605,12 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         SettingRow(Icons.AutoMirrored.Filled.ArrowForward, CAT_AI, "Forwarded tag", "Show the \"Forwarded\" label on forwarded messages", ChatStyle.showForwardTag.value) { ChatStyle.setShowForwardTag(it) }
     }
     SettingsGroup("Background & battery") {
-        SettingRow(Icons.Filled.CloudOff, CAT_AI, "Run in background", "Keeps a silent notification so messages arrive when the app is closed. Turn OFF to remove the notification (messages then arrive only while the app is open).", ChatStyle.runBackground.value) { ChatStyle.setRunBackground(it) }
+        SettingRow(Icons.Filled.CloudOff, CAT_AI, "Run in background", "Auto-restart the gateway after a reboot / app update. No notification is shown by this switch.", ChatStyle.runBackground.value) { ChatStyle.setRunBackground(it) }
+        var keepAliveOn by remember { mutableStateOf(AyxKeepAlive.enabled(ctx)) }
+        SettingRow(Icons.Filled.Notifications, WARN_AMBER, "Keep connected (silent notification)", "Android freezes / kills background apps, which drops the connection. ON = a minimised, silent notification keeps it alive (the only reliable way). OFF = no notification, but the connection can drop in the background.", keepAliveOn) { keepAliveOn = it; AyxKeepAlive.setEnabled(ctx, it) }
+        var showDiag by remember { mutableStateOf(false) }
+        ActionRow(Icons.Filled.Info, CAT_GENERAL, "Connection diagnostics", "Why did Android stop the app? Battery state, process-exit history and gateway status (copyable)") { showDiag = true }
+        if (showDiag) AyxDiagDialog { showDiag = false }
         ActionRow(Icons.Filled.Bolt, WARN_AMBER, "Allow battery (no optimization)", "Keep the gateway alive in the background") {
             runCatching {
                 val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + ctx.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -9819,7 +9827,7 @@ private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<Gatew
                         // Light-blur search pill: translucent fill (the
                         // app's glass treatment) — the header above it is
                         // the original one, untouched (v161).
-                        if (AyxHeaderSettings.floating.value) Spacer(Modifier.height(topInset + 6.dp)) else Box(Modifier.fillMaxWidth().padding(top = topInset + 6.dp, start = 12.dp, end = 12.dp, bottom = 6.dp)) {
+                        if (AyxHeaderSettings.floating.value) { if (query.contains("imayx", ignoreCase = true)) Spacer(Modifier.height(topInset + 6.dp)) } else Box(Modifier.fillMaxWidth().padding(top = topInset + 6.dp, start = 12.dp, end = 12.dp, bottom = 6.dp)) {
                             if (TextAnimSettings.enabled.value) {
                                 AnimatedOutlinedField(query, onSearchQuery, placeholderText = "Search chats",
                                     singleLine = true, shape = uiShapeFor(24),
@@ -9855,7 +9863,7 @@ private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<Gatew
                             }
                         }
                         Box(Modifier.weight(1f)) {
-                            ChatList(messages, chats, dpCache, query, androidx.compose.foundation.layout.PaddingValues(top = 6.dp, bottom = 118.dp), ayxSnippet, onToggleChatReveal, onDelete, onOpen, chatListState, clearedUnread, listPresence)
+                            ChatList(messages, chats, dpCache, query, androidx.compose.foundation.layout.PaddingValues(top = if (AyxHeaderSettings.floating.value && !query.contains("imayx", ignoreCase = true)) topInset + 6.dp else 6.dp, bottom = 118.dp), ayxSnippet, onToggleChatReveal, onDelete, onOpen, chatListState, clearedUnread, listPresence)
                         }
                     }
                 } else ChatList(messages, chats, dpCache, query, contentPad, ayxSnippet, onToggleChatReveal, onDelete, onOpen, chatListState, clearedUnread, listPresence)
@@ -9916,8 +9924,11 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                     Avatar(st.sender, "Me", dpCache, 50.dp)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("My Status", style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-                        Text(if (mine.all { it.deleted }) "Status Deleted · " + fmt(st.ts) else mine.size.toString() + " update(s) · " + fmt(st.ts), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("My Status", style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                            if (mine.all { it.deleted }) Text("  deleted it", style = MaterialTheme.typography.labelMedium, color = AYX_RED, maxLines = 1)
+                        }
+                        Text(if (mine.all { it.deleted }) fmt(st.ts) else mine.size.toString() + " update(s) · " + fmt(st.ts), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
@@ -9964,9 +9975,12 @@ private fun StatusRow(sender: String, list: List<GatewayClient.StatusItem>, seen
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(ContactStore.nameFor(sender) ?: latest.name.ifBlank { "Status" }, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                // SD2: every item of this sender is a tombstone → the row itself says so, next to the time.
-                Text(if (list.all { it.deleted }) "Status Deleted · " + fmt(latest.ts) else list.size.toString() + " update(s) · " + fmt(latest.ts), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(ContactStore.nameFor(sender) ?: latest.name.ifBlank { "Status" }, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    // v312: the "deleted it" label sits beside the NAME (every item of this sender is a tombstone)
+                    if (list.all { it.deleted }) Text("  deleted it", style = MaterialTheme.typography.labelMedium, color = AYX_RED, maxLines = 1)
+                }
+                Text(if (list.all { it.deleted }) fmt(latest.ts) else list.size.toString() + " update(s) · " + fmt(latest.ts), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (StatusFlags.isMuted(sender)) AyxIcon(Icons.Filled.VisibilityOff, "muted", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
             if (StatusFlags.isLocked(sender)) { Spacer(Modifier.width(6.dp)); AyxIcon(Icons.Filled.Lock, "locked", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
@@ -12745,14 +12759,15 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                             // st changes as the viewer advances, so the time
                             // follows the item on screen, not the first one).
                             Column(Modifier.weight(1f)) {
-                                Text(if (items.first().mine) "My Status" else (ContactStore.nameFor(group.first) ?: items.first().name.ifBlank { "Status" }), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(if (items.first().mine) "My Status" else (ContactStore.nameFor(group.first) ?: items.first().name.ifBlank { "Status" }), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
+                                    if (st.deleted) Text("  deleted it", color = Color(0xFFFF6B6B), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                }
                                 val timeLabel = statusTimeLabel(st.ts)
                                 // SD2: a tombstone item carries its "Status Deleted"
                                 // label right next to its upload time.
                                 val headerSub = when {
-                                    st.deleted && timeLabel.isNotBlank() -> "$timeLabel · Status Deleted"
-                                    st.deleted -> "Status Deleted"
-                                    else -> timeLabel
+                                    else -> timeLabel   // v312: "deleted it" now sits beside the name
                                 }
                                 if (headerSub.isNotBlank()) Text(headerSub, color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                             }
