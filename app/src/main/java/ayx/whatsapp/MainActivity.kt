@@ -622,8 +622,12 @@ class MainActivity : ComponentActivity() {
         // to foreground make the gateway(s) probe the socket and reconnect
         // if dead; missed messages then sync from WhatsApp on reconnect.
         CoroutineScope(Dispatchers.IO).launch {
-            runCatching { GatewayClient.ensureLive(NodeRuntime.PORT) }
-            runCatching { GatewayClient.ensureLive(NodeRuntime.PORT2) }
+            val activePort = GatewayClient.portForAccount(AccountStore.activeId())
+            runCatching { GatewayClient.ensureLive(activePort) }
+            if (AccountStore.accounts().size >= 2) {
+                val otherPort = if (activePort == NodeRuntime.PORT) NodeRuntime.PORT2 else NodeRuntime.PORT
+                runCatching { GatewayClient.ensureLive(otherPort) }
+            }
         }
     }
 
@@ -649,23 +653,18 @@ class MainActivity : ComponentActivity() {
             val t0 = android.os.SystemClock.elapsedRealtime()
             setKeepOnScreenCondition {
                 val elapsed = android.os.SystemClock.elapsedRealtime() - t0
-                (!ayxChatsCacheReady.value && elapsed < 950) || elapsed < 650
+                (!ayxChatsCacheReady.value && elapsed < 750) || elapsed < 300
             }
             setOnExitAnimationListener { p ->
-                // v305 CRASH FIX: SplashScreenViewProvider.iconView is
-                // NULLABLE — the OS returns null when the splash has no icon
-                // view (v304 NPE'd at p.iconView.animate() on a Nothing
-                // Phone / Android 17, and the listener had no null check
-                // and no try-catch at all, so the NPE crashed startup).
-                // Only scale the icon when it exists; always fade the view
-                // and always remove the splash, whatever fails.
+                // v305 CRASH FIX: SplashScreenViewProvider.iconView is NULLABLE.
+                // Smooth M3 decelerate fade + gentle scale with hardware layer to prevent blinking.
                 try {
-                    val interp = PathInterpolator(0.3f, 0f, 0.8f, 0.15f)
+                    val interp = PathInterpolator(0.2f, 0f, 0f, 1f)
                     p.iconView?.animate()?.let { iconAnim ->
-                        iconAnim.scaleX(1.6f).scaleY(1.6f)
-                            .setDuration(320).setInterpolator(interp).start()
+                        iconAnim.scaleX(1.08f).scaleY(1.08f)
+                            .setDuration(240).setInterpolator(interp).start()
                     }
-                    p.view.animate().alpha(0f).setDuration(320).setInterpolator(interp)
+                    p.view.animate().withLayer().alpha(0f).setDuration(240).setInterpolator(interp)
                         .withEndAction { runCatching { p.remove() } }.start()
                 } catch (t: Throwable) {
                     runCatching { p.remove() }
@@ -2171,6 +2170,12 @@ fun GatewayApp(updateBlur: Boolean = false) {
             previewCache.clear(); dpCache.clear()
             optimistic.clear()
             NodeService.currentOpenChat = null
+            val targetPort = GatewayClient.portForAccount(id)
+            scope.launch {
+                runCatching { GatewayClient.ensureLive(targetPort) }
+                val freshStatus = runCatching { GatewayClient.statusOn(targetPort) }.getOrNull()
+                if (freshStatus != null && AccountStore.activeId() == id) status = freshStatus
+            }
         }
     }
     // v291: a tapped notification for the OTHER account switches to it

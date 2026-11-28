@@ -141,14 +141,16 @@ fun Modifier.ayxTopBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Modif
         val w = size.width
         // 1) everything below the strip: sharp
         clipRect(left = 0f, top = h, right = w, bottom = size.height) { drawLayer(content) }
-        // 2) inside the strip: weights strong/soft/sharp always sum to 1 (top = strong blur)
+        // 2) inside the strip: draw bottom-to-top with full-opaque backing under each
+        //    fade-out so Porter-Duff SrcOver never drops below 1.0 alpha (0.5 over 0.5
+        //    would be 0.75 and let the dark window background bleed through as a band).
         val r = maxRadius.toPx()
         strong.record { drawLayer(content) }; strong.renderEffect = BlurEffect(r, r, TileMode.Clamp)
         soft.record { drawLayer(content) }; soft.renderEffect = BlurEffect(r * 0.4f, r * 0.4f, TileMode.Clamp)
         val passes = listOf(
-            strong to arrayOf(0f to Color.Black, 0.2f to Color.Black, 0.6f to Color.Transparent, 1f to Color.Transparent),
-            soft to arrayOf(0f to Color.Transparent, 0.2f to Color.Transparent, 0.6f to Color.Black, 1f to Color.Transparent),
-            content to arrayOf(0f to Color.Transparent, 0.6f to Color.Transparent, 1f to Color.Black),
+            content to arrayOf(0f to Color.Transparent, 0.55f to Color.Transparent, 0.60f to Color.Black, 1f to Color.Black),
+            soft to arrayOf(0f to Color.Transparent, 0.15f to Color.Transparent, 0.20f to Color.Black, 0.60f to Color.Black, 1f to Color.Transparent),
+            strong to arrayOf(0f to Color.Black, 0.20f to Color.Black, 0.60f to Color.Transparent, 1f to Color.Transparent),
         )
         for ((layer, stops) in passes) {
             drawIntoCanvas { canvas ->
