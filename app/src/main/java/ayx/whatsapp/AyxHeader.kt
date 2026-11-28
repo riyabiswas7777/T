@@ -137,20 +137,18 @@ fun Modifier.ayxTopBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Modif
     return this.drawWithContent {
         content.record { this@drawWithContent.drawContent() }
         val h = stripHeight.toPx().coerceIn(0f, size.height)
-        if (h <= 1f) { drawLayer(content); return@drawWithContent }
+        drawLayer(content)
+        if (h <= 1f) return@drawWithContent
         val w = size.width
-        // 1) everything below the strip: sharp
-        clipRect(left = 0f, top = h, right = w, bottom = size.height) { drawLayer(content) }
-        // 2) inside the strip: draw bottom-to-top with full-opaque backing under each
-        //    fade-out so Porter-Duff SrcOver never drops below 1.0 alpha (0.5 over 0.5
-        //    would be 0.75 and let the dark window background bleed through as a band).
+        // Overlay soft + strong blur on top of the full-screen content, fading to 0
+        // BEFORE h (0.95f) so there is never a hard horizontal box line at y = h
+        // and never any alpha < 1.0 black bleed.
         val r = maxRadius.toPx()
         strong.record { drawLayer(content) }; strong.renderEffect = BlurEffect(r, r, TileMode.Clamp)
         soft.record { drawLayer(content) }; soft.renderEffect = BlurEffect(r * 0.4f, r * 0.4f, TileMode.Clamp)
         val passes = listOf(
-            content to arrayOf(0f to Color.Transparent, 0.55f to Color.Transparent, 0.60f to Color.Black, 1f to Color.Black),
-            soft to arrayOf(0f to Color.Transparent, 0.15f to Color.Transparent, 0.20f to Color.Black, 0.60f to Color.Black, 1f to Color.Transparent),
-            strong to arrayOf(0f to Color.Black, 0.20f to Color.Black, 0.60f to Color.Transparent, 1f to Color.Transparent),
+            soft to arrayOf(0f to Color.Black, 0.50f to Color.Black, 0.95f to Color.Transparent, 1f to Color.Transparent),
+            strong to arrayOf(0f to Color.Black, 0.25f to Color.Black, 0.65f to Color.Transparent, 1f to Color.Transparent),
         )
         for ((layer, stops) in passes) {
             drawIntoCanvas { canvas ->

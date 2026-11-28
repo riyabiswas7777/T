@@ -661,10 +661,10 @@ class MainActivity : ComponentActivity() {
                 try {
                     val interp = PathInterpolator(0.2f, 0f, 0f, 1f)
                     p.iconView?.animate()?.let { iconAnim ->
-                        iconAnim.scaleX(1.08f).scaleY(1.08f)
-                            .setDuration(240).setInterpolator(interp).start()
+                        iconAnim.scaleX(1.6f).scaleY(1.6f)
+                            .setDuration(320).setInterpolator(interp).start()
                     }
-                    p.view.animate().withLayer().alpha(0f).setDuration(240).setInterpolator(interp)
+                    p.view.animate().withLayer().alpha(0f).setDuration(320).setInterpolator(interp)
                         .withEndAction { runCatching { p.remove() } }.start()
                 } catch (t: Throwable) {
                     runCatching { p.remove() }
