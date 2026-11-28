@@ -2029,7 +2029,22 @@ fun GatewayApp(updateBlur: Boolean = false) {
         if (uri != null) scope.launch {
             try {
                 val bytes = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
-                if (bytes != null) { GatewayClient.setProfilePicture(Base64.encodeToString(bytes, Base64.NO_WRAP)); notify("profile photo updated") }
+                if (bytes != null) {
+                    val ok = GatewayClient.setProfilePicture(Base64.encodeToString(bytes, Base64.NO_WRAP))
+                    if (ok) {
+                        val me = myJid ?: status.me
+                        if (me != null) {
+                            GatewayClient.invalidateDp(me)
+                            val at = me.indexOf('@')
+                            val norm = if (at > 0 && me.contains(':')) me.substringBefore(':') + me.substring(at) else me
+                            val bmp = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
+                            if (bmp != null) dpCache[norm] = bmp else dpCache.remove(norm)
+                        }
+                        notify("profile photo updated")
+                    } else {
+                        notify("failed to update profile photo")
+                    }
+                }
             } catch (e: Exception) { notify("failed: ${e.message}") }
         }
     }
@@ -3665,6 +3680,15 @@ internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBi
             val decoded = b?.let { bytes -> withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() } }
             if (decoded != null) cache[normJid] = decoded
             // v216: if decoded is null, leave cache empty so next composition retries
+        }
+        // Own DP (retry=true): refresh from gateway in background so changes made on
+        // original WhatsApp show up in WhatsAyX instead of staying stale for 7 days.
+        if (retry) {
+            val freshBytes = GatewayClient.dpBytes(normJid, fresh = true)
+            if (freshBytes != null) {
+                val decoded = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(freshBytes, 0, freshBytes.size)?.asImageBitmap() }
+                if (decoded != null) cache[normJid] = decoded
+            }
         }
     }
     val dp = cache[normJid]

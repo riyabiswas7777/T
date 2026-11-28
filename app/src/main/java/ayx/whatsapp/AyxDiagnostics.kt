@@ -66,6 +66,7 @@ object AyxDiagnostics {
     }
 
     private fun bucketName(b: Int): String = when (b) {
+        5 -> "EXEMPTED"
         10 -> "ACTIVE"
         20 -> "WORKING_SET"
         30 -> "FREQUENT"

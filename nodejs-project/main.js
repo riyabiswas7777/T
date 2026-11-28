@@ -2474,7 +2474,7 @@ async function _startSocketInner() {
     markOnlineOnConnect: settings.alwaysOnline && !settings.stayOffline,
     syncFullHistory: false,
     keepAliveIntervalMs: 25000,   // proper websocket keepalive so the socket doesn't idle-drop (stops reconnect flapping)
-    connectTimeoutMs: 60000,
+    connectTimeoutMs: 20000,
     defaultQueryTimeoutMs: 60000,
     retryRequestDelayMs: 500,
     getMessage: baileysGetMessage,   // F1: answer decrypt-retry requests from rawStore
@@ -2502,7 +2502,15 @@ async function _startSocketInner() {
   const addContacts = (list) => { for (const c of list || []) { learnContactIds(c); if (c.id) { const nm = c.name || c.notify || ''; contacts.set(c.id, { name: nm, notify: c.notify || '' }); rememberName(c.id, nm) } } }
   try { sock.ev.on('lid-mapping.update', (m) => { try { if (m) learnLid(m.lid, m.pn) } catch (_) {} }) } catch (_) {}
   sock.ev.on('contacts.upsert', addContacts)
-  sock.ev.on('contacts.update', addContacts)
+  sock.ev.on('contacts.update', (list) => {
+    addContacts(list)
+    for (const c of list || []) {
+      if (c && c.id && c.imgUrl !== undefined) {
+        dpCache.delete(c.id)
+        try { dpCache.delete(canon(c.id)) } catch (_) {}
+      }
+    }
+  })
   sock.ev.on('contacts.set', ({ contacts: cs }) => addContacts(cs))
   // FULL CHAT LIST: Baileys syncs the real chat list (incl. chats with NO
   // messages yet + archived/muted flags) via chats.set/upsert/update.
@@ -2943,7 +2951,8 @@ app.get('/dp', async (req, res) => {
     // strip the device part: "9170..:12@s.whatsapp.net" -> "9170..@s.whatsapp.net"
     const at = jid.indexOf('@')
     const nj = (at > 0 && jid.includes(':')) ? jid.split(':')[0] + jid.slice(at) : jid
-    const cached = dpCache.get(nj)
+    const fresh = req.query.fresh === '1'
+    const cached = fresh ? null : dpCache.get(nj)
     const now = Date.now()
     let url = null
     if (cached && cached.url && (now - cached.ts) < 3600000) {
@@ -3137,9 +3146,9 @@ app.get('/music/lyrics', async (req, res) => {
 // back instead of letting the send hang.
 let _lastSocketActivity = Date.now()
 function markSocketActive() { _lastSocketActivity = Date.now() }
-const PROBE_IDLE_MS = 30 * 1000   // v311: was 60s — a dead socket is noticed sooner (notifications no longer sit for a minute)
+const PROBE_IDLE_MS = 60 * 1000   // avoid false-positive teardowns on brief mobile/Doze blips; keepAliveIntervalMs=25s handles normal pings
 const WATCHDOG_IDLE_MS = 4 * 60 * 1000   // v311: back to 4 minutes (v304 rule); a quiet-but-alive socket is NOT a zombie
-const PROBE_TIMEOUT_MS = 5000
+const PROBE_TIMEOUT_MS = 6000
 async function probeSocket() {
   // iq ping (w:p) — the canonical Baileys connectivity check: a
   // server-level keepalive answered by the WhatsApp server. No chat
@@ -3280,9 +3289,9 @@ if (_zombieTimer.unref) _zombieTimer.unref()
 // neither is changed.
 let _watchdogRunning = false
 let _watchdogLastRestart = 0
-const WATCHDOG_INTERVAL_MS = 30 * 1000
-const WATCHDOG_MIN_RESTART_GAP_MS = 60 * 1000
-const WATCHDOG_STUCK_MS = 30 * 1000
+const WATCHDOG_INTERVAL_MS = 10 * 1000
+const WATCHDOG_MIN_RESTART_GAP_MS = 20 * 1000
+const WATCHDOG_STUCK_MS = 15 * 1000
 const _watchdogTimer = setInterval(() => {
   if (_watchdogRunning) return
   if (!sock) return                              // no socket (boot / logout) — startSocket owns that
@@ -4178,6 +4187,18 @@ app.post('/ensure-live', async (req, res) => {
   try {
     if (!sock) return res.json({ ok: false, open: false })
     if (status.needRelogin) return res.json({ ok: false, open: false, needRelogin: true })
+    // If a background handshake/backoff has been stuck in 'connecting'/'close' when the user opens the app,
+    // kick a fresh startSocket() immediately instead of passively waiting on the stalled attempt.
+    if (status.connection !== 'open' && !_startSocketFlight && Date.now() >= _manualReconnectUntil) {
+      const stuckLong = status.connection === 'connecting' && (Date.now() - _connStateSince > 10000)
+      if (stuckLong || _reconnTimer) {
+        if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
+        log('ensure-live: kicking stalled ' + status.connection + ' socket')
+        startSocket().catch(e => log('ensure-live startSocket err', e?.message))
+        const ok = await waitForOpen(15000)
+        return res.json({ ok: true, open: !!ok && status.connection === 'open' })
+      }
+    }
     // force a real (retried) probe — the process may have been frozen in background
     const ok = await ensureLive(Date.now() - _lastSocketActivity > 20000)
     res.json({ ok: true, open: !!ok && status.connection === 'open' })

@@ -1062,7 +1062,7 @@ object GatewayClient {
         } catch (e: Exception) { Presence(false, 0L) }
     }
 
-    suspend fun dpBytes(jid: String): ByteArray? = dpBytesOn(activePort, jid)
+    suspend fun dpBytes(jid: String, fresh: Boolean = false): ByteArray? = dpBytesOn(activePort, jid, fresh)
 
     // v304: disk-backed DP cache — a contact's DP rarely changes, but every
     // Avatar composition re-fetched it over HTTP (3 retries + backoff on
@@ -1093,12 +1093,21 @@ object GatewayClient {
         return java.io.File(dir, "$safe.jpg")
     }
 
+    fun invalidateDp(jid: String) {
+        runCatching { dpCacheFile(jid)?.delete() }
+        val at = jid.indexOf('@')
+        if (at > 0 && jid.contains(':')) {
+            val norm = jid.substringBefore(':') + jid.substring(at)
+            runCatching { dpCacheFile(norm)?.delete() }
+        }
+    }
+
     /** v291: profile picture bytes from a specific account's gateway (dual polling). */
-    suspend fun dpBytesOn(port: Int, jid: String): ByteArray? = withContext(Dispatchers.IO) {
+    suspend fun dpBytesOn(port: Int, jid: String, fresh: Boolean = false): ByteArray? = withContext(Dispatchers.IO) {
         val cacheFile = dpCacheFile(jid)
         // v304: disk cache first — a fresh DP on disk never hits the network.
         var staleBytes: ByteArray? = null
-        if (cacheFile != null && cacheFile.isFile && cacheFile.length() > 0) {
+        if (!fresh && cacheFile != null && cacheFile.isFile && cacheFile.length() > 0) {
             val bytes = runCatching { cacheFile.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() }
             if (bytes != null) {
                 if (System.currentTimeMillis() - cacheFile.lastModified() < DP_CACHE_TTL_MS) return@withContext bytes
@@ -1113,7 +1122,8 @@ object GatewayClient {
             try {
                 if (attempt > 0) delay(if (attempt == 1) 1000L else 3000L)
                 val enc = java.net.URLEncoder.encode(jid, "UTF-8")
-                val c = (URL(Env.gatewayBase(port) + "/dp?jid=$enc").openConnection() as HttpURLConnection).apply {
+                val freshQ = if (fresh) "&fresh=1" else ""
+                val c = (URL(Env.gatewayBase(port) + "/dp?jid=$enc$freshQ").openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"; connectTimeout = 8000; readTimeout = 20000
                     GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
                 }
