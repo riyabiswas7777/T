@@ -163,6 +163,12 @@ private fun ayxTransitionFor(style: AnimationStyle): ContentTransform {
         // md fade_in_fragments / fade_out_fragments: alpha 200 + translate 250 (40%p in, 60%p out)
         AnimationStyle.FADE_SLIDE -> (slideInVertically(tween(250)) { (it * 0.4f).toInt() } + fadeIn(tween(d))) togetherWith
             (fadeOut(tween(d)) + slideOutVertically(tween(250)) { (it * 0.6f).toInt() })
+        AnimationStyle.MD_FADE_SCALE -> AyxAnim.fadeScaleEnter togetherWith AyxAnim.fadeScaleExit
+        AnimationStyle.MD_SLIDE_BOTTOM -> AyxAnim.slideBottomEnter togetherWith AyxAnim.slideBottomExit
+        AnimationStyle.MD_SLIDE_END -> (slideInHorizontally(tween(d)) { it / 2 } + fadeIn(tween(d))) togetherWith
+            (slideOutHorizontally(tween(d)) { -it / 2 } + fadeOut(tween(d)))
+        AnimationStyle.MD_FRAGMENT -> (slideInVertically(tween(250)) { (it * 0.4f).toInt() } + fadeIn(tween(d))) togetherWith
+            (fadeOut(tween(d)) + slideOutVertically(tween(250)) { (it * 0.6f).toInt() })
         AnimationStyle.NONE -> EnterTransition.None togetherWith ExitTransition.None
     }
 }

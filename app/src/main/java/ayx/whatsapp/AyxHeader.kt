@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -52,8 +53,8 @@ import androidx.compose.ui.unit.dp
 object AyxHeaderSettings {
     val floating = mutableStateOf(true)      // new floating header on home + chat
     val scrollBlur = mutableStateOf(true)    // blur content under the header
-    val blurDp = mutableIntStateOf(18)       // strongest blur radius
-    val steps = listOf(8, 12, 18, 24)
+    /** Blur radius follows Settings -> Chat style -> "Chat header blur" (Off = no blur). */
+    fun radiusDp(): Dp { val v = ChatStyle.headerBlurDp.value; return if (v <= 0) 0.dp else (v + 6).dp }
     private var prefs: android.content.SharedPreferences? = null
 
     fun init(ctx: Context) {
@@ -61,39 +62,41 @@ object AyxHeaderSettings {
         prefs = ctx.getSharedPreferences("ayxheader", Context.MODE_PRIVATE)
         floating.value = prefs!!.getBoolean("floating", true)
         scrollBlur.value = prefs!!.getBoolean("scrollBlur", true)
-        blurDp.intValue = prefs!!.getInt("blurDp", 18)
     }
     fun setFloating(on: Boolean) { floating.value = on; prefs?.edit()?.putBoolean("floating", on)?.apply() }
     fun setScrollBlur(on: Boolean) { scrollBlur.value = on; prefs?.edit()?.putBoolean("scrollBlur", on)?.apply() }
-    fun setBlurDp(dp: Int) { blurDp.intValue = dp; prefs?.edit()?.putInt("blurDp", dp)?.apply() }
 }
 
-/** Frosted glass look shared by every piece: tint + diagonal sheen + 1dp white outline. */
+/**
+ * Glass look shared by every header piece. v311: NO sheen / light glow any more.
+ * The tint follows "Chat header blur" (higher = more see-through); on settings
+ * and sub-screens ([transparent]) it is even lighter. Only a thin outline stays.
+ */
 @Composable
-fun Modifier.ayxGlass(shape: Shape): Modifier {
-    val tint = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f)
+fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false): Modifier {
+    val a = (ChatStyle.headerAlpha() - 0.35f).coerceIn(0.12f, 0.65f)
+    val tint = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = if (transparent) minOf(a, 0.16f) else a)
     return this
         .clip(shape)
         .background(tint)
-        .background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.14f), Color.Transparent, Color.White.copy(alpha = 0.03f))))
-        .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)), shape)
+        .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)), shape)
 }
 
 /** 44dp round glass button. */
 @Composable
-fun AyxGlassCircle(onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun AyxGlassCircle(onClick: () -> Unit, modifier: Modifier = Modifier, transparent: Boolean = false, content: @Composable () -> Unit) {
     Box(
-        modifier.size(44.dp).ayxGlass(CircleShape).clickable(onClick = onClick),
+        modifier.size(44.dp).ayxGlass(CircleShape, transparent).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { content() }
 }
 
-/** Glass pill that holds the title (centre of the header). */
+/** Glass pill that holds the title / search field (centre of the header). */
 @Composable
-fun AyxGlassPill(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+fun AyxGlassPill(modifier: Modifier = Modifier, transparent: Boolean = false, content: @Composable () -> Unit) {
     Box(
-        modifier.height(44.dp).ayxGlass(RoundedCornerShape(24.dp)),
-        contentAlignment = Alignment.Center,
+        modifier.height(44.dp).ayxGlass(RoundedCornerShape(24.dp), transparent),
+        contentAlignment = Alignment.CenterStart,
     ) { content() }
 }
 
@@ -106,45 +109,54 @@ fun AyxFloatingHeader(
     leading: @Composable () -> Unit,
     center: @Composable () -> Unit,
     trailing: @Composable RowScope.() -> Unit,
+    transparent: Boolean = false,
 ) {
     Row(
         Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading()
-        Box(Modifier.weight(1f).padding(horizontal = 8.dp)) { AyxGlassPill(Modifier.fillMaxWidth()) { center() } }
+        Box(Modifier.weight(1f).padding(horizontal = 8.dp)) { AyxGlassPill(Modifier.fillMaxWidth(), transparent) { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { center() } } }
         Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { trailing() }
     }
 }
 
 /**
  * Progressive blur of everything drawn by this node inside the top
- * [stripHeight]. Place it on the container that holds the scrolling content.
+ * [stripHeight]. v311: a true CROSSFADE (strong blur -> soft blur -> sharp) —
+ * the sharp content is NOT drawn under the blur any more, which is what made
+ * bright avatars / emoji "glow" in v310. Place it on the container that holds
+ * the scrolling content. Android 12+ only (RenderEffect); older = plain content.
  */
 @Composable
 fun Modifier.ayxTopBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Modifier {
-    if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
+    if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S || maxRadius.value <= 0f) return this
     val content = rememberGraphicsLayer()
     val soft = rememberGraphicsLayer()
     val strong = rememberGraphicsLayer()
     return this.drawWithContent {
         content.record { this@drawWithContent.drawContent() }
-        drawLayer(content)
-        val h = stripHeight.toPx().coerceAtMost(size.height)
-        if (h <= 0f) return@drawWithContent
-        // (layer, radius, mask-fade-end as a fraction of the strip)
-        val passes = listOf(Triple(soft, maxRadius.toPx() * 0.4f, 1f), Triple(strong, maxRadius.toPx(), 0.65f))
-        for ((layer, radius, fadeEnd) in passes) {
-            layer.record { drawLayer(content) }
-            layer.renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
+        val h = stripHeight.toPx().coerceIn(0f, size.height)
+        if (h <= 1f) { drawLayer(content); return@drawWithContent }
+        val w = size.width
+        // 1) everything below the strip: sharp
+        clipRect(left = 0f, top = h, right = w, bottom = size.height) { drawLayer(content) }
+        // 2) inside the strip: weights strong/soft/sharp always sum to 1 (top = strong blur)
+        val r = maxRadius.toPx()
+        strong.record { drawLayer(content) }; strong.renderEffect = BlurEffect(r, r, TileMode.Clamp)
+        soft.record { drawLayer(content) }; soft.renderEffect = BlurEffect(r * 0.4f, r * 0.4f, TileMode.Clamp)
+        val passes = listOf(
+            strong to arrayOf(0f to Color.Black, 0.2f to Color.Black, 0.6f to Color.Transparent, 1f to Color.Transparent),
+            soft to arrayOf(0f to Color.Transparent, 0.2f to Color.Transparent, 0.6f to Color.Black, 1f to Color.Transparent),
+            content to arrayOf(0f to Color.Transparent, 0.6f to Color.Transparent, 1f to Color.Black),
+        )
+        for ((layer, stops) in passes) {
             drawIntoCanvas { canvas ->
-                val bounds = Rect(0f, 0f, size.width, h)
-                canvas.saveLayer(bounds, Paint())
+                canvas.saveLayer(Rect(0f, 0f, w, h), Paint())
                 drawLayer(layer)
-                // mask: opaque at the very top, transparent by the end of the strip
                 drawRect(
-                    Brush.verticalGradient(0f to Color.Black, fadeEnd to Color.Transparent, 1f to Color.Transparent, startY = 0f, endY = h),
-                    size = androidx.compose.ui.geometry.Size(size.width, h),
+                    Brush.verticalGradient(*stops, startY = 0f, endY = h),
+                    size = androidx.compose.ui.geometry.Size(w, h),
                     blendMode = BlendMode.DstIn,
                 )
                 canvas.restore()

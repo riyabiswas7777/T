@@ -5,6 +5,33 @@ Implemented against the copy at `~/workspace/ayxwa-work/impl/AyXwhatsapp`
 Follows `docs/ANDROID_CONTRACT.md` **except FCM** (this app has no Firebase;
 delivery is polling + local notifications — see "Deliberate deviations").
 
+## v311 (8.46, versionCode 310) — reconnect fix, header v2, DP, dialogs
+
+- RECONNECT (root cause): my v308 changes made the watchdog treat 2 minutes of silence as a
+  zombie (v304 had set 4 min on purpose) and zeroed the activity clock on every app resume,
+  so the socket was restarted for no reason. Fixed in nodejs-project/main.js: zombie limit back
+  to 4 min (own const), no clock hack, /ensure-live probes with ONE retry before it declares
+  the socket dead, never piles a reconnect on one already running. Background probe is faster
+  (idle 30s, every 15s) so a really dead socket is found sooner.
+- NOTIFICATION DELAY: NodeService probes the WhatsApp socket as soon as the /events stream
+  (re)connects (process came back) instead of waiting for the next tick; plus the faster probe.
+  Without a foreground service Android can still freeze the process - that part is the OS.
+- UPDATE DIALOG: release JSON without "force" defaulted to forced (no Later button, could not
+  dismiss) -> default false. Card is opaque. The battery-optimization system sheet was opened on
+  EVERY launch (even over the update dialog, causing pause/resume + reconnect probes) -> asked once.
+- OWN DP: /dp returned 404 when the socket was not open yet (= "no picture") and the app never
+  asked again. Now 503 (retry) + Avatar(retry) for header/profile, normalised jid, image->preview
+  fallback, LID fallback for own number, cache invalidated for the normalised jid on change.
+  /diag shows dpErr.
+- HEADER v2: pill is the SEARCH bar ("Search WhatsAyX", type in place), right buttons = new chat (+)
+  and settings. No sheen/glow; tint + blur follow Settings > "Chat header blur" (Off..40dp);
+  settings/profile headers are more transparent. The old search box under the header is hidden
+  when the floating header is on.
+- SCROLL BLUR v2: true crossfade (strong -> soft -> sharp); the sharp content is no longer drawn
+  under the blur, which removed the glow around bright avatars/emoji.
+- ANIMATION STYLE dialog: new md styles (Fade+Scale, Slide Bottom, Slide End, Fragment) in the list
+  and wired into screen transitions + tab settle; dialog is opaque and scrollable.
+
 ## v310 (8.45, versionCode 309) — floating glass header + scroll blur
 
 Reference: user's Revolut-style screenshots/video (layout + behaviour only; all code original).

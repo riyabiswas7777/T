@@ -237,6 +237,9 @@ class NodeService : Service() {
                         GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
                     }
                     if (c.responseCode == 200) {
+                        // v311: stream (re)connected = the process just came back — verify the WhatsApp
+                        // socket now so late notifications don't wait for the next 15s tick.
+                        scope.launch { runCatching { GatewayClient.ensureLive(port) } }
                         c.inputStream.bufferedReader().forEachLine { line ->
                             val t = line.trim()
                             if (t.startsWith("{") && !t.contains("\"hb\"")) {

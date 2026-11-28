@@ -32,6 +32,10 @@ enum class AnimationStyle(val label: String, val subtitle: String) {
     SLIDE_UP("Slide Up", "Slide from bottom"),
     SCALE("Scale", "Grow from center"),
     FADE_SLIDE("Fade+Slide", "Fade with slide-up"),
+    MD_FADE_SCALE("md · Fade + Scale", "Scale 0.8 to 1 + fade, 200ms"),
+    MD_SLIDE_BOTTOM("md · Slide Bottom", "Slide up 50% + fade, 200ms"),
+    MD_SLIDE_END("md · Slide End", "Slide in from right + fade, 200ms"),
+    MD_FRAGMENT("md · Fragment", "Fade 200ms + slide 250ms (40% in, 60% out)"),
     NONE("None", "No animation");
 }
 

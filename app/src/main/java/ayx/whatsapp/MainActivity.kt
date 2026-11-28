@@ -728,7 +728,11 @@ class MainActivity : ComponentActivity() {
         window.decorView.postDelayed({
             runCatching {
                 val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-                if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+                // v311: ask ONCE (not every launch) and never over the update dialog — the
+                // system sheet pushed the app through pause/resume each launch (reconnect probe).
+                val askedPrefs = getSharedPreferences("ayx_session_meta", Context.MODE_PRIVATE)
+                if (!pm.isIgnoringBatteryOptimizations(packageName) && !askedPrefs.getBoolean("battery_asked", false) && pendingUpdateInfo.value == null) {
+                    askedPrefs.edit().putBoolean("battery_asked", true).apply()
                     startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
                 }
             }
@@ -1029,7 +1033,7 @@ private fun AyxUpdateDialog(info: AyxUpdate.Info, onLater: () -> Unit) {
                         alpha = cardAlpha; translationY = cardRise
                     },
                 shape = RoundedCornerShape(30.dp),
-                color = dialogBg().copy(alpha = ayxDialogAlpha()),
+                color = dialogBg(),   // v311: opaque — the translucent card let the blurred list show through the text
                 border = BorderStroke(1.dp, scheme.primary.copy(alpha = 0.22f)),
                 shadowElevation = 24.dp,
             ) {
@@ -2839,11 +2843,40 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             Box(Modifier.size(44.dp).clip(CircleShape).combinedClickable(
                                 interactionSource = remember { MutableInteractionSource() }, indication = null,
                                 onClick = { screen = "profile" },
-                                onLongClick = { showAccountSwitcher = true })) { Avatar(myJid!!, "Me", dpCache, 44.dp) }
+                                onLongClick = { showAccountSwitcher = true })) { Avatar(myJid!!, "Me", dpCache, 44.dp, retry = true) }
                         else Spacer(Modifier.size(1.dp))
                     },
                     center = {
-                        Text(title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.combinedClickable(
+                        if (screen == "chats" && isSessionActive) {
+                            // v311: the pill IS the search bar (Revolut-style) — tap to search, type in place.
+                            if (searchMode) {
+                                val searchFr = remember { FocusRequester() }
+                                LaunchedEffect(Unit) { delay(120); runCatching { searchFr.requestFocus() } }
+                                androidx.compose.foundation.text.BasicTextField(
+                                    value = searchQuery, onValueChange = { searchQuery = it }, singleLine = true,
+                                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                                    cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusRequester(searchFr),
+                                    decorationBox = { inner ->
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            AyxIcon(Icons.Filled.Search, "search", tint = MaterialTheme.colorScheme.onSurface)
+                                            Spacer(Modifier.width(10.dp))
+                                            Box(Modifier.weight(1f)) {
+                                                if (searchQuery.isEmpty()) Text("Search WhatsAyX", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                                inner()
+                                            }
+                                        }
+                                    },
+                                )
+                            } else {
+                                Row(Modifier.fillMaxSize().clickable { searchMode = true }.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    AyxIcon(Icons.Filled.Search, "search", tint = MaterialTheme.colorScheme.onSurface)
+                                    Spacer(Modifier.width(10.dp))
+                                    Text("Search WhatsAyX", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                }
+                            }
+                        } else {
+                            Text(title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.combinedClickable(
                         interactionSource = remember { MutableInteractionSource() }, indication = null,
                         onClick = {},
                         // v289: double-tap the WhatsAyX title to reveal hidden
@@ -2876,17 +2909,19 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             }
                         },
                         onLongClick = {}))
+                        }
                     },
                     trailing = {
                         if (isSessionActive && screen == "chats") {
                             if (searchMode) {
                                 AyxGlassCircle(onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
                             } else {
-                                AyxGlassCircle(onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
+                                AyxGlassCircle(onClick = { screen = "newchat"; ensureContacts() }) { AyxIcon(Icons.Filled.Add, "new chat") }
                                 AyxGlassCircle(onClick = { settingsPage = "home"; screen = "settings" }) { AyxIcon(Icons.Filled.Settings, "settings") }
                             }
                         }
                     },
+                    transparent = screen != "chats",
                 )
             } else {
             Surface(color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.50f), shadowElevation = 6.dp, tonalElevation = 0.dp,
@@ -3240,7 +3275,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 onSelectAll = { selActions?.selectAll?.invoke() },
             )
         } else {
-        Box(Modifier.fillMaxSize().ayxTopBlur(pad.calculateTopPadding() + 12.dp, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.blurDp.intValue.dp).consumeWindowInsets(pad)) {
+        Box(Modifier.fillMaxSize().ayxTopBlur(pad.calculateTopPadding() + 12.dp, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp()).consumeWindowInsets(pad)) {
             // chatsPage intentionally NOT in the key: the HorizontalPager
             // already animates Chats<->Status swipes. Including it made
             // every pager swipe ALSO run a full-screen scale+fade
@@ -3590,7 +3625,7 @@ private fun chatTitleOf(messages: List<GatewayClient.Msg>, jid: String): String 
 }
 
 @Composable
-internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBitmap?>, size: androidx.compose.ui.unit.Dp, shape: Shape = CircleShape) {
+internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBitmap?>, size: androidx.compose.ui.unit.Dp, shape: Shape = CircleShape, retry: Boolean = false) {
     // Normalize: strip device suffix (e.g. "123:45@s.whatsapp.net" -> "123@s.whatsapp.net")
     // which the gateway's /dp endpoint may not handle.
     val normJid = jid.substringBefore(":").let { base ->
@@ -3606,8 +3641,17 @@ internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBi
         if (cache[normJid] == null) {
             // v220: Small stagger to avoid hammering WhatsApp (no semaphore — was blocking scroll)
             delay((0..500).random().toLong())
-            val b = GatewayClient.dpBytes(normJid)
+            var b = GatewayClient.dpBytes(normJid)
                 ?: jid.takeIf { it != normJid }?.let { GatewayClient.dpBytes(it) }
+            // v311: own picture (header / profile) — the gateway may not be open yet when
+            // this first runs; keep asking a few times instead of showing the letter forever.
+            if (b == null && retry) {
+                for (wait in longArrayOf(2000, 4000, 8000, 15000)) {
+                    delay(wait)
+                    b = GatewayClient.dpBytes(normJid)
+                    if (b != null) break
+                }
+            }
             // v180: the decode used to run on Main (LaunchedEffect resumes
             // on Main after the IO await), so a fast fling queued a
             // full-size decode per newly visible row on the UI thread and
@@ -4514,7 +4558,7 @@ private fun ChatDetail(
     }
 
     Box(Modifier.fillMaxSize()) {
-      Box(Modifier.fillMaxSize().ayxTopBlur(topClear, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.blurDp.intValue.dp).blur(menuBlur)) {
+      Box(Modifier.fillMaxSize().ayxTopBlur(topClear, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp()).blur(menuBlur)) {
         wallpaper?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         // full-bleed column; only bottom (nav bar + keyboard) is inset, top stays under the floating header
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
@@ -7794,7 +7838,7 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit) {
             icon = Icons.Filled.BlurOn,
             tint = Color(0xFF82AAFF),
             title = "Floating glass header",
-            desc = "Profile picture, title pill and round search / settings buttons float on top (home, chat, settings). OFF = the old header.",
+            desc = "Profile picture, a search pill and round + / settings buttons float on top (home, chat, settings). OFF = the old header.",
             checked = AyxHeaderSettings.floating.value,
             onChange = { AyxHeaderSettings.setFloating(it) },
         )
@@ -7806,13 +7850,7 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit) {
             checked = AyxHeaderSettings.scrollBlur.value,
             onChange = { AyxHeaderSettings.setScrollBlur(it) },
         )
-        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            AyxHeaderSettings.steps.forEach { dp ->
-                FilterChip(selected = AyxHeaderSettings.blurDp.intValue == dp, onClick = { AyxHeaderSettings.setBlurDp(dp) },
-                    label = { Text(dp.toString() + "dp") }, modifier = Modifier.weight(1f))
-            }
-        }
-        Text("Blur strength. Higher = stronger blur behind the header. Applies instantly.",
+        Text("Blur strength and header transparency follow \"Chat header blur\" above — change it and the header + scroll blur change instantly. Off = no blur.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 
@@ -8377,12 +8415,12 @@ private fun BlurAnimationSettingsPage() {
         var draft by remember { mutableStateOf(animStyle) }
         AlertDialog(
             onDismissRequest = { showStyleDialog = false },
-            containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
+            containerColor = dialogBg(),   // v311: opaque, readable (was see-through over the settings text)
             titleContentColor = MaterialTheme.colorScheme.onSurface,
             textContentColor = MaterialTheme.colorScheme.onSurface,
             title = { Text("Animation Style") },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     AnimationStyle.entries.forEach { style ->
                         Row(
                             Modifier
@@ -9757,6 +9795,7 @@ private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<Gatew
             targetValue = if (isActive) 1f else when (style) {
                 ayx.whatsapp.ui.AnimationStyle.ZOOM -> 0.95f
                 ayx.whatsapp.ui.AnimationStyle.SCALE -> 0.88f
+                ayx.whatsapp.ui.AnimationStyle.MD_FADE_SCALE -> 0.8f
                 else -> 1f
             },
             animationSpec = tween(280, easing = FastOutSlowInEasing), label = "tabScale",
@@ -9765,6 +9804,8 @@ private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<Gatew
             targetValue = if (isActive) 0f else when (style) {
                 ayx.whatsapp.ui.AnimationStyle.SLIDE_UP -> 90f
                 ayx.whatsapp.ui.AnimationStyle.FADE_SLIDE -> 60f
+                ayx.whatsapp.ui.AnimationStyle.MD_SLIDE_BOTTOM -> 90f
+                ayx.whatsapp.ui.AnimationStyle.MD_FRAGMENT -> 60f
                 else -> 0f
             },
             animationSpec = tween(280, easing = FastOutSlowInEasing), label = "tabSlide",
@@ -9778,7 +9819,7 @@ private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<Gatew
                         // Light-blur search pill: translucent fill (the
                         // app's glass treatment) — the header above it is
                         // the original one, untouched (v161).
-                        Box(Modifier.fillMaxWidth().padding(top = topInset + 6.dp, start = 12.dp, end = 12.dp, bottom = 6.dp)) {
+                        if (AyxHeaderSettings.floating.value) Spacer(Modifier.height(topInset + 6.dp)) else Box(Modifier.fillMaxWidth().padding(top = topInset + 6.dp, start = 12.dp, end = 12.dp, bottom = 6.dp)) {
                             if (TextAnimSettings.enabled.value) {
                                 AnimatedOutlinedField(query, onSearchQuery, placeholderText = "Search chats",
                                     singleLine = true, shape = uiShapeFor(24),
@@ -12857,7 +12898,7 @@ private fun ProfileScreen(myJid: String?, dpCache: MutableMap<String, ImageBitma
         Spacer(Modifier.height(18.dp))
         Box(contentAlignment = Alignment.BottomEnd) {
             Box(Modifier.size(128.dp).clip(CircleShape).clickable { onPickPhoto() }) {
-                if (myJid != null) Avatar(myJid, "Me", dpCache, 128.dp)
+                if (myJid != null) Avatar(myJid, "Me", dpCache, 128.dp, retry = true)
                 else Box(Modifier.size(128.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
                     AyxIcon(Icons.Filled.Person, null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
                 }

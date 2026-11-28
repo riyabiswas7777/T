@@ -113,7 +113,7 @@ object AyxUpdate {
                 versionName = o.optString("versionName").ifBlank { code.toString() },
                 apkUrl = o.optString("apkUrl").ifBlank { updatePageUrl() },
                 changelog = o.optString("changelog").trim(),
-                force = o.optBoolean("force", true),
+                force = o.optBoolean("force", false),   // v311: was true — a release JSON without "force" made the dialog un-dismissable
             )
         } finally {
             conn.disconnect()

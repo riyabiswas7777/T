@@ -2825,6 +2825,7 @@ app.post('/profile/picture', async (req, res) => {
     if (!sock || !b64 || !sock.user?.id) return res.status(400).json({ error: 'data required' })
     await sock.updateProfilePicture(sock.user.id, Buffer.from(b64, 'base64'))
     dpCache.delete(sock.user.id)
+    try { const me = sock.user.id; dpCache.delete(me.includes(':') ? me.split(':')[0] + me.slice(me.indexOf('@')) : me) } catch (_) {}   // v311: the app asks with the normalised jid
     res.json({ ok: true })
   } catch (e) { res.status(500).json({ error: e?.message }) }
 })
@@ -2928,22 +2929,40 @@ app.post('/sendvoice', async (req, res) => {
   } catch (e) { log('sendvoice error', e?.message); res.status(500).json({ error: e?.message || 'send failed' }) }
 })
 
+let _dpErr = null
 app.get('/dp', async (req, res) => {
   const jid = String(req.query.jid || '')
-  if (!jid || !sock) return res.status(404).end()
+  if (!jid) return res.status(404).end()
+  // v311: not ready (boot / reconnect) is NOT "no picture" — 503 tells the app to retry
+  if (!sock || status.connection !== 'open') return res.status(503).end()
   try {
-    // v220: Don't permanently cache nulls — if profilePictureUrl fails (rate limit),
-    // retry next time instead of returning 404 forever. Only cache successful URLs.
-    // Cache entries expire after 1 hour to pick up DP changes.
-    const cached = dpCache.get(jid)
+    // strip the device part: "9170..:12@s.whatsapp.net" -> "9170..@s.whatsapp.net"
+    const at = jid.indexOf('@')
+    const nj = (at > 0 && jid.includes(':')) ? jid.split(':')[0] + jid.slice(at) : jid
+    const cached = dpCache.get(nj)
     const now = Date.now()
     let url = null
     if (cached && cached.url && (now - cached.ts) < 3600000) {
       url = cached.url
     } else {
-      url = await sock.profilePictureUrl(jid, 'image').catch(() => null)
-      if (url) dpCache.set(jid, { url, ts: now })
-      // v220: if url is null, don't cache — next request will retry
+      // own picture: also try the LID form; every jid: full image, then preview
+      const cands = [nj]
+      try {
+        const me = sock.user && sock.user.id ? sock.user.id : ''
+        const meN = me.includes(':') ? me.split(':')[0] + me.slice(me.indexOf('@')) : me
+        if (meN && meN === nj && sock.user.lid) {
+          const l = sock.user.lid; cands.push(l.includes(':') ? l.split(':')[0] + l.slice(l.indexOf('@')) : l)
+        }
+      } catch (_) {}
+      for (const c of cands) {
+        for (const type of ['image', 'preview']) {
+          url = await sock.profilePictureUrl(c, type).catch(e => { _dpErr = String((e && e.message) || e).slice(0, 80); return null })
+          if (url) break
+        }
+        if (url) break
+      }
+      if (url) dpCache.set(nj, { url, ts: now })
+      // null is not cached — the next request retries
     }
     if (!url) return res.status(404).end()
     const r = await fetch(url)
@@ -3114,7 +3133,8 @@ app.get('/music/lyrics', async (req, res) => {
 // back instead of letting the send hang.
 let _lastSocketActivity = Date.now()
 function markSocketActive() { _lastSocketActivity = Date.now() }
-const PROBE_IDLE_MS = 60 * 1000
+const PROBE_IDLE_MS = 30 * 1000   // v311: was 60s — a dead socket is noticed sooner (notifications no longer sit for a minute)
+const WATCHDOG_IDLE_MS = 4 * 60 * 1000   // v311: back to 4 minutes (v304 rule); a quiet-but-alive socket is NOT a zombie
 const PROBE_TIMEOUT_MS = 5000
 async function probeSocket() {
   // iq ping (w:p) — the canonical Baileys connectivity check: a
@@ -3131,17 +3151,28 @@ async function probeSocket() {
     new Promise((_, rej) => setTimeout(() => rej(new Error('probe timeout')), PROBE_TIMEOUT_MS)),
   ])
 }
+// v311: ONE failed ping must not tear the connection down (app just resumed
+// from background / network blip). Two tries, 1.5s apart, then it is dead.
+async function probeWithRetry() {
+  try { await probeSocket() }
+  catch (e1) {
+    await new Promise(r => setTimeout(r, 1500))
+    await probeSocket()
+  }
+}
 let _ensureLiveFlight = null
-async function ensureLive() {
+async function ensureLive(force) {
   if (!sock) return false
   if (status.needRelogin) return false   // session dead — the route surfaces "scan QR again"
   // open + recently active → healthy, no probe needed
-  if (status.connection === 'open' && (Date.now() - _lastSocketActivity) <= PROBE_IDLE_MS) return true
+  if (!force && status.connection === 'open' && (Date.now() - _lastSocketActivity) <= PROBE_IDLE_MS) return true
+  // v311: already (re)connecting — wait for it, never pile a second reconnect on top
+  if (status.connection === 'connecting' || _reconnTimer || _startSocketFlight) return waitForOpen(15000)
   // one probe/reconnect at a time — concurrent sends share the same flight
   if (_ensureLiveFlight) return _ensureLiveFlight
   _ensureLiveFlight = (async () => {
     try {
-      await probeSocket()
+      await probeWithRetry()
       markSocketActive()  // an answered probe proves the socket is alive
       return status.connection === 'open'
     } catch (e) {
@@ -3219,14 +3250,14 @@ const _zombieTimer = setInterval(() => {
   if ((Date.now() - _lastSocketActivity) <= PROBE_IDLE_MS) return
   _zombieCheckRunning = true
   ;(async () => {
-    try { await probeSocket(); markSocketActive() }
+    try { await probeWithRetry(); markSocketActive() }
     catch (e) {
       log('B+: bg zombie check — probe failed, forcing reconnect')
       try { status.connection = 'close' } catch (_) {}
       try { scheduleReconnect(0) } catch (_) {}
     } finally { _zombieCheckRunning = false }
   })()
-}, 30000)
+}, 15000)
 if (_zombieTimer.unref) _zombieTimer.unref()
 
 // v298: gateway connection watchdog — keeps the WhatsApp socket stable.
@@ -3269,7 +3300,7 @@ const _watchdogTimer = setInterval(() => {
   // a few minutes) is NOT a zombie; only 4 minutes of silence means it
   // is really stuck. The old 1x threshold restarted the socket on every
   // quiet spell, which dropped the connection the user was reading.
-  const zombieOpen = conn === 'open' && (!wsOpen || idleMs > PROBE_IDLE_MS * 2)
+  const zombieOpen = conn === 'open' && (!wsOpen || idleMs > WATCHDOG_IDLE_MS)
   if (!stuckClosed && !zombieOpen) return
   if (now - _watchdogLastRestart < WATCHDOG_MIN_RESTART_GAP_MS) return  // at most one restart per minute
   _watchdogRunning = true
@@ -4134,16 +4165,15 @@ app.get('/diag', (req, res) => {
     idleSec: Math.round((now - _lastSocketActivity) / 1000),
     lastUpsert: _diagLastUpsert ? { agoSec: Math.round((now - _diagLastUpsert.at) / 1000), type: _diagLastUpsert.type, n: _diagLastUpsert.n } : null,
     lastClose: _diagLastClose ? { code: _diagLastClose.code, msg: _diagLastClose.msg, agoSec: Math.round((now - _diagLastClose.at) / 1000) } : null,
-    closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
+    dpErr: _dpErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
   })
 })
 app.post('/ensure-live', async (req, res) => {
   try {
     if (!sock) return res.json({ ok: false, open: false })
     if (status.needRelogin) return res.json({ ok: false, open: false, needRelogin: true })
-    // force a real probe when the socket was silent (process may have been frozen in background)
-    if (Date.now() - _lastSocketActivity > 20000) _lastSocketActivity = 0
-    const ok = await ensureLive()
+    // force a real (retried) probe — the process may have been frozen in background
+    const ok = await ensureLive(Date.now() - _lastSocketActivity > 20000)
     res.json({ ok: true, open: !!ok && status.connection === 'open' })
   } catch (e) { res.json({ ok: false, open: false, error: String(e && e.message || e) }) }
 })
