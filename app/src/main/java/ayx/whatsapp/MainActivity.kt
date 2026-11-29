@@ -759,6 +759,7 @@ class MainActivity : ComponentActivity() {
         FontStore.init(applicationContext)
         UiStyleStore.init(applicationContext)
         ChatStyle.init(applicationContext)
+        GlassBubblesStore.init(applicationContext)
         AyxHeaderSettings.init(applicationContext)
         EmojiStore.init(applicationContext)
         LyricsStyleStore.init(applicationContext)
@@ -4706,6 +4707,7 @@ private fun ChatDetail(
                                 onQuoteTap = { onQuoteTap(it) },
                                 statusForQuote = { qid -> statusById[qid] },
                                 onOpenStatus = onOpenStatus,
+                                glarePhase = { listState.firstVisibleItemIndex * 0.35f + listState.firstVisibleItemScrollOffset * 0.004f },
                                 selMode = selMode, selected = m.id != null && m.id in selIds,
                                 onToggleSelect = { mm -> mm.id?.let { if (it in selIds) selIds.remove(it) else selIds.add(it); if (selIds.isEmpty()) onExitSel() } },
                                 onTranslate = { onTranslateMsg(it) },
@@ -5912,7 +5914,8 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
      * status (null when the quote is a normal message), and opens a status
      * in the viewer when its preview is tapped. */
     statusForQuote: (String) -> GatewayClient.StatusItem? = { null },
-    onOpenStatus: (GatewayClient.StatusItem) -> Unit = {}) {
+    onOpenStatus: (GatewayClient.StatusItem) -> Unit = {},
+    glarePhase: () -> Float = { 0f }) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val dark = isSystemInDarkTheme()
@@ -5956,8 +5959,15 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
             Box(Modifier.clip(CircleShape).clickable { onAvatarClick(m.sender!!) }) { Avatar(m.sender!!, m.name.ifBlank { "?" }, dpCache, 30.dp) }
             Spacer(Modifier.width(6.dp))
         }
-        Surface(color = bubbleColor, shape = shape,
-            modifier = Modifier.widthIn(max = 290.dp).combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = { if (selMode) onToggleSelect(m) }, onDoubleClick = { if (!selMode) onTranslate(m) }, onLongClick = { if (!selMode) onLongClick(m) })) {
+        val useGlass = GlassBubblesStore.isActiveFor(m.fromMe)
+        val bubbleMod = Modifier
+            .widthIn(max = 290.dp)
+            .then(
+                if (useGlass) Modifier.ayxGlassBubble(shape, bubbleColor, m.fromMe, dark, MaterialTheme.colorScheme.primary, glarePhase)
+                else Modifier
+            )
+            .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = { if (selMode) onToggleSelect(m) }, onDoubleClick = { if (!selMode) onTranslate(m) }, onLongClick = { if (!selMode) onLongClick(m) })
+        Surface(color = if (useGlass) Color.Transparent else bubbleColor, shape = shape, modifier = bubbleMod) {
             Column(Modifier.padding(4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (m.forwarded && !m.deleted && ChatStyle.showForwardTag.value) {
                     Row(Modifier.padding(start = 8.dp, end = 8.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -6297,10 +6307,10 @@ private fun AlbumBubble(
 private fun settingsTitle(page: String): String = when (page) {
     "general" -> "General"; "autoreply" -> "Auto-reply"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
     "imageai" -> "Image AI"; "aimemory" -> "AI Memory"; "voice" -> "AI Voice"; "font" -> "App font"; "emoji" -> "Emoji"
-    "wallpaper" -> "Chat Wallpaper"; "appearance" -> "Appearance"; "bluranim" -> "Blur & Animation"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
+    "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "bluranim" -> "Blur & Animation"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
 }
-// parent page for nested back (Wallpaper under Chat Settings; Image AI / AI Memory / Voice under AI Assistant; Font / Emoji / Text Animation / Message Motion / Icon Style / Blur & Animation under Appearance)
-private fun settingsParent(page: String): String = when (page) { "wallpaper" -> "chat"; "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; else -> "home" }
+// parent page for nested back (Wallpaper & Glass Bubbles under Chat Settings; Image AI / AI Memory / Voice under AI Assistant; Font / Emoji / Text Animation / Message Motion / Icon Style / Blur & Animation under Appearance)
+private fun settingsParent(page: String): String = when (page) { "wallpaper", "glassbubbles" -> "chat"; "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; else -> "home" }
 
 @Composable
 private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient.Settings, page: String, onPage: (String) -> Unit, wallpaperVersion: Int,
@@ -6322,8 +6332,9 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
             "imageai" -> SettingsSubPage { ImageAiSettings(settings, onToggle, ctx) }
             "aimemory" -> AiMemoryScreen()   // has its OWN scroll — must NOT be wrapped in SettingsSubPage
             "voice" -> VoicePickerScreen(settings, onToggle, ctx)
-            "chat" -> SettingsSubPage { ChatSettings(onOpenWallpaper = { onPage("wallpaper") }) }
+            "chat" -> SettingsSubPage { ChatSettings(onOpenWallpaper = { onPage("wallpaper") }, onOpenGlassBubbles = { onPage("glassbubbles") }) }
             "wallpaper" -> SettingsSubPage { WallpaperSettings(ctx, wallpaperVersion, onPickWallpaper, onRemoveWallpaper) }
+            "glassbubbles" -> SettingsSubPage { GlassBubblesSettingsPage() }
             "appearance" -> SettingsSubPage { AppearanceSettings(onOpenTextAnim = { onPage("textanim") }, onOpenMsgMotion = { onPage("msgmotion") }, onOpenIconStyle = { onPage("iconstyle") }, onOpenBlurAnim = { onPage("bluranim") }, onOpenFont = { onPage("font") }, onOpenEmoji = { onPage("emoji") }, onOpenLookFeel = { onPage("lookfeel") }) }
             "lookfeel" -> SettingsSubPage { LookFeelScreen(onOpenFont = { onPage("font") }) }
             "bluranim" -> SettingsSubPage { BlurAnimationSettingsPage() }
@@ -7778,7 +7789,7 @@ private fun WallpaperSettings(ctx: Context, version: Int, onPickWallpaper: () ->
 }
 
 @Composable
-private fun ChatSettings(onOpenWallpaper: () -> Unit) {
+private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> Unit) {
     val dark = isSystemInDarkTheme()
 
     SettingsGroup("Wallpaper") {
@@ -7788,6 +7799,18 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text("Chat Wallpaper", style = MaterialTheme.typography.bodyLarge)
                 Text("Set or remove chat background", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
+    SettingsGroup("Glass Bubbles") {
+        Row(Modifier.fillMaxWidth().clip(uiShapeFor(14)).clickable { onOpenGlassBubbles() }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconChip(Icons.Filled.AutoAwesome, Color(0xFF38BDF8))
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Glass Bubbles", style = MaterialTheme.typography.bodyLarge)
+                Text(GlassBubblesStore.shortSummary(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
