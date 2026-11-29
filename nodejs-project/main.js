@@ -3280,11 +3280,12 @@ async function waitForOpen(ms = 15000) {
 // upload timeout — nothing in this gateway set one before, so a
 // hung host attempt had no HTTP-layer bound at all.
 async function sendStatusWithUploadRetry(content, opts, onRetry) {
-  const fullOpts = { mediaUploadTimeoutMs: 120000, ...(opts || {}) }
+  const fullOpts = { mediaUploadTimeoutMs: 45000, ...(opts || {}) }
   try {
     return await sock.sendMessage('status@broadcast', content, fullOpts)
   } catch (e1) {
-    if (!/media upload failed/i.test(String((e1 && e1.message) || ''))) throw e1
+    const msg = String((e1 && e1.message) || '')
+    if (!/media upload failed|timeout|timed out|ETIMEDOUT|ECONNRESET/i.test(msg)) throw e1
     try { if (onRetry) onRetry() } catch (_) {}
     try { await sock.refreshMediaConn(true) } catch (_) {}
     return await sock.sendMessage('status@broadcast', content, fullOpts)
@@ -3376,15 +3377,11 @@ app.post('/status/post', async (req, res) => {
   const diag = []
   try {
     if (!sock) return res.status(409).json({ ok: false, error: 'not connected' })
-    {
-      const ok = await ensureLive()   // G: zombie-safe (probes + reconnects if socket is dead-but-"open")
-      diag.push('reconnedwait=' + ok)
-      if (!ok) return res.status(409).json({ ok: false, error: 'connection reconnecting — try again in a moment', diag: diag.join(' ') })
-    }
-    diag.push('conn=' + status.connection)
     const type = String(req.body?.type || 'image')
     const b64 = String(req.body?.data || '')
     const caption = String(req.body?.caption || '')
+    const songTitle = String(req.body?.songTitle || '')
+    const songArtist = String(req.body?.songArtist || '')
     if (!b64) return res.status(400).json({ ok: false, error: 'no data' })
     const buf = Buffer.from(b64, 'base64')
     if (!buf || buf.length === 0) return res.status(400).json({ ok: false, error: 'empty media' })
@@ -3402,36 +3399,49 @@ app.post('/status/post', async (req, res) => {
     else jids = Array.from(new Set([...all, ...selJids]))   // 'all': union gateway-known + client-supplied contacts
     try { const meJid = sock?.user?.id?.split(':')[0] + '@s.whatsapp.net'; if (meJid && !jids.includes(meJid)) jids.push(meJid) } catch (_) {}
     diag.push('recipients=' + jids.length)
-    if (jids.length === 0) { diag.push('WARN:no-recipients'); }
-    const r = await sendStatusWithUploadRetry(content, { statusJidList: jids, broadcast: true, backgroundColor: '#000000', font: 3 }, () => diag.push('upload-retry=fresh-mediaconn'))
-    const id = (r && r.key && r.key.id) || null
-    diag.push('id=' + id)
-    // B3: keep the raw message so "Forward status to anyone" works for my own media statuses
-    // (text statuses already did this; media/voice did not → forward failed with "no content").
-    if (id) storeRawSent(id, r.key, r.message)   // A+: unified 2000 cap + disk backup
-    try {
-      fs.mkdirSync(MEDIA_DIR, { recursive: true })
-      const ext = type === 'video' ? '.mp4' : '.jpg'
-      const mediaName = 'own_' + (id || Date.now()) + ext
-      fs.writeFileSync(path.join(MEDIA_DIR, mediaName), buf)
-      const meJid = (sock && sock.user && sock.user.id) || 'me'
-      statuses = statuses.filter(x => !(x.mine && x.id === id))
-      // v276: official-style music sticker — the posted song's title/
-      // artist ride on the status so viewers see the sticker.
-      statuses.unshift({ sender: meJid, name: 'My Status', mine: true, id, text: caption, ts: Date.now(), mediaName, mediaType: type === 'video' ? 'video' : 'image', songTitle: String(req.body?.songTitle || ''), songArtist: String(req.body?.songArtist || '') })
-      if (statuses.length > 120) statuses.length = 120
-      saveStatusesDebounced()
-    } catch (_) {}
-    log('status post ' + diag.join(' '))
-    res.json({ ok: !!id, id, recipients: jids.length, diag: diag.join(' ') })
+    if (jids.length === 0) { diag.push('WARN:no-recipients') }
+
+    const uploadId = 'st' + (++_uploadSeq) + '_' + Date.now()
+    mediaUploads.set(uploadId, { state: 'pending', jid: 'status@broadcast', type })
+    if (mediaUploads.size > 20) { const k = mediaUploads.keys().next().value; mediaUploads.delete(k) }
+
+    ;(async () => {
+      try {
+        const ok = await ensureLive()
+        diag.push('reconnedwait=' + ok)
+        if (!ok) throw new Error('connection reconnecting — try again in a moment')
+        diag.push('conn=' + status.connection)
+        const r = await sendStatusWithUploadRetry(content, { statusJidList: jids, broadcast: true, backgroundColor: '#000000', font: 3 }, () => diag.push('upload-retry=fresh-mediaconn'))
+        const id = (r && r.key && r.key.id) || null
+        diag.push('id=' + id)
+        markSocketActive()
+        if (id) storeRawSent(id, r.key, r.message)
+        try {
+          fs.mkdirSync(MEDIA_DIR, { recursive: true })
+          const ext = type === 'video' ? '.mp4' : '.jpg'
+          const mediaName = 'own_' + (id || Date.now()) + ext
+          fs.writeFileSync(path.join(MEDIA_DIR, mediaName), buf)
+          const meJid = (sock && sock.user && sock.user.id) || 'me'
+          statuses = statuses.filter(x => !(x.mine && x.id === id))
+          statuses.unshift({ sender: meJid, name: 'My Status', mine: true, id, text: caption, ts: Date.now(), mediaName, mediaType: type === 'video' ? 'video' : 'image', songTitle, songArtist })
+          if (statuses.length > 120) statuses.length = 120
+          saveStatusesDebounced()
+        } catch (_) {}
+        log('status post ' + diag.join(' '))
+        mediaUploads.set(uploadId, { state: 'done', jid: 'status@broadcast', type, id })
+      } catch (e) {
+        const f = lastUploadFailure()
+        if (f && /upload|timeout|timed out/i.test(String((e && e.message) || '')) && !diag.some(d => d.indexOf('uploadfail=') === 0)) {
+          diag.push('uploadfail=' + (f.reason || f.msg).slice(0, 220))
+        }
+        const errMsg = ((e && e.message) || 'send failed') + (diag.length ? ' | ' + diag.join(' ') : '')
+        log('status post ERR ' + errMsg)
+        mediaUploads.set(uploadId, { state: 'error', jid: 'status@broadcast', type, error: errMsg })
+      }
+    })()
+
+    res.json({ ok: true, accepted: true, uploadId })
   } catch (e) {
-    // v139: if Baileys' upload loop died, attach the REAL per-host
-    // reason it swallowed (captured from its warns) — the app's
-    // banner shows error + diag, so the user finally sees WHY.
-    const f = lastUploadFailure()
-    if (f && /upload/i.test(String((e && e.message) || '')) && !diag.some(d => d.indexOf('uploadfail=') === 0)) {
-      diag.push('uploadfail=' + (f.reason || f.msg).slice(0, 220))
-    }
     log('status post ERR ' + (e && e.message) + ' | ' + diag.join(' '))
     res.status(500).json({ ok: false, error: (e && e.message) || 'send failed', diag: diag.join(' ') })
   }
@@ -4313,11 +4323,15 @@ app.post('/logout', async (req, res) => {
 app.use((req, res) => res.status(404).json({ ok: false, error: 'not found', path: req.path }))
 app.use((err, req, res, next) => { log('http err', err?.message); res.status(500).json({ ok: false, error: err?.message || 'server error' }) })
 
-app.listen(PORT, '127.0.0.1', async () => {
+const srv = app.listen(PORT, '127.0.0.1', async () => {
   log('server on 127.0.0.1:' + PORT, 'auth=', AUTH_DIR)
   loadSettings(); loadChats(); loadMessages(); loadInitialSyncFlag(); loadAiMem(); loadRawStoreDisk(); await loadAuth()
   startSocket().catch(e => log('initial start err', e?.message))
 })
+srv.timeout = 0
+srv.requestTimeout = 0
+srv.headersTimeout = 0
+srv.keepAliveTimeout = 65000
 
 process.on('uncaughtException', e => log('uncaughtException', e?.message))
 process.on('unhandledRejection', e => log('unhandledRejection', e?.message))

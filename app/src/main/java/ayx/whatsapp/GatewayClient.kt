@@ -570,13 +570,7 @@ object GatewayClient {
             val arr = org.json.JSONArray(); jids.forEach { arr.put(it) }
             val body = JSONObject().put("type", type).put("data", dataB64).put("caption", caption).put("audience", audience).put("jids", arr).put("songTitle", songTitle).put("songArtist", songArtist).toString()
             val c = (URL("$base/status/post").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"; doOutput = true; connectTimeout = 4000
-                // 7 min, NOT the old 3: the gateway's worst case is a
-                // reconnect wait (~15s) + TWO upload attempts at a
-                // 120s per-host media timeout (v139 fresh-conn retry).
-                // A 180s client timeout cut off sends the gateway went
-                // on to complete — the user was told "failed" for a
-                // status that then posted (or never learned it had).
+                requestMethod = "POST"; doOutput = true; connectTimeout = 15000
                 readTimeout = 420000
                 setRequestProperty("Content-Type", "application/json")
                 GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
@@ -584,8 +578,23 @@ object GatewayClient {
             c.outputStream.use { it.write(body.toByteArray()) }
             val txt = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
             val o = JSONObject(txt)
+            if (o.optBoolean("accepted", false) && o.has("uploadId")) {
+                return@withContext awaitUploadStatus(o.getString("uploadId"))
+            }
             o.optBoolean("ok", false) to (if (o.optBoolean("ok", false)) "Status uploaded" else (o.optString("error") + " | " + o.optString("diag")))
         } catch (e: Exception) { false to (e.message ?: "connection error") }
+    }
+
+    private suspend fun awaitUploadStatus(uploadId: String): Pair<Boolean, String> {
+        repeat(600) {
+            delay(700)
+            val st = try { get("/sendmedia/status/$uploadId") } catch (_: Exception) { null } ?: return@repeat
+            when (st.optString("state")) {
+                "done" -> return true to "Status uploaded"
+                "error" -> return false to st.optString("error").ifBlank { "Status upload failed" }
+            }
+        }
+        return false to "Status upload timed out"
     }
 
     // Streaming status upload (OOM fix, 2026-11-12): the old path did
@@ -612,7 +621,7 @@ object GatewayClient {
                 ",\"songTitle\":" + org.json.JSONObject.quote(songTitle) +
                 ",\"songArtist\":" + org.json.JSONObject.quote(songArtist) + "}"
             val c = (URL("$base/status/post").openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"; doOutput = true; connectTimeout = 4000
+                requestMethod = "POST"; doOutput = true; connectTimeout = 15000
                 readTimeout = 420000
                 // Chunked: never buffer the whole body in RAM.
                 setChunkedStreamingMode(8192)
@@ -635,6 +644,9 @@ object GatewayClient {
             }
             val txt = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
             val o = JSONObject(txt)
+            if (o.optBoolean("accepted", false) && o.has("uploadId")) {
+                return@withContext awaitUploadStatus(o.getString("uploadId"))
+            }
             o.optBoolean("ok", false) to (if (o.optBoolean("ok", false)) "Status uploaded" else (o.optString("error") + " | " + o.optString("diag")))
         } catch (e: Exception) { false to (e.message ?: "connection error") }
     }

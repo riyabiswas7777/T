@@ -1799,7 +1799,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
     var storyStatusId by remember { mutableStateOf<String?>(null) }
     // v290 (Feature 4): account switcher — long-press the profile icon
     // (header, left) to switch accounts or add a second WhatsApp account.
-    var showAccountSwitcher by remember { mutableStateOf(false) }
+    // Multi-account switcher removed (single-account mode)
     // v304: seed myJid from disk so the header avatar shows on the FIRST
     // frame, not after the first /me round-trip. Persisted per account
     // (key "my_jid_<accountId>") so an account switch never shows the
@@ -2877,10 +2877,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                                 AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
                             }
                         else if (isSessionActive && myJid != null)
-                            Box(Modifier.size(44.dp).clip(CircleShape).combinedClickable(
-                                interactionSource = remember { MutableInteractionSource() }, indication = null,
-                                onClick = { screen = "profile" },
-                                onLongClick = { showAccountSwitcher = true })) { Avatar(myJid!!, "Me", dpCache, 44.dp, retry = true) }
+                            Box(Modifier.size(44.dp).clip(CircleShape).clickable { screen = "profile" }) { Avatar(myJid!!, "Me", dpCache, 44.dp, retry = true) }
                         else Spacer(Modifier.size(1.dp))
                     },
                     center = {
@@ -3034,13 +3031,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
                         }
                     else if (isSessionActive && myJid != null)
-                        // v290 (Feature 4): tap opens the profile (as before);
-                        // LONG-PRESS opens the account switcher (add a second
-                        // WhatsApp account / switch between accounts).
-                        Box(Modifier.padding(start = 10.dp).clip(CircleShape).combinedClickable(
-                            interactionSource = remember { MutableInteractionSource() }, indication = null,
-                            onClick = { screen = "profile" },
-                            onLongClick = { showAccountSwitcher = true })) { Avatar(myJid!!, "Me", dpCache, 34.dp) }
+                        Box(Modifier.padding(start = 10.dp).clip(CircleShape).clickable { screen = "profile" }) { Avatar(myJid!!, "Me", dpCache, 34.dp) }
                 },
                 actions = {
                     if (isSessionActive && openChat == null && screen == "chats") {
@@ -3524,30 +3515,6 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             TextButton(onClick = { showSetName = false }) { Text("Cancel") }
                         }
                     }
-                )
-            }
-            // v291 (FIX 1 + FIX 2): account switcher — long-press the profile
-            // icon (header, left). Switch/add is IN-PROCESS and instant:
-            // both gateways are already live, so the UI just re-points at
-            // the other gateway. NO Toast ("Scan QR…" is gone — the QR
-            // pairing screen itself is enough) and NO restartApp — the
-            // v290 process kill is DELETED, the app never closes on
-            // add/switch (the user never ordered the app to stop).
-            if (showAccountSwitcher) {
-                AccountSwitcherDialog(
-                    accounts = AccountStore.accounts(),
-                    activeId = AccountStore.activeId(),
-                    dpCache = dpCache,
-                    onSwitch = { id ->
-                        showAccountSwitcher = false
-                        switchAccount(id)
-                    },
-                    onAdd = {
-                        val acc = AccountStore.addAccount()
-                        showAccountSwitcher = false
-                        if (acc != null) switchAccount(acc.id)
-                    },
-                    onDismiss = { showAccountSwitcher = false },
                 )
             }
             forwardMsg?.let { fm ->
@@ -4067,64 +4034,7 @@ private fun MuteTimerDialog(onDismiss: () -> Unit, onPick: (Long) -> Unit) {
 }
 
 // v290 (Feature 4): account switcher — long-press the profile icon (header,
-// left) to switch between WhatsApp accounts or add a second one. Shows the
-// saved number per account (Feature 5); an account with no saved number
-// yet shows "Account 1/2". Switching restarts the app process so Node
-// starts with the other account's session (no re-login). Max 2 accounts.
-@Composable
-private fun AccountSwitcherDialog(
-    accounts: List<AccountStore.Account>,
-    activeId: String,
-    dpCache: MutableMap<String, ImageBitmap?>,
-    onSwitch: (String) -> Unit,
-    onAdd: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val onSurf = MaterialTheme.colorScheme.onSurface
-    Dialog(onDismissRequest = onDismiss) {
-        StyledSurface(shape = uiShapeFor(24), color = dialogBg().copy(alpha = 0.98f), shadowElevation = 12.dp,
-            border = androidx.compose.foundation.BorderStroke(1.dp, onSurf.copy(alpha = 0.08f)), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(vertical = 8.dp)) {
-                Text("Switch account", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
-                HorizontalDivider(color = onSurf.copy(alpha = 0.08f))
-                accounts.forEach { a ->
-                    val isActive = a.id == activeId
-                    val label = a.number?.let { "+$it" } ?: "Account ${a.id}"
-                    Row(Modifier.fillMaxWidth().clickable(enabled = !isActive) { onSwitch(a.id) }.padding(horizontal = 18.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        // Avatar from the saved number (DP if cached, else
-                        // initial); no number yet → a plain person icon.
-                        if (a.number != null) Avatar(a.number + "@s.whatsapp.net", label, dpCache, 44.dp)
-                        else Box(Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
-                            AyxIcon(Icons.Filled.Person, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(24.dp))
-                        }
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                if (isActive) "Active" + if (a.number != null && !a.numberResolved) " · number not verified" else ""
-                                else "Tap to switch",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        if (isActive) AyxIcon(Icons.Filled.CheckCircle, null, tint = AYX_GREEN, modifier = Modifier.size(22.dp))
-                    }
-                }
-                if (accounts.size < AccountStore.MAX_ACCOUNTS) {
-                    HorizontalDivider(color = onSurf.copy(alpha = 0.08f))
-                    Row(Modifier.fillMaxWidth().clickable { onAdd() }.padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        AyxIcon(Icons.Filled.Add, null, tint = AYX_GREEN, modifier = Modifier.size(22.dp))
-                        Spacer(Modifier.width(14.dp))
-                        Text("Add another WhatsApp account", style = MaterialTheme.typography.bodyLarge, color = AYX_GREEN)
-                    }
-                }
-                HorizontalDivider(color = onSurf.copy(alpha = 0.08f))
-                Text("Switching restarts the app — your chats stay signed in, no QR needed. Only the active account gets live messages.",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
-            }
-        }
-    }
-}
+// Single-account mode: AccountSwitcherDialog removed.
 
 /**
  * Display grouping for the chat list: consecutive media messages that belong

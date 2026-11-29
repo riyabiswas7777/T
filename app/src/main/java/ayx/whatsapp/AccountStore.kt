@@ -37,7 +37,7 @@ object AccountStore {
     private const val KEY_ACTIVE = "active_id"
     private const val KEY_LIST = "accounts_json"
 
-    const val MAX_ACCOUNTS = 2
+    const val MAX_ACCOUNTS = 1
 
     data class Account(
         val id: String,          // "1" or "2"
@@ -55,14 +55,10 @@ object AccountStore {
     fun init(ctx: Context) {
         if (prefs != null) return
         prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        activeId = prefs?.getString(KEY_ACTIVE, "1") ?: "1"
-        cached = loadList()
-        if (cached.isNullOrEmpty()) {
-            cached = mutableListOf(Account("1", "auth", null, "media"))
-            saveList()
-        }
-        // Active id must point at a real account (e.g. after a data clear).
-        if (cached!!.none { it.id == activeId }) activeId = cached!![0].id
+        val loaded = loadList().filter { it.id == "1" }.toMutableList()
+        cached = if (loaded.isEmpty()) mutableListOf(Account("1", "auth", null, "media")) else loaded
+        activeId = "1"
+        saveList()
     }
 
     private fun loadList(): MutableList<Account> {
@@ -108,21 +104,11 @@ object AccountStore {
 
     fun accountById(id: String): Account? = cached?.firstOrNull { it.id == id }
 
-    /** Create the second account. Returns null when 2 accounts already exist. */
-    fun addAccount(): Account? {
-        val list = cached ?: return null
-        if (list.size >= MAX_ACCOUNTS) return null
-        val next = Account("2", "auth2", "auth2-data", "media2")
-        list.add(next)
-        saveList()
-        return next
-    }
+    /** Single-account mode: additional accounts are disabled. */
+    fun addAccount(): Account? = null
 
-    /** Switch the active account (persisted). v291: the caller switches
-     * the UI in-process (GatewayClient re-points at the other, already
-     * live, gateway) — NO process restart is needed or allowed. */
     fun setActive(id: String): Boolean {
-        if (cached?.any { it.id == id } != true) return false
+        if (id != "1") return false
         if (id == activeId) return false
         activeId = id
         saveList()
