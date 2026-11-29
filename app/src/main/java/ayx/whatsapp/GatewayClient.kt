@@ -123,6 +123,10 @@ object GatewayClient {
         } catch (_: Exception) { false }
     }
 
+    suspend fun setForeground(active: Boolean, port: Int = activePort): Boolean = withContext(Dispatchers.IO) {
+        try { post("/foreground", JSONObject().put("active", active), port).optBoolean("ok", false) } catch (_: Exception) { false }
+    }
+
     suspend fun status(): Status = statusOn(activePort)
 
     /** v291: status of a specific account's gateway (polling loop + recovery). */

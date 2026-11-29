@@ -19,6 +19,7 @@ const {
   fetchLatestBaileysVersion,
   DisconnectReason,
   Browsers,
+  generateWAMessage,
   downloadMediaMessage,
   downloadContentFromMessage,
 } = require('@whiskeysockets/baileys')
@@ -288,7 +289,7 @@ const chatHistory = new Map()  // jid -> [{ role:'user'|'assistant', content }] 
 const dpCache = new Map()      // jid -> profile picture url (or null)
 const contacts = new Map()     // jid -> { name, notify }
 const presences = new Map()
-const presenceSubscribed = new Set()   // v281: JIDs already subscribed (subscribe once, not per poll)
+const presenceSubscribed = new Map()   // jid -> last subscribe timestamp (re-subscribes on reconnect or if still empty)
 let statusViewers = {}  // statusId -> { viewerJid: lastViewMs }    // jid -> { presence, lastSeen }
 // v146: statusViewers is PERSISTED (status-viewers.json) like every
 // other dataset here. It used to live in RAM only — the one dataset
@@ -1660,6 +1661,7 @@ function remember(id, entry) {
   saveMessagesDebounced()
 }
 
+let isForeground = false
 function applyPresence() {
   if (presenceTimer) { clearInterval(presenceTimer); presenceTimer = null }
   if (!sock || status.connection !== 'open') return
@@ -1668,10 +1670,14 @@ function applyPresence() {
     const tick = () => { try { sock.sendPresenceUpdate('unavailable') } catch (_) {} }
     tick()
     presenceTimer = setInterval(tick, 10000)
-  } else if (settings.alwaysOnline) {
+  } else if (settings.alwaysOnline || isForeground) {
+    // WhatsApp Web parity: send 'available' while app is in foreground (or alwaysOnline is ON)
+    // so WhatsApp's servers deliver contacts' online / lastSeen / typing presence updates.
     const tick = () => { try { sock.sendPresenceUpdate('available') } catch (_) {} }
     tick()
-    presenceTimer = setInterval(tick, 10000)
+    presenceTimer = setInterval(tick, 15000)
+  } else {
+    try { sock.sendPresenceUpdate('unavailable') } catch (_) {}
   }
 }
 
@@ -2728,17 +2734,30 @@ app.post('/send', async (req, res) => {
   }
 })
 
+app.post('/foreground', (req, res) => {
+  isForeground = !!(req.body && req.body.active)
+  if (isForeground) presenceSubscribed.clear()
+  applyPresence()
+  res.json({ ok: true, foreground: isForeground })
+})
+
 app.get('/presence', async (req, res) => {
   const jid = String(req.query.jid || '')
   if (!jid || !sock) return res.json({ presence: 'unavailable', lastSeen: null })
-  // Subscribe once per JID per open socket (never mark subscribed while socket isn't open).
-  if (status.connection === 'open' && !presenceSubscribed.has(jid)) {
-    presenceSubscribed.add(jid)
+  const cur = presences.get(canon(jid)) || presences.get(baseJid(jid)) || presences.get(jid)
+  const now = Date.now()
+  const lastSub = presenceSubscribed.get(jid) || 0
+  const needSub = status.connection === 'open' && (!lastSub || (!cur && now - lastSub > 15000))
+  if (needSub) {
+    presenceSubscribed.set(jid, now)
     try { await sock.presenceSubscribe(jid) } catch (_) { presenceSubscribed.delete(jid) }
     try {
-      const lid = lidMap.get(canon(jid)) || lidMap.get(baseJid(jid))
-      if (lid && lid !== jid && !presenceSubscribed.has(lid)) {
-        presenceSubscribed.add(lid)
+      let lid = lidMap.get(canon(jid)) || lidMap.get(baseJid(jid))
+      if (!lid && sock.signalRepository?.lidMapping?.getLIDForPN) {
+        lid = await sock.signalRepository.lidMapping.getLIDForPN(jid).catch(() => null)
+      }
+      if (lid && lid !== jid) {
+        presenceSubscribed.set(lid, now)
         await sock.presenceSubscribe(lid).catch(() => {})
       }
     } catch (_) {}
@@ -2892,15 +2911,26 @@ app.post('/sendmedia', async (req, res) => {
       try {
         if (!(await ensureLive())) throw new Error('not connected — will not retry automatically')
         let content
-        if (type === 'image') content = { image: buf, caption, ...(viewOnce ? { viewOnce: true } : {}) }
+        if (type === 'image') content = { image: buf, caption }
         else if (type === 'video') {
           const ext = (filename.split('.').pop() || '').toLowerCase()
           const mime = ext === 'mp4' ? 'video/mp4' : ext === 'mov' ? 'video/quicktime' : ext === 'webm' ? 'video/webm' : ext === 'mkv' ? 'video/x-matroska' : 'video/mp4'
-          content = { video: buf, caption, mimetype: mime, fileName: filename, ...(viewOnce ? { viewOnce: true } : {}) }
+          content = { video: buf, caption, mimetype: mime, fileName: filename }
         }
         else if (type === 'audio') content = { audio: buf, mimetype: 'audio/mp4' }
         else content = { document: buf, fileName: filename, mimetype: 'application/octet-stream', caption }
-        const r = await sock.sendMessage(jid, content)
+        let r
+        if (viewOnce && (type === 'image' || type === 'video')) {
+          // Official WhatsApp requires viewOnceMessageV2 wrapper (Baileys' viewOnce:true uses legacy v1 viewOnceMessage).
+          const fullMsg = await generateWAMessage(jid, content, { logger, userJid: sock.user.id, upload: sock.waUploadToServer })
+          if (fullMsg.message?.imageMessage) fullMsg.message.imageMessage.viewOnce = true
+          if (fullMsg.message?.videoMessage) fullMsg.message.videoMessage.viewOnce = true
+          fullMsg.message = { viewOnceMessageV2: { message: fullMsg.message } }
+          await sock.relayMessage(jid, fullMsg.message, { messageId: fullMsg.key.id })
+          r = fullMsg
+        } else {
+          r = await sock.sendMessage(jid, content)
+        }
         const id = r?.key?.id || null
         markSocketActive()  // F3: successful send proves the socket is alive
         if (id) storeRawSent(id, r.key, r.message)  // A+: unified 2000 cap + disk backup

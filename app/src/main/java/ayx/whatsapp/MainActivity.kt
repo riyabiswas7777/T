@@ -617,9 +617,11 @@ class MainActivity : ComponentActivity() {
         CoroutineScope(Dispatchers.IO).launch {
             val activePort = GatewayClient.portForAccount(AccountStore.activeId())
             runCatching { GatewayClient.ensureLive(activePort) }
+            runCatching { GatewayClient.setForeground(true, activePort) }
             if (AccountStore.accounts().size >= 2) {
                 val otherPort = if (activePort == NodeRuntime.PORT) NodeRuntime.PORT2 else NodeRuntime.PORT
                 runCatching { GatewayClient.ensureLive(otherPort) }
+                runCatching { GatewayClient.setForeground(true, otherPort) }
             }
         }
     }
@@ -629,6 +631,10 @@ class MainActivity : ComponentActivity() {
         // v308: force-flush the chat cache when leaving, so a quick kill
         // never leaves a stale cache (restart shows the latest data).
         ChatCache.forceNextSave()
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching { GatewayClient.setForeground(false, NodeRuntime.PORT) }
+            if (AccountStore.accounts().size >= 2) runCatching { GatewayClient.setForeground(false, NodeRuntime.PORT2) }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
