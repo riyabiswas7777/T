@@ -3162,6 +3162,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                                     // images/videos go as real inline media (original bytes, no re-compression = high quality by default); other files as documents
                                     GatewayClient.sendMediaStream(mjid, input, mtypeSend, queryName(ctx, muri) ?: "file", mcap, viewOnce = voSend)
                                     notify(if (voSend) "sent (view once)" else "sent")
+                                    runCatching { messages = GatewayClient.getMessages() }
                                 } finally {
                                     uploading.remove(up)
                                 }

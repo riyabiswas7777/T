@@ -2744,15 +2744,22 @@ app.post('/foreground', (req, res) => {
 app.get('/presence', async (req, res) => {
   const jid = String(req.query.jid || '')
   if (!jid || !sock) return res.json({ presence: 'unavailable', lastSeen: null })
+  // If the UI is polling /presence while the app is open, ensure foreground presence is active
+  // even if /foreground was missed during cold boot.
+  if (!isForeground && status.connection === 'open' && !settings.stayOffline) {
+    isForeground = true
+    applyPresence()
+  }
   const cur = presences.get(canon(jid)) || presences.get(baseJid(jid)) || presences.get(jid)
+  const hasReal = !!(cur && (cur.presence !== 'unavailable' || cur.lastSeen))
   const now = Date.now()
   const lastSub = presenceSubscribed.get(jid) || 0
-  const needSub = status.connection === 'open' && (!lastSub || (!cur && now - lastSub > 15000))
+  const needSub = status.connection === 'open' && (!lastSub || (!hasReal && now - lastSub > 15000))
   if (needSub) {
     presenceSubscribed.set(jid, now)
     try { await sock.presenceSubscribe(jid) } catch (_) { presenceSubscribed.delete(jid) }
     try {
-      let lid = lidMap.get(canon(jid)) || lidMap.get(baseJid(jid))
+      let lid = pnToLid.get(canon(jid)) || pnToLid.get(baseJid(jid))
       if (!lid && sock.signalRepository?.lidMapping?.getLIDForPN) {
         lid = await sock.signalRepository.lidMapping.getLIDForPN(jid).catch(() => null)
       }
@@ -2762,7 +2769,8 @@ app.get('/presence', async (req, res) => {
       }
     } catch (_) {}
   }
-  const p = presences.get(canon(jid)) || presences.get(baseJid(jid)) || presences.get(jid) || { presence: 'unavailable', lastSeen: null }
+  const altLid = pnToLid.get(canon(jid)) || pnToLid.get(baseJid(jid))
+  const p = presences.get(canon(jid)) || presences.get(baseJid(jid)) || presences.get(jid) || (altLid && presences.get(altLid)) || { presence: 'unavailable', lastSeen: null }
   res.json(p)
 })
 
@@ -2911,36 +2919,25 @@ app.post('/sendmedia', async (req, res) => {
       try {
         if (!(await ensureLive())) throw new Error('not connected — will not retry automatically')
         let content
-        if (type === 'image') content = { image: buf, caption }
+        if (type === 'image') content = { image: buf, caption, ...(viewOnce ? { viewOnce: true } : {}) }
         else if (type === 'video') {
           const ext = (filename.split('.').pop() || '').toLowerCase()
           const mime = ext === 'mp4' ? 'video/mp4' : ext === 'mov' ? 'video/quicktime' : ext === 'webm' ? 'video/webm' : ext === 'mkv' ? 'video/x-matroska' : 'video/mp4'
-          content = { video: buf, caption, mimetype: mime, fileName: filename }
+          content = { video: buf, caption, mimetype: mime, fileName: filename, ...(viewOnce ? { viewOnce: true } : {}) }
         }
         else if (type === 'audio') content = { audio: buf, mimetype: 'audio/mp4' }
         else content = { document: buf, fileName: filename, mimetype: 'application/octet-stream', caption }
-        let r
-        if (viewOnce && (type === 'image' || type === 'video')) {
-          // Official WhatsApp requires viewOnceMessageV2 wrapper (Baileys' viewOnce:true uses legacy v1 viewOnceMessage).
-          const fullMsg = await generateWAMessage(jid, content, { logger, userJid: sock.user.id, upload: sock.waUploadToServer })
-          if (fullMsg.message?.imageMessage) fullMsg.message.imageMessage.viewOnce = true
-          if (fullMsg.message?.videoMessage) fullMsg.message.videoMessage.viewOnce = true
-          fullMsg.message = { viewOnceMessageV2: { message: fullMsg.message } }
-          await sock.relayMessage(jid, fullMsg.message, { messageId: fullMsg.key.id })
-          r = fullMsg
-        } else {
-          r = await sock.sendMessage(jid, content)
-        }
+        const r = await sock.sendMessage(jid, content)
         const id = r?.key?.id || null
         markSocketActive()  // F3: successful send proves the socket is alive
         if (id) storeRawSent(id, r.key, r.message)  // A+: unified 2000 cap + disk backup
         // Album: if the upsert echo stored this message before its id was
         // known here, tag that entry now (our own entry below carries it too).
-        if (id && albumId) { const ex = msgStore.get(id); if (ex && !ex.albumId) { ex.albumId = albumId; saveMessagesDebounced() } }
+        if (id && albumId) { const ex = msgStore.get(id); if (ex && !ex.albumId) { ex.albumId = albumId; _dataRev++; saveMessagesDebounced() } }
         // S2: add to msgStore immediately with status=2 so receipts update the tick.
         if (id && !msgStore.has(id)) {
-          const entry = { chat: canon(jid), fromMe: true, text: caption || '', ts: Date.now(), id, status: 2, mediaType: type, ...(albumId ? { albumId } : {}) }
-          adoptPendingStatus(entry); msgStore.set(id, entry); msgLog.unshift(entry); saveMessagesDebounced()
+          const entry = { chat: canon(jid), fromMe: true, text: caption || '', ts: Date.now(), id, status: 2, mediaType: type, ...(viewOnce ? { viewOnce: true } : {}), ...(albumId ? { albumId } : {}) }
+          adoptPendingStatus(entry); msgStore.set(id, entry); msgLog.unshift(entry); _dataRev++; saveMessagesDebounced()
         }
         mediaUploads.set(uploadId, { state: 'done', jid, type, id })
         log('sendmedia done', uploadId, 'id=' + id)
@@ -3224,8 +3221,8 @@ let _ensureLiveFlight = null
 async function ensureLive(force) {
   if (!sock) return false
   if (status.needRelogin) return false   // session dead — the route surfaces "scan QR again"
-  // open + recently active → healthy, no probe needed
-  if (!force && status.connection === 'open' && (Date.now() - _lastSocketActivity) <= PROBE_IDLE_MS) return true
+  // Fast path for sends: when the WebSocket is OPEN, don't block sending on an iq ping probe.
+  if (!force && status.connection === 'open' && sock.ws && sock.ws.readyState === 1) return true
   // v311: already (re)connecting — wait for it, never pile a second reconnect on top
   if (status.connection === 'connecting' || _reconnTimer || _startSocketFlight) return waitForOpen(15000)
   // one probe/reconnect at a time — concurrent sends share the same flight
