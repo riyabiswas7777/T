@@ -337,7 +337,7 @@ import java.util.Date
 import java.util.Locale
 
 private const val APP_NAME = "WhatsAyX"
-private val IOS_BLUE = Color(0xFF0A84FF)
+internal val IOS_BLUE = Color(0xFF0A84FF)
 private val AYX_GREEN = Color(0xFF25D366)
 private val AYX_RED = Color(0xFFFF5A5A)
 
@@ -6532,7 +6532,7 @@ private fun SettingsSubPage(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
     // v271 Orion-style section: 28dp container, solid surfaceContainer,
     // title in titleSmall semibold (not uppercase) in the accent tone.
     // One edit here upgrades every settings page at once.
