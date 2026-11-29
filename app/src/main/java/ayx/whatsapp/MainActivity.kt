@@ -512,7 +512,7 @@ class MainActivity : ComponentActivity() {
     private val ayxRegisterLock = Any()
 
     /** Register this installation with the AyX backend (phone + device shown in admin panel). */
-    private fun registerAyxInstallation(ctx: Context) {
+    internal fun registerAyxInstallation(ctx: Context) {
         Thread {
             synchronized(ayxRegisterLock) {
             try {
@@ -1836,7 +1836,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                         if (lastSyncedWebsitePhone != e164) {
                             lastSyncedWebsitePhone = e164
                             val tok = runCatching { ayxInstallPrefs(ctx, "ayx_install").getString("access_token", null) }.getOrNull()
-                            if (tok.isNullOrBlank()) registerAyxInstallation(ctx)
+                            if (tok.isNullOrBlank()) (ctx as? MainActivity)?.registerAyxInstallation(ctx)
                             else AyxSync.syncProfileNow(ctx)
                         }
                     }
