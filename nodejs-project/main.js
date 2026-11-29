@@ -1711,6 +1711,7 @@ function handleConnUpdate(u) {
     log('CONNECTED as', status.me)
     _retry = 0
     _closeStreak = 0   // v175: a live open breaks any dead-session close streak
+    presenceSubscribed.clear()   // re-subscribe presence on the fresh socket
     // No gateway-side outbox flush: the app's SendQueue owns the queue
     // (see note above) and flushes on its own poll loop.
     setTimeout(async () => { try { const ls = new Set(); for (const e of msgLog) if (e && String(e.chat).endsWith('@lid')) ls.add(e.chat); for (const st of statuses) if (st && !st.mine && String(st.sender).endsWith('@lid')) ls.add(baseJid(st.sender)); for (const l of ls) await resolveLid(l) } catch (_) {} }, 4000)
@@ -2561,18 +2562,28 @@ async function _startSocketInner() {
   // presence showed nothing at all.
   sock.ev.on('presence.update', async ({ id, presences: p }) => {
     if (!id || !p) return
+    const savePres = async (rawId, val) => {
+      const b = baseJid(rawId)
+      const prev = presences.get(b)
+      const state = val.lastKnownPresence || 'unavailable'
+      let ls = val.lastSeen || null
+      if (!ls && state === 'unavailable' && prev && prev.presence === 'available') {
+        ls = Math.floor(Date.now() / 1000)
+      } else if (!ls && prev && prev.lastSeen) {
+        ls = prev.lastSeen
+      }
+      const rec = { presence: state, lastSeen: ls }
+      presences.set(b, rec)
+      try {
+        const c = await resolveLid(rawId)
+        if (c && c !== b) presences.set(c, rec)
+      } catch (_) {}
+    }
     for (const [key, val] of Object.entries(p)) {
-      if (!val) continue
-      const rec = { presence: val.lastKnownPresence || 'unavailable', lastSeen: val.lastSeen || null }
-      presences.set(baseJid(key), rec)
-      try { const c = await resolveLid(key); if (c && c !== baseJid(key)) presences.set(c, rec) } catch (_) {}
+      if (val) await savePres(key, val)
     }
     const first = Object.values(p)[0]
-    if (first) {
-      const rec = { presence: first.lastKnownPresence || 'unavailable', lastSeen: first.lastSeen || null }
-      presences.set(baseJid(id), rec)
-      try { const c = await resolveLid(id); if (c && c !== baseJid(id)) presences.set(c, rec) } catch (_) {}
-    }
+    if (first) await savePres(id, first)
   })
 }
 
@@ -2720,9 +2731,18 @@ app.post('/send', async (req, res) => {
 app.get('/presence', async (req, res) => {
   const jid = String(req.query.jid || '')
   if (!jid || !sock) return res.json({ presence: 'unavailable', lastSeen: null })
-  // v281: subscribe ONCE per JID — the old code re-subscribed on every poll
-  // (every 2 s per open chat + 1.5 s per list row), flooding WhatsApp.
-  if (!presenceSubscribed.has(jid)) { presenceSubscribed.add(jid); try { await sock.presenceSubscribe(jid) } catch (_) {} }
+  // Subscribe once per JID per open socket (never mark subscribed while socket isn't open).
+  if (status.connection === 'open' && !presenceSubscribed.has(jid)) {
+    presenceSubscribed.add(jid)
+    try { await sock.presenceSubscribe(jid) } catch (_) { presenceSubscribed.delete(jid) }
+    try {
+      const lid = lidMap.get(canon(jid)) || lidMap.get(baseJid(jid))
+      if (lid && lid !== jid && !presenceSubscribed.has(lid)) {
+        presenceSubscribed.add(lid)
+        await sock.presenceSubscribe(lid).catch(() => {})
+      }
+    } catch (_) {}
+  }
   const p = presences.get(canon(jid)) || presences.get(baseJid(jid)) || presences.get(jid) || { presence: 'unavailable', lastSeen: null }
   res.json(p)
 })
@@ -2860,6 +2880,7 @@ app.post('/sendmedia', async (req, res) => {
     const caption = String(req.body?.caption || '')
     const albumId = String(req.body?.albumId || '')
     const albumCount = parseInt(req.body?.albumCount || 0) || 0
+    const viewOnce = !!(req.body?.viewOnce || req.query?.viewOnce === '1')
     if (!jid || !b64) return res.status(400).json({ ok: false, error: 'jid and data required' })
     const buf = Buffer.from(b64, 'base64')
     if (!buf || buf.length === 0) return res.status(400).json({ ok: false, error: 'empty media' })
@@ -2867,19 +2888,15 @@ app.post('/sendmedia', async (req, res) => {
     mediaUploads.set(uploadId, { state: 'pending', jid, type })
     if (mediaUploads.size > 20) { const k = mediaUploads.keys().next().value; mediaUploads.delete(k) }
     if (albumId && albumCount > 1) albumSessions.set(albumId, { chat: canon(jid), remaining: albumCount, expires: Date.now() + 180000 })
-    // Background upload — the HTTP request returns immediately so large
-    // videos can't time out. B+: zombie-safe probe; kicks a reconnect and
-    // waits for it. On failure the upload is marked error and the app
-    // re-queues from its SendQueue (the gateway never holds its own queue).
     ;(async () => {
       try {
         if (!(await ensureLive())) throw new Error('not connected — will not retry automatically')
         let content
-        if (type === 'image') content = { image: buf, caption }
+        if (type === 'image') content = { image: buf, caption, ...(viewOnce ? { viewOnce: true } : {}) }
         else if (type === 'video') {
           const ext = (filename.split('.').pop() || '').toLowerCase()
           const mime = ext === 'mp4' ? 'video/mp4' : ext === 'mov' ? 'video/quicktime' : ext === 'webm' ? 'video/webm' : ext === 'mkv' ? 'video/x-matroska' : 'video/mp4'
-          content = { video: buf, caption, mimetype: mime, fileName: filename }
+          content = { video: buf, caption, mimetype: mime, fileName: filename, ...(viewOnce ? { viewOnce: true } : {}) }
         }
         else if (type === 'audio') content = { audio: buf, mimetype: 'audio/mp4' }
         else content = { document: buf, fileName: filename, mimetype: 'application/octet-stream', caption }

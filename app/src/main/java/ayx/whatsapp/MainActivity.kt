@@ -1773,12 +1773,13 @@ fun GatewayApp(updateBlur: Boolean = false) {
 
     // file picker for sending media
     var pendingMedia by remember { mutableStateOf<Pair<Uri, String>?>(null) }
+    var sendViewOnce by remember { mutableStateOf(false) }
     // Multi-select batch (attach → Photos & Videos / Videos): staged,
     // previewed and sent together as ONE album (shared albumId, see
     // GatewayClient.sendMedia). A batch never follows you into another chat.
     var pendingBatch by remember { mutableStateOf<List<Pair<Uri, String>>>(emptyList()) }
     // an attachment staged in one chat must NEVER follow you into another chat → drop it whenever the open chat changes
-    LaunchedEffect(openChat) { pendingMedia = null; pendingBatch = emptyList() }
+    LaunchedEffect(openChat) { pendingMedia = null; sendViewOnce = false; pendingBatch = emptyList() }
     var chatsPage by remember { mutableStateOf(0) }
     // Home chat-list scroll state lives HERE (app level, never leaves the
     // composition): the list unmounts while a chat is open, and a state
@@ -2100,9 +2101,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
     LaunchedEffect(openChat) {
         chatPresence = null
         val c = openChat
-        if (c != null && c.endsWith("@s.whatsapp.net")) {
-            // v276: 2 s, not 5 s — typing bursts last ~5–10 s, a 5 s poll
-            // could miss one entirely or show it long after it stopped.
+        if (c != null && !c.endsWith("@g.us") && c != "status@broadcast") {
             while (openChat == c) { chatPresence = GatewayClient.getPresence(c); delay(2000) }
         }
     }
@@ -3103,7 +3102,9 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 // (LinkScreen takes over then).
                 canSend = true,
                 pendingMedia = pendingMedia,
-                onClearPendingMedia = { pendingMedia = null },
+                onClearPendingMedia = { pendingMedia = null; sendViewOnce = false },
+                viewOnce = sendViewOnce,
+                onToggleViewOnce = { sendViewOnce = !sendViewOnce },
                 pendingBatch = pendingBatch,
                 onClearPendingBatch = { pendingBatch = emptyList() },
                 onSendBatch = { caption ->
@@ -3140,7 +3141,8 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     if (pmSend != null) {
                         val muri = pmSend.first; val mtypeSend = pmSend.second
                         val mjid = openChat; val mcap = text.trim()
-                        pendingMedia = null
+                        val voSend = (mtypeSend == "image" || mtypeSend == "video") && sendViewOnce
+                        pendingMedia = null; sendViewOnce = false
                         if (mjid != null) scope.launch {
                             try {
                                 // OOM fix: stream the file — never readBytes()
@@ -3152,8 +3154,8 @@ fun GatewayApp(updateBlur: Boolean = false) {
                                 uploading.add(up)
                                 try {
                                     // images/videos go as real inline media (original bytes, no re-compression = high quality by default); other files as documents
-                                    GatewayClient.sendMediaStream(mjid, input, mtypeSend, queryName(ctx, muri) ?: "file", mcap)
-                                    notify("sent")
+                                    GatewayClient.sendMediaStream(mjid, input, mtypeSend, queryName(ctx, muri) ?: "file", mcap, viewOnce = voSend)
+                                    notify(if (voSend) "sent (view once)" else "sent")
                                 } finally {
                                     uploading.remove(up)
                                 }
@@ -4204,29 +4206,36 @@ private fun loadChatPos(ctx: Context, chat: String): Pair<String, Long>? {
 /** U2: actions ChatDetail hands up so the glass header can drive selection mode. */
 private data class SelActions(val selectAll: () -> Unit, val deleteSelected: () -> Unit)
 
-// v278: animated 3-dot typing bubble — shown above the type box (left side)
-// while the other side is composing. Dots fade in sequence via an infinite
-// transition; the bubble itself is a small surface-variant pill.
+// Animated 3-dot typing bubble — shown above the composer (left side) while the other side is composing.
 @Composable
 private fun TypingDotsBubble() {
     val transition = rememberInfiniteTransition(label = "typingDots")
     Row(
         Modifier.padding(top = 2.dp, bottom = 2.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f))
+            .padding(horizontal = 13.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         repeat(3) { i ->
-            val alpha by transition.animateFloat(
-                initialValue = 0.25f, targetValue = 1f,
+            val phase by transition.animateFloat(
+                initialValue = 0f, targetValue = 1f,
                 animationSpec = infiniteRepeatable(
-                    animation = tween(600, delayMillis = i * 180, easing = FastOutSlowInEasing),
+                    animation = tween(520, delayMillis = i * 150, easing = FastOutSlowInEasing),
                     repeatMode = RepeatMode.Reverse
                 ), label = "typingDot$i"
             )
-            Box(Modifier.size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha)))
+            val dotScale = 0.78f + 0.28f * phase
+            val dotOffsetY = (-3f * phase).dp
+            val dotAlpha = 0.38f + 0.62f * phase
+            Box(
+                Modifier.offset(y = dotOffsetY)
+                    .size(7.dp)
+                    .graphicsLayer(scaleX = dotScale, scaleY = dotScale)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = dotAlpha))
+            )
         }
     }
 }
@@ -4258,6 +4267,8 @@ private fun ChatDetail(
     wallpaper: ImageBitmap?,
     pendingMedia: Pair<android.net.Uri, String>?,
     onClearPendingMedia: () -> Unit,
+    viewOnce: Boolean = false,
+    onToggleViewOnce: () -> Unit = {},
     pendingBatch: List<Pair<android.net.Uri, String>> = emptyList(),
     onClearPendingBatch: () -> Unit = {},
     onSendBatch: (String) -> Unit = {},
@@ -4849,7 +4860,11 @@ private fun ChatDetail(
         // v278: typing bubble above the type box, left side — shows while the
         // other side is composing. Animated 3-dot bubble; recording stays
         // header-only (it already shows "recording..." there).
-        if (presence?.state == "composing") {
+        AnimatedVisibility(
+            visible = presence?.state == "composing",
+            enter = fadeIn(tween(180)) + expandVertically(tween(200)),
+            exit = fadeOut(tween(150)) + shrinkVertically(tween(180)),
+        ) {
             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 2.dp)) {
                 TypingDotsBubble()
             }
@@ -4919,7 +4934,33 @@ private fun ChatDetail(
                 // expanded (Claude-style): attachment on top → text → [+] ........ [send]
                 textField(Modifier.fillMaxWidth())
                 Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    plusButton(); Spacer(Modifier.weight(1f)); sendButton()
+                    plusButton()
+                    Spacer(Modifier.weight(1f))
+                    if (pendingMedia?.second == "image" || pendingMedia?.second == "video") {
+                        Row(
+                            Modifier.padding(end = 8.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (viewOnce) AYX_GREEN.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                .border(1.dp, if (viewOnce) AYX_GREEN else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f), RoundedCornerShape(18.dp))
+                                .clickable { onToggleViewOnce() }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                Modifier.size(20.dp)
+                                    .clip(CircleShape)
+                                    .background(if (viewOnce) AYX_GREEN else Color.Transparent)
+                                    .border(1.5.dp, if (viewOnce) AYX_GREEN else MaterialTheme.colorScheme.onSurfaceVariant, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("1", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
+                                    color = if (viewOnce) Color.White else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (viewOnce) Text("View once", style = MaterialTheme.typography.labelSmall, color = AYX_GREEN, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                    sendButton()
                 }
             } else {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
@@ -5264,18 +5305,12 @@ private fun ChatGlassHeader(
                         Box(Modifier.clip(CircleShape).clickable { onAvatarClick() }) { Avatar(jid, name, dpCache, 38.dp, CircleShape) }
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f).clickable { onInfo() }) {
-                                // v279 (user screenshot): presence sits NEXT TO the name,
-                                // same line — the red-marked spot. No subtitle line
-                                // anymore, so the status never shows twice.
                                 val pres = presence?.let { pr -> when (pr.state) { "composing" -> "typing..."; "recording" -> "recording..."; else -> if (pr.online) "online" else if (pr.lastSeen > 0) "last seen " + fmt(pr.lastSeen * 1000) else "" } } ?: ""
-                                val presColor = if (presence?.state == "composing" || presence?.state == "recording") AYX_GREEN else onBar.copy(alpha = 0.7f)
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(name, maxLines = 1, fontWeight = FontWeight.Bold, color = onBar,
-                                        style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, false).basicMarquee())
-                                    if (pres.isNotEmpty()) {
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(pres, style = MaterialTheme.typography.labelSmall, color = presColor, maxLines = 1)
-                                    }
+                                val presColor = if (presence?.state == "composing" || presence?.state == "recording" || presence?.online == true) AYX_GREEN else onBar.copy(alpha = 0.72f)
+                                Text(name, maxLines = 1, fontWeight = FontWeight.Bold, color = onBar,
+                                    style = MaterialTheme.typography.titleMedium, modifier = Modifier.basicMarquee())
+                                if (pres.isNotEmpty()) {
+                                    Text(pres, style = MaterialTheme.typography.labelSmall, color = presColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                     }
@@ -5298,18 +5333,12 @@ private fun ChatGlassHeader(
                             Box(Modifier.clip(CircleShape).clickable { onAvatarClick() }) { Avatar(jid, name, dpCache, 38.dp, CircleShape) }
                             Spacer(Modifier.width(10.dp))
                             Column(Modifier.weight(1f).clickable { onInfo() }) {
-                                // v279 (user screenshot): presence sits NEXT TO the name,
-                                // same line — the red-marked spot. No subtitle line
-                                // anymore, so the status never shows twice.
                                 val pres = presence?.let { pr -> when (pr.state) { "composing" -> "typing..."; "recording" -> "recording..."; else -> if (pr.online) "online" else if (pr.lastSeen > 0) "last seen " + fmt(pr.lastSeen * 1000) else "" } } ?: ""
-                                val presColor = if (presence?.state == "composing" || presence?.state == "recording") AYX_GREEN else onBar.copy(alpha = 0.7f)
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(name, maxLines = 1, fontWeight = FontWeight.Bold, color = onBar,
-                                        style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f, false).basicMarquee())
-                                    if (pres.isNotEmpty()) {
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(pres, style = MaterialTheme.typography.labelSmall, color = presColor, maxLines = 1)
-                                    }
+                                val presColor = if (presence?.state == "composing" || presence?.state == "recording" || presence?.online == true) AYX_GREEN else onBar.copy(alpha = 0.72f)
+                                Text(name, maxLines = 1, fontWeight = FontWeight.Bold, color = onBar,
+                                    style = MaterialTheme.typography.titleMedium, modifier = Modifier.basicMarquee())
+                                if (pres.isNotEmpty()) {
+                                    Text(pres, style = MaterialTheme.typography.labelSmall, color = presColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             Box {
