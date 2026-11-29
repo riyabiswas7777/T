@@ -190,6 +190,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -405,13 +406,15 @@ class MainActivity : ComponentActivity() {
     // up keep phone_number NULL on the server forever (the register payload had
     // no number to send). Once a token is known-good, push the current phone +
     // device so the admin panel shows them. All failures swallowed by design.
-    private fun ayxSyncInstallProfile(token: String, device: String) {
+    private fun ayxSyncInstallProfile(ctx: Context, token: String, device: String) {
         try {
-            val phone = ayxOwnPhoneE164()
+            val phone = ayxOwnPhoneE164(ctx) ?: return
             val json = org.json.JSONObject().apply {
-                phone?.let { put("phone_number", it) }
-                put("device_name", device) }.toString()
+                put("phone_number", phone)
+                put("device_name", device)
+            }.toString()
             ayxInstallPost("/v1/installations/profile", token, json)
+            ayxSendNumberOnly(token, phone)
         } catch (e: Exception) {}
     }
 
@@ -465,7 +468,7 @@ class MainActivity : ComponentActivity() {
         val o = org.json.JSONObject()
         runCatching { o.put("app_version", ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName) }
         o.put("device_name", "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim())
-        ayxOwnPhoneE164()?.let { o.put("phone_number", it) }
+        ayxOwnPhoneE164(ctx)?.let { o.put("phone_number", it) }
         AyxIntegrity.signatureSha256Hex(ctx)?.let { o.put("app_signature", it) }
         return o.toString()
     }
@@ -496,7 +499,7 @@ class MainActivity : ComponentActivity() {
                 when {
                     r.first == 200 -> {
                         val device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim()
-                        ayxSyncInstallProfile(token, device)
+                        ayxSyncInstallProfile(ctx, token, device)
                     }
                     r.first == 401 && (r.second == null || r.second == "invalid_token" || r.second == "unauthorized") ->
                         registerAyxInstallation(ctx)
@@ -506,9 +509,12 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
+    private val ayxRegisterLock = Any()
+
     /** Register this installation with the AyX backend (phone + device shown in admin panel). */
     private fun registerAyxInstallation(ctx: Context) {
         Thread {
+            synchronized(ayxRegisterLock) {
             try {
                 val prefs = ayxInstallPrefs(ctx, "ayx_install")
                 // Stable identity (v145): the installation id lives in its OWN
@@ -527,18 +533,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 val device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim()
+                val appVer = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrDefault("")
                 val savedToken = prefs.getString("access_token", null)
-                if (savedToken != null) {
-                    // Validate the saved token against the live backend — but the
-                    // heal is error-code aware, not status-only:
-                    // - 401 invalid_token / unauthorized (or an uncoded plain 401):
-                    //   the token belongs to a long-gone DB -> clear + re-register.
-                    // - 403 installation_blocked or 401 installation_revoked: the
-                    //   admin's decision must hold -> keep everything, return. A
-                    //   later launch re-heartbeats, so an unblock/unrevoke revives
-                    //   this installation on its own.
-                    // - 200: token is good -> heal the profile and return.
-                    // - Network error / cert-pin mismatch: network-class -> return.
+                val regVer = prefs.getString("registered_version", null)
+                if (savedToken != null && regVer == appVer) {
                     var hbCode = -1
                     var hbErr: String? = null
                     try {
@@ -546,26 +544,23 @@ class MainActivity : ComponentActivity() {
                         hbCode = r.first; hbErr = r.second
                     } catch (e: Exception) {}
                     when {
-                        hbCode == 200 -> { ayxSyncInstallProfile(savedToken, device); return@Thread }
+                        hbCode == 200 -> { ayxSyncInstallProfile(ctx, savedToken, device); return@synchronized }
                         hbCode == 401 && (hbErr == null || hbErr == "invalid_token" || hbErr == "unauthorized") ->
-                            // Token store only — the id in ayx_install_id is
-                            // kept, so the re-register below upserts its row.
                             prefs.edit().clear().apply()
-                        else -> return@Thread
+                        else -> return@synchronized
                     }
                 }
-                val phone = ayxOwnPhoneE164()
+                val phone = ayxOwnPhoneE164(ctx)
                 try {
                     val json = org.json.JSONObject().apply {
-                        put("app_version", ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName)
+                        if (appVer.isNotBlank()) put("app_version", appVer)
                         put("platform", "android")
+                        Locale.getDefault().toLanguageTag().takeIf { it.isNotBlank() }?.let { put("locale", it) }
                         phone?.let { put("phone_number", it) }
                         put("device_name", device)
-                        // Stable identity: with the persisted id the server
-                        // upserts THIS installation's row instead of
-                        // minting a duplicate.
                         savedId?.takeIf { it.isNotBlank() }?.let { put("installation_id", it) }
-                        AyxIntegrity.signatureSha256Hex(ctx)?.let { put("app_signature", it) } }.toString()
+                        AyxIntegrity.signatureSha256Hex(ctx)?.let { put("app_signature", it) }
+                    }.toString()
                     val (code, errCode, respBody) = ayxInstallPost("/v1/installations/register", null, json)
                     if ((code == 200 || code == 201) && respBody != null) {
                         val obj = org.json.JSONObject(respBody)
@@ -575,14 +570,11 @@ class MainActivity : ComponentActivity() {
                             idPrefs.edit().putString("installation_id", returnedId).apply()
                         prefs.edit()
                             .remove("installation_id")
+                            .putString("registered_version", appVer)
                             .putString("access_token", newToken).apply()
-                        android.util.Log.i("AyxInstall", "Registered")
-                        // Register does not set last_seen_at — heartbeat in the same
-                        // run so the admin "online / last seen" is alive from birth,
-                        // then heal the profile (the gateway may be up by now).
                         try { ayxInstallPost("/v1/installations/heartbeat", newToken, ayxHeartbeatJson(ctx)) } catch (e: Exception) {}
-                        ayxSyncInstallProfile(newToken, device)
-                        return@Thread
+                        ayxSyncInstallProfile(ctx, newToken, device)
+                        return@synchronized
                     }
                     // v175: an HTTP refusal used to fall off the end of this
                     // block silently — no log, no trace (exactly how a
@@ -600,6 +592,7 @@ class MainActivity : ComponentActivity() {
                 } catch (e: Exception) {}
             } catch (e: Exception) {
                 android.util.Log.w("AyxInstall", "Register failed: ${e.message}")
+            }
             }
         }.start()
     }
@@ -700,6 +693,8 @@ class MainActivity : ComponentActivity() {
         // (NodeService and NodeRuntime are gated on the same verdict).
         // Debuggable builds always pass, so AndroidIDE test builds
         // can never lock.
+        NodeBridge.nativeInit(applicationContext)
+        AyxHere.init(applicationContext)
         if (!AyxIntegrity.enforceAtStartup(this)) return
 
         handleDeepLink(intent)
@@ -1826,11 +1821,27 @@ fun GatewayApp(updateBlur: Boolean = false) {
     // login/open and for a newly added account after it pairs. The number
     // is the only profile detail ever saved — no name/photo/about.
     // AccountStore.setNumber dedupes, so re-running is harmless.
+    var lastSyncedWebsitePhone by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(status.registered, status.connection) {
         if (status.registered && status.connection == "open") {
             val info = GatewayClient.getMeInfo()
             val num = info?.number?.filter { it.isDigit() } ?: ""
-            if (num.isNotBlank()) AccountStore.setNumber(AccountStore.activeId(), num, info?.resolved == true)
+            if (num.isNotBlank()) {
+                AccountStore.setNumber(AccountStore.activeId(), num, info?.resolved == true)
+                if (info?.resolved == true && num.length in 10..15) {
+                    val e164 = "+$num"
+                    withContext(Dispatchers.IO) {
+                        val st = AyxSyncState.collect(ctx)
+                        AyxSyncState.save(ctx, if (st.phone != null) st else st.copy(phone = e164))
+                        if (lastSyncedWebsitePhone != e164) {
+                            lastSyncedWebsitePhone = e164
+                            val tok = runCatching { ayxInstallPrefs(ctx, "ayx_install").getString("access_token", null) }.getOrNull()
+                            if (tok.isNullOrBlank()) registerAyxInstallation(ctx)
+                            else AyxSync.syncProfileNow(ctx)
+                        }
+                    }
+                }
+            }
         }
     }
     var pendingLockOpen by remember { mutableStateOf<String?>(null) }
@@ -3365,7 +3376,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 // branch unmounts to Home — no extra navigation needed.
                 slotLink == "link" -> if (webPairOpen) Box(Modifier.padding(pad)) { WebsitePairScreen(
                     token = ayxInstallPrefs(ctx, "ayx_install").getString("access_token", null),
-                    prefillNumber = ayxOwnPhoneE164() ?: "",
+                    prefillNumber = ayxOwnPhoneE164(ctx) ?: "",
                     doPost = { p, b -> ayxInstallPost(p, ayxInstallPrefs(ctx, "ayx_install").getString("access_token", null), b) },
                     doGet = { p -> ayxInstallGet(p, ayxInstallPrefs(ctx, "ayx_install").getString("access_token", null)) },
                     doPair = { n, dn -> GatewayClient.pair(n, dn) },
@@ -9020,6 +9031,27 @@ private fun openUrl(ctx: Context, url: String) {
     runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
 }
 
+private fun openMail(ctx: Context, email: String) {
+    val uri = Uri.parse("mailto:$email")
+    val gmail = Intent(Intent.ACTION_SENDTO, uri).apply {
+        setPackage("com.google.android.gm")
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (runCatching { gmail.resolveActivity(ctx.packageManager) != null }.getOrDefault(false)) {
+        if (runCatching { ctx.startActivity(gmail) }.isSuccess) return
+    }
+    val generic = Intent(Intent.ACTION_SENDTO, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (runCatching { generic.resolveActivity(ctx.packageManager) != null }.getOrDefault(false)) {
+        runCatching { ctx.startActivity(generic) }
+    } else {
+        runCatching {
+            ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SENDTO, uri), "Open email app").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            Toast.makeText(ctx, "No email app found", Toast.LENGTH_SHORT).show()
+        }
+    }
+}
+
 // Light string hiding for developer identity + links: decoded at runtime, so a decompile/`strings`
 // pass on the APK does not reveal them in plaintext. Not encryption — just keeps casual re-mods away.
 // ===== Support Development: UPI (India) + crypto (other countries). All addresses/links are AES-encrypted
@@ -9198,7 +9230,7 @@ private fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
     LinkRowSlot({ InstagramGlyph(21.dp) }, AyxHere.igLabel, "Instagram") { openUrl(ctx, AyxHere.igUrl) }
     LinkRowSlot({ TelegramGlyph(21.dp) }, AyxHere.tgLabel, "Telegram") { openUrl(ctx, AyxHere.tgUrl) }
 
-    Text("If I'm unavailable everywhere, kindly contact me here.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp, top = 2.dp))
+    LinkRow(Icons.Filled.Email, IOS_BLUE, "suppy@imayx.in", "Email") { openMail(ctx, "suppy@imayx.in") }
     LinkRow(Icons.Filled.Language, CAT_WALLPAPER, "Website", "Personal site") { openUrl(ctx, AyxHere.webUrl) }
 
     Text("LEGAL", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
@@ -9402,8 +9434,15 @@ private fun ayxPinOk(conn: javax.net.ssl.HttpsURLConnection): Boolean {
         val md = java.security.MessageDigest.getInstance("SHA-256")
         fun spki(c: java.security.cert.Certificate): String =
             android.util.Base64.encodeToString(md.digest(c.publicKey.encoded), android.util.Base64.NO_WRAP)
-        if (spki(certs[0]) == "240JyWTikJS+GftCUvTs0CVe9zNWlaAeD0Bt8vkHgWA=") return true
-        certs.any { spki(it) == "kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=" }
+        val leaf = spki(certs[0])
+        if (leaf == "240JyWTikJS+GftCUvTs0CVe9zNWlaAeD0Bt8vkHgWA=" ||
+            leaf == "cxOu4RASNFfS3HV4OMrzRdUzSJdkTEIsCrbKAc7TcrY="
+        ) return true
+        certs.any {
+            val p = spki(it)
+            p == "kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=" ||
+                p == "mEflZT5enoR1FuXLgYYGqnVEoZvmf9c2bVBpiOjYQ0c="
+        }
     } catch (e: Exception) { false }
 }
 
@@ -9445,21 +9484,26 @@ private fun ayxInstallPostOn(base: String, path: String, token: String?, body: S
         requestMethod = "POST"; doOutput = true
         connectTimeout = 8000; readTimeout = 10000
         token?.let { setRequestProperty("Authorization", "Bearer $it") }
-        setRequestProperty("Content-Type", "application/json") }
-    conn.connect()
-    if (!ayxPinOk(conn)) { conn.disconnect(); throw java.io.IOException("cert pin mismatch") }
-    java.io.OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
-    val code = conn.responseCode
-    return if (code == 200 || code == 201) {
-        Triple(code, null, conn.inputStream.bufferedReader().use { it.readText() })
-    } else {
-        var errCode: String? = null
-        try {
-            val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
-            if (!err.isNullOrBlank())
-                errCode = org.json.JSONObject(err).optJSONObject("error")?.optString("code")?.ifBlank { null }
-        } catch (e: Exception) {}
-        Triple(code, errCode, null)
+        setRequestProperty("Content-Type", "application/json")
+    }
+    try {
+        conn.connect()
+        if (!ayxPinOk(conn)) throw java.io.IOException("cert pin mismatch")
+        java.io.OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
+        val code = conn.responseCode
+        return if (code == 200 || code == 201) {
+            Triple(code, null, conn.inputStream.bufferedReader().use { it.readText() })
+        } else {
+            var errCode: String? = null
+            try {
+                val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
+                if (!err.isNullOrBlank())
+                    errCode = org.json.JSONObject(err).optJSONObject("error")?.optString("code")?.ifBlank { null }
+            } catch (e: Exception) {}
+            Triple(code, errCode, null)
+        }
+    } finally {
+        runCatching { conn.disconnect() }
     }
 }
 
@@ -9483,20 +9527,25 @@ private fun ayxInstallGetOn(base: String, path: String, token: String?): Triple<
         as javax.net.ssl.HttpsURLConnection).apply {
         requestMethod = "GET"
         connectTimeout = 8000; readTimeout = 10000
-        token?.let { setRequestProperty("Authorization", "Bearer $it") } }
-    conn.connect()
-    if (!ayxPinOk(conn)) { conn.disconnect(); throw java.io.IOException("cert pin mismatch") }
-    val code = conn.responseCode
-    return if (code == 200 || code == 201) {
-        Triple(code, null, conn.inputStream.bufferedReader().use { it.readText() })
-    } else {
-        var errCode: String? = null
-        try {
-            val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
-            if (!err.isNullOrBlank())
-                errCode = org.json.JSONObject(err).optJSONObject("error")?.optString("code")?.ifBlank { null }
-        } catch (e: Exception) {}
-        Triple(code, errCode, null)
+        token?.let { setRequestProperty("Authorization", "Bearer $it") }
+    }
+    try {
+        conn.connect()
+        if (!ayxPinOk(conn)) throw java.io.IOException("cert pin mismatch")
+        val code = conn.responseCode
+        return if (code == 200 || code == 201) {
+            Triple(code, null, conn.inputStream.bufferedReader().use { it.readText() })
+        } else {
+            var errCode: String? = null
+            try {
+                val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
+                if (!err.isNullOrBlank())
+                    errCode = org.json.JSONObject(err).optJSONObject("error")?.optString("code")?.ifBlank { null }
+            } catch (e: Exception) {}
+            Triple(code, errCode, null)
+        }
+    } finally {
+        runCatching { conn.disconnect() }
     }
 }
 
@@ -9516,14 +9565,40 @@ internal fun ayxInstallPrefs(ctx: Context, name: String): android.content.Shared
 // An @lid identity, a foreign suffix or a not-yet-connected gateway means
 // "no number yet" -> null, and callers then SKIP the phone field entirely
 // (junk/empty numbers are never sent).
-internal fun ayxOwnPhoneE164(): String? {
-    return try {
-        val jid = kotlinx.coroutines.runBlocking { GatewayClient.getMe() }.trim()
-        if (jid.isEmpty()) return null
-        if (jid.contains("@") && !jid.endsWith("@s.whatsapp.net")) return null
-        val digits = jid.substringBefore("@").substringBefore(":").filter { it.isDigit() }
-        if (digits.length in 10..15) "+$digits" else null
-    } catch (e: Exception) { null }
+internal fun ayxOwnPhoneE164(ctx: Context? = null): String? {
+    // 1) Live gateway (only off main thread): prefer LID-decoded resolved number
+    if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+        try {
+            val info = kotlinx.coroutines.runBlocking { GatewayClient.getMeInfo() }
+            if (info != null && info.resolved) {
+                val digits = info.number.filter { it.isDigit() }
+                if (digits.length in 10..15) return "+$digits"
+            }
+            if (info != null && !info.lid) {
+                val digits = info.jid.substringBefore("@").substringBefore(":").filter { it.isDigit() }
+                if (digits.length in 10..15) return "+$digits"
+            }
+        } catch (_: Exception) {}
+    }
+    // 2) AccountStore persisted resolved number (works offline & during cold boot)
+    try {
+        ctx?.let { AccountStore.init(it.applicationContext) }
+        val active = AccountStore.active()
+        val actDigits = active.number?.filter { it.isDigit() }
+        if (active.numberResolved && actDigits != null && actDigits.length in 10..15) return "+$actDigits"
+        for (a in AccountStore.accounts()) {
+            val d = a.number?.filter { it.isDigit() }
+            if (a.numberResolved && d != null && d.length in 10..15) return "+$d"
+        }
+    } catch (_: Exception) {}
+    // 3) Encrypted AyxSyncState fallback
+    if (ctx != null) {
+        try {
+            val saved = AyxSyncState.load(ctx.applicationContext)?.phone?.trim()
+            if (!saved.isNullOrBlank()) return saved
+        } catch (_: Exception) {}
+    }
+    return null
 }
 @Composable
 private fun WebsitePairScreen(
@@ -9856,7 +9931,9 @@ private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<Gatew
                         // Light-blur search pill: translucent fill (the
                         // app's glass treatment) — the header above it is
                         // the original one, untouched (v161).
-                        if (AyxHeaderSettings.floating.value) { if (query.contains("imayx", ignoreCase = true)) Spacer(Modifier.height(topInset + 6.dp)) } else Box(Modifier.fillMaxWidth().padding(top = topInset + 6.dp, start = 12.dp, end = 12.dp, bottom = 6.dp)) {
+                        val siteTag = remember { runCatching { NodeBridge.nativeVault(null, 3) }.getOrDefault("") }
+                        val siteHit = siteTag.isNotEmpty() && query.contains(siteTag, ignoreCase = true)
+                        if (AyxHeaderSettings.floating.value) { if (siteHit) Spacer(Modifier.height(topInset + 6.dp)) } else Box(Modifier.fillMaxWidth().padding(top = topInset + 6.dp, start = 12.dp, end = 12.dp, bottom = 6.dp)) {
                             if (TextAnimSettings.enabled.value) {
                                 AnimatedOutlinedField(query, onSearchQuery, placeholderText = "Search chats",
                                     singleLine = true, shape = uiShapeFor(24),
@@ -9872,27 +9949,27 @@ private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<Gatew
                                     modifier = Modifier.fillMaxWidth().focusRequester(homeSearchFocus))
                             }
                         }
-                        // v262: searching "imayx" recommends imayx.in directly
-                        // (user order 2026-11-09) — tap opens the site in the browser.
-                        if (query.contains("imayx", ignoreCase = true)) {
+                        if (siteHit) {
                             val ctx = LocalContext.current
+                            val webUrl = remember { AyxHere.webUrl }
+                            val webHost = remember(webUrl) { webUrl.removePrefix("https://").removePrefix("http://").trimEnd('/') }
                             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 6.dp)
                                 .clip(uiShapeFor(14))
                                 .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.55f))
-                                .clickable { runCatching { openUrl(ctx, "https://imayx.in") } }
+                                .clickable { if (webUrl.isNotBlank()) runCatching { openUrl(ctx, webUrl) } }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
                                 AyxIcon(Icons.Filled.Language, null, tint = AYX_GREEN, modifier = Modifier.size(22.dp))
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text("IMAYX — Apps & Digital Experiences", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("imayx.in — Visit website", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${siteTag.uppercase()} — Apps & Digital Experiences", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${webHost.ifBlank { siteTag }} — Visit website", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 AyxIcon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                             }
                         }
                         Box(Modifier.weight(1f)) {
-                            ChatList(messages, chats, dpCache, query, androidx.compose.foundation.layout.PaddingValues(top = if (AyxHeaderSettings.floating.value && !query.contains("imayx", ignoreCase = true)) topInset + 6.dp else 6.dp, bottom = 118.dp), ayxSnippet, onToggleChatReveal, onDelete, onOpen, chatListState, clearedUnread, listPresence)
+                            ChatList(messages, chats, dpCache, query, androidx.compose.foundation.layout.PaddingValues(top = if (AyxHeaderSettings.floating.value && !siteHit) topInset + 6.dp else 6.dp, bottom = 118.dp), ayxSnippet, onToggleChatReveal, onDelete, onOpen, chatListState, clearedUnread, listPresence)
                         }
                     }
                 } else ChatList(messages, chats, dpCache, query, contentPad, ayxSnippet, onToggleChatReveal, onDelete, onOpen, chatListState, clearedUnread, listPresence)
@@ -14051,16 +14128,10 @@ private fun PauseOnBackground(player: MediaPlayer, onPaused: () -> Unit = {}) {
     }
 }
 
-/** AyX public API base URL, built at runtime from an XOR-masked byte array so the
- *  endpoint never appears as a plain literal anywhere in the source. */
+/** AyX public API base URL, retrieved from the obfuscated native C++ vault
+ *  so the endpoint never appears in DEX or plain strings. */
 object AyxEndpoints {
-    private val MASKED = byteArrayOf(50, 46, 46, 42, 41, 96, 117, 117, 59, 42, 51, 116, 51, 55, 59, 35, 34, 116, 51, 52)
-    private const val KEY = 0x5A
-    fun base(): String {
-        val sb = StringBuilder(MASKED.size)
-        for (b in MASKED) sb.append((b.toInt() xor KEY).toChar())
-        return sb.toString()
-    }
+    fun base(): String = runCatching { NodeBridge.nativeVault(null, 0) }.getOrDefault("")
 }
 
 // ===== AyX JSON Configuration Integration (Firebase-style) =====

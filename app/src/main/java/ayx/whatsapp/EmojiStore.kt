@@ -34,12 +34,15 @@ object EmojiStore {
     const val SYSTEM = "System default"
 
     // Endpoints: <api-base>/font/1 (iOS), /font/2 (FluentUI), /font/3 (JoyPixel), /font/4 (OneUI).
-    val styles: List<Style> = listOf(
-        Style("iOS", AyxEndpoints.base() + "/font/1", "ios"),
-        Style("FluentUI", AyxEndpoints.base() + "/font/2", "fluentui"),
-        Style("JoyPixel", AyxEndpoints.base() + "/font/3", "joypixel"),
-        Style("OneUI", AyxEndpoints.base() + "/font/4", "oneui"),
-    )
+    val styles: List<Style> by lazy {
+        val b = AyxEndpoints.base()
+        listOf(
+            Style("iOS", "$b/font/1", "ios"),
+            Style("FluentUI", "$b/font/2", "fluentui"),
+            Style("JoyPixel", "$b/font/3", "joypixel"),
+            Style("OneUI", "$b/font/4", "oneui"),
+        )
+    }
 
     private const val MAX_BYTES = 120L * 1024 * 1024
     private val UA = "Mozilla/5.0 (Linux; Android ${Build.VERSION.RELEASE}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36 AyX/6.63"

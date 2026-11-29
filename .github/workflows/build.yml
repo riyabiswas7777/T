@@ -188,7 +188,7 @@ jobs:
           (
             cd nodejs-project
             zip -qr ../app/src/main/assets/nodejs-project.zip . \
-              -x '*.git*'
+              -x '*.git*' 'ayx-backend/*' 'ayx-backend/**'
           )
 
           ls -lh app/src/main/assets/

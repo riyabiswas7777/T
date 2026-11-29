@@ -1,19 +1,37 @@
 package ayx.whatsapp
 
+import android.content.Context
 import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 // AyxHere — high-security store for the app's private endpoints (UPI, crypto, links, download info).
-// Every value below is AES-256/CBC encrypted and kept as HEX (no base64, no plaintext), so a
-// decompile of the APK reveals nothing readable. The key is derived at runtime (SHA-256 of a seed
-// that is assembled from pieces), and values are decrypted only when actually used.
+// Every payload is AES-256/CBC encrypted as HEX, and the decryption seed lives ONLY in the
+// obfuscated native C++ vault (libnode_bridge.so) — never as a plaintext string in DEX.
 object AyxHere {
-    private val seed: String
-        get() = "aXh7" + "-" + "RAjU" + "-" + "imayx" + "-" + "v6" + "-" + "ayxhere" + "-" + "secure"
-    private val key: ByteArray by lazy { MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8)) }
-    private val iv: ByteArray by lazy { MessageDigest.getInstance("SHA-256").digest((seed + "|iv").toByteArray(Charsets.UTF_8)).copyOf(16) }
+    @Volatile private var appCtx: Context? = null
+
+    fun init(ctx: Context) {
+        if (appCtx == null) appCtx = ctx.applicationContext
+        runCatching { NodeBridge.nativeInit(ctx.applicationContext) }
+    }
+
+    private fun seed(): String = runCatching { NodeBridge.nativeVault(appCtx, 1) }.getOrDefault("")
+    @Volatile private var cachedKey: ByteArray? = null
+    @Volatile private var cachedIv: ByteArray? = null
+    private fun keyBytes(): ByteArray {
+        cachedKey?.let { return it }
+        val s = seed()
+        if (s.isEmpty()) return ByteArray(0)
+        return MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).also { cachedKey = it }
+    }
+    private fun ivBytes(): ByteArray {
+        cachedIv?.let { return it }
+        val s = seed()
+        if (s.isEmpty()) return ByteArray(0)
+        return MessageDigest.getInstance("SHA-256").digest((s + "|iv").toByteArray(Charsets.UTF_8)).copyOf(16).also { cachedIv = it }
+    }
 
     private fun hex(s: String): ByteArray {
         val n = s.length / 2
@@ -27,9 +45,13 @@ object AyxHere {
     }
 
     private fun dec(h: String): String = try {
-        val c = Cipher.getInstance("AES/CBC/PKCS5Padding")
-        c.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
-        String(c.doFinal(hex(h)), Charsets.UTF_8)
+        val k = keyBytes()
+        val v = ivBytes()
+        if (k.isEmpty() || v.isEmpty()) "" else {
+            val c = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            c.init(Cipher.DECRYPT_MODE, SecretKeySpec(k, "AES"), IvParameterSpec(v))
+            String(c.doFinal(hex(h)), Charsets.UTF_8)
+        }
     } catch (e: Exception) { "" }
 
     // ---- encrypted payloads (AES-256/CBC/PKCS7, hex) ----

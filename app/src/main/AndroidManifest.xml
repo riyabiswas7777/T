@@ -31,6 +31,7 @@
          let the crash-report mail chooser see every mail app. Not a
          permission; no new data access. -->
     <queries>
+        <package android:name="com.google.android.gm" />
         <intent>
             <action android:name="android.intent.action.SENDTO" />
             <data android:scheme="mailto" />

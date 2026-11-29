@@ -53,6 +53,8 @@ class NodeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        NodeBridge.nativeInit(applicationContext)
+        AyxHere.init(applicationContext)
         // v147: make sure gateway-process crashes are captured too, even
         // when the process was started by the service before any UI ran.
         CrashReporter.install(applicationContext)

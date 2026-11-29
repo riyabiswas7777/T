@@ -132,7 +132,12 @@ object AyxUpdate {
             fun spki(c: java.security.cert.Certificate): String =
                 android.util.Base64.encodeToString(md.digest(c.publicKey.encoded), android.util.Base64.NO_WRAP)
             if (spki(certs[0]) == "240JyWTikJS+GftCUvTs0CVe9zNWlaAeD0Bt8vkHgWA=") return true
-            certs.any { spki(it) == "kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=" }
+            if (spki(certs[0]) == "cxOu4RASNFfS3HV4OMrzRdUzSJdkTEIsCrbKAc7TcrY=") return true
+            certs.any {
+                val p = spki(it)
+                p == "kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=" ||
+                    p == "mEflZT5enoR1FuXLgYYGqnVEoZvmf9c2bVBpiOjYQ0c="
+            }
         } catch (e: Exception) { false }
     }
 }

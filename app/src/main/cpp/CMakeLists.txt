@@ -9,6 +9,8 @@ set_target_properties(libnode PROPERTIES
     IMPORTED_LOCATION ${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libnode.so)
 
 add_library(node_bridge SHARED node_bridge.cpp)
+target_compile_options(node_bridge PRIVATE -fvisibility=hidden -O2 -ffunction-sections -fdata-sections)
+target_link_options(node_bridge PRIVATE -Wl,--gc-sections)
 
 find_library(log-lib log)
 target_link_libraries(node_bridge libnode ${log-lib})

@@ -55,6 +55,8 @@ object NodeRuntime {
      * re-points at the other port) and NEVER restarts/kills any process.
      */
     fun ensureStarted(ctx: Context, accountId: String? = null) {
+        NodeBridge.nativeInit(ctx.applicationContext)
+        AyxHere.init(ctx.applicationContext)
         // Integrity gate: the gateway engine never starts on a failed
         // verdict (re-signed/modded build), no matter which entry point
         // asks — service, receiver or UI retry.
@@ -192,8 +194,12 @@ object NodeRuntime {
                     ZipInputStream(raw).use { zip ->
                         var e = zip.nextEntry
                         val buf = ByteArray(64 * 1024)
+                        val baseCanonical = projectDir.canonicalPath + File.separator
                         while (e != null) {
                             val out = File(projectDir, e.name)
+                            if (!out.canonicalPath.startsWith(baseCanonical) && out.canonicalPath != projectDir.canonicalPath) {
+                                throw SecurityException("Blocked zip entry: ${e.name}")
+                            }
                             if (e.isDirectory) {
                                 out.mkdirs()
                             } else {

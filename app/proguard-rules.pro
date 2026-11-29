@@ -62,10 +62,13 @@
 -dontwarn javax.annotation.concurrent.**
 
 # --- Release hardening ---
-# Strip debug logging from release builds (Log.d/v). Keep w/e/i for diagnostics.
+# Tighten obfuscation and strip debug/info logging from release builds (keep w/e).
+-repackageclasses 'a'
+-allowaccessmodification
 -assumenosideeffects class android.util.Log {
     public static int d(...);
     public static int v(...);
+    public static int i(...);
 }
 
 # --- Deliberately NOT added ---------------------------------------------------

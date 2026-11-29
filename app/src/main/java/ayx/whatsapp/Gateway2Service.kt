@@ -70,6 +70,8 @@ class Gateway2Service : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        NodeBridge.nativeInit(applicationContext)
+        AyxHere.init(applicationContext)
         CrashReporter.install(applicationContext)
         acquireLocks()
     }

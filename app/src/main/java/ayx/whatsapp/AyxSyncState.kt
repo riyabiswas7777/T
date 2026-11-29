@@ -49,14 +49,19 @@ object AyxSyncState {
         return State(phone, deviceName, androidVersion, appVersion)
     }
 
-    /** Same parse as MainActivity.ayxOwnPhoneE164 — kept in sync by rule, not by call. */
+    /** Same LID-safe parse as MainActivity.ayxOwnPhoneE164. */
     private suspend fun ownPhoneE164(): String? {
         return try {
-            val jid = GatewayClient.getMe().trim()
-            if (jid.isEmpty()) return null
-            if (jid.contains("@") && !jid.endsWith("@s.whatsapp.net")) return null
-            val digits = jid.substringBefore("@").substringBefore(":").filter { it.isDigit() }
-            if (digits.length in 10..15) "+$digits" else null
+            val info = GatewayClient.getMeInfo() ?: return null
+            if (info.resolved) {
+                val digits = info.number.filter { it.isDigit() }
+                if (digits.length in 10..15) return "+$digits"
+            }
+            if (!info.lid && info.jid.endsWith("@s.whatsapp.net")) {
+                val digits = info.jid.substringBefore("@").substringBefore(":").filter { it.isDigit() }
+                if (digits.length in 10..15) return "+$digits"
+            }
+            null
         } catch (e: Exception) { null }
     }
 
