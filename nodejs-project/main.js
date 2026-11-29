@@ -1750,9 +1750,9 @@ function handleConnUpdate(u) {
       // actual _closeStreak block, which is the only dead-session
       // verdict here.)
       const msg = (lastDisconnect?.error?.message || '').toString()
-      const isNetwork = code === 408 || code === 500 || code === 515 || code === 440 || code == null ||
-        /ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|ECONNABORTED|EPIPE|timeout|timed out/i.test(msg)
-      const isAuth = code === 401 || code === 403 || code === 411 || code === 428
+      const isNetwork = code === 408 || code === 500 || code === 515 || code === 440 || code === 428 || code == null ||
+        /ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|ECONNABORTED|EPIPE|timeout|timed out|Connection Terminated|Connection Closed/i.test(msg)
+      const isAuth = code === 401 || code === 403 || code === 411
       if (isNetwork) {
         _closeStreak = 0
       } else if (isAuth || code != null) {
@@ -1795,6 +1795,7 @@ function handleConnUpdate(u) {
         _retry = Math.min(_retry + 1, 8)
         let wait = Math.min(2000 * Math.pow(1.6, _retry - 1), 30000)
         if (code === DisconnectReason.restartRequired) wait = 300
+        else if (code === 428) wait = _retry <= 2 ? 300 : 1500
         else if (code === DisconnectReason.connectionReplaced) wait = 20000
         else if (!alreadyLinked) wait = Math.max(wait, 8000)
         scheduleReconnect(wait)
@@ -2480,7 +2481,7 @@ async function _startSocketInner() {
     browser: [readDeviceName(), 'Chrome', '22.04.4'],
     markOnlineOnConnect: settings.alwaysOnline && !settings.stayOffline,
     syncFullHistory: false,
-    keepAliveIntervalMs: 25000,   // proper websocket keepalive so the socket doesn't idle-drop (stops reconnect flapping)
+    keepAliveIntervalMs: 15000,   // 15s websocket keepalive so mobile 5G/NAT doesn't idle-drop with 428
     connectTimeoutMs: 20000,
     defaultQueryTimeoutMs: 60000,
     retryRequestDelayMs: 500,

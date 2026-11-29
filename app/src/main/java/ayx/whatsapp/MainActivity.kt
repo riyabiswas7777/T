@@ -6334,23 +6334,43 @@ private fun SettingsHomeRow(icon: androidx.compose.ui.graphics.vector.ImageVecto
 
 @Composable
 private fun StatusCard(status: GatewayClient.Status) {
-    val connected = status.registered && status.connection == "open"
+    var liveStatus by remember { mutableStateOf(status) }
+    LaunchedEffect(status) { liveStatus = status }
+    LaunchedEffect(Unit) {
+        while (true) {
+            runCatching { GatewayClient.getStatus() }.getOrNull()?.let { liveStatus = it }
+            delay(1500)
+        }
+    }
+    val rawConnected = liveStatus.registered && liveStatus.connection == "open"
+    var graceReconnect by remember { mutableStateOf(false) }
+    LaunchedEffect(rawConnected, liveStatus.needRelogin, liveStatus.hasQr) {
+        if (rawConnected || liveStatus.needRelogin || liveStatus.hasQr || !liveStatus.registered) {
+            graceReconnect = false
+        } else {
+            graceReconnect = true
+            delay(3500)
+            graceReconnect = false
+        }
+    }
+    val connected = rawConnected || graceReconnect
     // v298: honest status — "Reconnecting…" used to show for a dead session
     // (needRelogin) and while a QR was waiting, which is how the app got
     // stuck on it. The title now says what is actually true.
     val title = when {
         connected -> "Connected"
-        status.needRelogin -> "Session expired"
-        status.hasQr -> "Scan QR to link"
-        status.registered -> "Reconnecting…"
+        liveStatus.needRelogin -> "Session expired"
+        liveStatus.hasQr -> "Scan QR to link"
+        liveStatus.registered -> "Reconnecting…"
         else -> "Not linked"
     }
     val subtitle = when {
-        status.needRelogin -> "Scan the QR again to link"
-        status.hasQr -> "Engine up · waiting for QR scan"
-        else -> "Engine " + (if (status.reachable) "up" else "down") + " · " + status.connection + " · linked " + (if (status.registered) "yes" else "no")
+        liveStatus.needRelogin -> "Scan the QR again to link"
+        liveStatus.hasQr -> "Engine up · waiting for QR scan"
+        graceReconnect -> "Engine up · connected · linked yes"
+        else -> "Engine " + (if (liveStatus.reachable) "up" else "down") + " · " + liveStatus.connection + " · linked " + (if (liveStatus.registered) "yes" else "no")
     }
-    val dot = when { connected -> OK_GREEN; status.needRelogin -> ERR_RED; status.hasQr -> WARN_AMBER; status.connection == "connecting" -> WARN_AMBER; else -> ERR_RED }
+    val dot = when { connected -> OK_GREEN; liveStatus.needRelogin -> ERR_RED; liveStatus.hasQr -> WARN_AMBER; liveStatus.connection == "connecting" -> WARN_AMBER; else -> ERR_RED }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var reconnecting by remember { mutableStateOf(false) }
@@ -6369,7 +6389,7 @@ private fun StatusCard(status: GatewayClient.Status) {
             // → "Unlink / reset"); the status poll then flips the app to
             // the link/QR screen on its own. No "Reconnect" here: retrying
             // a dead session is exactly what kept it stuck.
-            if (!connected && status.needRelogin && status.reachable) {
+            if (!connected && liveStatus.needRelogin && liveStatus.reachable) {
                 Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = {
@@ -6391,7 +6411,7 @@ private fun StatusCard(status: GatewayClient.Status) {
             }
             // v223: Manual reconnect button when stuck in "Reconnecting..."
             // (not when the session is dead or a QR is waiting).
-            if (!connected && status.registered && status.reachable && !status.needRelogin && !status.hasQr) {
+            if (!connected && liveStatus.registered && liveStatus.reachable && !liveStatus.needRelogin && !liveStatus.hasQr) {
                 Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = {
