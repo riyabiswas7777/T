@@ -6338,7 +6338,7 @@ private fun StatusCard(status: GatewayClient.Status) {
     LaunchedEffect(status) { liveStatus = status }
     LaunchedEffect(Unit) {
         while (true) {
-            runCatching { GatewayClient.getStatus() }.getOrNull()?.let { liveStatus = it }
+            runCatching { GatewayClient.status() }.getOrNull()?.let { liveStatus = it }
             delay(1500)
         }
     }
