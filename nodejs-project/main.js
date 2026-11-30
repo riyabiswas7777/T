@@ -349,6 +349,34 @@ try {
   if (Array.isArray(loadedD)) statusDeleted = loadedD.filter(x => x && x.id && x.ts && x.ts > cutoffD)
 } catch (_) { statusDeleted = [] }
 
+const LAST_SEEN_FILE = path.join(DATA_DIR, 'lastseen.json')
+const lastSeenCache = new Map()  // jid -> epochSec (persisted for hidden-last-seen contacts)
+try {
+  const rawLs = JSON.parse(fs.readFileSync(LAST_SEEN_FILE, 'utf8'))
+  if (rawLs && typeof rawLs === 'object') {
+    for (const [k, v] of Object.entries(rawLs)) if (Number(v) > 0) lastSeenCache.set(k, Number(v))
+  }
+} catch (_) {}
+let _lsSaveTimer = null
+function saveLastSeenDebounced() {
+  if (_lsSaveTimer) return
+  _lsSaveTimer = setTimeout(() => {
+    _lsSaveTimer = null
+    try { fs.writeFileSync(LAST_SEEN_FILE, JSON.stringify(Object.fromEntries(lastSeenCache))) } catch (_) {}
+  }, 3000)
+}
+function recordLastSeen(jid, sec) {
+  if (!jid || !sec || sec <= 0) return
+  const k = baseJid(canon(jid))
+  if (!k || k === 'status@broadcast' || k.endsWith('@g.us')) return
+  const prev = lastSeenCache.get(k) || 0
+  if (sec > prev) {
+    lastSeenCache.set(k, sec)
+    if (lastSeenCache.size > 1500) { const fk = lastSeenCache.keys().next().value; lastSeenCache.delete(fk) }
+    saveLastSeenDebounced()
+  }
+}
+
 // FULL CHAT LIST (BUG FIX: chat list showed only chats that had a message
 // in the 500-entry msgLog / 200-item /messages page — chats with no recent
 // messages, or whose messages fell out of the cap, were silently missing,
@@ -1720,7 +1748,33 @@ function handleConnUpdate(u) {
     presenceSubscribed.clear()   // re-subscribe presence on the fresh socket
     // No gateway-side outbox flush: the app's SendQueue owns the queue
     // (see note above) and flushes on its own poll loop.
-    setTimeout(async () => { try { const ls = new Set(); for (const e of msgLog) if (e && String(e.chat).endsWith('@lid')) ls.add(e.chat); for (const st of statuses) if (st && !st.mine && String(st.sender).endsWith('@lid')) ls.add(baseJid(st.sender)); for (const l of ls) await resolveLid(l) } catch (_) {} }, 4000)
+    setTimeout(async () => {
+      try {
+        const ls = new Set()
+        for (const e of msgLog) if (e && String(e.chat).endsWith('@lid')) ls.add(e.chat)
+        for (const st of statuses) if (st && !st.mine && String(st.sender).endsWith('@lid')) ls.add(baseJid(st.sender))
+        for (const l of ls) await resolveLid(l)
+      } catch (_) {}
+      // Subscribe presence for top 25 recent 1-on-1 chats so hidden last-seen
+      // online/offline transitions are captured even before opening the chat.
+      try {
+        const recent = []
+        const seen = new Set()
+        for (const e of msgLog) {
+          if (!e || !e.chat) continue
+          const j = canon(e.chat)
+          if (j.endsWith('@s.whatsapp.net') && !seen.has(j)) { seen.add(j); recent.push(j); if (recent.length >= 25) break }
+        }
+        for (const j of recent) {
+          if (!sock || status.connection !== 'open') break
+          if (!presenceSubscribed.has(j)) {
+            presenceSubscribed.set(j, Date.now())
+            await sock.presenceSubscribe(j).catch(() => {})
+            await new Promise(r => setTimeout(r, 250))
+          }
+        }
+      } catch (_) {}
+    }, 4000)
     applyPresence()
   }
 
@@ -2083,6 +2137,7 @@ async function handleMessagesBatch({ messages, type }) {
         continue
       }
       const ts = msg.messageTimestamp ? Number(msg.messageTimestamp) * 1000 : Date.now()
+      if (!fromMe) recordLastSeen(sender || chatJid, Math.floor(ts / 1000))
       const entry = { chat: chatJid, name: resolveName(msg, chatJid), sender, fromMe, text: extractText(msg.message), buttons: extractButtons(msg.message), ts, id }
       // Group chats: attach the Baileys GROUP SUBJECT as chatName. entry.name
       // is the SENDER's pushName for group messages — the app must use
@@ -2573,17 +2628,27 @@ async function _startSocketInner() {
       const b = baseJid(rawId)
       const prev = presences.get(b)
       const state = val.lastKnownPresence || 'unavailable'
+      const nowSec = Math.floor(Date.now() / 1000)
       let ls = val.lastSeen || null
-      if (!ls && state === 'unavailable' && prev && prev.presence === 'available') {
-        ls = Math.floor(Date.now() / 1000)
-      } else if (!ls && prev && prev.lastSeen) {
-        ls = prev.lastSeen
+      if (state === 'available' || state === 'composing' || state === 'recording') {
+        ls = ls || nowSec
+        recordLastSeen(b, ls)
+      } else if (!ls && prev && (prev.presence === 'available' || prev.presence === 'composing' || prev.presence === 'recording')) {
+        ls = nowSec
+        recordLastSeen(b, ls)
+      } else if (ls) {
+        recordLastSeen(b, ls)
+      } else {
+        ls = (prev && prev.lastSeen) || lastSeenCache.get(canon(b)) || lastSeenCache.get(b) || null
       }
       const rec = { presence: state, lastSeen: ls }
       presences.set(b, rec)
       try {
         const c = await resolveLid(rawId)
-        if (c && c !== b) presences.set(c, rec)
+        if (c && c !== b) {
+          presences.set(c, rec)
+          if (ls) recordLastSeen(c, ls)
+        }
       } catch (_) {}
     }
     for (const [key, val] of Object.entries(p)) {
@@ -2772,7 +2837,8 @@ app.get('/presence', async (req, res) => {
   }
   const altLid = pnToLid.get(canon(jid)) || pnToLid.get(baseJid(jid))
   const p = presences.get(canon(jid)) || presences.get(baseJid(jid)) || presences.get(jid) || (altLid && presences.get(altLid)) || { presence: 'unavailable', lastSeen: null }
-  res.json(p)
+  const fallbackLs = p.lastSeen || lastSeenCache.get(canon(jid)) || lastSeenCache.get(baseJid(jid)) || (altLid && lastSeenCache.get(altLid)) || null
+  res.json({ presence: p.presence || 'unavailable', lastSeen: fallbackLs })
 })
 
 // Group subject (group name) for a group jid — the app's group rows and
@@ -3383,11 +3449,14 @@ app.post('/status/post', async (req, res) => {
     const caption = String(req.body?.caption || '')
     const songTitle = String(req.body?.songTitle || '')
     const songArtist = String(req.body?.songArtist || '')
+    const mentionJids = Array.isArray(req.body?.mentions) ? req.body.mentions.map(String).filter(Boolean) : []
     if (!b64) return res.status(400).json({ ok: false, error: 'no data' })
     const buf = Buffer.from(b64, 'base64')
     if (!buf || buf.length === 0) return res.status(400).json({ ok: false, error: 'empty media' })
     diag.push('bytes=' + buf.length)
-    const content = type === 'video' ? { video: buf, caption } : { image: buf, caption }
+    const content = type === 'video'
+      ? { video: buf, caption, ...(mentionJids.length ? { mentions: mentionJids } : {}) }
+      : { image: buf, caption, ...(mentionJids.length ? { mentions: mentionJids } : {}) }
     const audience = String(req.body?.audience || 'all')
     const selJids = Array.isArray(req.body?.jids) ? req.body.jids : []
     const set = new Set()
@@ -3398,6 +3467,7 @@ app.post('/status/post', async (req, res) => {
     if (audience === 'only') jids = selJids
     else if (audience === 'except') jids = all.filter(j => !selJids.includes(j))
     else jids = Array.from(new Set([...all, ...selJids]))   // 'all': union gateway-known + client-supplied contacts
+    for (const mj of mentionJids) if (mj && !jids.includes(mj)) jids.push(mj)
     try { const meJid = sock?.user?.id?.split(':')[0] + '@s.whatsapp.net'; if (meJid && !jids.includes(meJid)) jids.push(meJid) } catch (_) {}
     diag.push('recipients=' + jids.length)
     if (jids.length === 0) { diag.push('WARN:no-recipients') }

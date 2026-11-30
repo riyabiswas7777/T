@@ -2443,7 +2443,8 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             val bytes = if (rawBytes != null && !isJpeg(rawBytes)) {
                                 withContext(Dispatchers.IO) { convertToJpeg(rawBytes) } ?: rawBytes
                             } else rawBytes
-                            if (bytes != null) { notify("Uploading status…"); val res = GatewayClient.postStatusBytes(t, bytes, caption, audience, recipients); notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
+                            val mList = StatusDraftExtras.mentions
+                            if (bytes != null) { notify("Uploading status…"); val res = GatewayClient.postStatusBytes(t, bytes, caption, audience, recipients, mentions = mList); StatusDraftExtras.mentions = emptyList(); notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
                         } else {
                             // Video, no song: trim + mute apply for real (no re-encode, sample copy).
                             // V1: NEVER silently skip — every failure path notifies the user explicitly.
@@ -2484,7 +2485,8 @@ fun GatewayApp(updateBlur: Boolean = false) {
                                     null
                                 }
                             }
-                            if (videoFile != null && videoFile.exists() && videoFile.length() > 0L) { notify("Uploading status…"); val res = GatewayClient.postStatusFile(t, videoFile, caption, audience, recipients); runCatching { videoFile.delete() }; notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
+                            val mList = StatusDraftExtras.mentions
+                            if (videoFile != null && videoFile.exists() && videoFile.length() > 0L) { notify("Uploading status…"); val res = GatewayClient.postStatusFile(t, videoFile, caption, audience, recipients, mentions = mList); StatusDraftExtras.mentions = emptyList(); runCatching { videoFile.delete() }; notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
                             else if (videoFile != null) notify("❌ Video file is empty")
                         }
                     } else {
@@ -2551,7 +2553,9 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             notify("Uploading…")
                             // OOM fix: stream the file — never readBytes() a
                             // whole video into RAM (a ~96 MB bake OOMed).
-                            val res = withContext(Dispatchers.IO) { GatewayClient.postStatusFile("video", finalMp4, caption, audience, recipients, song?.title ?: "", song?.artist ?: "") }
+                            val mList = StatusDraftExtras.mentions
+                            val res = withContext(Dispatchers.IO) { GatewayClient.postStatusFile("video", finalMp4, caption, audience, recipients, song?.title ?: "", song?.artist ?: "", mentions = mList) }
+                            StatusDraftExtras.mentions = emptyList()
                             notify((if (res.first) "✅ " else "❌ ") + res.second)
                             runCatching { finalMp4.delete() }
                             if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) }
@@ -4231,12 +4235,6 @@ private fun ChatDetail(
     val textAnimBus = remember { TextAnimBus() }
     var attachMenu by remember { mutableStateOf(false) }
     var replyTo by remember { mutableStateOf<GatewayClient.Msg?>(null) }
-    val haptic = LocalHapticFeedback.current
-    val onSmoothLongPress: (GatewayClient.Msg) -> Unit = { msg ->
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        onSelModeChange(true)
-        msg.id?.let { id -> if (id !in selIds) selIds.add(id) }
-    }
     var reactMsg by remember { mutableStateOf<GatewayClient.Msg?>(null) }
     // iOS-style selection: window bounds of the long-pressed bubble, captured
     // at press time so the action sheet can float its copy at the message's
@@ -4634,7 +4632,7 @@ private fun ChatDetail(
                                 selMode = selMode, selected = m.id != null && m.id in selIds,
                                 onToggleSelect = { mm -> mm.id?.let { if (it in selIds) selIds.remove(it) else selIds.add(it); if (selIds.isEmpty()) onExitSel() } },
                                 onTranslate = { onTranslateMsg(it) },
-                                onLongClick = { reactAnchor = itemBounds; onSmoothLongPress(it) },
+                                onLongClick = { reactAnchor = itemBounds; reactMsg = it },
                                 onPhoneClick = { number ->
                                     try {
                                         AppNav.pendingOpenChat.value = number + "@s.whatsapp.net"
@@ -4649,7 +4647,7 @@ private fun ChatDetail(
                                 selMode = selMode,
                                 isSelected = { mm -> mm.id != null && mm.id in selIds },
                                 onToggleSelect = { mm -> mm.id?.let { if (it in selIds) selIds.remove(it) else selIds.add(it); if (selIds.isEmpty()) onExitSel() } },
-                                onLongClick = { reactAnchor = itemBounds; onSmoothLongPress(it) })
+                                onLongClick = { reactAnchor = itemBounds; reactMsg = it })
                         }
                     }
                 }
@@ -4682,41 +4680,6 @@ private fun ChatDetail(
             ) { AyxIcon(Icons.Filled.KeyboardArrowDown, "jump to latest") }
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-        val selSingleMsg = if (selMode && selIds.size == 1) rows.firstOrNull { it.id != null && it.id in selIds } else null
-        AnimatedVisibility(
-            visible = selSingleMsg != null,
-            enter = fadeIn(tween(160)) + expandVertically(tween(180)),
-            exit = fadeOut(tween(130)) + shrinkVertically(tween(150)),
-        ) {
-            selSingleMsg?.let { sm ->
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-                    shadowElevation = 10.dp,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-                ) {
-                    Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                            listOf("👍", "❤️", "😂", "😮", "😢", "🙏").forEach { emoji ->
-                                Text(
-                                    emoji,
-                                    fontSize = 22.sp,
-                                    modifier = Modifier.clip(CircleShape).clickable { onReact(sm, emoji); onExitSel() }.padding(6.dp),
-                                )
-                            }
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                            TextButton(onClick = { replyTo = sm; onExitSel() }) { Text("Reply") }
-                            TextButton(onClick = { clipboard.setText(AnnotatedString(sm.text)); onExitSel() }) { Text("Copy") }
-                            TextButton(onClick = { onForward(sm); onExitSel() }) { Text("Forward") }
-                            TextButton(onClick = { reactMsg = sm }) { Text("More") }
-                        }
-                    }
-                }
-            }
-        }
         // v177 (user): the swipe-reply preview is a SMOOTH BLURRED ROUNDED
         // BOX — the composer card's own frosted language (rounded clip +
         // translucent surface) — instead of a bare row floating over the
@@ -10576,6 +10539,17 @@ private fun CaptionFieldTint(): Color {
     return Color.White.copy(alpha = if (imeUp) 0.13f else 0.07f)
 }
 
+private object StatusDraftExtras {
+    var mentions: List<String> = emptyList()
+}
+
+private fun loadCloseFriends(ctx: Context): Set<String> =
+    ctx.getSharedPreferences("status_close_friends", Context.MODE_PRIVATE).getStringSet("jids", emptySet()) ?: emptySet()
+
+private fun saveCloseFriends(ctx: Context, jids: Set<String>) {
+    ctx.getSharedPreferences("status_close_friends", Context.MODE_PRIVATE).edit().putStringSet("jids", jids).apply()
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, onUpload: (String, String, List<String>, GatewayClient.Song?, Long, Long, List<Pair<Long, String>>, Float, Float, Int, Boolean, ByteArray?, Long, Long, Boolean, Uri?, String, Boolean) -> Unit, onCancel: () -> Unit) {
@@ -10584,6 +10558,8 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
     var audience by remember { mutableStateOf("all") }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var pickAudience by remember { mutableStateOf(false) }
+    var mentions by remember { mutableStateOf(setOf<String>()) }
+    var pickMentions by remember { mutableStateOf(false) }
     var song by remember { mutableStateOf<GatewayClient.Song?>(null) }
     var trimStart by remember { mutableStateOf(0L) }
     var trimEnd by remember { mutableStateOf(15000L) }
@@ -11557,9 +11533,30 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                             modifier = Modifier.fillMaxWidth())
                                     }
                                 }
+                                Spacer(Modifier.width(6.dp))
+                                Box(
+                                    Modifier.height(44.dp).clip(RoundedCornerShape(22.dp))
+                                        .background(if (mentions.isNotEmpty()) AYX_GREEN.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.12f))
+                                        .border(1.dp, if (mentions.isNotEmpty()) AYX_GREEN else Color.White.copy(alpha = 0.2f), RoundedCornerShape(22.dp))
+                                        .clickable { pickMentions = true }
+                                        .padding(horizontal = 12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        if (mentions.isEmpty()) "@" else "@${mentions.size}",
+                                        color = if (mentions.isNotEmpty()) AYX_GREEN else Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        style = MaterialTheme.typography.titleMedium,
+                                    )
+                                }
                                 Spacer(Modifier.width(8.dp))
                                 FilledIconButton(enabled = mediaUri != null,
-                                    onClick = { onUpload(caption.trim(), audience, selected.toList(), song, trimStart, trimEnd, if (lyricsHidden) emptyList() else displayLyrics, lyricY, lyricScale, animStyle, romanize, editedBytes, vTrimStart, vTrimEnd, videoMuted, mediaUri, mediaType, lyricsHidden) },
+                                    onClick = {
+                                        StatusDraftExtras.mentions = mentions.toList()
+                                        val finalAud = if (audience == "close_friends") "only" else audience
+                                        val finalJids = if (audience == "close_friends") loadCloseFriends(ctx).toList() else selected.toList()
+                                        onUpload(caption.trim(), finalAud, finalJids, song, trimStart, trimEnd, if (lyricsHidden) emptyList() else displayLyrics, lyricY, lyricScale, animStyle, romanize, editedBytes, vTrimStart, vTrimEnd, videoMuted, mediaUri, mediaType, lyricsHidden)
+                                    },
                                     modifier = Modifier.size(48.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = AYX_GREEN)) { AyxIcon(Icons.AutoMirrored.Filled.Send, "upload", tint = Color.White) }
                             }
                         }
@@ -11569,7 +11566,8 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
             }
         }
     }
-    if (pickAudience) AudienceSheet(contacts, audience, selected) { a, sset -> audience = a; selected = sset; pickAudience = false }
+    if (pickAudience) AudienceSheet(ctx, contacts, audience, selected) { a, sset -> audience = a; selected = sset; pickAudience = false }
+    if (pickMentions) MentionsSheet(contacts, mentions) { mset -> mentions = mset; pickMentions = false }
     if (lyricsStyleOpen) {
         AlertDialog(
             onDismissRequest = { lyricsStyleOpen = false },
@@ -12007,37 +12005,99 @@ private fun ManualLyricsDialog(onDone: (List<String>) -> Unit, onCancel: () -> U
 }
 
 @Composable
-private fun AudienceSheet(contacts: List<DeviceContact>, audienceIn: String, selectedIn: Set<String>, onDone: (String, Set<String>) -> Unit) {
-    var aud by remember { mutableStateOf(audienceIn) }
+private fun MentionsSheet(contacts: List<DeviceContact>, selectedIn: Set<String>, onDone: (Set<String>) -> Unit) {
     var sel by remember { mutableStateOf(selectedIn) }
     var q by remember { mutableStateOf("") }
     val filtered = remember(contacts, q) { if (q.isBlank()) contacts else contacts.filter { it.name.contains(q, true) || it.number.contains(q) } }
-    Dialog(onDismissRequest = { onDone(aud, sel) }) {
-        StyledSurface(shape = uiShapeFor(16), color = dialogBg()) {
+    Dialog(onDismissRequest = { onDone(sel) }) {
+        StyledSurface(shape = uiShapeFor(20), color = dialogBg()) {
             Column(Modifier.padding(14.dp).heightIn(max = 560.dp)) {
-                Text("Status privacy", fontWeight = FontWeight.Bold)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Add mentions", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                        Text("${sel.size} selected · Mention people to notify them", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(q, { q = it }, placeholder = { Text("Search contacts") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 340.dp)) {
+                    itemsIndexed(filtered) { _, c ->
+                        val jid = c.number + "@s.whatsapp.net"
+                        Row(Modifier.fillMaxWidth().clickable { sel = if (jid in sel) sel - jid else sel + jid }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(jid in sel, { checked -> sel = if (checked) sel + jid else sel - jid })
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(c.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                                Text(c.number, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+                Button(onClick = { onDone(sel) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Done (${sel.size})") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudienceSheet(ctx: Context, contacts: List<DeviceContact>, audienceIn: String, selectedIn: Set<String>, onDone: (String, Set<String>) -> Unit) {
+    var aud by remember { mutableStateOf(audienceIn) }
+    var sel by remember { mutableStateOf(if (audienceIn == "close_friends") loadCloseFriends(ctx) else selectedIn) }
+    var q by remember { mutableStateOf("") }
+    val filtered = remember(contacts, q) { if (q.isBlank()) contacts else contacts.filter { it.name.contains(q, true) || it.number.contains(q) } }
+    Dialog(onDismissRequest = { if (aud == "close_friends") saveCloseFriends(ctx, sel); onDone(aud, sel) }) {
+        StyledSurface(shape = uiShapeFor(20), color = dialogBg()) {
+            Column(Modifier.padding(14.dp).heightIn(max = 580.dp)) {
+                Text("Choose audience", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(6.dp))
                 AudRadio("My contacts", aud == "all") { aud = "all" }
                 AudRadio("My contacts except…", aud == "except") { aud = "except" }
                 AudRadio("Only share with…", aud == "only") { aud = "only" }
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        aud = "close_friends"
+                        sel = loadCloseFriends(ctx)
+                    }.padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = aud == "close_friends", onClick = {
+                        aud = "close_friends"
+                        sel = loadCloseFriends(ctx)
+                    })
+                    Spacer(Modifier.width(6.dp))
+                    AyxIcon(Icons.Filled.Favorite, null, tint = Color(0xFFA855F7), modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Close friends")
+                        val cfCount = if (aud == "close_friends") sel.size else loadCloseFriends(ctx).size
+                        Text(if (cfCount > 0) "$cfCount people" else "Include people", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
                 if (aud != "all") {
                     if (TextAnimSettings.enabled.value) {
                         AnimatedOutlinedField(q, { q = it }, placeholderText = "Search", singleLine = true, shape = RoundedCornerShape(4.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
                     } else {
                         OutlinedTextField(q, { q = it }, placeholder = { Text("Search") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
                     }
-                    LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                    LazyColumn(Modifier.heightIn(max = 310.dp)) {
                         itemsIndexed(filtered) { _, c ->
                             val jid = c.number + "@s.whatsapp.net"
-                            Row(Modifier.fillMaxWidth().clickable { sel = if (jid in sel) sel - jid else sel + jid }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(jid in sel, { checked -> sel = if (checked) sel + jid else sel - jid })
+                            Row(Modifier.fillMaxWidth().clickable {
+                                sel = if (jid in sel) sel - jid else sel + jid
+                                if (aud == "close_friends") saveCloseFriends(ctx, sel)
+                            }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(jid in sel, { checked ->
+                                    sel = if (checked) sel + jid else sel - jid
+                                    if (aud == "close_friends") saveCloseFriends(ctx, sel)
+                                })
                                 Spacer(Modifier.width(6.dp))
                                 Text(c.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
                 }
-                Button(onClick = { onDone(aud, sel) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Done") }
+                Button(onClick = { if (aud == "close_friends") saveCloseFriends(ctx, sel); onDone(aud, sel) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Done") }
             }
         }
     }
