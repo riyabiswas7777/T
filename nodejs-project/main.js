@@ -2762,10 +2762,11 @@ app.get('/presence', async (req, res) => {
   let lid = pnToLid.get(canon(jid)) || pnToLid.get(baseJid(jid))
   if (!lid && sock.signalRepository?.lidMapping?.getLIDForPN) {
     try {
-      lid = await sock.signalRepository.lidMapping.getLIDForPN(jid).catch(() => null)
-      if (lid) learnLid(jid, lid)
+      const rawLid = await sock.signalRepository.lidMapping.getLIDForPN(jid).catch(() => null)
+      if (rawLid) { lid = baseJid(rawLid); learnLid(jid, lid) }
     } catch (_) {}
   }
+  if (lid) lid = baseJid(lid)
   const needSub = status.connection === 'open' && (!lastSub || (now - lastSub > 20000) || (!hasReal && now - lastSub > 12000))
   if (needSub) {
     presenceSubscribed.set(jid, now)
@@ -2778,7 +2779,7 @@ app.get('/presence', async (req, res) => {
     } catch (_) {}
   }
   const altLid = lid || pnToLid.get(canon(jid)) || pnToLid.get(baseJid(jid))
-  const rawP = presences.get(canon(jid)) || presences.get(baseJid(jid)) || presences.get(jid) || (altLid && presences.get(altLid)) || { presence: 'unavailable', lastSeen: null, updatedAt: 0 }
+  const rawP = presences.get(canon(jid)) || presences.get(baseJid(jid)) || presences.get(jid) || (altLid && (presences.get(altLid) || presences.get(baseJid(altLid)))) || { presence: 'unavailable', lastSeen: null, updatedAt: 0 }
   let state = rawP.presence || 'unavailable'
   let ls = rawP.lastSeen || null
   const age = rawP.updatedAt ? (now - rawP.updatedAt) : 0
