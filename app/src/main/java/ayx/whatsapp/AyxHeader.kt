@@ -53,8 +53,8 @@ import androidx.compose.ui.unit.dp
 object AyxHeaderSettings {
     val floating = mutableStateOf(true)      // new floating header on home + chat
     val scrollBlur = mutableStateOf(true)    // blur content under the header
-    /** Blur radius follows Settings -> Chat style -> "Chat header blur" (Off = no blur). */
-    fun radiusDp(): Dp { val v = ChatStyle.headerBlurDp.value; return if (v <= 0) 0.dp else (v + 6).dp }
+    /** Top status-bar & scroll blur radius follows Settings -> Chat Settings -> "Top status bar & scroll blur" (independent from header pill). */
+    fun radiusDp(): Dp { val v = ChatStyle.scrollBlurDp.value; return if (v <= 0) 0.dp else (v + 6).dp }
     private var prefs: android.content.SharedPreferences? = null
 
     fun init(ctx: Context) {

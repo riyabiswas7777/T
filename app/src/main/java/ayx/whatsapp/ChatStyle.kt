@@ -11,8 +11,12 @@ import androidx.compose.ui.graphics.Color
 object ChatStyle {
     // ios | whatsapp | material | rounded | compact | gb
     val bubbleStyle = mutableStateOf("ios")
-    // header frost intensity in dp: 0 (off), 5, 10, 15, 20, 30, 40
+    // header pill frost intensity in dp: 0 (solid), 5..40 (more see-through pill)
     val headerBlurDp = mutableStateOf(10)
+    // top status-bar & scroll blur intensity in dp: 0 (off), 5..40 (independent from pill)
+    val scrollBlurDp = mutableStateOf(10)
+    // chat input (type) box opacity in percent: 10..100 (default 35% = transparent glass)
+    val inputBarAlphaPct = mutableStateOf(35)
     // v184: rounded header pill toggle (default ON)
     val headerPillEnabled = mutableStateOf(true)
     // custom bubble colors as ARGB Int; 0 = use the style's default color
@@ -60,6 +64,8 @@ object ChatStyle {
         prefs = ctx.getSharedPreferences("chatstyle", Context.MODE_PRIVATE)
         bubbleStyle.value = prefs!!.getString("bubble", "ios") ?: "ios"
         headerBlurDp.value = prefs!!.getInt("headerBlur", 10)
+        scrollBlurDp.value = prefs!!.getInt("scrollBlurDp", prefs!!.getInt("headerBlur", 10))
+        inputBarAlphaPct.value = prefs!!.getInt("inputBarAlphaPct", 35).coerceIn(10, 100)
         headerPillEnabled.value = prefs!!.getBoolean("headerPill", true)
         sentColor.value = prefs!!.getInt("sentColor", 0)
         recvColor.value = prefs!!.getInt("recvColor", 0)
@@ -69,6 +75,9 @@ object ChatStyle {
 
     fun setBubble(s: String) { bubbleStyle.value = s; prefs?.edit()?.putString("bubble", s)?.apply() }
     fun setHeaderBlur(dp: Int) { headerBlurDp.value = dp; prefs?.edit()?.putInt("headerBlur", dp)?.apply() }
+    fun setScrollBlurDp(dp: Int) { scrollBlurDp.value = dp; prefs?.edit()?.putInt("scrollBlurDp", dp)?.apply() }
+    fun setInputBarAlphaPct(pct: Int) { val v = pct.coerceIn(10, 100); inputBarAlphaPct.value = v; prefs?.edit()?.putInt("inputBarAlphaPct", v)?.apply() }
+    fun inputBarAlphaFloat(): Float = (inputBarAlphaPct.value / 100f).coerceIn(0.10f, 1.0f)
     fun setHeaderPillEnabled(on: Boolean) { headerPillEnabled.value = on; prefs?.edit()?.putBoolean("headerPill", on)?.apply() }
     fun setSentColor(c: Int) { sentColor.value = c; prefs?.edit()?.putInt("sentColor", c)?.apply() }
     fun setRecvColor(c: Int) { recvColor.value = c; prefs?.edit()?.putInt("recvColor", c)?.apply() }

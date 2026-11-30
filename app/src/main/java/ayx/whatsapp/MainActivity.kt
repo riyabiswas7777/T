@@ -4788,8 +4788,11 @@ private fun ChatDetail(
                 TypingDotsBubble()
             }
         }
+        val inputAlpha = ChatStyle.inputBarAlphaFloat()
         Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).animateContentSize()
-            .clip(RoundedCornerShape(28.dp)).background(MaterialTheme.colorScheme.surface.copy(alpha = ayxGlassAlpha(0.90f, BlurElement.BOTTOM_SHEET)))) {
+            .clip(RoundedCornerShape(28.dp))
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = inputAlpha))
+            .then(if (inputAlpha < 0.95f) Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)) else Modifier)) {
             if (pendingBatch.isNotEmpty()) {
                 // Batch preview: every staged item as a thumbnail strip —
                 // what you see is exactly what sends as one album.
@@ -5595,13 +5598,15 @@ private fun VoiceNoteWave(progress: Float, tint: Color, modifier: Modifier = Mod
 }
 
 @Composable
-private fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false) {
+private fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false, autoPlay: Boolean = false) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var playing by remember(url) { mutableStateOf(false) }
     var progress by remember(url) { mutableStateOf(0f) }
+    var posMs by remember(url) { mutableStateOf(0) }
+    var durMs by remember(url) { mutableStateOf(0) }
     var ready by remember(url) { mutableStateOf(false) }
-    var wantPlay by remember(url) { mutableStateOf(false) }   // tapped before prepare finished → auto-start
+    var wantPlay by remember(url) { mutableStateOf(autoPlay) }   // tapped before prepare finished → auto-start
     var retried by remember(url) { mutableStateOf(false) }
     val player = remember(url) { MediaPlayer() }
     // v146: never keep sounding in the background — this player had NO
@@ -5631,8 +5636,14 @@ private fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false) {
             // ON_PAUSE pause already fired (on a not-yet-playing
             // player) and this start would sound in the background.
             // Start only while the activity is RESUMED right now.
-            player.setOnPreparedListener { ready = true; if (wantPlay && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) { runCatching { player.start(); playing = true } } }
-            player.setOnCompletionListener { playing = false; progress = 0f }
+            player.setOnPreparedListener {
+                ready = true
+                runCatching { durMs = player.duration.coerceAtLeast(0) }
+                if (wantPlay && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                    runCatching { player.start(); playing = true }
+                }
+            }
+            player.setOnCompletionListener { playing = false; progress = 0f; posMs = 0 }
             player.setOnErrorListener { mp, _, _ ->
                 ready = false; playing = false
                 if (!retried) { retried = true; runCatching { mp.reset(); val _ah2 = HashMap<String, String>(); GatewayAuth.token()?.let { _ah2["X-Api-Token"] = it }; mp.setDataSource(ctx, android.net.Uri.parse(url), _ah2); mp.prepareAsync() } }
@@ -5644,11 +5655,21 @@ private fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false) {
     }
     LaunchedEffect(playing) {
         while (playing) {
-            runCatching { if (player.duration > 0) progress = player.currentPosition.toFloat() / player.duration }
-            delay(200)
+            runCatching {
+                if (player.duration > 0) {
+                    durMs = player.duration
+                    posMs = player.currentPosition
+                    progress = posMs.toFloat() / durMs
+                }
+            }
+            delay(150)
         }
     }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.widthIn(min = 200.dp)) {
+    fun fmtDur(ms: Int): String {
+        val s = (ms / 1000).coerceAtLeast(0)
+        return "%d:%02d".format(s / 60, s % 60)
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.widthIn(min = 210.dp)) {
         Box(Modifier.size(38.dp).background(tint.copy(alpha = 0.22f), CircleShape).clickable {
             if (playing) { runCatching { player.pause() }; playing = false }
             else if (ready) { runCatching { player.start(); playing = true } }
@@ -5657,12 +5678,19 @@ private fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false) {
             if (!ready && wantPlay) CircularProgressIndicator(Modifier.size(20.dp), color = tint, strokeWidth = 2.dp)
             else AyxIcon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, "play", tint = tint, modifier = Modifier.size(24.dp))
         }
-        // v163: Voice note style — "wavy" swaps the straight progress
-        // line for VoiceNoteWave; "default" is the shipped line, unchanged.
-        if (ThemeStore.voiceNoteStyle.value == "wavy") {
-            VoiceNoteWave(progress = progress, tint = tint, modifier = Modifier.weight(1f).height(14.dp))
-        } else {
-            LinearProgressIndicator(progress = { progress }, modifier = Modifier.weight(1f).height(4.dp), color = tint, trackColor = tint.copy(alpha = 0.3f))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            if (ThemeStore.voiceNoteStyle.value == "wavy") {
+                VoiceNoteWave(progress = progress, tint = tint, modifier = Modifier.fillMaxWidth().height(16.dp))
+            } else {
+                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(99.dp)), color = tint, trackColor = tint.copy(alpha = 0.28f))
+            }
+            if (durMs > 0) {
+                Text(
+                    if (playing || posMs > 0) "${fmtDur(posMs)} / ${fmtDur(durMs)}" else fmtDur(durMs),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tint.copy(alpha = 0.72f),
+                )
+            }
         }
     }
 }
@@ -7816,14 +7844,8 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
         Spacer(Modifier.height(4.dp))
     }
 
-    SettingsGroup("Chat header blur") {
-        // v274: demo chat text behind the pill — the pill's frost comes
-        // from ChatStyle.headerAlpha(), so tapping 0→40dp visibly lets
-        // more of the text show through. That is how much blur each
-        // value gives.
-        // v275: no more rainbow gradient behind the preview — a plain
-        // dark chat background, so the frost + demo text read like the
-        // real chat.
+    SettingsGroup("Header pill transparency (Chat & Home)") {
+        // Live preview of BOTH Chat header pill (Supriya) & Home header pill (WhatsAyX)
         Box(Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF111B21))) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Hey, kya haal hai?", color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.bodyMedium)
@@ -7831,19 +7853,26 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
                 Text("Photo bhej diya maine", color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.bodyMedium)
                 Text("Ok, done", color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodyMedium)
             }
-            Row(Modifier.fillMaxWidth().padding(12.dp).clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = ChatStyle.headerAlpha())).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(34.dp).clip(CircleShape).background(Color(0xFF128C7E)), contentAlignment = Alignment.Center) {
-                    Text("R", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
+            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val pillAlpha = ChatStyle.headerAlpha()
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = pillAlpha)).border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp)).padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(30.dp).clip(CircleShape).background(Color(0xFF128C7E)), contentAlignment = Alignment.Center) {
+                        Text("S", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Supriya", color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                        Text(if (ChatStyle.headerBlurDp.value == 0) "Solid pill" else "Pill frost ${ChatStyle.headerBlurDp.value}dp", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
+                    }
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF4ADE80)))
                 }
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Raju", color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                    Text(if (ChatStyle.headerBlurDp.value == 0) "blur off" else "blur ${ChatStyle.headerBlurDp.value}dp", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = pillAlpha)).border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp)).padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("WhatsAyX", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Text("Home header", color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.labelSmall)
                 }
-                Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF4ADE80)))
             }
         }
-        Text("Peeche ka demo text — jitna blur, utna text dikhega", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+        Text("Controls only the floating header pill (Supriya / WhatsAyX). Higher = more transparent.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
         Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ChatStyle.blurSteps.chunked(4).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -7854,8 +7883,90 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
                     repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
             }
-            Text("Higher = more see-through frosted header over your wallpaper. Applies instantly.",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
+    SettingsGroup("Top status bar & scroll blur") {
+        // Live preview of the notification bar + progressive blur over scrolled content
+        val previewRadius = if (ChatStyle.scrollBlurDp.value <= 0) 0.dp else (ChatStyle.scrollBlurDp.value + 6).dp
+        Box(Modifier.fillMaxWidth().padding(top = 10.dp).height(116.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF0E1621))) {
+            Box(Modifier.fillMaxSize().ayxTopBlur(54.dp, previewRadius.value > 0f, previewRadius)) {
+                Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Ki kori... 9:07 am", color = Color.White.copy(alpha = 0.92f), style = MaterialTheme.typography.bodyMedium)
+                    Text("Suye achi tui · 9:08 am", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodyMedium)
+                    Text("Bose achi · 9:08 am", color = Color.White.copy(alpha = 0.78f), style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            // Simulated status bar icons on top
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("1:11", color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                Text(if (ChatStyle.scrollBlurDp.value == 0) "Blur Off" else "5G · ${ChatStyle.scrollBlurDp.value}dp", color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        Text("Controls only the blur behind the status bar & top scroll area (Home, Chats, Status).", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
+        Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChatStyle.blurSteps.chunked(4).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { dp ->
+                        FilterChip(selected = ChatStyle.scrollBlurDp.value == dp, onClick = { ChatStyle.setScrollBlurDp(dp) },
+                            label = { Text(if (dp == 0) "Off" else dp.toString() + "dp") }, modifier = Modifier.weight(1f))
+                    }
+                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+
+    SettingsGroup("Chat input box transparency") {
+        val previewInputAlpha = ChatStyle.inputBarAlphaFloat()
+        Box(
+            Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(16.dp))
+                .background(Brush.linearGradient(listOf(Color(0xFF0E1B2A), Color(0xFF1A2A3A), Color(0xFF0F2420))))
+                .padding(12.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Surface(shape = RoundedCornerShape(16.dp), color = IOS_BLUE.copy(alpha = 0.85f)) {
+                        Text("Type box preview ✨", color = Color.White, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = previewInputAlpha))
+                        .then(if (previewInputAlpha < 0.95f) Modifier.border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(24.dp)) else Modifier)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AyxIcon(Icons.Filled.Add, null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(10.dp))
+                    Text("Message (${ChatStyle.inputBarAlphaPct.value}%)", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Box(Modifier.size(28.dp).clip(CircleShape).background(IOS_BLUE.copy(alpha = 0.85f)), contentAlignment = Alignment.Center) {
+                        AyxIcon(Icons.AutoMirrored.Filled.Send, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                    }
+                }
+            }
+        }
+        Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Type box opacity", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Text("${ChatStyle.inputBarAlphaPct.value}%", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            }
+            Slider(
+                value = ChatStyle.inputBarAlphaPct.value.toFloat(),
+                onValueChange = { ChatStyle.setInputBarAlphaPct(it.toInt()) },
+                valueRange = 10f..100f,
+            )
+            val steps = listOf(15, 30, 50, 70, 90, 100)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                steps.forEach { pct ->
+                    FilterChip(
+                        selected = ChatStyle.inputBarAlphaPct.value == pct,
+                        onClick = { ChatStyle.setInputBarAlphaPct(pct) },
+                        label = { Text(if (pct == 100) "Solid" else "$pct%") },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
     }
 
@@ -7887,7 +7998,7 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
             checked = AyxHeaderSettings.scrollBlur.value,
             onChange = { AyxHeaderSettings.setScrollBlur(it) },
         )
-        Text("Blur strength and header transparency follow \"Chat header blur\" above — change it and the header + scroll blur change instantly. Off = no blur.",
+        Text("Blur strength follows \"Top status bar & scroll blur\" and header pill transparency follows \"Header pill transparency\" above.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 
@@ -12664,12 +12775,27 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                 // keeps the "· Status Deleted" label next to the time.
                 // The empty placeholder screen is gone from this path.
                 if (st.mediaType == "audio" && st.mediaName != null) {
-                    // voice status → play inline like a voice note
+                    // voice status → same bubble/glass style & waveform player as chat voice notes
+                    val darkSt = isSystemInDarkTheme()
+                    val stSpec = bubbleSpec(st.mine, darkSt)
+                    val stGlass = GlassBubblesStore.isActiveFor(st.mine)
+                    val stShape = stSpec.third
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
-                            AyxIcon(Icons.Filled.GraphicEq, null, tint = Color.White, modifier = Modifier.size(56.dp))
-                            Spacer(Modifier.height(18.dp))
-                            AudioPlayer(StatusMediaCache.localUri(ctx, st.mediaName) ?: GatewayClient.mediaUrl(st.mediaName!!), Color.White, holdPause = held)
+                            AyxIcon(Icons.Filled.GraphicEq, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(48.dp))
+                            Spacer(Modifier.height(16.dp))
+                            Surface(
+                                color = if (stGlass) Color.Transparent else stSpec.first,
+                                shape = stShape,
+                                modifier = Modifier.widthIn(min = 240.dp, max = 300.dp).then(
+                                    if (stGlass) Modifier.ayxGlassBubble(stShape, stSpec.first, st.mine, darkSt, MaterialTheme.colorScheme.primary)
+                                    else Modifier
+                                ),
+                            ) {
+                                Box(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                    AudioPlayer(StatusMediaCache.localUri(ctx, st.mediaName) ?: GatewayClient.mediaUrl(st.mediaName!!), if (stGlass) Color.White else stSpec.second, holdPause = held, autoPlay = true)
+                                }
+                            }
                         }
                     }
                 } else if (st.mediaType == "video" && st.mediaName != null) {
