@@ -86,9 +86,9 @@ object ChatStyle {
 
     fun bubbleLabel(key: String): String = bubbleStyles.firstOrNull { it.first == key }?.second ?: "iOS"
 
-    /** Header container opacity from blur setting: Off = solid, more dp = more translucent frost. */
+    /** Header container opacity from blur setting: Off = solid (1f), higher dp = more transparent glass. */
     fun headerAlpha(): Float = when (headerBlurDp.value) {
-        0 -> 1f; 5 -> 0.94f; 10 -> 0.86f; 15 -> 0.80f; 20 -> 0.72f; 30 -> 0.62f; 40 -> 0.5f; else -> 0.86f
+        0 -> 1f; 5 -> 0.88f; 10 -> 0.72f; 15 -> 0.56f; 20 -> 0.42f; 30 -> 0.28f; 40 -> 0.14f; else -> 0.72f
     }
 
     /** Readable text color (black/white) for a given bubble fill. */

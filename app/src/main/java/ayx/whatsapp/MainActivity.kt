@@ -3310,7 +3310,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 onSelectAll = { selActions?.selectAll?.invoke() },
             )
         } else {
-        Box(Modifier.fillMaxSize().ayxTopBlur(pad.calculateTopPadding() + 28.dp, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp()).consumeWindowInsets(pad)) {
+        Box(Modifier.fillMaxSize().ayxTopBlur(pad.calculateTopPadding() + 76.dp, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp()).consumeWindowInsets(pad)) {
             // chatsPage intentionally NOT in the key: the HorizontalPager
             // already animates Chats<->Status swipes. Including it made
             // every pager swipe ALSO run a full-screen scale+fade
@@ -4569,7 +4569,7 @@ private fun ChatDetail(
         // bottom-end above the composer. Layout otherwise unchanged.
         Box(Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(state = listState, reverseLayout = true, modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
-            contentPadding = PaddingValues(top = if (searchOpen) 8.dp else topClear, bottom = 4.dp),
+            contentPadding = PaddingValues(top = if (searchOpen) 8.dp else topClear, bottom = 80.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)) {
             item { Spacer(Modifier.height(6.dp)) }
             // S4: uploading media (video/photo) — WhatsApp-style progress bubble.
@@ -4660,7 +4660,7 @@ private fun ChatDetail(
         androidx.compose.animation.AnimatedVisibility(
             visible = showJumpLatest,
             enter = AyxAnim.fabEnter, exit = AyxAnim.fabExit,
-            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 16.dp)
+            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 84.dp)
         ) {
             SmallFloatingActionButton(
                 onClick = { jumpScope.launch { listState.animateScrollToItem(0) } },
@@ -4668,7 +4668,7 @@ private fun ChatDetail(
                 contentColor = MaterialTheme.colorScheme.onSurface
             ) { AyxIcon(Icons.Filled.KeyboardArrowDown, "jump to latest") }
         }
-        } // end v203 list Box
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
         // v177 (user): the swipe-reply preview is a SMOOTH BLURRED ROUNDED
         // BOX — the composer card's own frosted language (rounded clip +
         // translucent surface) — instead of a bare row floating over the
@@ -4891,6 +4891,8 @@ private fun ChatDetail(
                 }
             }
         }
+        } // end floating bottom composer Column
+        } // end v203 list Box
         }
       }
     }

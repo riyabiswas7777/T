@@ -74,12 +74,14 @@ object AyxHeaderSettings {
  */
 @Composable
 fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false): Modifier {
-    val a = (ChatStyle.headerAlpha() - 0.35f).coerceIn(0.12f, 0.65f)
-    val tint = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = if (transparent) minOf(a, 0.16f) else a)
+    val raw = ChatStyle.headerAlpha()
+    val a = if (transparent) minOf(raw, 0.24f) else raw
+    val tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = a)
+    val borderAlpha = if (ChatStyle.headerBlurDp.value == 0 && !transparent) 0.14f else 0.12f
     return this
         .clip(shape)
         .background(tint)
-        .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)), shape)
+        .border(BorderStroke(1.dp, Color.White.copy(alpha = borderAlpha)), shape)
 }
 
 /** 44dp round glass button. */
@@ -134,21 +136,21 @@ fun Modifier.ayxTopBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Modif
     val content = rememberGraphicsLayer()
     val soft = rememberGraphicsLayer()
     val strong = rememberGraphicsLayer()
+    val scrimColor = MaterialTheme.colorScheme.background
     return this.drawWithContent {
         content.record { this@drawWithContent.drawContent() }
         val h = stripHeight.toPx().coerceIn(0f, size.height)
         drawLayer(content)
         if (h <= 1f) return@drawWithContent
         val w = size.width
-        // Overlay soft + strong blur on top of the full-screen content, fading to 0
-        // BEFORE h (0.95f) so there is never a hard horizontal box line at y = h
-        // and never any alpha < 1.0 black bleed.
-        val r = maxRadius.toPx()
+        // Two-pass soft Gaussian blur: top 42% (under status bar) is 100% covered
+        // so sharp text never bleeds through, then fades out smoothly to 0 before y = h.
+        val r = maxRadius.toPx().coerceAtLeast(8f)
         strong.record { drawLayer(content) }; strong.renderEffect = BlurEffect(r, r, TileMode.Clamp)
-        soft.record { drawLayer(content) }; soft.renderEffect = BlurEffect(r * 0.4f, r * 0.4f, TileMode.Clamp)
+        soft.record { drawLayer(content) }; soft.renderEffect = BlurEffect(r * 0.5f, r * 0.5f, TileMode.Clamp)
         val passes = listOf(
-            soft to arrayOf(0f to Color.Black, 0.45f to Color.Black, 0.90f to Color.Transparent, 1f to Color.Transparent),
-            strong to arrayOf(0f to Color.Black, 0.20f to Color.Black, 0.60f to Color.Transparent, 1f to Color.Transparent),
+            soft to arrayOf(0f to Color.Black, 0.55f to Color.Black, 0.96f to Color.Transparent, 1f to Color.Transparent),
+            strong to arrayOf(0f to Color.Black, 0.38f to Color.Black, 0.78f to Color.Transparent, 1f to Color.Transparent),
         )
         for ((layer, stops) in passes) {
             drawIntoCanvas { canvas ->
@@ -162,5 +164,16 @@ fun Modifier.ayxTopBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Modif
                 canvas.restore()
             }
         }
+        // Subtle soft scrim behind notification bar icons for clean readability
+        drawRect(
+            brush = Brush.verticalGradient(
+                0f to scrimColor.copy(alpha = 0.36f),
+                0.45f to scrimColor.copy(alpha = 0.14f),
+                1f to Color.Transparent,
+                startY = 0f,
+                endY = h,
+            ),
+            size = androidx.compose.ui.geometry.Size(w, h),
+        )
     }
 }
