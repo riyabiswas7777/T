@@ -2432,6 +2432,25 @@ fun GatewayApp(updateBlur: Boolean = false) {
 
 
     pendingStatus?.let { ps ->
+        StatusDraftExtras.recentChats = remember(chats, messages) {
+            val seen = HashSet<String>()
+            val out = ArrayList<Pair<String, String>>()
+            for (c in chats) {
+                val j = c.jid
+                if (j.endsWith("@s.whatsapp.net") && seen.add(j)) {
+                    val label = SetName.get(j) ?: ContactStore.nameFor(j) ?: c.name.ifBlank { j.substringBefore("@") }
+                    out.add(j to label)
+                }
+            }
+            for (m in messages) {
+                val j = m.chat
+                if (j.endsWith("@s.whatsapp.net") && seen.add(j)) {
+                    val label = SetName.get(j) ?: ContactStore.nameFor(j) ?: m.name.ifBlank { j.substringBefore("@") }
+                    out.add(j to label)
+                }
+            }
+            out
+        }
         StatusEditor(ps.first, ps.second, deviceContacts, dpCache, onUpload = { caption, audience, jids, song, tStart, tEnd, lyrics, lyricY, lyricScale, animStyle, romanize, editedBytes, vTrimStart, vTrimEnd, videoMuted, mediaUri, mediaType, lyricsOff ->
             val u = mediaUri
             val t = mediaType
@@ -10550,6 +10569,7 @@ private fun CaptionFieldTint(): Color {
 
 private object StatusDraftExtras {
     var mentions: List<String> = emptyList()
+    var recentChats: List<Pair<String, String>> = emptyList()
 }
 
 private fun loadCloseFriends(ctx: Context): Set<String> =
@@ -12040,9 +12060,37 @@ private fun FullScreenContactPicker(
     var sel by remember { mutableStateOf(initialSelected) }
     var searchOpen by remember { mutableStateOf(false) }
     var q by remember { mutableStateOf("") }
-    val filtered = remember(contacts, q) {
-        if (q.isBlank()) contacts else contacts.filter { it.name.contains(q, true) || it.number.contains(q) }
+
+    // Recent chats (people you talked with) FIRST, then remaining saved contacts
+    val allEntries = remember(contacts, StatusDraftExtras.recentChats) {
+        val seen = HashSet<String>()
+        val list = ArrayList<Triple<String, String, Boolean>>() // jid, name, isRecent
+        val recentByDigits = HashMap<String, String>()
+        for ((rj, rname) in StatusDraftExtras.recentChats) {
+            val dig = rj.substringBefore("@")
+            if (dig.length >= 7) {
+                recentByDigits[dig] = rj
+                if (dig.length > 10) recentByDigits[dig.takeLast(10)] = rj
+            }
+            if (seen.add(rj)) list.add(Triple(rj, rname, true))
+        }
+        for (c in contacts) {
+            val rawD = c.number.filter { it.isDigit() }.trimStart('0')
+            if (rawD.length < 7) continue
+            val matched = recentByDigits[rawD] ?: recentByDigits[rawD.takeLast(10)]
+            val jid = matched ?: (if (rawD.length == 10) "91$rawD@s.whatsapp.net" else "$rawD@s.whatsapp.net")
+            if (seen.add(jid)) list.add(Triple(jid, c.name, false))
+        }
+        list
     }
+    val filtered = remember(allEntries, q) {
+        if (q.isBlank()) allEntries else allEntries.filter {
+            it.second.contains(q, true) || it.first.substringBefore("@").contains(q)
+        }
+    }
+    val recentFiltered = remember(filtered) { filtered.filter { it.third } }
+    val otherFiltered = remember(filtered) { filtered.filter { !it.third } }
+
     BackHandler { onBack() }
     Box(
         Modifier.fillMaxSize().zIndex(120f).background(MaterialTheme.colorScheme.background)
@@ -12050,7 +12098,7 @@ private fun FullScreenContactPicker(
             .pointerInput(Unit) { detectTapGestures { } }
     ) {
         Column(Modifier.fillMaxSize()) {
-            // Top bar (Image 3 & Image 4 style)
+            // Home-style top bar with search + select-all
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -12062,7 +12110,7 @@ private fun FullScreenContactPicker(
                     OutlinedTextField(
                         q,
                         { q = it },
-                        placeholder = { Text("Search contacts") },
+                        placeholder = { Text("Search chats & contacts") },
                         singleLine = true,
                         shape = RoundedCornerShape(24.dp),
                         modifier = Modifier.weight(1f),
@@ -12083,10 +12131,7 @@ private fun FullScreenContactPicker(
                         AyxIcon(Icons.Filled.Search, "search")
                     }
                     IconButton(onClick = {
-                        val allJids = filtered.mapNotNull { c ->
-                            val d = c.number.filter { it.isDigit() }
-                            if (d.length >= 7) "$d@s.whatsapp.net" else null
-                        }.toSet()
+                        val allJids = filtered.map { it.first }.toSet()
                         sel = if (allJids.isNotEmpty() && allJids.all { it in sel }) sel - allJids else sel + allJids
                     }) {
                         AyxIcon(Icons.Filled.Checklist, "select all")
@@ -12103,29 +12148,71 @@ private fun FullScreenContactPicker(
                 )
             }
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 88.dp)) {
-                itemsIndexed(filtered) { _, c ->
-                    val d = c.number.filter { it.isDigit() }
-                    val jid = "$d@s.whatsapp.net"
-                    val isSel = jid in sel
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .clickable { sel = if (isSel) sel - jid else sel + jid }
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Avatar(jid, c.name, dpCache, 44.dp)
-                        Spacer(Modifier.width(14.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(c.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(c.number, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Box(
-                            Modifier.size(24.dp).clip(CircleShape)
-                                .background(if (isSel) accentColor else Color.Transparent)
-                                .border(1.5.dp, if (isSel) accentColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f), CircleShape),
-                            contentAlignment = Alignment.Center,
+                if (recentFiltered.isNotEmpty()) {
+                    item {
+                        Text(
+                            "Recent chats",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = accentColor,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+                    itemsIndexed(recentFiltered) { _, (jid, name, _) ->
+                        val isSel = jid in sel
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable { sel = if (isSel) sel - jid else sel + jid }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (isSel) AyxIcon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                            Avatar(jid, name, dpCache, 44.dp)
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(jid.substringBefore("@"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Box(
+                                Modifier.size(24.dp).clip(CircleShape)
+                                    .background(if (isSel) accentColor else Color.Transparent)
+                                    .border(1.5.dp, if (isSel) accentColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (isSel) AyxIcon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                            }
+                        }
+                    }
+                }
+                if (otherFiltered.isNotEmpty()) {
+                    item {
+                        Text(
+                            "Saved contacts",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        )
+                    }
+                    itemsIndexed(otherFiltered) { _, (jid, name, _) ->
+                        val isSel = jid in sel
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clickable { sel = if (isSel) sel - jid else sel + jid }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Avatar(jid, name, dpCache, 44.dp)
+                            Spacer(Modifier.width(14.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(jid.substringBefore("@"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Box(
+                                Modifier.size(24.dp).clip(CircleShape)
+                                    .background(if (isSel) accentColor else Color.Transparent)
+                                    .border(1.5.dp, if (isSel) accentColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (isSel) AyxIcon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                            }
                         }
                     }
                 }

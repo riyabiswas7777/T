@@ -2644,6 +2644,8 @@ async function _startSocketInner() {
       }
       const rec = { presence: state, lastSeen: ls, updatedAt: Date.now() }
       presences.set(b, rec)
+      const cb = canon(b)
+      if (cb && cb !== b) presences.set(cb, rec)
       try {
         const c = await resolveLid(rawId)
         if (c && c !== b) {
@@ -2821,7 +2823,7 @@ app.get('/presence', async (req, res) => {
   const hasReal = !!(cur && (cur.presence !== 'unavailable' || cur.lastSeen))
   const now = Date.now()
   const lastSub = presenceSubscribed.get(jid) || 0
-  const needSub = status.connection === 'open' && (!lastSub || (!hasReal && now - lastSub > 15000))
+  const needSub = status.connection === 'open' && (!lastSub || (now - lastSub > 20000) || (!hasReal && now - lastSub > 12000))
   if (needSub) {
     presenceSubscribed.set(jid, now)
     try { await sock.presenceSubscribe(jid) } catch (_) { presenceSubscribed.delete(jid) }
@@ -2876,13 +2878,13 @@ app.post('/presence/watch', (req, res) => {
       _watchLoopRunning = true
       ;(async () => {
         try {
-          for (const j of Array.from(_watchedContacts).slice(0, 250)) {
+          for (const j of Array.from(_watchedContacts).slice(0, 60)) {
             if (!sock || status.connection !== 'open') break
             const last = presenceSubscribed.get(j) || 0
             if (Date.now() - last > 5 * 60 * 1000) {
               presenceSubscribed.set(j, Date.now())
               await sock.presenceSubscribe(j).catch(() => {})
-              await new Promise(r => setTimeout(r, 350))
+              await new Promise(r => setTimeout(r, 600))
             }
           }
         } finally { _watchLoopRunning = false }
@@ -3403,9 +3405,13 @@ async function sendStatusWithUploadRetry(content, opts, onRetry) {
     return await sock.sendMessage('status@broadcast', content, fullOpts)
   } catch (e1) {
     const msg = String((e1 && e1.message) || '')
-    if (!/media upload failed|timeout|timed out|ETIMEDOUT|ECONNRESET/i.test(msg)) throw e1
+    if (!/media upload failed|timeout|timed out|ETIMEDOUT|ECONNRESET|Connection Closed|Connection Terminated|428/i.test(msg)) throw e1
     try { if (onRetry) onRetry() } catch (_) {}
-    try { await sock.refreshMediaConn(true) } catch (_) {}
+    if (/Connection Closed|Connection Terminated|428/i.test(msg)) {
+      try { await ensureLive(true) } catch (_) {}
+    } else {
+      try { await sock.refreshMediaConn(true) } catch (_) {}
+    }
     return await sock.sendMessage('status@broadcast', content, fullOpts)
   }
 }
@@ -3500,7 +3506,7 @@ app.post('/status/post', async (req, res) => {
     const caption = String(req.body?.caption || '')
     const songTitle = String(req.body?.songTitle || '')
     const songArtist = String(req.body?.songArtist || '')
-    const mentionJids = Array.isArray(req.body?.mentions) ? req.body.mentions.map(String).filter(Boolean) : []
+    const mentionJids = Array.isArray(req.body?.mentions) ? req.body.mentions.map(x => canon(String(x || ''))).filter(j => j.endsWith('@s.whatsapp.net')) : []
     if (!b64) return res.status(400).json({ ok: false, error: 'no data' })
     const buf = Buffer.from(b64, 'base64')
     if (!buf || buf.length === 0) return res.status(400).json({ ok: false, error: 'empty media' })
@@ -3509,7 +3515,7 @@ app.post('/status/post', async (req, res) => {
       ? { video: buf, caption, ...(mentionJids.length ? { mentions: mentionJids } : {}) }
       : { image: buf, caption, ...(mentionJids.length ? { mentions: mentionJids } : {}) }
     const audience = String(req.body?.audience || 'all')
-    const selJids = Array.isArray(req.body?.jids) ? req.body.jids : []
+    const selJids = Array.isArray(req.body?.jids) ? req.body.jids.map(x => canon(String(x || ''))).filter(j => j.endsWith('@s.whatsapp.net')) : []
     const set = new Set()
     for (const j of contacts.keys()) if (j.endsWith('@s.whatsapp.net')) set.add(j)
     for (const m of msgLog) if (m.chat && m.chat.endsWith('@s.whatsapp.net')) set.add(m.chat)
