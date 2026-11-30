@@ -1997,15 +1997,6 @@ fun GatewayApp(updateBlur: Boolean = false) {
     fun openCamera() { ensureCameraPermission("chat") }
 
     var deviceContacts by remember { mutableStateOf<List<DeviceContact>>(emptyList()) }
-    LaunchedEffect(status.registered, status.connection, deviceContacts.size) {
-        if (status.registered && status.connection == "open" && deviceContacts.isNotEmpty()) {
-            val jids = deviceContacts.take(250).mapNotNull { c ->
-                val d = c.number.filter { it.isDigit() }
-                if (d.length >= 7) "$d@s.whatsapp.net" else null
-            }
-            if (jids.isNotEmpty()) GatewayClient.watchPresence(jids)
-        }
-    }
     var contactsLoading by remember { mutableStateOf(false) }
     fun doLoadContacts() {
         contactsLoading = true
@@ -2471,8 +2462,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             val bytes = if (rawBytes != null && !isJpeg(rawBytes)) {
                                 withContext(Dispatchers.IO) { convertToJpeg(rawBytes) } ?: rawBytes
                             } else rawBytes
-                            val mList = StatusDraftExtras.mentions
-                            if (bytes != null) { notify("Uploading status…"); val res = GatewayClient.postStatusBytes(t, bytes, caption, audience, recipients, mentions = mList); StatusDraftExtras.mentions = emptyList(); notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
+                            if (bytes != null) { notify("Uploading status…"); val res = GatewayClient.postStatusBytes(t, bytes, caption, audience, recipients); notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
                         } else {
                             // Video, no song: trim + mute apply for real (no re-encode, sample copy).
                             // V1: NEVER silently skip — every failure path notifies the user explicitly.
@@ -2513,8 +2503,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                                     null
                                 }
                             }
-                            val mList = StatusDraftExtras.mentions
-                            if (videoFile != null && videoFile.exists() && videoFile.length() > 0L) { notify("Uploading status…"); val res = GatewayClient.postStatusFile(t, videoFile, caption, audience, recipients, mentions = mList); StatusDraftExtras.mentions = emptyList(); runCatching { videoFile.delete() }; notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
+                            if (videoFile != null && videoFile.exists() && videoFile.length() > 0L) { notify("Uploading status…"); val res = GatewayClient.postStatusFile(t, videoFile, caption, audience, recipients); runCatching { videoFile.delete() }; notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
                             else if (videoFile != null) notify("❌ Video file is empty")
                         }
                     } else {
@@ -2581,9 +2570,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             notify("Uploading…")
                             // OOM fix: stream the file — never readBytes() a
                             // whole video into RAM (a ~96 MB bake OOMed).
-                            val mList = StatusDraftExtras.mentions
-                            val res = withContext(Dispatchers.IO) { GatewayClient.postStatusFile("video", finalMp4, caption, audience, recipients, song?.title ?: "", song?.artist ?: "", mentions = mList) }
-                            StatusDraftExtras.mentions = emptyList()
+                            val res = withContext(Dispatchers.IO) { GatewayClient.postStatusFile("video", finalMp4, caption, audience, recipients, song?.title ?: "", song?.artist ?: "") }
                             notify((if (res.first) "✅ " else "❌ ") + res.second)
                             runCatching { finalMp4.delete() }
                             if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) }
@@ -10568,15 +10555,7 @@ private fun CaptionFieldTint(): Color {
 }
 
 private object StatusDraftExtras {
-    var mentions: List<String> = emptyList()
     var recentChats: List<Pair<String, String>> = emptyList()
-}
-
-private fun loadCloseFriends(ctx: Context): Set<String> =
-    ctx.getSharedPreferences("status_close_friends", Context.MODE_PRIVATE).getStringSet("jids", emptySet()) ?: emptySet()
-
-private fun saveCloseFriends(ctx: Context, jids: Set<String>) {
-    ctx.getSharedPreferences("status_close_friends", Context.MODE_PRIVATE).edit().putStringSet("jids", jids).apply()
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -10587,8 +10566,6 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
     var audience by remember { mutableStateOf("all") }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var pickAudience by remember { mutableStateOf(false) }
-    var mentions by remember { mutableStateOf(setOf<String>()) }
-    var pickMentions by remember { mutableStateOf(false) }
     var song by remember { mutableStateOf<GatewayClient.Song?>(null) }
     var trimStart by remember { mutableStateOf(0L) }
     var trimEnd by remember { mutableStateOf(15000L) }
@@ -10980,7 +10957,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
         if (mediaType != "video" || song == null || playing) return@LaunchedEffect
         previewPos = (trimStart + (videoPos - vTrimStart)).coerceIn(trimStart, maxOf(trimStart, trimEnd))
     }
-    val audLabel = when (audience) { "except" -> "Except " + selected.size; "only" -> "Only " + selected.size; "close_friends" -> "Close friends"; else -> "My contacts" }
+    val audLabel = when (audience) { "except" -> "Except " + selected.size; "only" -> "Only " + selected.size; else -> "My contacts" }
     // L: drawn as an overlay INSIDE the edge-to-edge activity window (not a Dialog). On some phones a Dialog window
     // sits inside the status/nav-bar zones, so the IME inset it saw was too small and the caption box + green send
     // button stayed hidden behind the keyboard (→ "status with caption can't be uploaded"). The activity delivers
@@ -11562,30 +11539,9 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                             modifier = Modifier.fillMaxWidth())
                                     }
                                 }
-                                Spacer(Modifier.width(6.dp))
-                                Box(
-                                    Modifier.height(44.dp).clip(RoundedCornerShape(22.dp))
-                                        .background(if (mentions.isNotEmpty()) AYX_GREEN.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.12f))
-                                        .border(1.dp, if (mentions.isNotEmpty()) AYX_GREEN else Color.White.copy(alpha = 0.2f), RoundedCornerShape(22.dp))
-                                        .clickable { pickMentions = true }
-                                        .padding(horizontal = 12.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        if (mentions.isEmpty()) "@" else "@${mentions.size}",
-                                        color = if (mentions.isNotEmpty()) AYX_GREEN else Color.White,
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.titleMedium,
-                                    )
-                                }
                                 Spacer(Modifier.width(8.dp))
                                 FilledIconButton(enabled = mediaUri != null,
-                                    onClick = {
-                                        StatusDraftExtras.mentions = mentions.toList()
-                                        val finalAud = if (audience == "close_friends") "only" else audience
-                                        val finalJids = if (audience == "close_friends") loadCloseFriends(ctx).toList() else selected.toList()
-                                        onUpload(caption.trim(), finalAud, finalJids, song, trimStart, trimEnd, if (lyricsHidden) emptyList() else displayLyrics, lyricY, lyricScale, animStyle, romanize, editedBytes, vTrimStart, vTrimEnd, videoMuted, mediaUri, mediaType, lyricsHidden)
-                                    },
+                                    onClick = { onUpload(caption.trim(), audience, selected.toList(), song, trimStart, trimEnd, if (lyricsHidden) emptyList() else displayLyrics, lyricY, lyricScale, animStyle, romanize, editedBytes, vTrimStart, vTrimEnd, videoMuted, mediaUri, mediaType, lyricsHidden) },
                                     modifier = Modifier.size(48.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = AYX_GREEN)) { AyxIcon(Icons.AutoMirrored.Filled.Send, "upload", tint = Color.White) }
                             }
                         }
@@ -11595,20 +11551,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
             }
         }
     }
-    if (pickAudience) AudienceSheet(ctx, contacts, dpCache, audience, selected) { a, sset -> audience = a; selected = sset; pickAudience = false }
-    if (pickMentions) {
-        FullScreenContactPicker(
-            title = "Add mentions",
-            subtitle = if (mentions.isEmpty()) "0 contacts" else "${mentions.size} selected",
-            infoBanner = "Mention people to notify them when you post this status.",
-            contacts = contacts,
-            dpCache = dpCache,
-            initialSelected = mentions,
-            accentColor = AYX_GREEN,
-            onBack = { pickMentions = false },
-            onDone = { mset -> mentions = mset; pickMentions = false },
-        )
-    }
+    if (pickAudience) AudienceSheet(contacts, dpCache, audience, selected) { a, sset -> audience = a; selected = sset; pickAudience = false }
     if (lyricsStyleOpen) {
         AlertDialog(
             onDismissRequest = { lyricsStyleOpen = false },
@@ -12231,36 +12174,26 @@ private fun FullScreenContactPicker(
 }
 
 @Composable
-private fun AudienceSheet(ctx: Context, contacts: List<DeviceContact>, dpCache: MutableMap<String, ImageBitmap?>, audienceIn: String, selectedIn: Set<String>, onDone: (String, Set<String>) -> Unit) {
+private fun AudienceSheet(contacts: List<DeviceContact>, dpCache: MutableMap<String, ImageBitmap?>, audienceIn: String, selectedIn: Set<String>, onDone: (String, Set<String>) -> Unit) {
     var aud by remember { mutableStateOf(audienceIn) }
-    var sel by remember { mutableStateOf(if (audienceIn == "close_friends") loadCloseFriends(ctx) else selectedIn) }
+    var sel by remember { mutableStateOf(selectedIn) }
     var fullPickerMode by remember { mutableStateOf<String?>(null) }
 
     if (fullPickerMode != null) {
         val mode = fullPickerMode!!
-        val pickerTitle = when (mode) {
-            "except" -> "Hide status from…"
-            "close_friends" -> "Close friends"
-            else -> "Only share with…"
-        }
-        val pickerAccent = when (mode) {
-            "except" -> AYX_RED
-            "close_friends" -> Color(0xFFA855F7)
-            else -> AYX_GREEN
-        }
-        val initial = if (mode == "close_friends") loadCloseFriends(ctx) else sel
+        val pickerTitle = if (mode == "except") "Hide status from…" else "Only share with…"
+        val pickerAccent = if (mode == "except") AYX_RED else AYX_GREEN
         FullScreenContactPicker(
             title = pickerTitle,
             subtitle = if (mode == "except") "0 contacts excluded" else "0 contacts",
             contacts = contacts,
             dpCache = dpCache,
-            initialSelected = initial,
+            initialSelected = sel,
             accentColor = pickerAccent,
             onBack = { fullPickerMode = null },
             onDone = { picked ->
                 aud = mode
                 sel = picked
-                if (mode == "close_friends") saveCloseFriends(ctx, picked)
                 fullPickerMode = null
                 onDone(mode, picked)
             },
@@ -12293,20 +12226,6 @@ private fun AudienceSheet(ctx: Context, contacts: List<DeviceContact>, dpCache: 
                     Column(Modifier.weight(1f)) {
                         Text("Only share with…")
                         Text(if (aud == "only" && sel.isNotEmpty()) "${sel.size} included · Edit >" else "Select people >", style = MaterialTheme.typography.bodySmall, color = AYX_GREEN)
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth().clickable { fullPickerMode = "close_friends" }.padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(selected = aud == "close_friends", onClick = { fullPickerMode = "close_friends" })
-                    Spacer(Modifier.width(6.dp))
-                    AyxIcon(Icons.Filled.Favorite, null, tint = Color(0xFFA855F7), modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Close friends")
-                        val cfCount = loadCloseFriends(ctx).size
-                        Text(if (cfCount > 0) "$cfCount people · Edit >" else "Include people >", style = MaterialTheme.typography.bodySmall, color = Color(0xFFA855F7))
                     }
                 }
                 Button(onClick = { onDone(aud, sel) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Done") }

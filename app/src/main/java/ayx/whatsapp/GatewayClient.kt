@@ -565,11 +565,10 @@ object GatewayClient {
         } catch (e: Exception) { emptyList<Song>() to (e.message ?: "connection error") }
     }
 
-    suspend fun postStatus(type: String, dataB64: String, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = "", mentions: List<String> = emptyList()): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+    suspend fun postStatus(type: String, dataB64: String, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = ""): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         try {
             val arr = org.json.JSONArray(); jids.forEach { arr.put(it) }
-            val mArr = org.json.JSONArray(); mentions.forEach { mArr.put(it) }
-            val body = JSONObject().put("type", type).put("data", dataB64).put("caption", caption).put("audience", audience).put("jids", arr).put("mentions", mArr).put("songTitle", songTitle).put("songArtist", songArtist).toString()
+            val body = JSONObject().put("type", type).put("data", dataB64).put("caption", caption).put("audience", audience).put("jids", arr).put("songTitle", songTitle).put("songArtist", songArtist).toString()
             val c = (URL("$base/status/post").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"; doOutput = true; connectTimeout = 15000
                 readTimeout = 420000
@@ -606,21 +605,19 @@ object GatewayClient {
     // peak memory is ~16 KB no matter how big the video is. The gateway
     // receives the exact same JSON it already expects (express.json
     // limit is 256mb), so NO gateway change is needed.
-    suspend fun postStatusFile(type: String, file: java.io.File, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = "", mentions: List<String> = emptyList()): Pair<Boolean, String> =
-        postStatusStream(type, java.io.FileInputStream(file), caption, audience, jids, songTitle, songArtist, mentions)
+    suspend fun postStatusFile(type: String, file: java.io.File, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = ""): Pair<Boolean, String> =
+        postStatusStream(type, java.io.FileInputStream(file), caption, audience, jids, songTitle, songArtist)
 
-    suspend fun postStatusBytes(type: String, bytes: ByteArray, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = "", mentions: List<String> = emptyList()): Pair<Boolean, String> =
-        postStatusStream(type, java.io.ByteArrayInputStream(bytes), caption, audience, jids, songTitle, songArtist, mentions)
+    suspend fun postStatusBytes(type: String, bytes: ByteArray, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = ""): Pair<Boolean, String> =
+        postStatusStream(type, java.io.ByteArrayInputStream(bytes), caption, audience, jids, songTitle, songArtist)
 
-    suspend fun postStatusStream(type: String, input: java.io.InputStream, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = "", mentions: List<String> = emptyList()): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+    suspend fun postStatusStream(type: String, input: java.io.InputStream, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = ""): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         try {
             val jidsJson = org.json.JSONArray().apply { jids.forEach { put(it) } }.toString()
-            val mentionsJson = org.json.JSONArray().apply { mentions.forEach { put(it) } }.toString()
             val prefix = "{\"type\":\"$type\",\"data\":\""
             val suffix = "\",\"caption\":" + org.json.JSONObject.quote(caption) +
                 ",\"audience\":" + org.json.JSONObject.quote(audience) +
                 ",\"jids\":" + jidsJson +
-                ",\"mentions\":" + mentionsJson +
                 ",\"songTitle\":" + org.json.JSONObject.quote(songTitle) +
                 ",\"songArtist\":" + org.json.JSONObject.quote(songArtist) + "}"
             val c = (URL("$base/status/post").openConnection() as HttpURLConnection).apply {
@@ -1081,15 +1078,6 @@ object GatewayClient {
             val o = get("/presence?jid=$enc")
             Presence(o.optString("presence") == "available", o.optLong("lastSeen", 0L), o.optString("presence"))
         } catch (e: Exception) { Presence(false, 0L) }
-    }
-
-    suspend fun watchPresence(jids: List<String>) = withContext(Dispatchers.IO) {
-        if (jids.isEmpty()) return@withContext
-        runCatching {
-            val arr = org.json.JSONArray()
-            jids.forEach { arr.put(it) }
-            post("/presence/watch", JSONObject().put("jids", arr))
-        }
     }
 
     suspend fun dpBytes(jid: String, fresh: Boolean = false): ByteArray? = dpBytesOn(activePort, jid, fresh)
