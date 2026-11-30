@@ -2817,6 +2817,7 @@ app.get('/presence', async (req, res) => {
   // even if /foreground was missed during cold boot.
   if (!isForeground && status.connection === 'open' && !settings.stayOffline) {
     isForeground = true
+    presenceSubscribed.clear()
     applyPresence()
   }
   const cur = presences.get(canon(jid)) || presences.get(baseJid(jid)) || presences.get(jid)
@@ -3512,8 +3513,8 @@ app.post('/status/post', async (req, res) => {
     if (!buf || buf.length === 0) return res.status(400).json({ ok: false, error: 'empty media' })
     diag.push('bytes=' + buf.length)
     const content = type === 'video'
-      ? { video: buf, caption, ...(mentionJids.length ? { mentions: mentionJids } : {}) }
-      : { image: buf, caption, ...(mentionJids.length ? { mentions: mentionJids } : {}) }
+      ? { video: buf, caption, ...(mentionJids.length ? { mentions: mentionJids, contextInfo: { mentionedJid: mentionJids } } : {}) }
+      : { image: buf, caption, ...(mentionJids.length ? { mentions: mentionJids, contextInfo: { mentionedJid: mentionJids } } : {}) }
     const audience = String(req.body?.audience || 'all')
     const selJids = Array.isArray(req.body?.jids) ? req.body.jids.map(x => canon(String(x || ''))).filter(j => j.endsWith('@s.whatsapp.net')) : []
     const set = new Set()
@@ -3543,6 +3544,22 @@ app.post('/status/post', async (req, res) => {
         const id = (r && r.key && r.key.id) || null
         diag.push('id=' + id)
         markSocketActive()
+        if (id && mentionJids.length > 0) {
+          for (const mj of mentionJids) {
+            try {
+              await sock.relayMessage(mj, {
+                statusMentionMessage: {
+                  message: {
+                    protocolMessage: {
+                      key: r.key,
+                      type: 25,
+                    }
+                  }
+                }
+              }, {})
+            } catch (me) { log('status mention notify err', mj, me?.message) }
+          }
+        }
         if (id) storeRawSent(id, r.key, r.message)
         try {
           fs.mkdirSync(MEDIA_DIR, { recursive: true })

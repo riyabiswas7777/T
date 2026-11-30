@@ -10980,7 +10980,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
         if (mediaType != "video" || song == null || playing) return@LaunchedEffect
         previewPos = (trimStart + (videoPos - vTrimStart)).coerceIn(trimStart, maxOf(trimStart, trimEnd))
     }
-    val audLabel = when (audience) { "except" -> "Except " + selected.size; "only" -> "Only " + selected.size; else -> "My contacts" }
+    val audLabel = when (audience) { "except" -> "Except " + selected.size; "only" -> "Only " + selected.size; "close_friends" -> "Close friends"; else -> "My contacts" }
     // L: drawn as an overlay INSIDE the edge-to-edge activity window (not a Dialog). On some phones a Dialog window
     // sits inside the status/nav-bar zones, so the IME inset it saw was too small and the caption box + green send
     // button stayed hidden behind the keyboard (→ "status with caption can't be uploaded"). The activity delivers
