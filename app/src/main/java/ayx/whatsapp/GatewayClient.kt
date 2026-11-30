@@ -586,7 +586,7 @@ object GatewayClient {
     }
 
     private suspend fun awaitUploadStatus(uploadId: String): Pair<Boolean, String> {
-        repeat(600) {
+        repeat(900) {
             delay(700)
             val st = try { get("/sendmedia/status/$uploadId") } catch (_: Exception) { null } ?: return@repeat
             when (st.optString("state")) {

@@ -2451,7 +2451,9 @@ fun GatewayApp(updateBlur: Boolean = false) {
             // 'all' audience: send to every WhatsApp contact on the device so distribution never depends on
             // the gateway's accumulated contact list (which can be empty after a fresh link / clear data).
             val recipients: List<String> = if (audience == "all") deviceContacts.map { c -> c.number + "@s.whatsapp.net" } else jids
-            if (u == null) { notify("Add a photo or video first") } else scope.launch {
+            if (u == null) { notify("Add a photo or video first") } else {
+                NodeService.start(ctx.applicationContext)
+                NodeService.bgScope.launch {
                 try {
                     val vTrimActive = t == "video" && vTrimEnd > vTrimStart && vTrimEnd > 0L
                     if (song == null) {
@@ -2578,6 +2580,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     }
                 } catch (e: Exception) { notify("failed: " + e.message) }
                 finally { statusUploading = false }
+            }
             }
         }, onCancel = { pendingStatus = null })
     }
@@ -11541,7 +11544,10 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 FilledIconButton(enabled = mediaUri != null,
-                                    onClick = { onUpload(caption.trim(), audience, selected.toList(), song, trimStart, trimEnd, if (lyricsHidden) emptyList() else displayLyrics, lyricY, lyricScale, animStyle, romanize, editedBytes, vTrimStart, vTrimEnd, videoMuted, mediaUri, mediaType, lyricsHidden) },
+                                    onClick = {
+                                        val effTrimEnd = if (vTrimStart == 0L && (videoDuration == 0L || vTrimEnd >= videoDuration - 400L)) 0L else vTrimEnd
+                                        onUpload(caption.trim(), audience, selected.toList(), song, trimStart, trimEnd, if (lyricsHidden) emptyList() else displayLyrics, lyricY, lyricScale, animStyle, romanize, editedBytes, vTrimStart, effTrimEnd, videoMuted, mediaUri, mediaType, lyricsHidden)
+                                    },
                                     modifier = Modifier.size(48.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = AYX_GREEN)) { AyxIcon(Icons.AutoMirrored.Filled.Send, "upload", tint = Color.White) }
                             }
                         }

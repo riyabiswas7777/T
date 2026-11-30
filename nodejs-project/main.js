@@ -3297,20 +3297,29 @@ async function waitForOpen(ms = 15000) {
 // upload timeout — nothing in this gateway set one before, so a
 // hung host attempt had no HTTP-layer bound at all.
 async function sendStatusWithUploadRetry(content, opts, onRetry) {
-  const fullOpts = { mediaUploadTimeoutMs: 45000, ...(opts || {}) }
-  try {
-    return await sock.sendMessage('status@broadcast', content, fullOpts)
-  } catch (e1) {
-    const msg = String((e1 && e1.message) || '')
-    if (!/media upload failed|timeout|timed out|ETIMEDOUT|ECONNRESET|Connection Closed|Connection Terminated|428/i.test(msg)) throw e1
-    try { if (onRetry) onRetry() } catch (_) {}
-    if (/Connection Closed|Connection Terminated|428/i.test(msg)) {
-      try { await ensureLive(true) } catch (_) {}
-    } else {
+  const fullOpts = { mediaUploadTimeoutMs: 300000, ...(opts || {}) }
+  let lastErr = null
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      return await sock.sendMessage('status@broadcast', content, fullOpts)
+    } catch (e1) {
+      lastErr = e1
+      const msg = String((e1 && e1.message) || '')
+      if (!/media upload failed|timeout|timed out|ETIMEDOUT|ECONNRESET|Connection Closed|Connection Terminated|428/i.test(msg) || attempt === 2) {
+        throw e1
+      }
+      try { if (onRetry) onRetry() } catch (_) {}
+      if (/Connection Closed|Connection Terminated|428/i.test(msg)) {
+        try { await ensureLive(true) } catch (_) {}
+        const waitEnd = Date.now() + 15000
+        while (Date.now() < waitEnd && (!sock || status.connection !== 'open' || sock.ws?.readyState !== 1)) {
+          await new Promise(r => setTimeout(r, 350))
+        }
+      }
       try { await sock.refreshMediaConn(true) } catch (_) {}
     }
-    return await sock.sendMessage('status@broadcast', content, fullOpts)
   }
+  throw lastErr
 }
 
 // B+: background zombie check — every 30s, run the same probe WITHOUT
@@ -3407,7 +3416,13 @@ app.post('/status/post', async (req, res) => {
     const buf = Buffer.from(b64, 'base64')
     if (!buf || buf.length === 0) return res.status(400).json({ ok: false, error: 'empty media' })
     diag.push('bytes=' + buf.length)
-    const content = type === 'video' ? { video: buf, caption } : { image: buf, caption }
+    fs.mkdirSync(MEDIA_DIR, { recursive: true })
+    const tmpExt = type === 'video' ? '.mp4' : '.jpg'
+    const tmpPath = path.join(MEDIA_DIR, 'up_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7) + tmpExt)
+    fs.writeFileSync(tmpPath, buf)
+    const content = type === 'video'
+      ? { video: { url: tmpPath }, mimetype: 'video/mp4', caption }
+      : { image: { url: tmpPath }, caption }
     const audience = String(req.body?.audience || 'all')
     const selJids = Array.isArray(req.body?.jids) ? req.body.jids.map(x => canon(String(x || ''))).filter(j => j.endsWith('@s.whatsapp.net')) : []
     const set = new Set()
@@ -3458,6 +3473,8 @@ app.post('/status/post', async (req, res) => {
         const errMsg = ((e && e.message) || 'send failed') + (diag.length ? ' | ' + diag.join(' ') : '')
         log('status post ERR ' + errMsg)
         mediaUploads.set(uploadId, { state: 'error', jid: 'status@broadcast', type, error: errMsg })
+      } finally {
+        try { fs.unlinkSync(tmpPath) } catch (_) {}
       }
     })()
 

@@ -346,6 +346,9 @@ class NodeService : Service() {
 
         @Volatile var currentOpenChat: String? = null
 
+        /** Process-lived background scope for status uploads so closing MainActivity never aborts them. */
+        val bgScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
         fun start(ctx: Context) {
             // Integrity gate: never (re)start the gateway on a failed verdict.
             if (!AyxIntegrity.ok(ctx)) return
