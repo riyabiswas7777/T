@@ -2824,22 +2824,25 @@ app.get('/presence', async (req, res) => {
   const hasReal = !!(cur && (cur.presence !== 'unavailable' || cur.lastSeen))
   const now = Date.now()
   const lastSub = presenceSubscribed.get(jid) || 0
+  let lid = pnToLid.get(canon(jid)) || pnToLid.get(baseJid(jid))
+  if (!lid && sock.signalRepository?.lidMapping?.getLIDForPN) {
+    try {
+      lid = await sock.signalRepository.lidMapping.getLIDForPN(jid).catch(() => null)
+      if (lid) learnLid(jid, lid)
+    } catch (_) {}
+  }
   const needSub = status.connection === 'open' && (!lastSub || (now - lastSub > 20000) || (!hasReal && now - lastSub > 12000))
   if (needSub) {
     presenceSubscribed.set(jid, now)
     try { await sock.presenceSubscribe(jid) } catch (_) { presenceSubscribed.delete(jid) }
     try {
-      let lid = pnToLid.get(canon(jid)) || pnToLid.get(baseJid(jid))
-      if (!lid && sock.signalRepository?.lidMapping?.getLIDForPN) {
-        lid = await sock.signalRepository.lidMapping.getLIDForPN(jid).catch(() => null)
-      }
       if (lid && lid !== jid) {
         presenceSubscribed.set(lid, now)
         await sock.presenceSubscribe(lid).catch(() => {})
       }
     } catch (_) {}
   }
-  const altLid = pnToLid.get(canon(jid)) || pnToLid.get(baseJid(jid))
+  const altLid = lid || pnToLid.get(canon(jid)) || pnToLid.get(baseJid(jid))
   const rawP = presences.get(canon(jid)) || presences.get(baseJid(jid)) || presences.get(jid) || (altLid && presences.get(altLid)) || { presence: 'unavailable', lastSeen: null, updatedAt: 0 }
   let state = rawP.presence || 'unavailable'
   let ls = rawP.lastSeen || null
@@ -3545,18 +3548,20 @@ app.post('/status/post', async (req, res) => {
         diag.push('id=' + id)
         markSocketActive()
         if (id && mentionJids.length > 0) {
+          const mePn = (sock && sock.user && sock.user.id) ? (sock.user.id.split(':')[0].split('@')[0] + '@s.whatsapp.net') : (r.key && r.key.participant)
+          const mentionKey = { remoteJid: 'status@broadcast', fromMe: true, id, ...(mePn ? { participant: mePn } : {}) }
           for (const mj of mentionJids) {
             try {
               await sock.relayMessage(mj, {
                 statusMentionMessage: {
                   message: {
                     protocolMessage: {
-                      key: r.key,
+                      key: mentionKey,
                       type: 25,
                     }
                   }
                 }
-              }, {})
+              }, { additionalNodes: [{ tag: 'meta', attrs: { is_status_mention: 'true' } }] })
             } catch (me) { log('status mention notify err', mj, me?.message) }
           }
         }
