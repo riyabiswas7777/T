@@ -1746,6 +1746,7 @@ function handleConnUpdate(u) {
     _retry = 0
     _closeStreak = 0   // v175: a live open breaks any dead-session close streak
     presenceSubscribed.clear()   // re-subscribe presence on the fresh socket
+    presences.clear()            // clear stale 'available' states across reconnects
     // No gateway-side outbox flush: the app's SendQueue owns the queue
     // (see note above) and flushes on its own poll loop.
     setTimeout(async () => {
@@ -2641,7 +2642,7 @@ async function _startSocketInner() {
       } else {
         ls = (prev && prev.lastSeen) || lastSeenCache.get(canon(b)) || lastSeenCache.get(b) || null
       }
-      const rec = { presence: state, lastSeen: ls }
+      const rec = { presence: state, lastSeen: ls, updatedAt: Date.now() }
       presences.set(b, rec)
       try {
         const c = await resolveLid(rawId)
@@ -2836,9 +2837,59 @@ app.get('/presence', async (req, res) => {
     } catch (_) {}
   }
   const altLid = pnToLid.get(canon(jid)) || pnToLid.get(baseJid(jid))
-  const p = presences.get(canon(jid)) || presences.get(baseJid(jid)) || presences.get(jid) || (altLid && presences.get(altLid)) || { presence: 'unavailable', lastSeen: null }
-  const fallbackLs = p.lastSeen || lastSeenCache.get(canon(jid)) || lastSeenCache.get(baseJid(jid)) || (altLid && lastSeenCache.get(altLid)) || null
-  res.json({ presence: p.presence || 'unavailable', lastSeen: fallbackLs })
+  const rawP = presences.get(canon(jid)) || presences.get(baseJid(jid)) || presences.get(jid) || (altLid && presences.get(altLid)) || { presence: 'unavailable', lastSeen: null, updatedAt: 0 }
+  let state = rawP.presence || 'unavailable'
+  let ls = rawP.lastSeen || null
+  const age = rawP.updatedAt ? (now - rawP.updatedAt) : 0
+  if ((state === 'composing' || state === 'recording') && age > 15000) {
+    state = 'unavailable'
+    ls = ls || Math.floor(rawP.updatedAt / 1000)
+  } else if (state === 'available' && age > 45000) {
+    // Re-subscribe to verify if still online; if >90s with no fresh event, mark offline
+    if (status.connection === 'open' && now - (presenceSubscribed.get(jid) || 0) > 30000) {
+      presenceSubscribed.set(jid, now)
+      try { await sock.presenceSubscribe(jid) } catch (_) {}
+      if (altLid) try { await sock.presenceSubscribe(altLid) } catch (_) {}
+    }
+    if (age > 90000) {
+      state = 'unavailable'
+      ls = ls || Math.floor(rawP.updatedAt / 1000)
+      recordLastSeen(jid, ls)
+    }
+  }
+  const fallbackLs = ls || lastSeenCache.get(canon(jid)) || lastSeenCache.get(baseJid(jid)) || (altLid && lastSeenCache.get(altLid)) || null
+  res.json({ presence: state, lastSeen: fallbackLs })
+})
+
+// Watch saved contacts in background so hidden last-seen / online transitions
+// are captured even for contacts the user hasn't chatted with recently.
+const _watchedContacts = new Set()
+let _watchLoopRunning = false
+app.post('/presence/watch', (req, res) => {
+  try {
+    const arr = Array.isArray(req.body?.jids) ? req.body.jids : []
+    for (const raw of arr) {
+      const j = canon(String(raw || ''))
+      if (j.endsWith('@s.whatsapp.net')) _watchedContacts.add(j)
+    }
+    if (!_watchLoopRunning && status.connection === 'open') {
+      _watchLoopRunning = true
+      ;(async () => {
+        try {
+          for (const j of Array.from(_watchedContacts).slice(0, 250)) {
+            if (!sock || status.connection !== 'open') break
+            const last = presenceSubscribed.get(j) || 0
+            if (Date.now() - last > 5 * 60 * 1000) {
+              presenceSubscribed.set(j, Date.now())
+              await sock.presenceSubscribe(j).catch(() => {})
+              await new Promise(r => setTimeout(r, 350))
+            }
+          }
+        } finally { _watchLoopRunning = false }
+      })()
+    }
+    res.json({ ok: true, watching: _watchedContacts.size })
+  } catch (e) { res.status(500).json({ ok: false, error: e?.message }) }
 })
 
 // Group subject (group name) for a group jid — the app's group rows and

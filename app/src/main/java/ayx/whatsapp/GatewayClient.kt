@@ -1083,6 +1083,15 @@ object GatewayClient {
         } catch (e: Exception) { Presence(false, 0L) }
     }
 
+    suspend fun watchPresence(jids: List<String>) = withContext(Dispatchers.IO) {
+        if (jids.isEmpty()) return@withContext
+        runCatching {
+            val arr = org.json.JSONArray()
+            jids.forEach { arr.put(it) }
+            post("/presence/watch", JSONObject().put("jids", arr))
+        }
+    }
+
     suspend fun dpBytes(jid: String, fresh: Boolean = false): ByteArray? = dpBytesOn(activePort, jid, fresh)
 
     // v304: disk-backed DP cache — a contact's DP rarely changes, but every

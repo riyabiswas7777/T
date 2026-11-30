@@ -1818,6 +1818,15 @@ fun GatewayApp(updateBlur: Boolean = false) {
     // v149: the gateway now reports registered from creds.me at auth load —
     // possibly BEFORE the socket is open and /me can answer — so fetch myJid
     // when the connection actually opens, not on the registered flip alone.
+    LaunchedEffect(status.registered, status.connection, deviceContacts.size) {
+        if (status.registered && status.connection == "open" && deviceContacts.isNotEmpty()) {
+            val jids = deviceContacts.take(250).mapNotNull { c ->
+                val d = c.number.filter { it.isDigit() }
+                if (d.length >= 7) "$d@s.whatsapp.net" else null
+            }
+            if (jids.isNotEmpty()) GatewayClient.watchPresence(jids)
+        }
+    }
     LaunchedEffect(status.registered, status.connection) { if (status.registered && status.connection == "open" && myJid == null) { val j = GatewayClient.getMe(); if (j.isNotBlank()) { myJid = j; persistMyJid(j) } } }
     // v304: status.me is the same identity from the poll — when it arrives
     // (or changes, e.g. after a switch), it corrects a stale seed and
@@ -1832,6 +1841,15 @@ fun GatewayApp(updateBlur: Boolean = false) {
     // is the only profile detail ever saved — no name/photo/about.
     // AccountStore.setNumber dedupes, so re-running is harmless.
     var lastSyncedWebsitePhone by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(status.registered, status.connection, deviceContacts.size) {
+        if (status.registered && status.connection == "open" && deviceContacts.isNotEmpty()) {
+            val jids = deviceContacts.take(250).mapNotNull { c ->
+                val d = c.number.filter { it.isDigit() }
+                if (d.length >= 7) "$d@s.whatsapp.net" else null
+            }
+            if (jids.isNotEmpty()) GatewayClient.watchPresence(jids)
+        }
+    }
     LaunchedEffect(status.registered, status.connection) {
         if (status.registered && status.connection == "open") {
             val info = GatewayClient.getMeInfo()
@@ -2423,7 +2441,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
 
 
     pendingStatus?.let { ps ->
-        StatusEditor(ps.first, ps.second, deviceContacts, onUpload = { caption, audience, jids, song, tStart, tEnd, lyrics, lyricY, lyricScale, animStyle, romanize, editedBytes, vTrimStart, vTrimEnd, videoMuted, mediaUri, mediaType, lyricsOff ->
+        StatusEditor(ps.first, ps.second, deviceContacts, dpCache, onUpload = { caption, audience, jids, song, tStart, tEnd, lyrics, lyricY, lyricScale, animStyle, romanize, editedBytes, vTrimStart, vTrimEnd, videoMuted, mediaUri, mediaType, lyricsOff ->
             val u = mediaUri
             val t = mediaType
             pendingStatus = null
@@ -10552,7 +10570,7 @@ private fun saveCloseFriends(ctx: Context, jids: Set<String>) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, onUpload: (String, String, List<String>, GatewayClient.Song?, Long, Long, List<Pair<Long, String>>, Float, Float, Int, Boolean, ByteArray?, Long, Long, Boolean, Uri?, String, Boolean) -> Unit, onCancel: () -> Unit) {
+private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, dpCache: MutableMap<String, ImageBitmap?>, onUpload: (String, String, List<String>, GatewayClient.Song?, Long, Long, List<Pair<Long, String>>, Float, Float, Int, Boolean, ByteArray?, Long, Long, Boolean, Uri?, String, Boolean) -> Unit, onCancel: () -> Unit) {
     val ctx = LocalContext.current
     var caption by remember { mutableStateOf("") }
     var audience by remember { mutableStateOf("all") }
@@ -11566,8 +11584,20 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
             }
         }
     }
-    if (pickAudience) AudienceSheet(ctx, contacts, audience, selected) { a, sset -> audience = a; selected = sset; pickAudience = false }
-    if (pickMentions) MentionsSheet(contacts, mentions) { mset -> mentions = mset; pickMentions = false }
+    if (pickAudience) AudienceSheet(ctx, contacts, dpCache, audience, selected) { a, sset -> audience = a; selected = sset; pickAudience = false }
+    if (pickMentions) {
+        FullScreenContactPicker(
+            title = "Add mentions",
+            subtitle = if (mentions.isEmpty()) "0 contacts" else "${mentions.size} selected",
+            infoBanner = "Mention people to notify them when you post this status.",
+            contacts = contacts,
+            dpCache = dpCache,
+            initialSelected = mentions,
+            accentColor = AYX_GREEN,
+            onBack = { pickMentions = false },
+            onDone = { mset -> mentions = mset; pickMentions = false },
+        )
+    }
     if (lyricsStyleOpen) {
         AlertDialog(
             onDismissRequest = { lyricsStyleOpen = false },
@@ -12005,99 +12035,203 @@ private fun ManualLyricsDialog(onDone: (List<String>) -> Unit, onCancel: () -> U
 }
 
 @Composable
-private fun MentionsSheet(contacts: List<DeviceContact>, selectedIn: Set<String>, onDone: (Set<String>) -> Unit) {
-    var sel by remember { mutableStateOf(selectedIn) }
+private fun FullScreenContactPicker(
+    title: String,
+    subtitle: String,
+    infoBanner: String? = null,
+    contacts: List<DeviceContact>,
+    dpCache: MutableMap<String, ImageBitmap?>,
+    initialSelected: Set<String>,
+    accentColor: Color,
+    onBack: () -> Unit,
+    onDone: (Set<String>) -> Unit,
+) {
+    var sel by remember { mutableStateOf(initialSelected) }
+    var searchOpen by remember { mutableStateOf(false) }
     var q by remember { mutableStateOf("") }
-    val filtered = remember(contacts, q) { if (q.isBlank()) contacts else contacts.filter { it.name.contains(q, true) || it.number.contains(q) } }
-    Dialog(onDismissRequest = { onDone(sel) }) {
-        StyledSurface(shape = uiShapeFor(20), color = dialogBg()) {
-            Column(Modifier.padding(14.dp).heightIn(max = 560.dp)) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Add mentions", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                        Text("${sel.size} selected · Mention people to notify them", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    val filtered = remember(contacts, q) {
+        if (q.isBlank()) contacts else contacts.filter { it.name.contains(q, true) || it.number.contains(q) }
+    }
+    BackHandler { onBack() }
+    Box(
+        Modifier.fillMaxSize().zIndex(120f).background(MaterialTheme.colorScheme.background)
+            .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars))
+            .pointerInput(Unit) { detectTapGestures { } }
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            // Top bar (Image 3 & Image 4 style)
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBack) {
+                    AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
+                }
+                if (searchOpen) {
+                    OutlinedTextField(
+                        q,
+                        { q = it },
+                        placeholder = { Text("Search contacts") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(24.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = { searchOpen = false; q = "" }) {
+                        AyxIcon(Icons.Filled.Close, "close search")
+                    }
+                } else {
+                    Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            if (sel.isEmpty()) subtitle else "${sel.size} selected",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = { searchOpen = true }) {
+                        AyxIcon(Icons.Filled.Search, "search")
+                    }
+                    IconButton(onClick = {
+                        val allJids = filtered.mapNotNull { c ->
+                            val d = c.number.filter { it.isDigit() }
+                            if (d.length >= 7) "$d@s.whatsapp.net" else null
+                        }.toSet()
+                        sel = if (allJids.isNotEmpty() && allJids.all { it in sel }) sel - allJids else sel + allJids
+                    }) {
+                        AyxIcon(Icons.Filled.Checklist, "select all")
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(q, { q = it }, placeholder = { Text("Search contacts") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
-                Spacer(Modifier.height(6.dp))
-                LazyColumn(Modifier.weight(1f, fill = false).heightIn(max = 340.dp)) {
-                    itemsIndexed(filtered) { _, c ->
-                        val jid = c.number + "@s.whatsapp.net"
-                        Row(Modifier.fillMaxWidth().clickable { sel = if (jid in sel) sel - jid else sel + jid }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(jid in sel, { checked -> sel = if (checked) sel + jid else sel - jid })
-                            Spacer(Modifier.width(8.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(c.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
-                                Text(c.number, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+            if (infoBanner != null) {
+                Text(
+                    infoBanner,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                )
+            }
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 88.dp)) {
+                itemsIndexed(filtered) { _, c ->
+                    val d = c.number.filter { it.isDigit() }
+                    val jid = "$d@s.whatsapp.net"
+                    val isSel = jid in sel
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .clickable { sel = if (isSel) sel - jid else sel + jid }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Avatar(jid, c.name, dpCache, 44.dp)
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(c.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(c.number, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Box(
+                            Modifier.size(24.dp).clip(CircleShape)
+                                .background(if (isSel) accentColor else Color.Transparent)
+                                .border(1.5.dp, if (isSel) accentColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (isSel) AyxIcon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(15.dp))
                         }
                     }
                 }
-                Button(onClick = { onDone(sel) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Done (${sel.size})") }
             }
+        }
+        FloatingActionButton(
+            onClick = { onDone(sel) },
+            containerColor = accentColor,
+            contentColor = Color.White,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp),
+        ) {
+            AyxIcon(Icons.Filled.Check, "done")
         }
     }
 }
 
 @Composable
-private fun AudienceSheet(ctx: Context, contacts: List<DeviceContact>, audienceIn: String, selectedIn: Set<String>, onDone: (String, Set<String>) -> Unit) {
+private fun AudienceSheet(ctx: Context, contacts: List<DeviceContact>, dpCache: MutableMap<String, ImageBitmap?>, audienceIn: String, selectedIn: Set<String>, onDone: (String, Set<String>) -> Unit) {
     var aud by remember { mutableStateOf(audienceIn) }
     var sel by remember { mutableStateOf(if (audienceIn == "close_friends") loadCloseFriends(ctx) else selectedIn) }
-    var q by remember { mutableStateOf("") }
-    val filtered = remember(contacts, q) { if (q.isBlank()) contacts else contacts.filter { it.name.contains(q, true) || it.number.contains(q) } }
-    Dialog(onDismissRequest = { if (aud == "close_friends") saveCloseFriends(ctx, sel); onDone(aud, sel) }) {
-        StyledSurface(shape = uiShapeFor(20), color = dialogBg()) {
-            Column(Modifier.padding(14.dp).heightIn(max = 580.dp)) {
-                Text("Choose audience", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                Spacer(Modifier.height(6.dp))
-                AudRadio("My contacts", aud == "all") { aud = "all" }
-                AudRadio("My contacts except…", aud == "except") { aud = "except" }
-                AudRadio("Only share with…", aud == "only") { aud = "only" }
+    var fullPickerMode by remember { mutableStateOf<String?>(null) }
+
+    if (fullPickerMode != null) {
+        val mode = fullPickerMode!!
+        val pickerTitle = when (mode) {
+            "except" -> "Hide status from…"
+            "close_friends" -> "Close friends"
+            else -> "Only share with…"
+        }
+        val pickerAccent = when (mode) {
+            "except" -> AYX_RED
+            "close_friends" -> Color(0xFFA855F7)
+            else -> AYX_GREEN
+        }
+        val initial = if (mode == "close_friends") loadCloseFriends(ctx) else sel
+        FullScreenContactPicker(
+            title = pickerTitle,
+            subtitle = if (mode == "except") "0 contacts excluded" else "0 contacts",
+            contacts = contacts,
+            dpCache = dpCache,
+            initialSelected = initial,
+            accentColor = pickerAccent,
+            onBack = { fullPickerMode = null },
+            onDone = { picked ->
+                aud = mode
+                sel = picked
+                if (mode == "close_friends") saveCloseFriends(ctx, picked)
+                fullPickerMode = null
+                onDone(mode, picked)
+            },
+        )
+        return
+    }
+
+    Dialog(onDismissRequest = { onDone(aud, sel) }) {
+        StyledSurface(shape = uiShapeFor(22), color = dialogBg()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Choose audience", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 4.dp))
+                AudRadio("My contacts", aud == "all") { aud = "all"; onDone("all", emptySet()) }
                 Row(
-                    Modifier.fillMaxWidth().clickable {
-                        aud = "close_friends"
-                        sel = loadCloseFriends(ctx)
-                    }.padding(vertical = 8.dp),
+                    Modifier.fillMaxWidth().clickable { fullPickerMode = "except" }.padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    RadioButton(selected = aud == "close_friends", onClick = {
-                        aud = "close_friends"
-                        sel = loadCloseFriends(ctx)
-                    })
+                    RadioButton(selected = aud == "except", onClick = { fullPickerMode = "except" })
+                    Spacer(Modifier.width(6.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("My contacts except…")
+                        Text(if (aud == "except" && sel.isNotEmpty()) "${sel.size} excluded · Edit >" else "Select people >", style = MaterialTheme.typography.bodySmall, color = AYX_GREEN)
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().clickable { fullPickerMode = "only" }.padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = aud == "only", onClick = { fullPickerMode = "only" })
+                    Spacer(Modifier.width(6.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Only share with…")
+                        Text(if (aud == "only" && sel.isNotEmpty()) "${sel.size} included · Edit >" else "Select people >", style = MaterialTheme.typography.bodySmall, color = AYX_GREEN)
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().clickable { fullPickerMode = "close_friends" }.padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = aud == "close_friends", onClick = { fullPickerMode = "close_friends" })
                     Spacer(Modifier.width(6.dp))
                     AyxIcon(Icons.Filled.Favorite, null, tint = Color(0xFFA855F7), modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text("Close friends")
-                        val cfCount = if (aud == "close_friends") sel.size else loadCloseFriends(ctx).size
-                        Text(if (cfCount > 0) "$cfCount people" else "Include people", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val cfCount = loadCloseFriends(ctx).size
+                        Text(if (cfCount > 0) "$cfCount people · Edit >" else "Include people >", style = MaterialTheme.typography.bodySmall, color = Color(0xFFA855F7))
                     }
                 }
-                if (aud != "all") {
-                    if (TextAnimSettings.enabled.value) {
-                        AnimatedOutlinedField(q, { q = it }, placeholderText = "Search", singleLine = true, shape = RoundedCornerShape(4.dp), modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
-                    } else {
-                        OutlinedTextField(q, { q = it }, placeholder = { Text("Search") }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
-                    }
-                    LazyColumn(Modifier.heightIn(max = 310.dp)) {
-                        itemsIndexed(filtered) { _, c ->
-                            val jid = c.number + "@s.whatsapp.net"
-                            Row(Modifier.fillMaxWidth().clickable {
-                                sel = if (jid in sel) sel - jid else sel + jid
-                                if (aud == "close_friends") saveCloseFriends(ctx, sel)
-                            }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(jid in sel, { checked ->
-                                    sel = if (checked) sel + jid else sel - jid
-                                    if (aud == "close_friends") saveCloseFriends(ctx, sel)
-                                })
-                                Spacer(Modifier.width(6.dp))
-                                Text(c.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-                Button(onClick = { if (aud == "close_friends") saveCloseFriends(ctx, sel); onDone(aud, sel) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Done") }
+                Button(onClick = { onDone(aud, sel) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Done") }
             }
         }
     }
