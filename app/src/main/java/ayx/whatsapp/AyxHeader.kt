@@ -130,50 +130,66 @@ fun AyxFloatingHeader(
  * bright avatars / emoji "glow" in v310. Place it on the container that holds
  * the scrolling content. Android 12+ only (RenderEffect); older = plain content.
  */
+/**
+ * Alight Motion style progressive Gaussian blur inside the top [stripHeight].
+ * True complementary cross-fade (sharp content fades out at the top while
+ * a single clean Gaussian BlurEffect fades in) — ZERO double-layer glow light,
+ * ZERO scrim haze, and ZERO sharp text bleeding behind notification icons.
+ * Android 12+ only (RenderEffect); older devices get plain content.
+ */
 @Composable
 fun Modifier.ayxTopBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Modifier {
     if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S || maxRadius.value <= 0f) return this
     val content = rememberGraphicsLayer()
-    val soft = rememberGraphicsLayer()
-    val strong = rememberGraphicsLayer()
-    val scrimColor = MaterialTheme.colorScheme.background
+    val blurred = rememberGraphicsLayer()
     return this.drawWithContent {
         content.record { this@drawWithContent.drawContent() }
         val h = stripHeight.toPx().coerceIn(0f, size.height)
-        drawLayer(content)
-        if (h <= 1f) return@drawWithContent
-        val w = size.width
-        // Two-pass soft Gaussian blur: top 42% (under status bar) is 100% covered
-        // so sharp text never bleeds through, then fades out smoothly to 0 before y = h.
-        val r = maxRadius.toPx().coerceAtLeast(8f)
-        strong.record { drawLayer(content) }; strong.renderEffect = BlurEffect(r, r, TileMode.Clamp)
-        soft.record { drawLayer(content) }; soft.renderEffect = BlurEffect(r * 0.5f, r * 0.5f, TileMode.Clamp)
-        val passes = listOf(
-            soft to arrayOf(0f to Color.Black, 0.55f to Color.Black, 0.96f to Color.Transparent, 1f to Color.Transparent),
-            strong to arrayOf(0f to Color.Black, 0.38f to Color.Black, 0.78f to Color.Transparent, 1f to Color.Transparent),
-        )
-        for ((layer, stops) in passes) {
-            drawIntoCanvas { canvas ->
-                canvas.saveLayer(Rect(0f, 0f, w, h), Paint())
-                drawLayer(layer)
-                drawRect(
-                    Brush.verticalGradient(*stops, startY = 0f, endY = h),
-                    size = androidx.compose.ui.geometry.Size(w, h + 2f),
-                    blendMode = BlendMode.DstIn,
-                )
-                canvas.restore()
-            }
+        if (h <= 1f) {
+            drawLayer(content)
+            return@drawWithContent
         }
-        // Subtle soft scrim behind notification bar icons for clean readability
-        drawRect(
-            brush = Brush.verticalGradient(
-                0f to scrimColor.copy(alpha = 0.36f),
-                0.45f to scrimColor.copy(alpha = 0.14f),
-                1f to Color.Transparent,
-                startY = 0f,
-                endY = h,
-            ),
-            size = androidx.compose.ui.geometry.Size(w, h),
-        )
+        val w = size.width
+        val r = maxRadius.toPx().coerceAtLeast(10f)
+        blurred.record { drawLayer(content) }
+        blurred.renderEffect = BlurEffect(r, r, TileMode.Clamp)
+
+        // 1. Sharp content: cut out top 0..38% and smoothly fade in from 38%..100%
+        drawIntoCanvas { canvas ->
+            canvas.saveLayer(Rect(0f, 0f, size.width, size.height), Paint())
+            drawLayer(content)
+            drawRect(
+                Brush.verticalGradient(
+                    0f to Color.Black,
+                    0.38f to Color.Black,
+                    0.72f to Color.Black.copy(alpha = 0.45f),
+                    1f to Color.Transparent,
+                    startY = 0f,
+                    endY = h,
+                ),
+                size = androidx.compose.ui.geometry.Size(w, h + 2f),
+                blendMode = BlendMode.DstOut,
+            )
+            canvas.restore()
+        }
+
+        // 2. Pure Gaussian-blurred layer: 100% opaque on top 0..38%, smoothly fades to 0% at 100%
+        drawIntoCanvas { canvas ->
+            canvas.saveLayer(Rect(0f, 0f, w, h), Paint())
+            drawLayer(blurred)
+            drawRect(
+                Brush.verticalGradient(
+                    0f to Color.Black,
+                    0.38f to Color.Black,
+                    0.72f to Color.Black.copy(alpha = 0.55f),
+                    1f to Color.Transparent,
+                    startY = 0f,
+                    endY = h,
+                ),
+                size = androidx.compose.ui.geometry.Size(w, h + 2f),
+                blendMode = BlendMode.DstIn,
+            )
+            canvas.restore()
+        }
     }
 }

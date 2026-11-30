@@ -88,6 +88,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.graphics.StrokeCap
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withTimeout
@@ -3310,7 +3312,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 onSelectAll = { selActions?.selectAll?.invoke() },
             )
         } else {
-        Box(Modifier.fillMaxSize().ayxTopBlur(pad.calculateTopPadding() + 76.dp, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp()).consumeWindowInsets(pad)) {
+        Box(Modifier.fillMaxSize().consumeWindowInsets(pad)) {
             // chatsPage intentionally NOT in the key: the HorizontalPager
             // already animates Chats<->Status swipes. Including it made
             // every pager swipe ALSO run a full-screen scale+fade
@@ -3408,7 +3410,10 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 slotScreen == "profile" -> Box(Modifier.padding(pad)) { ProfileScreen(myJid, dpCache,
                     onPickPhoto = { profilePicPicker.launch("image/*") },
                     onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { notify("name updated") }.onFailure { notify("name: ${it.message}") } } }) }
-                else -> ChatsWithStatus(messages, chats, statuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
+                else -> {
+                    val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp
+                    Box(Modifier.fillMaxSize().ayxTopBlur(homeTopBlurH, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp())) {
+                    ChatsWithStatus(messages, chats, statuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
                     ayxSnippet = ayxSnippet,
                     listPresence = listPresence,
                     searchMode = searchMode,
@@ -3456,6 +3461,8 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             } else openChat = jid
                         } else openChat = jid
                     })
+                    }
+                }
             }
             }
         }
@@ -4224,6 +4231,12 @@ private fun ChatDetail(
     val textAnimBus = remember { TextAnimBus() }
     var attachMenu by remember { mutableStateOf(false) }
     var replyTo by remember { mutableStateOf<GatewayClient.Msg?>(null) }
+    val haptic = LocalHapticFeedback.current
+    val onSmoothLongPress: (GatewayClient.Msg) -> Unit = { msg ->
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        onSelModeChange(true)
+        msg.id?.let { id -> if (id !in selIds) selIds.add(id) }
+    }
     var reactMsg by remember { mutableStateOf<GatewayClient.Msg?>(null) }
     // iOS-style selection: window bounds of the long-pressed bubble, captured
     // at press time so the action sheet can float its copy at the message's
@@ -4621,7 +4634,7 @@ private fun ChatDetail(
                                 selMode = selMode, selected = m.id != null && m.id in selIds,
                                 onToggleSelect = { mm -> mm.id?.let { if (it in selIds) selIds.remove(it) else selIds.add(it); if (selIds.isEmpty()) onExitSel() } },
                                 onTranslate = { onTranslateMsg(it) },
-                                onLongClick = { reactAnchor = itemBounds; reactMsg = it },
+                                onLongClick = { reactAnchor = itemBounds; onSmoothLongPress(it) },
                                 onPhoneClick = { number ->
                                     try {
                                         AppNav.pendingOpenChat.value = number + "@s.whatsapp.net"
@@ -4636,7 +4649,7 @@ private fun ChatDetail(
                                 selMode = selMode,
                                 isSelected = { mm -> mm.id != null && mm.id in selIds },
                                 onToggleSelect = { mm -> mm.id?.let { if (it in selIds) selIds.remove(it) else selIds.add(it); if (selIds.isEmpty()) onExitSel() } },
-                                onLongClick = { reactAnchor = itemBounds; reactMsg = it })
+                                onLongClick = { reactAnchor = itemBounds; onSmoothLongPress(it) })
                         }
                     }
                 }
@@ -4669,6 +4682,41 @@ private fun ChatDetail(
             ) { AyxIcon(Icons.Filled.KeyboardArrowDown, "jump to latest") }
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+        val selSingleMsg = if (selMode && selIds.size == 1) rows.firstOrNull { it.id != null && it.id in selIds } else null
+        AnimatedVisibility(
+            visible = selSingleMsg != null,
+            enter = fadeIn(tween(160)) + expandVertically(tween(180)),
+            exit = fadeOut(tween(130)) + shrinkVertically(tween(150)),
+        ) {
+            selSingleMsg?.let { sm ->
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                    shadowElevation = 10.dp,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            listOf("👍", "❤️", "😂", "😮", "😢", "🙏").forEach { emoji ->
+                                Text(
+                                    emoji,
+                                    fontSize = 22.sp,
+                                    modifier = Modifier.clip(CircleShape).clickable { onReact(sm, emoji); onExitSel() }.padding(6.dp),
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            TextButton(onClick = { replyTo = sm; onExitSel() }) { Text("Reply") }
+                            TextButton(onClick = { clipboard.setText(AnnotatedString(sm.text)); onExitSel() }) { Text("Copy") }
+                            TextButton(onClick = { onForward(sm); onExitSel() }) { Text("Forward") }
+                            TextButton(onClick = { reactMsg = sm }) { Text("More") }
+                        }
+                    }
+                }
+            }
+        }
         // v177 (user): the swipe-reply preview is a SMOOTH BLURRED ROUNDED
         // BOX — the composer card's own frosted language (rounded clip +
         // translucent surface) — instead of a bare row floating over the
@@ -5241,14 +5289,22 @@ private fun ChatGlassHeader(
                     Spacer(Modifier.width(8.dp))
                     Box {
                         AyxGlassCircle(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                    DropdownMenuItem(text = { Text("Info") }, onClick = { menu = false; onInfo() })
-                                    DropdownMenuItem(text = { Text("Search") }, leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, onClick = { menu = false; onSearch() })
-                                    DropdownMenuItem(text = { Text("Set name") }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null) }, onClick = { menu = false; onEdit() })
-                                    DropdownMenuItem(text = { Text("Change wallpaper") }, onClick = { menu = false; onWallpaper() })
-                                    if (!isBlocked) DropdownMenuItem(text = { Text("Block contact") }, onClick = { menu = false; onBlock() })
-                                    else DropdownMenuItem(text = { Text("Unblock contact") }, onClick = { menu = false; onUnblock() })
-                                }
+                        DropdownMenu(
+                            expanded = menu,
+                            onDismissRequest = { menu = false },
+                            shape = RoundedCornerShape(22.dp),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                            tonalElevation = 0.dp,
+                            shadowElevation = 12.dp,
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                        ) {
+                            DropdownMenuItem(text = { Text("Info") }, leadingIcon = { AyxIcon(Icons.Filled.Info, null, tint = IOS_BLUE) }, onClick = { menu = false; onInfo() })
+                            DropdownMenuItem(text = { Text("Search") }, leadingIcon = { AyxIcon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.onSurface) }, onClick = { menu = false; onSearch() })
+                            DropdownMenuItem(text = { Text("Set name") }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null, tint = MaterialTheme.colorScheme.onSurface) }, onClick = { menu = false; onEdit() })
+                            DropdownMenuItem(text = { Text("Change wallpaper") }, leadingIcon = { AyxIcon(Icons.Filled.Wallpaper, null, tint = CAT_WALLPAPER) }, onClick = { menu = false; onWallpaper() })
+                            if (!isBlocked) DropdownMenuItem(text = { Text("Block contact", color = AYX_RED) }, leadingIcon = { AyxIcon(Icons.Filled.Block, null, tint = AYX_RED) }, onClick = { menu = false; onBlock() })
+                            else DropdownMenuItem(text = { Text("Unblock contact", color = AYX_GREEN) }, leadingIcon = { AyxIcon(Icons.Filled.CheckCircle, null, tint = AYX_GREEN) }, onClick = { menu = false; onUnblock() })
+                        }
                     }
                 } else if (pillOn) {
                     Box(Modifier.weight(1f).clip(pillShape).background(pillBg).border(BorderStroke(1.dp, onBar.copy(alpha = 0.20f)), pillShape)) {
