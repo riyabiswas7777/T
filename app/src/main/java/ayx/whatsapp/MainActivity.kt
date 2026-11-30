@@ -1818,15 +1818,6 @@ fun GatewayApp(updateBlur: Boolean = false) {
     // v149: the gateway now reports registered from creds.me at auth load —
     // possibly BEFORE the socket is open and /me can answer — so fetch myJid
     // when the connection actually opens, not on the registered flip alone.
-    LaunchedEffect(status.registered, status.connection, deviceContacts.size) {
-        if (status.registered && status.connection == "open" && deviceContacts.isNotEmpty()) {
-            val jids = deviceContacts.take(250).mapNotNull { c ->
-                val d = c.number.filter { it.isDigit() }
-                if (d.length >= 7) "$d@s.whatsapp.net" else null
-            }
-            if (jids.isNotEmpty()) GatewayClient.watchPresence(jids)
-        }
-    }
     LaunchedEffect(status.registered, status.connection) { if (status.registered && status.connection == "open" && myJid == null) { val j = GatewayClient.getMe(); if (j.isNotBlank()) { myJid = j; persistMyJid(j) } } }
     // v304: status.me is the same identity from the poll — when it arrives
     // (or changes, e.g. after a switch), it corrects a stale seed and
@@ -1841,15 +1832,6 @@ fun GatewayApp(updateBlur: Boolean = false) {
     // is the only profile detail ever saved — no name/photo/about.
     // AccountStore.setNumber dedupes, so re-running is harmless.
     var lastSyncedWebsitePhone by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(status.registered, status.connection, deviceContacts.size) {
-        if (status.registered && status.connection == "open" && deviceContacts.isNotEmpty()) {
-            val jids = deviceContacts.take(250).mapNotNull { c ->
-                val d = c.number.filter { it.isDigit() }
-                if (d.length >= 7) "$d@s.whatsapp.net" else null
-            }
-            if (jids.isNotEmpty()) GatewayClient.watchPresence(jids)
-        }
-    }
     LaunchedEffect(status.registered, status.connection) {
         if (status.registered && status.connection == "open") {
             val info = GatewayClient.getMeInfo()
@@ -2015,6 +1997,15 @@ fun GatewayApp(updateBlur: Boolean = false) {
     fun openCamera() { ensureCameraPermission("chat") }
 
     var deviceContacts by remember { mutableStateOf<List<DeviceContact>>(emptyList()) }
+    LaunchedEffect(status.registered, status.connection, deviceContacts.size) {
+        if (status.registered && status.connection == "open" && deviceContacts.isNotEmpty()) {
+            val jids = deviceContacts.take(250).mapNotNull { c ->
+                val d = c.number.filter { it.isDigit() }
+                if (d.length >= 7) "$d@s.whatsapp.net" else null
+            }
+            if (jids.isNotEmpty()) GatewayClient.watchPresence(jids)
+        }
+    }
     var contactsLoading by remember { mutableStateOf(false) }
     fun doLoadContacts() {
         contactsLoading = true
