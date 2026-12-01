@@ -1913,11 +1913,20 @@ function unwrapInner(message) {
     if (m.viewOnceMessageV2Extension?.message) { m = m.viewOnceMessageV2Extension.message; continue }
     if (m.deviceSentMessage?.message) { m = m.deviceSentMessage.message; continue }
     if (m.documentWithCaptionMessage?.message) { m = m.documentWithCaptionMessage.message; continue }
+    if (m.associatedChildMessage?.message) { m = m.associatedChildMessage.message; continue }
     break
   }
   if (m?.imageMessage) m.imageMessage.viewOnce = false
   if (m?.videoMessage) m.videoMessage.viewOnce = false
   return m
+}
+
+function withTimeout(promise, ms, label) {
+  let t
+  return Promise.race([
+    promise,
+    new Promise((_, rej) => { t = setTimeout(() => rej(new Error((label || 'timeout') + ' after ' + ms + 'ms')), ms) })
+  ]).finally(() => { if (t) clearTimeout(t) })
 }
 
 async function enrichMedia(msg, entry) {
@@ -1938,12 +1947,14 @@ async function enrichMedia(msg, entry) {
       const topLevel = !!pickMedia(msg.message)
       let buf
       if (topLevel) {
-        buf = await downloadMediaMessage(msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage })
+        buf = await withTimeout(downloadMediaMessage(msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage }), 20000, 'media-dl')
       } else {
-        const stream = await downloadContentFromMessage(node, type)
-        const chunks = []
-        for await (const ch of stream) chunks.push(ch)
-        buf = Buffer.concat(chunks)
+        buf = await withTimeout((async () => {
+          const stream = await downloadContentFromMessage(node, type)
+          const chunks = []
+          for await (const ch of stream) chunks.push(ch)
+          return Buffer.concat(chunks)
+        })(), 20000, 'media-dl')
       }
       fs.mkdirSync(MEDIA_DIR, { recursive: true })
       fs.writeFileSync(path.join(MEDIA_DIR, name), buf)
@@ -2016,6 +2027,75 @@ function emitNotifEvent(entry) {
   }
 }
 
+function tsMs(v) {
+  if (!v) return Date.now()
+  if (typeof v === 'number') return Number.isFinite(v) && v > 0 ? (v > 1e12 ? v : v * 1000) : Date.now()
+  if (typeof v === 'object' && typeof v.toNumber === 'function') {
+    const n = v.toNumber()
+    return Number.isFinite(n) && n > 0 ? (n > 1e12 ? n : n * 1000) : Date.now()
+  }
+  if (typeof v === 'object' && typeof v.low === 'number') {
+    const n = (v.low >>> 0) + (v.high ? (v.high >>> 0) * 4294967296 : 0)
+    return Number.isFinite(n) && n > 0 ? (n > 1e12 ? n : n * 1000) : Date.now()
+  }
+  const n = Number(v)
+  return Number.isFinite(n) && n > 0 ? (n > 1e12 ? n : n * 1000) : Date.now()
+}
+
+function upsertStatusEntry(sEntry) {
+  if (!sEntry || !sEntry.sender) return
+  const idx = sEntry.id
+    ? statuses.findIndex(x => x.id === sEntry.id)
+    : statuses.findIndex(x => x.sender === sEntry.sender && x.ts === sEntry.ts)
+  if (idx >= 0) statuses[idx] = { ...statuses[idx], ...sEntry }
+  else statuses.unshift(sEntry)
+  statuses.sort((a, b) => (b.ts || 0) - (a.ts || 0))
+  if (statuses.length > 120) statuses.length = 120
+  saveStatusesDebounced()
+}
+
+async function ingestStatusMessage(msg) {
+  if (!msg || !msg.message || !msg.key) return
+  msg.message = unwrapInner(msg.message) || msg.message
+  const fromMe = !!msg.key.fromMe
+  learnLid(msg.key.participant, msg.key.participantAlt)
+  learnLid(msg.key.participant, msg.key.participantPn)
+  learnLid(msg.key.participant, msg.key.senderPn)
+  let sndr = fromMe
+    ? ((sock && sock.user && sock.user.id) || 'me')
+    : (msg.key.participant || msg.participant || msg.key.participantAlt || msg.key.participantPn || msg.key.senderPn)
+  if (sndr && !fromMe) sndr = await resolveLid(sndr)
+  if (!sndr) return
+  const sTs = tsMs(msg.messageTimestamp)
+  const sEntry = {
+    sender: sndr,
+    name: fromMe ? 'My Status' : (msg.pushName || nameOf(sndr) || ''),
+    mine: fromMe,
+    id: msg.key.id,
+    text: extractText(msg.message),
+    ts: sTs,
+  }
+  // Pre-populate media metadata synchronously so the status appears immediately
+  // without waiting on downloadMediaMessage (a slow/hung download must never
+  // block status@broadcast queue or hide received statuses).
+  const kind = mediaKind(msg.message)
+  if (kind) {
+    const [type, node, ext] = kind
+    const mName = (msg.key.id || Date.now()) + '.' + ext
+    const thumb = node.jpegThumbnail ? Buffer.from(node.jpegThumbnail).toString('base64') : null
+    const caption = cleanText(node.caption) || cleanText(node.fileName)
+    sEntry.media = { name: mName, type, thumb, saved: false }
+    if (!sEntry.text && caption) sEntry.text = caption
+  }
+  if (msg.key.id) storeRaw(msg.key.id, msg.key, msg.message)
+  upsertStatusEntry(sEntry)
+  if (kind) {
+    enrichMedia(msg, sEntry)
+      .then(() => saveStatusesDebounced())
+      .catch(() => {})
+  }
+}
+
 // Every incoming message is handled in order PER CHAT (queue) — before, 4 quick messages ran in parallel,
 // fought over presence/AI limits and only 1 got a reply. Now each gets its own swipe-reply, none skipped.
 const _chatQ = new Map()
@@ -2073,19 +2153,7 @@ async function handleMessagesBatch({ messages, type }) {
 
       if (!from) continue
       if (from === 'status@broadcast') {
-        learnLid(msg.key.participant, msg.key.participantAlt); learnLid(msg.key.participant, msg.key.participantPn)
-        let sndr = fromMe ? ((sock && sock.user && sock.user.id) || 'me') : (msg.key.participant || msg.participant)
-        if (sndr && !fromMe) sndr = await resolveLid(sndr)
-        if (sndr) {
-          const sTs = msg.messageTimestamp ? Number(msg.messageTimestamp) * 1000 : Date.now()
-          const sEntry = { sender: sndr, name: fromMe ? 'My Status' : (msg.pushName || nameOf(sndr) || ''), mine: fromMe, id: msg.key.id, text: extractText(msg.message), ts: sTs }
-          try { await enrichMedia(msg, sEntry) } catch (_) {}
-          // keep raw so status media can be re-fetched on demand if the cache file is gone
-          if (msg.key.id) storeRaw(msg.key.id, msg.key, msg.message)   // A+: unified 2000 cap
-          statuses.unshift(sEntry)
-          if (statuses.length > 120) statuses.length = 120
-          saveStatusesDebounced()
-        }
+        await ingestStatusMessage(msg)
         continue
       }
       const ts = msg.messageTimestamp ? Number(msg.messageTimestamp) * 1000 : Date.now()
@@ -2359,6 +2427,8 @@ function handleUpdates(updates) {
         applyEdit(u.key?.id, upd.message.editedMessage, Date.now())
       } else if (upd.messageStubType === 1 /* REVOKE stub */) {
         captureDelete(u.key?.id)
+      } else if (u.key?.remoteJid === 'status@broadcast' && upd.message) {
+        ingestStatusMessage({ key: u.key, message: upd.message, messageTimestamp: upd.messageTimestamp || u.messageTimestamp, pushName: u.pushName }).catch(() => {})
       }
       // delivery/read receipts for messages we sent (2 sent, 3 delivered, 4 read, 5 played)
       if (typeof upd.status === 'number' && u.key?.id) {
@@ -2391,16 +2461,7 @@ async function handleHistory({ messages, contacts: cts }) {
       const from = from0 === 'status@broadcast' ? from0 : canon(from0)
       if (msg.key.id && msgStore.has(msg.key.id) && from !== 'status@broadcast') continue   // already have it
       if (from === 'status@broadcast') {
-        const sndr2 = msg.key.fromMe ? ((sock && sock.user && sock.user.id) || 'me') : canon(msg.key.participant || msg.participant)
-        if (sndr2) {
-          const sTs2 = msg.messageTimestamp ? Number(msg.messageTimestamp) * 1000 : Date.now()
-          const sE = { sender: sndr2, name: msg.key.fromMe ? 'My Status' : (msg.pushName || ''), mine: !!msg.key.fromMe, id: msg.key.id, text: extractText(msg.message), ts: sTs2 }
-          try { await enrichMedia(msg, sE) } catch (_) {}
-          // S3: store the full key in rawStore so /status/delete can revoke it later,
-          // even for statuses posted from the primary device (original WhatsApp).
-          try { if (msg.key && msg.key.id) storeRaw(msg.key.id, msg.key, msg.message) } catch (_) {}   // A+: unified 2000 cap
-          if (!statuses.find(x => x.sender === sE.sender && x.ts === sE.ts)) { statuses.unshift(sE); if (statuses.length > 120) statuses.length = 120; saveStatusesDebounced() }
-        }
+        await ingestStatusMessage(msg)
         continue
       }
       const fromMe = !!msg.key.fromMe
@@ -4436,7 +4497,7 @@ app.get('/diag', (req, res) => {
     idleSec: Math.round((now - _lastSocketActivity) / 1000),
     lastUpsert: _diagLastUpsert ? { agoSec: Math.round((now - _diagLastUpsert.at) / 1000), type: _diagLastUpsert.type, n: _diagLastUpsert.n } : null,
     lastClose: _diagLastClose ? { code: _diagLastClose.code, msg: _diagLastClose.msg, agoSec: Math.round((now - _diagLastClose.at) / 1000) } : null,
-    dpErr: _dpErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
+    dpErr: _dpErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, statuses: statuses.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
   })
 })
 app.post('/ensure-live', async (req, res) => {
