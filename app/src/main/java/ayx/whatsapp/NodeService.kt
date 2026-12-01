@@ -53,6 +53,7 @@ class NodeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        runningInstance = this
         NodeBridge.nativeInit(applicationContext)
         AyxHere.init(applicationContext)
         // v147: make sure gateway-process crashes are captured too, even
@@ -94,12 +95,19 @@ class NodeService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // v312: optional silent foreground notification (Settings > Background & battery). OFF by default.
         // Must run first: startForegroundService() requires startForeground within 5 seconds.
+        val mustFg = intent?.getBooleanExtra(EXTRA_MUST_FOREGROUND, false) == true
+        val keepAliveOn = AyxKeepAlive.enabled(this)
         AyxKeepAlive.sync(this)
-        if (uploadInProgress && !AyxKeepAlive.enabled(this)) {
-            promoteUploadForeground()
-        } else if (!uploadInProgress && !AyxKeepAlive.enabled(this)) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
-            else @Suppress("DEPRECATION") stopForeground(true)
+        if (!keepAliveOn) {
+            if (uploadInProgress) {
+                promoteUploadForeground()
+            } else if (mustFg) {
+                // Honor startForegroundService() contract even if upload ended before onStartCommand ran.
+                promoteUploadForeground()
+                demoteForeground()
+            } else {
+                demoteForeground()
+            }
         }
         // v307: NO startForeground — the user ordered BOTH persistent
         // notices removed ("Dono hata de", 2026-11-19), accepting the
@@ -135,6 +143,7 @@ class NodeService : Service() {
     }
 
     override fun onDestroy() {
+        if (runningInstance === this) runningInstance = null
         scope.cancel()
         releaseLocks()  // F2: always release, even on system kill
         // If the system killed us (not a user stop()), come back.
@@ -143,15 +152,30 @@ class NodeService : Service() {
         super.onDestroy()
     }
 
+    internal fun demoteForeground() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
+            else @Suppress("DEPRECATION") stopForeground(true)
+        }
+    }
+
     private fun promoteUploadForeground() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         runCatching {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
             val chId = "ayx_status_upload"
             if (nm.getNotificationChannel(chId) == null) {
-                nm.createNotificationChannel(android.app.NotificationChannel(chId, "Status Upload", android.app.NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
+                nm.createNotificationChannel(
+                    android.app.NotificationChannel(
+                        chId,
+                        "Status Upload",
+                        android.app.NotificationManager.IMPORTANCE_LOW
+                    ).apply { setShowBadge(false); setSound(null, null); enableVibration(false) }
+                )
             }
             val iconId = resources.getIdentifier("ic_stat_ayx", "drawable", packageName)
+                .takeIf { it != 0 }
+                ?: resources.getIdentifier("ic_notification", "drawable", packageName)
             val n = androidx.core.app.NotificationCompat.Builder(this, chId)
                 .setSmallIcon(if (iconId != 0) iconId else android.R.drawable.stat_sys_upload)
                 .setContentTitle("WhatsAyX")
@@ -159,11 +183,14 @@ class NodeService : Service() {
                 .setOngoing(true)
                 .setSilent(true)
                 .build()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(9002, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            if (Build.VERSION.SDK_INT >= 34) {
+                // Must match AndroidManifest.xml android:foregroundServiceType="specialUse".
+                startForeground(9002, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             } else {
                 startForeground(9002, n)
             }
+        }.onFailure {
+            Log.e(TAG, "promoteUploadForeground failed: ${it.message}", it)
         }
     }
 
@@ -364,6 +391,10 @@ class NodeService : Service() {
 
     companion object {
         private const val TAG = "NodeService"
+        private const val EXTRA_MUST_FOREGROUND = "must_foreground"
+
+        @Volatile
+        private var runningInstance: NodeService? = null
 
         /**
          * False only when the user explicitly turned "Run in background"
@@ -379,15 +410,35 @@ class NodeService : Service() {
         /** Process-lived background scope for status uploads so closing MainActivity never aborts them. */
         val bgScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
-        @Volatile var uploadInProgress = false
+        private val uploadRefCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val uploadInProgress: Boolean
+            get() = uploadRefCount.get() > 0
 
         fun setUploadingStatus(ctx: Context, uploading: Boolean) {
-            uploadInProgress = uploading
-            val i = Intent(ctx, NodeService::class.java)
-            if (uploading && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                runCatching { ctx.startForegroundService(i) }.onFailure { runCatching { ctx.startService(i) } }
+            if (uploading) {
+                uploadRefCount.incrementAndGet()
+                val fgIntent = Intent(ctx, NodeService::class.java).putExtra(EXTRA_MUST_FOREGROUND, true)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    runCatching { ctx.startForegroundService(fgIntent) }
+                        .onFailure {
+                            val bgIntent = Intent(ctx, NodeService::class.java)
+                            runCatching { ctx.startService(bgIntent) }
+                        }
+                } else {
+                    runCatching { ctx.startService(fgIntent) }
+                }
             } else {
-                runCatching { ctx.startService(i) }
+                val rem = uploadRefCount.updateAndGet { cur -> if (cur > 0) cur - 1 else 0 }
+                if (rem == 0 && !AyxKeepAlive.enabled(ctx)) {
+                    val svc = runningInstance
+                    if (svc != null) {
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            if (!uploadInProgress && !AyxKeepAlive.enabled(svc)) svc.demoteForeground()
+                        }
+                    } else {
+                        runCatching { ctx.startService(Intent(ctx, NodeService::class.java)) }
+                    }
+                }
             }
         }
 
@@ -404,7 +455,8 @@ class NodeService : Service() {
             // fallbacks.
             // v312: with the optional keep-alive ON the service starts as a foreground service.
             if (AyxKeepAlive.enabled(ctx) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                runCatching { ctx.startForegroundService(i) }
+                val fgIntent = Intent(ctx, NodeService::class.java).putExtra(EXTRA_MUST_FOREGROUND, true)
+                runCatching { ctx.startForegroundService(fgIntent) }
                     .onFailure { runCatching { ctx.startService(i) } }
             } else {
                 runCatching { ctx.startService(i) }
