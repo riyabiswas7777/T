@@ -113,18 +113,19 @@ object StatusData {
             // the local copy under its "Status Deleted" label instead of
             // losing the media the moment the sender deletes.
             val prev = map[keyOf(s)]
-            // v288 ANTI-DELETE: a deleted status still shows/plays — the cached
-            // media is preserved AND the deleted flag is cleared, so it renders
-            // as a normal status (no "Status Deleted" label). A status the app
-            // never saw live (prev == null) has no media to show and stays a tombstone.
-            map[keyOf(s)] = if (s.deleted && prev != null) s.copy(
+            // Anti-delete: preserve cached media/caption/bg/music so the viewer keeps playing
+            // the local copy, AND keep deleted=true so the UI displays "Deleted" next to the time.
+            val wasDeleted = s.deleted || (prev?.deleted == true)
+            map[keyOf(s)] = if (wasDeleted && prev != null) s.copy(
                 mediaName = s.mediaName ?: prev.mediaName,
                 mediaType = s.mediaType ?: prev.mediaType,
                 thumb = s.thumb ?: prev.thumb,
                 text = s.text.ifBlank { prev.text },
                 bg = s.bg ?: prev.bg,
-                deleted = false,
-            ) else s
+                songTitle = s.songTitle.ifBlank { prev.songTitle },
+                songArtist = s.songArtist.ifBlank { prev.songArtist },
+                deleted = true,
+            ) else if (wasDeleted) s.copy(deleted = true) else s
         }
         val merged = map.values.sortedByDescending { it.ts }.take(150)
         save(merged)

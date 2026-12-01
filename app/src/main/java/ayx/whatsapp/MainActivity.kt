@@ -264,6 +264,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.ui.graphics.Color
@@ -2842,22 +2844,39 @@ fun GatewayApp(updateBlur: Boolean = false) {
         // (see the topBar below).
         floatingActionButton = {
             if (isSessionActive && openChat == null && screen == "chats") {
-                if (chatsPage == 1) Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    // v284 (user order 2026-11-15): original WhatsApp style —
-                    // TWO separate buttons, no popup menu. Pencil (text)
-                    // above, camera (photo/video) below, over the nav bar.
-                    SmallFloatingActionButton(
-                        onClick = { ensureContacts(); textStatusDlg = true },
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    ) { AyxIcon(Icons.Filled.Edit, "text status") }
-                    FloatingActionButton(
-                        onClick = { ensureContacts(); statusPickerOpen = true },
-                        containerColor = AYX_GREEN,
-                        contentColor = Color.White,
-                    ) { AyxIcon(Icons.Filled.PhotoCamera, "photo/video status") }
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(bottom = 0.dp),
+                ) {
+                    AnimatedVisibility(
+                        visible = chatsPage == 1,
+                        enter = fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.72f) + slideInVertically(tween(200)) { it / 2 },
+                        exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.72f) + slideOutVertically(tween(140)) { it / 2 },
+                    ) {
+                        AyxDockFab(
+                            onClick = { ensureContacts(); textStatusDlg = true },
+                            contentDescription = "Text status",
+                            size = 46.dp,
+                            pressedScale = 0.90f,
+                        ) { AyxIcon(Icons.Filled.Edit, "text status", modifier = Modifier.size(20.dp)) }
+                    }
+                    AyxDockFab(
+                        onClick = {
+                            ensureContacts()
+                            if (chatsPage == 1) statusPickerOpen = true
+                            else screen = "newchat"
+                        },
+                        contentDescription = if (chatsPage == 1) "Add status" else "New chat",
+                        accentTint = chatsPage == 1,
+                    ) {
+                        AyxIcon(
+                            Icons.Filled.Add,
+                            if (chatsPage == 1) "add status" else "new chat",
+                            modifier = Modifier.size(27.dp),
+                        )
+                    }
                 }
-                else FloatingActionButton(onClick = { screen = "newchat"; ensureContacts() }) { AyxIcon(Icons.Filled.Add, "new chat") }
             }
         },
         bottomBar = {},   // Home/Status nav is a FLOATING rounded glass bar overlaid on the content (see below)
@@ -3670,6 +3689,63 @@ private fun chatTitleOf(messages: List<GatewayClient.Msg>, jid: String): String 
 }
 
 @Composable
+private fun AyxDockFab(
+    onClick: () -> Unit,
+    contentDescription: String,
+    size: androidx.compose.ui.unit.Dp = 56.dp,
+    accentTint: Boolean = false,
+    pressedScale: Float = 0.91f,
+    content: @Composable () -> Unit,
+) {
+    val src = remember { MutableInteractionSource() }
+    val scheme = MaterialTheme.colorScheme
+    val dark = scheme.surface.luminance() < 0.5f
+    val baseFill = if (accentTint) {
+        if (dark) lerp(Color(0xFF102419), AYX_GREEN, 0.24f).copy(alpha = 0.94f)
+        else lerp(scheme.primaryContainer, AYX_GREEN, 0.22f)
+    } else {
+        if (dark) lerp(scheme.surfaceContainerHigh, Color(0xFF20242A), 0.72f).copy(alpha = 0.93f)
+        else scheme.surfaceContainerHigh.copy(alpha = 0.96f)
+    }
+    val rimBrush = Brush.linearGradient(
+        if (dark) listOf(
+            (if (accentTint) AYX_GREEN else Color.White).copy(alpha = if (accentTint) 0.58f else 0.34f),
+            Color.White.copy(alpha = 0.08f),
+        ) else listOf(
+            Color.White.copy(alpha = 0.90f),
+            (if (accentTint) AYX_GREEN else scheme.outline).copy(alpha = 0.26f),
+        )
+    )
+    val sheenBrush = Brush.linearGradient(
+        listOf(
+            Color.White.copy(alpha = if (dark) 0.14f else 0.30f),
+            Color.Transparent,
+            Color.Black.copy(alpha = if (dark) 0.14f else 0.04f),
+        )
+    )
+    val iconTint = if (accentTint && dark) Color(0xFF4ADE80)
+        else if (accentTint) Color(0xFF128C7E)
+        else if (dark) Color.White.copy(alpha = 0.96f)
+        else scheme.onSurface
+    Box(
+        modifier = Modifier
+            .ayxPress(src, pressedScale)
+            .size(size)
+            .shadow(if (size >= 52.dp) 12.dp else 8.dp, CircleShape, clip = false)
+            .clip(CircleShape)
+            .background(baseFill)
+            .background(sheenBrush)
+            .border(1.dp, rimBrush, CircleShape)
+            .clickable(interactionSource = src, indication = null, onClickLabel = contentDescription, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        CompositionLocalProvider(LocalContentColor provides iconTint) {
+            content()
+        }
+    }
+}
+
+@Composable
 internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBitmap?>, size: androidx.compose.ui.unit.Dp, shape: Shape = CircleShape, retry: Boolean = false) {
     // Normalize: strip device suffix (e.g. "123:45@s.whatsapp.net" -> "123@s.whatsapp.net")
     // which the gateway's /dp endpoint may not handle.
@@ -3719,9 +3795,9 @@ internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBi
         }
     }
     val dp = cache[normJid]
-    Box(Modifier.size(size).background(MaterialTheme.colorScheme.primaryContainer, shape), contentAlignment = Alignment.Center) {
-        if (dp != null) Image(dp, "dp", Modifier.size(size).clip(shape), contentScale = ContentScale.Crop)
-        else Text(name.take(1).uppercase(), style = MaterialTheme.typography.titleMedium)
+    Box(Modifier.size(size).clip(shape).background(if (dp != null) MaterialTheme.colorScheme.primaryContainer else Color.Black), contentAlignment = Alignment.Center) {
+        if (dp != null) Image(dp, "dp", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Image(painterResource(R.drawable.ic_default_dp), "no dp", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
     }
 }
 
@@ -10167,18 +10243,15 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                 modifier = Modifier.combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
                     onClick = {}, onLongClick = onToggleReveal).padding(start = 14.dp, top = 12.dp, bottom = 2.dp))
             if (mine.isEmpty()) {
-                Text("Tap the camera button to add a status update", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 14.dp, top = 4.dp, bottom = 10.dp))
+                Text("Tap the + button to add a status update", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 14.dp, top = 4.dp, bottom = 10.dp))
             } else {
                 val st = mine.first()
                 Row(Modifier.fillMaxWidth().clickable { onOpen(st) }.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Avatar(st.sender, "Me", dpCache, 50.dp)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("My Status", style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-                            if (mine.all { it.deleted }) Text("  deleted it", style = MaterialTheme.typography.labelMedium, color = AYX_RED, maxLines = 1)
-                        }
-                        Text(if (mine.all { it.deleted }) fmt(st.ts) else mine.size.toString() + " update(s) · " + fmt(st.ts), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("My Status", style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                        StatusTimeRow(mine, st.ts)
                     }
                 }
             }
@@ -10206,6 +10279,31 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
 }
 
 @Composable
+private fun StatusTimeRow(list: List<GatewayClient.StatusItem>, ts: Long) {
+    val allDeleted = list.all { it.deleted }
+    val delCount = list.count { it.deleted }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            if (allDeleted) fmt(ts) else list.size.toString() + " update(s) · " + fmt(ts),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        if (delCount > 0) {
+            Text(
+                if (allDeleted) "· Deleted" else "· $delCount deleted",
+                style = MaterialTheme.typography.labelSmall,
+                color = AYX_RED,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@Composable
 private fun StatusSectionHeader(text: String) {
     Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 2.dp))
@@ -10225,12 +10323,8 @@ private fun StatusRow(sender: String, list: List<GatewayClient.StatusItem>, seen
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(ContactStore.nameFor(sender) ?: latest.name.ifBlank { "Status" }, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    // v312: the "deleted it" label sits beside the NAME (every item of this sender is a tombstone)
-                    if (list.all { it.deleted }) Text("  deleted it", style = MaterialTheme.typography.labelMedium, color = AYX_RED, maxLines = 1)
-                }
-                Text(if (list.all { it.deleted }) fmt(latest.ts) else list.size.toString() + " update(s) · " + fmt(latest.ts), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(ContactStore.nameFor(sender) ?: latest.name.ifBlank { "Status" }, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                StatusTimeRow(list, latest.ts)
             }
             if (StatusFlags.isMuted(sender)) AyxIcon(Icons.Filled.VisibilityOff, "muted", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
             if (StatusFlags.isLocked(sender)) { Spacer(Modifier.width(6.dp)); AyxIcon(Icons.Filled.Lock, "locked", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
@@ -13240,17 +13334,34 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                             // st changes as the viewer advances, so the time
                             // follows the item on screen, not the first one).
                             Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(if (items.first().mine) "My Status" else (ContactStore.nameFor(group.first) ?: items.first().name.ifBlank { "Status" }), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
-                                    if (st.deleted) Text("  deleted it", color = Color(0xFFFF6B6B), style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                                }
+                                Text(
+                                    if (items.first().mine) "My Status" else (ContactStore.nameFor(group.first) ?: items.first().name.ifBlank { "Status" }),
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                )
                                 val timeLabel = statusTimeLabel(st.ts)
-                                // SD2: a tombstone item carries its "Status Deleted"
-                                // label right next to its upload time.
-                                val headerSub = when {
-                                    else -> timeLabel   // v312: "deleted it" now sits beside the name
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (timeLabel.isNotBlank()) Text(timeLabel, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                    if (st.deleted) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color(0xFFE53935).copy(alpha = 0.24f),
+                                            border = androidx.compose.foundation.BorderStroke(0.75.dp, Color(0xFFFF6B6B).copy(alpha = 0.72f)),
+                                        ) {
+                                            Text(
+                                                "Deleted",
+                                                color = Color(0xFFFF8A80),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                    }
                                 }
-                                if (headerSub.isNotBlank()) Text(headerSub, color = Color.White, style = MaterialTheme.typography.labelMedium, maxLines = 1)
                             }
                         }
                         if (st.mediaType == "video") IconButton(onClick = { muted = !muted }) { AyxIcon(if (muted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, "mute", tint = Color.White) }
@@ -13395,9 +13506,7 @@ private fun ProfileScreen(myJid: String?, dpCache: MutableMap<String, ImageBitma
         Box(contentAlignment = Alignment.BottomEnd) {
             Box(Modifier.size(128.dp).clip(CircleShape).clickable { onPickPhoto() }) {
                 if (myJid != null) Avatar(myJid, "Me", dpCache, 128.dp, retry = true)
-                else Box(Modifier.size(128.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer), contentAlignment = Alignment.Center) {
-                    AyxIcon(Icons.Filled.Person, null, modifier = Modifier.size(64.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                }
+                else Image(painterResource(R.drawable.ic_default_dp), "no dp", Modifier.size(128.dp).clip(CircleShape), contentScale = ContentScale.Crop)
             }
             Box(Modifier.size(38.dp).clip(CircleShape).background(AYX_GREEN).border(3.dp, MaterialTheme.colorScheme.surface, CircleShape).clickable { onPickPhoto() }, contentAlignment = Alignment.Center) {
                 AyxIcon(Icons.Filled.PhotoCamera, "change photo", tint = Color.White, modifier = Modifier.size(19.dp))
