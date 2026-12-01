@@ -2057,14 +2057,18 @@ function upsertStatusEntry(sEntry) {
 async function ingestStatusMessage(msg) {
   if (!msg || !msg.message || !msg.key) return
   msg.message = unwrapInner(msg.message) || msg.message
-  const fromMe = !!msg.key.fromMe
+  learnLid(msg.key.participant, msg.key.remoteJidAlt)
   learnLid(msg.key.participant, msg.key.participantAlt)
   learnLid(msg.key.participant, msg.key.participantPn)
   learnLid(msg.key.participant, msg.key.senderPn)
-  let sndr = fromMe
+  const myPn = canon((sock && sock.user && sock.user.id) || '')
+  const myLid = baseJid((sock && sock.user && sock.user.lid) || '')
+  let sndr = msg.key.fromMe
     ? ((sock && sock.user && sock.user.id) || 'me')
-    : (msg.key.participant || msg.participant || msg.key.participantAlt || msg.key.participantPn || msg.key.senderPn)
-  if (sndr && !fromMe) sndr = await resolveLid(sndr)
+    : (msg.key.participant || msg.participant || msg.key.remoteJidAlt || msg.key.participantAlt || msg.key.participantPn || msg.key.senderPn)
+  if (sndr && !msg.key.fromMe) sndr = await resolveLid(sndr)
+  const fromMe = !!msg.key.fromMe || (!!sndr && ((myPn && baseJid(sndr) === baseJid(myPn)) || (myLid && baseJid(sndr) === myLid)))
+  if (fromMe && myPn) sndr = myPn
   if (!sndr) return
   const sTs = tsMs(msg.messageTimestamp)
   const sEntry = {

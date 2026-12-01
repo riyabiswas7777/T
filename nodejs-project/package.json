@@ -3,8 +3,11 @@
   "version": "0.1.0",
   "private": true,
   "main": "main.js",
+  "scripts": {
+    "postinstall": "node patch-baileys.js"
+  },
   "dependencies": {
-    "@whiskeysockets/baileys": "npm:baileys@7.0.0-rc14",
+    "@whiskeysockets/baileys": "npm:baileys@7.0.0",
     "express": "^4.19.2",
     "pino": "^9.4.0",
     "qrcode": "^1.5.4",
