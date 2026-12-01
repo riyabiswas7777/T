@@ -1215,7 +1215,32 @@ object TranslateStore {
 }
 
 
-private fun chatTitle(msgs: List<GatewayClient.Msg>): String {
+private fun isUsableWaName(name: String?): Boolean {
+    val s = name?.trim() ?: return false
+    if (s.isEmpty() || s == "~" || s == "Unknown" || s == "Unknown contact" || s == "Group") return false
+    val phoneLike = s.all { it.isDigit() || it == '+' || it == ' ' || it == '-' || it == '(' || it == ')' }
+    if (phoneLike && s.count { it.isDigit() } >= 6) return false
+    return true
+}
+
+private fun syncPushNamesIntoStore(msgs: List<GatewayClient.Msg>, chats: List<GatewayClient.ChatInfo>) {
+    for (m in msgs) {
+        if (m.fromMe || !isUsableWaName(m.name)) continue
+        val clean = m.name.trim()
+        if (m.chat.endsWith("@g.us")) {
+            val s = m.sender?.trim().orEmpty()
+            if (s.isNotEmpty() && !s.endsWith("@g.us")) ContactStore.put(s, clean)
+        } else {
+            ContactStore.put(m.chat, clean)
+        }
+    }
+    for (c in chats) {
+        if (c.jid.endsWith("@g.us") || !isUsableWaName(c.name)) continue
+        ContactStore.put(c.jid, c.name.trim())
+    }
+}
+
+private fun chatTitle(msgs: List<GatewayClient.Msg>, infoName: String? = null, infoChatName: String? = null): String {
     val chat = msgs.firstOrNull()?.chat ?: return "Unknown"
     if (chat.endsWith("@g.us")) {
         // GROUP: the title is the GROUP SUBJECT — never the last sender's
@@ -1225,11 +1250,14 @@ private fun chatTitle(msgs: List<GatewayClient.Msg>): String {
         // user alias (GroupNameStore) -> Baileys subject (chatName on any
         // message, or GroupNameStore cache) -> "Group" fallback.
         GroupNameStore.nameFor(chat)?.let { if (it.isNotBlank()) return it }
+        if (!infoChatName.isNullOrBlank()) return infoChatName
+        if (!infoName.isNullOrBlank()) return infoName
         msgs.firstOrNull { !it.chatName.isNullOrBlank() }?.chatName?.let { return it }
         return "Group"
     }
     ContactStore.nameFor(chat)?.let { if (it.isNotBlank()) return it }
-    msgs.firstOrNull { !it.fromMe && it.name.isNotBlank() }?.let { return it.name }
+    if (isUsableWaName(infoName)) return infoName!!.trim()
+    msgs.firstOrNull { !it.fromMe && isUsableWaName(it.name) }?.let { return it.name.trim() }
     return when {
         chat.endsWith("@lid") -> "Unknown contact"   // hidden WhatsApp id, not a phone number
         else -> { val n = chat.substringBefore("@").filter { it.isDigit() }; if (n.isNotBlank()) "+" + n else "Unknown" }
@@ -1267,9 +1295,9 @@ private fun chatHeaderTitle(jid: String, feedMsgs: List<GatewayClient.Msg>, chat
     }
     ContactStore.nameFor(jid)?.let { if (it.isNotBlank()) return it }
     chats.firstOrNull { it.jid == jid }?.let { info ->
-        if (!info.name.isNullOrBlank()) return info.name
+        if (isUsableWaName(info.name)) return info.name.trim()
     }
-    feedMsgs.firstOrNull { !it.fromMe && it.name.isNotBlank() }?.let { return it.name }
+    feedMsgs.firstOrNull { !it.fromMe && isUsableWaName(it.name) }?.let { return it.name.trim() }
     if (jid.endsWith("@lid")) return "Unknown contact"
     val n = jid.substringBefore("@").filter { it.isDigit() }
     return if (n.isNotBlank()) "+$n" else "Unknown"
@@ -1279,11 +1307,11 @@ private fun chatHeaderTitle(jid: String, feedMsgs: List<GatewayClient.Msg>, chat
 private fun groupSenderName(m: GatewayClient.Msg): String {
     if (!m.sender.isNullOrBlank()) {
         ContactStore.nameFor(m.sender)?.let { if (it.isNotBlank()) return it }
-        if (m.name.isNotBlank()) return m.name
+        if (isUsableWaName(m.name)) return m.name.trim()
         val n = m.sender.substringBefore("@").filter { it.isDigit() }
         if (n.isNotBlank()) return "+$n"
     }
-    if (m.name.isNotBlank()) return m.name
+    if (isUsableWaName(m.name)) return m.name.trim()
     return "Someone"
 }
 
@@ -2241,12 +2269,13 @@ fun GatewayApp(updateBlur: Boolean = false) {
     LaunchedEffect(status.registered) {
         if (status.registered) {
             val wa = runCatching { GatewayClient.getContacts() }.getOrDefault(emptyList())
-            wa.forEach { c -> if (c.name.isNotBlank()) { ContactStore.put(c.jid, c.name); if (c.number.isNotBlank()) ContactStore.put(c.number, c.name) } }
+            wa.forEach { c -> if (isUsableWaName(c.name)) { ContactStore.put(c.jid, c.name.trim()); if (c.number.isNotBlank()) ContactStore.put(c.number, c.name.trim()) } }
         }
     }
     LaunchedEffect(Unit) {
         var toldRelogin = false
         var lastFetchedDataRev = -1   // v304: gateway data revision of the last messages/chats fetch (see the dataRev gate below)
+        var lastContactsSyncAt = 0L
         var restoreSince = 0L   // v175: start of the current unbroken "paired but not restored" window
         var unreachableSince = 0L   // v198: start of the current unbroken "gateway unreachable" window
         var autoRestartDone = false // v236: auto-restart once when gateway down >45s (v195 gate blocks in-process restart)
@@ -2372,6 +2401,25 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     val freshChats = chatsDeferred.await()
                     if (freshMsgs != null && (freshMsgs.isNotEmpty() || messages.isEmpty()) && freshMsgs != messages) messages = freshMsgs
                     if (freshChats != null && (freshChats.isNotEmpty() || chats.isEmpty()) && freshChats != chats) chats = freshChats
+                    syncPushNamesIntoStore(freshMsgs ?: emptyList(), freshChats ?: emptyList())
+                    val nowMs = System.currentTimeMillis()
+                    if (status.registered && (nowMs - lastContactsSyncAt >= 20_000L)) {
+                        lastContactsSyncAt = nowMs
+                        launch(Dispatchers.IO) {
+                            val wa = runCatching { GatewayClient.getContacts() }.getOrDefault(emptyList())
+                            if (wa.isNotEmpty()) {
+                                withContext(Dispatchers.Main) {
+                                    wa.forEach { c ->
+                                        if (isUsableWaName(c.name)) {
+                                            val nm = c.name.trim()
+                                            ContactStore.put(c.jid, nm)
+                                            if (c.number.isNotBlank()) ContactStore.put(c.number, nm)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     if (freshMsgs != null && freshChats != null) lastFetchedDataRev = status.dataRev
                 }
                 // v296: first chats fetch done — the home list is now
@@ -3264,11 +3312,16 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 onDownload = { downloadMedia(scope, ctx, it) { s -> notify(s) } },
                 onReact = { m, e -> scope.launch { m.id?.let { GatewayClient.react(m.chat, it, e, m.fromMe) } } },
                 onDeleteMsg = { m, everyone ->
-                    // v288 ANTI-DELETE: a deleted message is NEVER hidden — save the
-                    // full content locally FIRST (the gateway drops the message from
-                    // its store on any delete), so it keeps showing as if never deleted.
-                    if (m.id != null) DeletedMsgs.markDeleted(ctx, m.chat, m)
-                    scope.launch { GatewayClient.deleteMessage(m.chat, m.id, m.text, m.ts, everyone, m.fromMe); messages = GatewayClient.getMessages() }
+                    DeletedMsgs.remove(ctx, m.chat, m.id, m.ts, m.text)
+                    messages = messages.filterNot { x ->
+                        if (m.id != null) x.id == m.id
+                        else (x.chat == m.chat && x.text == m.text && kotlin.math.abs(x.ts - m.ts) < 6000L)
+                    }
+                    scope.launch {
+                        GatewayClient.deleteMessage(m.chat, m.id, m.text, m.ts, everyone, m.fromMe)
+                        messages = GatewayClient.getMessages()
+                        chats = GatewayClient.getChats()
+                    }
                 },
                 onAttach = { picker.launch("*/*") },
                 onPickChatPhoto = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
@@ -3865,7 +3918,7 @@ private data class ChatRow(val jid: String, val msgs: List<GatewayClient.Msg>, v
 // Title for a row: with messages, the existing rules (group subject, never
 // sender name); without messages, the gateway's chat name / contact name.
 private fun chatTitleOfRow(row: ChatRow): String {
-    if (row.msgs.isNotEmpty()) return chatTitle(row.msgs)
+    if (row.msgs.isNotEmpty()) return chatTitle(row.msgs, row.info?.name, row.info?.chatName)
     val jid = row.jid
     if (row.isGroup) {
         GroupNameStore.nameFor(jid)?.let { if (it.isNotBlank()) return it }
@@ -3874,7 +3927,7 @@ private fun chatTitleOfRow(row: ChatRow): String {
         return "Group"
     }
     ContactStore.nameFor(jid)?.let { if (it.isNotBlank()) return it }
-    if (!row.info?.name.isNullOrBlank()) return row.info!!.name
+    if (isUsableWaName(row.info?.name)) return row.info!!.name.trim()
     return when {
         jid.endsWith("@lid") -> "Unknown contact"
         else -> { val n = jid.substringBefore("@").filter { it.isDigit() }; if (n.isNotBlank()) "+$n" else "Unknown" }
@@ -4371,6 +4424,21 @@ private fun ChatDetail(
             TranslateStore.chooseLang(lang); askTransFor = null; runTranslate(m)
         })
     }
+    // Per-chat paged history (BUG FIX: rows used to come ONLY from the
+    // global 200-message poll feed — scrolling up hit a hard end and
+    // "stopped" because older messages were never loaded. The open chat
+    // now pages its own history from the gateway, 200 at a time).
+    var pagedMsgs by remember(chat) { mutableStateOf<List<GatewayClient.Msg>>(emptyList()) }
+    var deletedIds by remember(chat) { mutableStateOf<Set<String>>(emptySet()) }
+    val doDeleteMsg: (GatewayClient.Msg, Boolean) -> Unit = { m, everyone ->
+        DeletedMsgs.remove(ctx, m.chat, m.id, m.ts, m.text)
+        m.id?.let { deletedIds = deletedIds + it }
+        pagedMsgs = pagedMsgs.filterNot { x ->
+            if (m.id != null) x.id == m.id
+            else (x.chat == m.chat && x.text == m.text && kotlin.math.abs(x.ts - m.ts) < 6000L)
+        }
+        onDeleteMsg(m, everyone)
+    }
     reactMsg?.let { rm ->
         MessageActionSheet(
             m = rm,
@@ -4384,17 +4452,12 @@ private fun ChatDetail(
             onForward = { onForward(rm); reactMsg = null },
             onCopy = { clipboard.setText(AnnotatedString(rm.text)); reactMsg = null },
             onSelect = { onSelModeChange(true); rm.id?.let { if (it !in selIds) selIds.add(it) }; reactMsg = null },
-            onDeleteEveryone = { onDeleteMsg(rm, true); reactMsg = null },
-            onDeleteMe = { onDeleteMsg(rm, false); reactMsg = null },
+            onDeleteEveryone = { doDeleteMsg(rm, true); reactMsg = null },
+            onDeleteMe = { doDeleteMsg(rm, false); reactMsg = null },
         )
     }
     editMsg?.let { em -> EditMessageDialog(em, onDismiss = { editMsg = null }, onSave = { txt -> onEditMsg(em, txt); editMsg = null }) }
     infoMsg?.let { im -> MessageInfoDialog(im) { infoMsg = null } }
-    // Per-chat paged history (BUG FIX: rows used to come ONLY from the
-    // global 200-message poll feed — scrolling up hit a hard end and
-    // "stopped" because older messages were never loaded. The open chat
-    // now pages its own history from the gateway, 200 at a time).
-    var pagedMsgs by remember(chat) { mutableStateOf<List<GatewayClient.Msg>>(emptyList()) }
     var hasMoreHistory by remember(chat) { mutableStateOf(true) }
     var loadingOlder by remember(chat) { mutableStateOf(false) }
     // v203: gates the open-at-last-seen scroll — it must resolve against the
@@ -4404,17 +4467,19 @@ private fun ChatDetail(
     // (offline / old build), the global poll feed still shows what it has.
     LaunchedEffect(chat) {
         val fresh = GatewayClient.getChatMessages(chat, limit = 200)
-        if (fresh.isNotEmpty()) { pagedMsgs = fresh; hasMoreHistory = fresh.size >= 200 }
+        if (fresh.isNotEmpty()) { pagedMsgs = fresh.filterNot { it.id != null && it.id in deletedIds }; hasMoreHistory = fresh.size >= 200 }
         initialPageDone = true
     }
     // Merge paged history + live poll messages for this chat (new arrivals
     // while the chat is open), deduped by Baileys id — never shown twice.
-    val serverMsgs = remember(pagedMsgs, messages) {
+    val serverMsgs = remember(pagedMsgs, messages, deletedIds) {
         val byId = LinkedHashMap<String, GatewayClient.Msg>()
         val noId = mutableListOf<GatewayClient.Msg>()
         for (m in pagedMsgs + messages) {
             val id = m.id
-            if (id != null) byId[id] = m else noId.add(m)
+            if (id != null) {
+                if (id !in deletedIds) byId[id] = m
+            } else noId.add(m)
         }
         (byId.values + noId).sortedByDescending { it.ts }
     }
@@ -4425,13 +4490,10 @@ private fun ChatDetail(
     // ONE optimistic, so sending the same text twice keeps both bubbles.
     // Without this, a late echo (or a flushed queued send) showed the
     // same text twice, stacked/overlapping with the optimistic bubble.
-    // v288 ANTI-DELETE: the gateway drops a deleted message from its store, so
-    // re-inject the SAVED full message (text + media) at its position — it keeps
-    // showing as if never deleted. Never a "This message was deleted" placeholder.
-    val keptDeleted = remember(chat, serverMsgs) {
+    val keptDeleted = remember(chat, serverMsgs, deletedIds) {
         val liveIds = serverMsgs.mapNotNull { it.id }.toSet()
         DeletedMsgs.getForChat(ctx, chat)
-            .filter { it.id !in liveIds }
+            .filter { it.id !in liveIds && it.id !in deletedIds }
     }
     val rows = remember(serverMsgs, optimistic, keptDeleted) {
         val echoes = serverMsgs.filter { it.fromMe }.toMutableList()
@@ -4452,7 +4514,7 @@ private fun ChatDetail(
         onSelectionActions(SelActions(
             selectAll = { selIds.clear(); rows.forEach { it.id?.let { id -> if (id !in selIds) selIds.add(id) } } },
             deleteSelected = {
-                rows.filter { it.id != null && it.id in selIds }.forEach { onDeleteMsg(it, it.fromMe) }
+                rows.filter { it.id != null && it.id in selIds }.forEach { doDeleteMsg(it, it.fromMe) }
                 onExitSel()
             }
         ))

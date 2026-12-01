@@ -35,13 +35,22 @@ object ContactStore {
         devicePrefs!!.all.forEach { (k, v) -> if (v is String && v.isNotBlank()) deviceMap[k] = v }
     }
 
+    private fun usableWa(raw: String?): String? {
+        val s = raw?.trim() ?: return null
+        if (s.isEmpty() || s == "~" || s == "Unknown" || s == "Unknown contact" || s == "Group") return null
+        val phoneLike = s.all { it.isDigit() || it == '+' || it == ' ' || it == '-' || it == '(' || it == ')' }
+        if (phoneLike && s.count { it.isDigit() } >= 6) return null
+        return s
+    }
+
     /** Save under both the raw key and its digit-number form. */
     fun put(key: String, name: String) {
-        if (key.isBlank() || name.isBlank()) return
+        val clean = usableWa(name) ?: return
+        if (key.isBlank()) return
         val e = prefs?.edit()
-        if (map[key] != name) { map[key] = name; e?.putString(key, name) }
+        if (map[key] != clean) { map[key] = clean; e?.putString(key, clean) }
         val digits = key.substringBefore("@").substringBefore(":").filter { it.isDigit() }
-        if (digits.isNotBlank() && map[digits] != name) { map[digits] = name; e?.putString(digits, name) }
+        if (digits.isNotBlank() && map[digits] != clean) { map[digits] = clean; e?.putString(digits, clean) }
         e?.apply()
     }
 
@@ -88,14 +97,14 @@ object ContactStore {
         SetName.get(jid)?.let { return it }   // user-set alias always wins
         // v161: a name saved on THIS device beats the WhatsApp-side name.
         deviceNameFor(jid)?.let { return it }
-        map[jid]?.let { if (it.isNotBlank()) return it }
+        usableWa(map[jid])?.let { return it }
         if (jid.endsWith("@lid")) return null   // a LID is not a phone number — never fuzzy-match it to a device contact
         val num = jid.substringBefore("@").substringBefore(":").filter { it.isDigit() }
         if (num.isBlank()) return null
-        map[num]?.let { if (it.isNotBlank()) return it }
+        usableWa(map[num])?.let { return it }
         if (num.length >= 10) {
             val l10 = num.takeLast(10)
-            map.entries.firstOrNull { it.key.filter { c -> c.isDigit() }.takeLast(10) == l10 && it.value.isNotBlank() }?.let { return it.value }
+            map.entries.firstOrNull { it.key.filter { c -> c.isDigit() }.takeLast(10) == l10 && usableWa(it.value) != null }?.let { return usableWa(it.value) }
         }
         return null
     }

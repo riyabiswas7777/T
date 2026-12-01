@@ -49,6 +49,26 @@ object DeletedMsgs {
         p.edit().putStringSet(chat, cur).apply()
     }
 
+    /** Permanently forget a user-deleted message so it never resurrects in the chat. */
+    fun remove(ctx: Context, chat: String, id: String?, ts: Long = 0L, text: String? = null) {
+        val p = prefs(ctx)
+        val cur = p.getStringSet(chat, emptySet())?.toMutableSet() ?: return
+        val removed = cur.removeAll { e ->
+            try {
+                val o = JSONObject(e)
+                val eid = o.optString("id")
+                if (!id.isNullOrBlank()) eid == id
+                else (text != null && o.optString("text") == text && kotlin.math.abs(o.optLong("ts", 0L) - ts) < 6000L)
+            } catch (_: Exception) {
+                !id.isNullOrBlank() && e.substringBefore("|") == id
+            }
+        }
+        if (removed) {
+            if (cur.isEmpty()) p.edit().remove(chat).apply()
+            else p.edit().putStringSet(chat, cur).apply()
+        }
+    }
+
     /** Full saved messages (deleted=false) — ready to re-inject into the chat. */
     fun getForChat(ctx: Context, chat: String): List<GatewayClient.Msg> {
         val set = prefs(ctx).getStringSet(chat, emptySet()) ?: return emptyList()

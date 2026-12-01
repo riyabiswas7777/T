@@ -142,3 +142,84 @@ patchFile(path.join('Utils', 'history.js'), [
       '    }'
   }
 ])
+
+patchFile(path.join('Socket', 'messages-send.js'), [
+  {
+    name: 'chunk getUSyncDevices toFetch batches of 50',
+    marker: 'const USYNC_BATCH = 50;',
+    target:
+      "        const query = new USyncQuery().withContext('message').withDeviceProtocol().withLIDProtocol();\n" +
+      '        for (const jid of toFetch) {\n' +
+      '            query.withUser(new USyncUser().withId(jid)); // todo: investigate - the idea here is that <user> should have an inline lid field with the lid being the pn equivalent\n' +
+      '        }\n' +
+      '        const result = await sock.executeUSyncQuery(query);',
+    replace:
+      '        const USYNC_BATCH = 50;\n' +
+      '        const mergedList = [];\n' +
+      '        for (let i = 0; i < toFetch.length; i += USYNC_BATCH) {\n' +
+      "            const query = new USyncQuery().withContext('message').withDeviceProtocol().withLIDProtocol();\n" +
+      '            for (const jid of toFetch.slice(i, i + USYNC_BATCH)) {\n' +
+      '                query.withUser(new USyncUser().withId(jid)); // todo: investigate - the idea here is that <user> should have an inline lid field with the lid being the pn equivalent\n' +
+      '            }\n' +
+      '            const part = await sock.executeUSyncQuery(query);\n' +
+      '            if (part && Array.isArray(part.list)) {\n' +
+      '                mergedList.push(...part.list);\n' +
+      '            }\n' +
+      '        }\n' +
+      '        const result = mergedList.length ? { list: mergedList } : undefined;'
+  },
+  {
+    name: 'chunk assertSessions wireJids batches of 50',
+    marker: 'const SESS_BATCH = 50;',
+    target:
+      '            const result = await query({\n' +
+      "                tag: 'iq',\n" +
+      '                attrs: {\n' +
+      "                    xmlns: 'encrypt',\n" +
+      "                    type: 'get',\n" +
+      '                    to: S_WHATSAPP_NET\n' +
+      '                },\n' +
+      '                content: [\n' +
+      '                    {\n' +
+      "                        tag: 'key',\n" +
+      '                        attrs: {},\n' +
+      '                        content: wireJids.map(jid => {\n' +
+      '                            const attrs = { jid };\n' +
+      '                            if (force)\n' +
+      "                                attrs.reason = 'identity';\n" +
+      "                            return { tag: 'user', attrs };\n" +
+      '                        })\n' +
+      '                    }\n' +
+      '                ]\n' +
+      '            });\n' +
+      '            await parseAndInjectE2ESessions(result, signalRepository);\n' +
+      '            didFetchNewSession = true;',
+    replace:
+      '            const SESS_BATCH = 50;\n' +
+      '            for (let i = 0; i < wireJids.length; i += SESS_BATCH) {\n' +
+      '                const batchJids = wireJids.slice(i, i + SESS_BATCH);\n' +
+      '                const result = await query({\n' +
+      "                    tag: 'iq',\n" +
+      '                    attrs: {\n' +
+      "                        xmlns: 'encrypt',\n" +
+      "                        type: 'get',\n" +
+      '                        to: S_WHATSAPP_NET\n' +
+      '                    },\n' +
+      '                    content: [\n' +
+      '                        {\n' +
+      "                            tag: 'key',\n" +
+      '                            attrs: {},\n' +
+      '                            content: batchJids.map(jid => {\n' +
+      '                                const attrs = { jid };\n' +
+      '                                if (force)\n' +
+      "                                    attrs.reason = 'identity';\n" +
+      "                                return { tag: 'user', attrs };\n" +
+      '                            })\n' +
+      '                        }\n' +
+      '                    ]\n' +
+      '                });\n' +
+      '                await parseAndInjectE2ESessions(result, signalRepository);\n' +
+      '                didFetchNewSession = true;\n' +
+      '            }'
+  }
+])

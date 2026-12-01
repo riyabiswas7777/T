@@ -20,6 +20,7 @@ const {
   DisconnectReason,
   Browsers,
   generateWAMessage,
+  generateMessageIDV2,
   downloadMediaMessage,
   downloadContentFromMessage,
 } = require('@whiskeysockets/baileys')
@@ -398,6 +399,7 @@ function touchChat(jid, f) {
   if (!jid || jid === 'status@broadcast') return
   const prev = chatMap.get(jid) || { jid, name: '', chatName: '', lastTs: 0, lastText: '', lastFromMe: false, lastMediaType: '', archived: false, muted: false, unreadCount: 0 }
   const next = { ...prev, ...f, jid }
+  if (!f || !f.name || !String(f.name).trim()) next.name = prev.name || ''
   // Never move last-* BACKWARDS: history/older replays must not clobber
   // a newer last message already recorded for this chat.
   if (f && f.lastTs != null && f.lastTs < (prev.lastTs || 0)) {
@@ -407,15 +409,25 @@ function touchChat(jid, f) {
   _dataRev++  // v304: a chat row changed — the app's poll re-fetches on this
   saveChatsDebounced()
 }
-function chatsList() { return [...chatMap.values()].sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0)) }
+function chatsList() {
+  return [...chatMap.values()].map(c => {
+    if (c && c.jid && !String(c.jid).endsWith('@g.us') && (!c.name || !String(c.name).trim())) {
+      const nm = nameOf(c.jid)
+      if (nm) return { ...c, name: nm }
+    }
+    return c
+  }).sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0))
+}
 // Map one Baileys chat object -> chatMap row (defensive: fields vary by version).
 function applyBaileysChat(c) {
   if (!c || !c.id) return
   const jid = canon(typeof c.id === 'string' ? c.id : String(c.id))
   if (!jid || jid === 'status@broadcast') return
   const ts = c.conversationTimestamp ? Number(c.conversationTimestamp) * 1000 : (c.timestamp ? Number(c.timestamp) * 1000 : 0)
+  const rawNm = c.name ? String(c.name).trim() : ''
+  const nm = (rawNm && rawNm !== '~') ? rawNm : (!jid.endsWith('@g.us') ? nameOf(jid) : '')
   touchChat(jid, {
-    ...(c.name ? { name: c.name } : {}),
+    ...(nm ? { name: nm } : {}),
     ...(ts ? { lastTs: ts } : {}),
     ...(c.archived != null ? { archived: !!c.archived } : {}),
     ...(c.mute != null || c.muted != null ? { muted: !!(c.mute ?? c.muted) } : {}),
@@ -580,7 +592,25 @@ function saveNamesDebounced() {
   _namesTimer = setTimeout(() => { _namesTimer = null; try { fs.writeFileSync(NAMES_FILE, JSON.stringify(nameStore)) } catch (_) {} }, 1500)
 }
 function rememberName(jid, name) {
-  if (jid && name && String(name).trim() && nameStore[jid] !== String(name).trim()) { nameStore[jid] = String(name).trim(); saveNamesDebounced() }
+  const s = name ? String(name).trim() : ''
+  if (!jid || !s || s === '~') return
+  const kj = canon(baseJid(jid)) || baseJid(jid)
+  if (!kj) return
+  if (nameStore[kj] !== s) {
+    nameStore[kj] = s
+    saveNamesDebounced()
+  }
+  if (!kj.endsWith('@g.us')) {
+    for (const key of new Set([kj, baseJid(jid)].filter(Boolean))) {
+      const c = chatMap.get(key)
+      if (c && (!c.name || !String(c.name).trim())) {
+        c.name = s
+        chatMap.set(key, c)
+        saveChatsDebounced()
+        _dataRev++
+      }
+    }
+  }
 }
 
 // Group subjects (group names), cached + persisted — same pattern as nameStore.
@@ -811,17 +841,35 @@ function extractText(m) {
   return full
 }
 
+function savedContactNameOf(jid) {
+  const b = baseJid(jid)
+  if (!b || b.endsWith('@g.us')) return ''
+  const c0 = canon(b)
+  const alt = b.endsWith('@lid') ? lidToPn.get(b) : pnToLid.get(c0 || b)
+  for (const j of new Set([c0, b, alt].filter(Boolean))) {
+    const c = contacts.get(j)
+    const nm = c && c.name ? String(c.name).trim() : ''
+    if (nm && nm !== '~') return nm
+  }
+  return ''
+}
+
 function resolveName(msg, jid) {
   if (typeof msg === 'string') { jid = msg; msg = {} }   // (callers sometimes pass only the jid)
   msg = msg || {}
+  const targetJid = baseJid(jid)
+  if (msg.key && msg.key.fromMe) return nameOf(targetJid) || ''
   // v223: Better business name capture — check multiple locations
-  const n = msg.pushName
+  const raw = msg.pushName
     || msg.verifiedBizName
     || msg.key?.verifiedBizName
     || msg.message?.verifiedBizName
-    || nameOf(jid) || ''
-  if (n && !(msg.key && msg.key.fromMe)) rememberName(baseJid(jid), n)
-  return n
+    || ''
+  const push = String(raw || '').trim()
+  const cleanPush = (push && push !== '~') ? push : ''
+  const saved = savedContactNameOf(targetJid)
+  if (cleanPush && !saved && targetJid && !targetJid.endsWith('@g.us')) rememberName(targetJid, cleanPush)
+  return saved || cleanPush || nameOf(targetJid) || ''
 }
 
 function matchReply(text) {
@@ -910,6 +958,29 @@ function migrateLid(lid, pn) {
     for (const e of msgStore.values()) if (e && e.chat === lid) e.chat = pn
     if (chatHistory.has(lid)) { chatHistory.set(pn, (chatHistory.get(pn) || []).concat(chatHistory.get(lid))); chatHistory.delete(lid) }
     if (nameStore[lid]) { if (!nameStore[pn]) nameStore[pn] = nameStore[lid]; delete nameStore[lid]; saveNamesDebounced() }
+    const cl = contacts.get(lid)
+    if (cl) {
+      const cp = contacts.get(pn) || { name: '', notify: '' }
+      contacts.set(pn, { name: cp.name || cl.name || '', notify: cp.notify || cl.notify || '' })
+    }
+    const chLid = chatMap.get(lid)
+    if (chLid) {
+      const chPn = chatMap.get(pn)
+      if (chPn) {
+        chatMap.set(pn, {
+          ...chPn,
+          name: chPn.name || chLid.name || nameOf(pn) || '',
+          lastTs: Math.max(chPn.lastTs || 0, chLid.lastTs || 0),
+          lastText: (chLid.lastTs || 0) > (chPn.lastTs || 0) ? (chLid.lastText || '') : (chPn.lastText || ''),
+          lastFromMe: (chLid.lastTs || 0) > (chPn.lastTs || 0) ? !!chLid.lastFromMe : !!chPn.lastFromMe,
+          lastMediaType: (chLid.lastTs || 0) > (chPn.lastTs || 0) ? (chLid.lastMediaType || '') : (chPn.lastMediaType || ''),
+        })
+      } else {
+        chatMap.set(pn, { ...chLid, jid: pn, name: chLid.name || nameOf(pn) || '' })
+      }
+      chatMap.delete(lid)
+      saveChatsDebounced()
+    }
     for (const st of statuses) if (st && !st.mine && baseJid(st.sender) === lid) { st.sender = pn; ch = true }
     if (ch) { saveMessagesDebounced(); saveStatusesDebounced() }
   } catch (_) {}
@@ -928,17 +999,38 @@ async function resolveLid(jid) {   // canonical id, asking Baileys' own LID stor
 function nameOf(jid) {
   const b = baseJid(jid)
   if (!b) return ''
-  const alt = b.endsWith('@lid') ? lidToPn.get(b) : pnToLid.get(b)
-  for (const j of [b, alt]) {
-    if (!j) continue
+  const c0 = canon(b)
+  const alt = b.endsWith('@lid') ? lidToPn.get(b) : pnToLid.get(c0 || b)
+  for (const j of new Set([c0, b, alt].filter(Boolean))) {
     const c = contacts.get(j)
-    const n = (c && (c.name || c.notify)) || nameStore[j]
-    if (n) return n
+    const ch = (!String(j).endsWith('@g.us') ? chatMap.get(j) : null)
+    const n = (c && (c.name || c.notify)) || nameStore[j] || (ch && ch.name) || ''
+    const s = n ? String(n).trim() : ''
+    if (s && s !== '~') return s
   }
   return ''
 }
 function learnContactIds(c) {   // Baileys v7 contacts carry both ids
   try { if (c && c.id) { learnLid(c.id, c.lid); learnLid(c.id, c.phoneNumber); learnLid(c.id, c.jid) } } catch (_) {}
+}
+function upsertGatewayContact(c) {
+  if (!c) return
+  learnContactIds(c)
+  const rawId = c.id || c.lid || c.phoneNumber || c.jid
+  if (!rawId) return
+  const jids = Array.from(new Set([rawId, c.phoneNumber, c.jid, canon(rawId)].filter(Boolean).map(x => baseJid(String(x)))))
+  const freshName = String(c.name || '').trim()
+  const freshNotify = String(c.notify || '').trim()
+  const freshVerified = String(c.verifiedName || c.verifiedBizName || '').trim()
+  for (const j of jids) {
+    if (!j || j === 'status@broadcast') continue
+    const prev = contacts.get(j) || { name: '', notify: '' }
+    const name = (freshName && freshName !== '~') ? freshName : (prev.name || '')
+    const notifyVal = (freshNotify && freshNotify !== '~') ? freshNotify : ((freshVerified && freshVerified !== '~') ? freshVerified : (prev.notify || ''))
+    contacts.set(j, { name, notify: notifyVal })
+    const best = name || notifyVal
+    if (best) rememberName(j, best)
+  }
 }
 
 // full check for a message: learns the sender's other id (lid <-> number) from the message itself and
@@ -1635,6 +1727,9 @@ function remember(id, entry) {
   if (entry && entry.chat && String(entry.chat).endsWith('@g.us') && !entry.chatName) {
     entry.chatName = cachedGroupSubject(entry.chat)
   }
+  const peerName = (entry && entry.chat && !String(entry.chat).endsWith('@g.us'))
+    ? ((!entry.fromMe && entry.name && entry.name !== '~') ? entry.name : nameOf(entry.chat))
+    : ''
   if (id && msgStore.has(id) && msgLog.some(m => m && m.id === id)) {   // same message delivered twice → update, never double
     const old = msgStore.get(id)
     const prevStatus = old.status | 0, prevMedia = old.media, prevMediaType = old.mediaType
@@ -1646,7 +1741,7 @@ function remember(id, entry) {
       adoptPendingStatus(old)
     }
     saveMessagesDebounced()
-    touchChat(entry.chat, { lastTs: entry.ts || 0, lastText: entry.text || '', lastFromMe: !!entry.fromMe, lastMediaType: (entry.media && entry.media.type) || '', ...(entry.chatName ? { chatName: entry.chatName } : {}) })
+    touchChat(entry.chat, { lastTs: entry.ts || 0, lastText: entry.text || '', lastFromMe: !!entry.fromMe, lastMediaType: (entry.media && entry.media.type) || '', ...(peerName ? { name: peerName } : {}), ...(entry.chatName ? { chatName: entry.chatName } : {}) })
     return
   }
   if (id) {
@@ -1657,7 +1752,7 @@ function remember(id, entry) {
   }
   msgLog.unshift(entry)
   if (msgLog.length > 3000) msgLog = msgLog.slice(0, 3000)
-  touchChat(entry.chat, { lastTs: entry.ts || 0, lastText: entry.text || '', lastFromMe: !!entry.fromMe, lastMediaType: (entry.media && entry.media.type) || '', ...(entry.chatName ? { chatName: entry.chatName } : {}) })
+  touchChat(entry.chat, { lastTs: entry.ts || 0, lastText: entry.text || '', lastFromMe: !!entry.fromMe, lastMediaType: (entry.media && entry.media.type) || '', ...(peerName ? { name: peerName } : {}), ...(entry.chatName ? { chatName: entry.chatName } : {}) })
   saveMessagesDebounced()
 }
 
@@ -2161,7 +2256,8 @@ async function handleMessagesBatch({ messages, type }) {
         continue
       }
       const ts = msg.messageTimestamp ? Number(msg.messageTimestamp) * 1000 : Date.now()
-      const entry = { chat: chatJid, name: resolveName(msg, chatJid), sender, fromMe, text: extractText(msg.message), buttons: extractButtons(msg.message), ts, id }
+      const nameTarget = (chatJid && String(chatJid).endsWith('@g.us') && sender) ? sender : chatJid
+      const entry = { chat: chatJid, name: resolveName(msg, nameTarget), sender, fromMe, text: extractText(msg.message), buttons: extractButtons(msg.message), ts, id }
       // Group chats: attach the Baileys GROUP SUBJECT as chatName. entry.name
       // is the SENDER's pushName for group messages — the app must use
       // chatName (never name) for group titles, or rows show a person's name.
@@ -2453,7 +2549,7 @@ function handleUpdates(updates) {
 
 // history sync on link -> fill the message log
 async function handleHistory({ messages, contacts: cts }) {
-  if (cts) for (const c of cts) { learnContactIds(c); if (c.id) { const nm = c.name || c.notify || ''; contacts.set(c.id, { name: nm, notify: c.notify || '' }); rememberName(c.id, nm) } }
+  if (cts) for (const c of cts) upsertGatewayContact(c)
   let n = 0
   for (const msg of messages || []) {
     try {
@@ -2469,12 +2565,23 @@ async function handleHistory({ messages, contacts: cts }) {
         continue
       }
       const fromMe = !!msg.key.fromMe
+      const sender = msg.key.participant ? canon(msg.key.participant) : ''
       const ts = msg.messageTimestamp ? Number(msg.messageTimestamp) * 1000 : Date.now()
-      const entry = { chat: from, name: resolveName(msg, from), fromMe, text: extractText(msg.message), buttons: extractButtons(msg.message), ts, id: msg.key.id }
+      const nameTarget = (from && String(from).endsWith('@g.us') && sender) ? sender : from
+      const resolvedName = resolveName(msg, nameTarget)
+      const entry = { chat: from, name: resolvedName, ...(sender ? { sender } : {}), fromMe, text: extractText(msg.message), buttons: extractButtons(msg.message), ts, id: msg.key.id }
+      if (from && String(from).endsWith('@g.us')) entry.chatName = cachedGroupSubject(from)
       if (fromMe) entry.status = (typeof msg.status === 'number' ? msg.status : 0)
       if (msg.key.id) msgStore.set(msg.key.id, entry)
       msgLog.push(entry)
-      touchChat(from, { lastTs: ts, lastText: entry.text || '', lastFromMe: fromMe, lastMediaType: '' })
+      touchChat(from, {
+        lastTs: ts,
+        lastText: entry.text || '',
+        lastFromMe: fromMe,
+        lastMediaType: '',
+        ...(!from.endsWith('@g.us') && resolvedName ? { name: resolvedName } : {}),
+        ...(entry.chatName ? { chatName: entry.chatName } : {}),
+      })
       n++
     } catch (_) {}
   }
@@ -2617,7 +2724,7 @@ async function _startSocketInner() {
       else if (item && item.all && item.jid === 'status@broadcast') { for (const s of statuses) tombstoneStatus(s); statuses = []; saveStatusesDebounced(); log('all statuses cleared on primary') }
     } catch (_) {}
   })
-  const addContacts = (list) => { for (const c of list || []) { learnContactIds(c); if (c.id) { const nm = c.name || c.notify || ''; contacts.set(c.id, { name: nm, notify: c.notify || '' }); rememberName(c.id, nm) } } }
+  const addContacts = (list) => { for (const c of list || []) upsertGatewayContact(c) }
   try { sock.ev.on('lid-mapping.update', (m) => { try { if (m) learnLid(m.lid, m.pn) } catch (_) {} }) } catch (_) {}
   sock.ev.on('contacts.upsert', addContacts)
   sock.ev.on('contacts.update', (list) => {
@@ -2637,7 +2744,7 @@ async function _startSocketInner() {
   // Defensive: event names/payloads vary by Baileys version — never crash.
   try { sock.ev.on('chats.set', ({ chats: cs }) => { for (const c of cs || []) applyBaileysChat(c) }) } catch (_) {}
   try { sock.ev.on('chats.upsert', (cs) => { for (const c of cs || []) applyBaileysChat(c) }) } catch (_) {}
-  try { sock.ev.on('chats.update', (cs) => { for (const c of cs || []) { if (c && c.id) { const jid = canon(typeof c.id === 'string' ? c.id : String(c.id)); if (jid && jid !== 'status@broadcast') touchChat(jid, { ...(c.archived != null ? { archived: !!c.archived } : {}), ...(c.mute != null || c.muted != null ? { muted: !!(c.mute ?? c.muted) } : {}), ...(c.unreadCount != null ? { unreadCount: Number(c.unreadCount) || 0 } : {}) }) } } }) } catch (_) {}
+  try { sock.ev.on('chats.update', (cs) => { for (const c of cs || []) { if (c && c.id) { const jid = canon(typeof c.id === 'string' ? c.id : String(c.id)); const nm = c.name ? String(c.name).trim() : ''; if (jid && jid !== 'status@broadcast') touchChat(jid, { ...(nm && nm !== '~' ? { name: nm } : {}), ...(c.archived != null ? { archived: !!c.archived } : {}), ...(c.mute != null || c.muted != null ? { muted: !!(c.mute ?? c.muted) } : {}), ...(c.unreadCount != null ? { unreadCount: Number(c.unreadCount) || 0 } : {}) }) } } }) } catch (_) {}
   try { sock.ev.on('chats.delete', (jids) => { for (const j of jids || []) { const jid = canon(typeof j === 'string' ? j : String(j)); if (jid) chatMap.delete(jid) } saveChatsDebounced() }) } catch (_) {}
   sock.ev.on('message-receipt.update', (updates) => {
     if (updates && updates.length) markSocketActive()  // F3: receipts prove the socket is alive
@@ -2791,7 +2898,7 @@ app.post('/status/post_raw', (req, res) => {
           diag.push('reconnedwait=' + ok)
           if (!ok) throw new Error('connection reconnecting — try again in a moment')
           diag.push('conn=' + status.connection)
-          const r = await sendStatusWithUploadRetry(content, { statusJidList: jids, broadcast: true, backgroundColor: '#000000', font: 3 }, () => diag.push('upload-retry=fresh-mediaconn'))
+          const r = await sendStatusWithUploadRetry(content, { statusJidList: jids, broadcast: true, backgroundColor: '#000000', font: 3 }, (d) => diag.push(d))
           const id = (r && r.key && r.key.id) || null
           diag.push('id=' + id)
           markSocketActive()
@@ -3015,17 +3122,28 @@ app.get('/groupname', async (req, res) => {
 // session survives app updates in place; logout/uninstall end it for good.
 
 app.get('/contacts', (req, res) => {
-  const items = []
-  const seen = new Set()
-  for (const [jid, c] of contacts) {
-    if (!jid.endsWith('@s.whatsapp.net')) continue
-    items.push({ jid, name: c.name || c.notify || nameStore[jid] || '', number: jid.split('@')[0] })
-    seen.add(jid)
+  const byJid = new Map()
+  const putName = (rawJid, candidate) => {
+    const nm = candidate ? String(candidate).trim() : ''
+    if (!nm || nm === '~') return
+    const jid = canon(rawJid) || baseJid(rawJid)
+    if (!jid || !jid.endsWith('@s.whatsapp.net')) return
+    if (!byJid.has(jid)) byJid.set(jid, nm)
   }
-  for (const jid of Object.keys(nameStore)) {
-    if (seen.has(jid) || !nameStore[jid]) continue
-    items.push({ jid, name: nameStore[jid], number: jid.split('@')[0].split(':')[0] })
+  for (const [rawJid, c] of contacts) {
+    putName(rawJid, (c && (c.name || c.notify)) || nameStore[canon(rawJid)] || nameStore[rawJid] || '')
   }
+  for (const rawJid of Object.keys(nameStore)) {
+    putName(rawJid, nameStore[rawJid])
+  }
+  for (const c of chatMap.values()) {
+    if (c && c.jid && !String(c.jid).endsWith('@g.us')) putName(c.jid, c.name)
+  }
+  const items = Array.from(byJid.entries()).map(([jid, name]) => ({
+    jid,
+    name,
+    number: jid.split('@')[0].split(':')[0],
+  }))
   items.sort((a, b) => (a.name || a.number).localeCompare(b.name || b.number))
   res.json({ items })
 })
@@ -3033,15 +3151,58 @@ app.get('/contacts', (req, res) => {
 app.post('/message/delete', async (req, res) => {
   try {
     const jid = String(req.body?.jid || '')
+    const canonChat = canon(jid)
     const id = String(req.body?.id || '')
     const forEveryone = !!req.body?.forEveryone
     const fromMe = !!req.body?.fromMe
     const text = req.body?.text
     const ts = Number(req.body?.ts || 0)
     if (!jid) return res.status(400).json({ error: 'jid required' })
-    if (forEveryone && sock && id) { try { await sock.sendMessage(jid, { delete: { remoteJid: jid, id, fromMe } }) } catch (_) {} }
-    if (id) { msgLog = msgLog.filter(m => m.id !== id); msgStore.delete(id) }
-    else if (text != null) { msgLog = msgLog.filter(m => !(m.text === text && Math.abs((m.ts || 0) - ts) < 6000)) }
+    if (forEveryone && sock && id) {
+      try {
+        await ensureLive()
+        const raw = rawStore.get(id)
+        const delKey = (raw && raw.key)
+          ? { ...raw.key, remoteJid: raw.key.remoteJid || jid, id: raw.key.id || id, fromMe: fromMe || !!raw.key.fromMe }
+          : { remoteJid: jid, id, fromMe }
+        await sock.sendMessage(delKey.remoteJid || jid, { delete: delKey })
+        markSocketActive()
+      } catch (e) { log('delete forEveryone err', e?.message) }
+    }
+    if (id) {
+      msgLog = msgLog.filter(m => !(m && m.id === id))
+      msgStore.delete(id)
+      rawStore.delete(id)
+      const oi = _outgoingRawIds.indexOf(id)
+      if (oi >= 0) { _outgoingRawIds.splice(oi, 1); markRawStoreDirty() }
+    } else if (text != null) {
+      msgLog = msgLog.filter(m => !(m && (m.chat === jid || canon(m.chat) === canonChat) && m.text === text && Math.abs((m.ts || 0) - ts) < 6000))
+    }
+    for (const targetChat of new Set([jid, canonChat].filter(Boolean))) {
+      const c = chatMap.get(targetChat)
+      if (c) {
+        let newest = null
+        for (const m of msgLog) {
+          if (!m) continue
+          if (m.chat === targetChat || canon(m.chat) === canonChat) {
+            if (!newest || (m.ts || 0) > (newest.ts || 0)) newest = m
+          }
+        }
+        if (newest) {
+          c.lastTs = newest.ts || 0
+          c.lastText = newest.text || ''
+          c.lastFromMe = !!newest.fromMe
+          c.lastMediaType = (newest.media && newest.media.type) || ''
+        } else {
+          c.lastText = ''
+          c.lastFromMe = false
+          c.lastMediaType = ''
+        }
+        chatMap.set(targetChat, c)
+        saveChatsDebounced()
+      }
+    }
+    _dataRev++
     saveMessagesDebounced()
     res.json({ ok: true })
   } catch (e) { res.status(500).json({ error: e?.message }) }
@@ -3502,30 +3663,102 @@ async function waitForOpen(ms = 15000) {
 // cannot duplicate the status. Also passes an explicit per-host
 // upload timeout — nothing in this gateway set one before, so a
 // hung host attempt had no HTTP-layer bound at all.
-async function sendStatusWithUploadRetry(content, opts, onRetry) {
-  const fullOpts = { mediaUploadTimeoutMs: 300000, ...(opts || {}) }
-  let lastErr = null
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      return await sock.sendMessage('status@broadcast', content, fullOpts)
-    } catch (e1) {
-      lastErr = e1
-      const msg = String((e1 && e1.message) || '')
-      if (!/media upload failed|timeout|timed out|ETIMEDOUT|ECONNRESET|Connection Closed|Connection Terminated|428/i.test(msg) || attempt === 2) {
-        throw e1
+let _activeMediaUploads = 0
+let _uploadKeepaliveTimer = null
+function beginMediaUpload() {
+  _activeMediaUploads++
+  markSocketActive()
+  if (!_uploadKeepaliveTimer) {
+    _uploadKeepaliveTimer = setInterval(() => {
+      if (_activeMediaUploads > 0) markSocketActive()
+      else { clearInterval(_uploadKeepaliveTimer); _uploadKeepaliveTimer = null }
+    }, 20000)
+    if (_uploadKeepaliveTimer.unref) _uploadKeepaliveTimer.unref()
+  }
+}
+function endMediaUpload() {
+  if (_activeMediaUploads > 0) _activeMediaUploads--
+  if (_activeMediaUploads === 0 && _uploadKeepaliveTimer) {
+    clearInterval(_uploadKeepaliveTimer)
+    _uploadKeepaliveTimer = null
+  }
+  markSocketActive()
+}
+
+async function sendStatusWithUploadRetry(content, opts, onDiag) {
+  const fullOpts = { mediaUploadTimeoutMs: 600000, ...(opts || {}) }
+  const diagFn = typeof onDiag === 'function' ? onDiag : () => {}
+  beginMediaUpload()
+  try {
+    // Stage 1: build + encrypt + upload media ONCE so relay retries never re-upload large videos
+    let fullMsg = null
+    let uploadErr = null
+    for (let uAttempt = 0; uAttempt < 3; uAttempt++) {
+      try {
+        if (uAttempt === 0) diagFn('stage=upload')
+        const userJid = sock?.user?.id
+        if (!userJid) throw new Error('not logged in')
+        fullMsg = await generateWAMessage('status@broadcast', content, {
+          logger,
+          userJid,
+          upload: sock.waUploadToServer,
+          messageId: typeof generateMessageIDV2 === 'function' ? generateMessageIDV2(userJid) : undefined,
+          ...fullOpts,
+        })
+        break
+      } catch (e1) {
+        uploadErr = e1
+        const msg = String((e1 && e1.message) || '')
+        if (!/media upload failed|upload|timeout|timed out|ETIMEDOUT|ECONNRESET|EPIPE|Connection Closed|Connection Terminated|428/i.test(msg) || uAttempt === 2) {
+          throw e1
+        }
+        diagFn('upload-retry=fresh-mediaconn')
+        try { await ensureLive(false) } catch (_) {}
+        try { if (sock && sock.refreshMediaConn) await sock.refreshMediaConn(true) } catch (_) {}
       }
-      try { if (onRetry) onRetry() } catch (_) {}
-      if (/Connection Closed|Connection Terminated|428/i.test(msg)) {
+    }
+    if (!fullMsg) throw (uploadErr || new Error('status generate failed'))
+
+    // Stage 2: ensure WS is open after potentially long HTTPS upload, then relay ONCE (retried without re-uploading)
+    let relayErr = null
+    const relayOpts = {
+      messageId: fullMsg.key.id,
+      statusJidList: fullOpts.statusJidList,
+    }
+    for (let rAttempt = 0; rAttempt < 3; rAttempt++) {
+      try {
+        if (!sock || status.connection !== 'open' || !sock.ws || sock.ws.readyState !== 1) {
+          diagFn('wait-ws=' + rAttempt)
+          await ensureLive(true)
+          const waitEnd = Date.now() + 20000
+          while (Date.now() < waitEnd && (!sock || status.connection !== 'open' || sock.ws?.readyState !== 1)) {
+            await new Promise(r => setTimeout(r, 350))
+          }
+        }
+        if (rAttempt === 0) diagFn('stage=relay')
+        markSocketActive()
+        await sock.relayMessage('status@broadcast', fullMsg.message, relayOpts)
+        markSocketActive()
+        diagFn('stage=done')
+        return fullMsg
+      } catch (e2) {
+        relayErr = e2
+        const msg = String((e2 && e2.message) || '')
+        if (!/timeout|timed out|ETIMEDOUT|ECONNRESET|Connection Closed|Connection Terminated|428/i.test(msg) || rAttempt === 2) {
+          throw e2
+        }
+        diagFn('relay-retry=' + (rAttempt + 1))
         try { await ensureLive(true) } catch (_) {}
-        const waitEnd = Date.now() + 15000
+        const waitEnd = Date.now() + 20000
         while (Date.now() < waitEnd && (!sock || status.connection !== 'open' || sock.ws?.readyState !== 1)) {
           await new Promise(r => setTimeout(r, 350))
         }
       }
-      try { await sock.refreshMediaConn(true) } catch (_) {}
     }
+    throw relayErr
+  } finally {
+    endMediaUpload()
   }
-  throw lastErr
 }
 
 // B+: background zombie check — every 30s, run the same probe WITHOUT
@@ -3538,6 +3771,7 @@ async function sendStatusWithUploadRetry(content, opts, onRetry) {
 let _zombieCheckRunning = false
 const _zombieTimer = setInterval(() => {
   if (_zombieCheckRunning) return
+  if (_activeMediaUploads > 0) return
   if (!sock || status.needRelogin) return
   if (_reconnTimer || _ensureLiveFlight) return   // reconnect already pending/in flight — don't pile on
   if (status.connection !== 'open') return
@@ -3575,6 +3809,7 @@ const WATCHDOG_MIN_RESTART_GAP_MS = 20 * 1000
 const WATCHDOG_STUCK_MS = 15 * 1000
 const _watchdogTimer = setInterval(() => {
   if (_watchdogRunning) return
+  if (_activeMediaUploads > 0) return
   if (!sock) return                              // no socket (boot / logout) — startSocket owns that
   if (status.needRelogin) return                 // dead session — retrying is pointless
   if (_reconnTimer || _ensureLiveFlight) return  // a reconnect is already pending/in flight
@@ -3670,7 +3905,7 @@ app.post('/status/post', async (req, res) => {
         if (!ok) throw new Error('connection reconnecting — try again in a moment')
         diag.push('conn=' + status.connection)
         try { await sock.refreshMediaConn(false) } catch (_) {}
-        const r = await sendStatusWithUploadRetry(content, { statusJidList: jids, broadcast: true, backgroundColor: '#000000', font: 3 }, () => diag.push('upload-retry=fresh-mediaconn'))
+        const r = await sendStatusWithUploadRetry(content, { statusJidList: jids, broadcast: true, backgroundColor: '#000000', font: 3 }, (d) => diag.push(d))
         const id = (r && r.key && r.key.id) || null
         diag.push('id=' + id)
         markSocketActive()
@@ -3734,7 +3969,7 @@ app.post('/status/text', async (req, res) => {
     else if (audience === 'except') jids = all.filter(j => !selJids.includes(j))
     else jids = Array.from(new Set([...all, ...selJids]))
     try { const meJid = sock?.user?.id?.split(':')[0] + '@s.whatsapp.net'; if (meJid && !jids.includes(meJid)) jids.push(meJid) } catch (_) {}
-    const r = await sock.sendMessage('status@broadcast', { text }, { statusJidList: jids, broadcast: true, backgroundColor: bg, font })
+    const r = await sendStatusWithUploadRetry({ text }, { statusJidList: jids, broadcast: true, backgroundColor: bg, font })
     const id = (r && r.key && r.key.id) || null
     if (id) storeRawSent(id, r.key, r.message)   // A+: was uncapped; unified 2000 cap + disk backup
     const meJid = (sock && sock.user && sock.user.id) || 'me'
