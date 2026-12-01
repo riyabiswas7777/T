@@ -2431,31 +2431,61 @@ async function handleHistory({ messages, contacts: cts }) {
 // (re)start. Falls back to the cached version, else undefined —
 // makeWASocket handles an undefined version with its bundled default.
 const WA_VER_FILE = path.join(DATA_DIR, 'wa_version.json')
+const WA_VER_FLOOR = [2, 3000, 1056554060]
 let _baileysVersionCache = null
 let _baileysVersionCacheAt = 0
 try {
   const savedVer = JSON.parse(fs.readFileSync(WA_VER_FILE, 'utf8'))
-  if (savedVer && Array.isArray(savedVer.version) && savedVer.version.length === 3) {
+  if (savedVer && Array.isArray(savedVer.version) && savedVer.version.length === 3 && savedVer.version[2] >= WA_VER_FLOOR[2]) {
     _baileysVersionCache = savedVer.version
     _baileysVersionCacheAt = Number(savedVer.at || 0)
   }
 } catch (_) {}
 const BAILEYS_VERSION_CACHE_MS = 6 * 60 * 60 * 1000
+function fetchWaRevFromUrl(url) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36' }, timeout: 6000 }, (res) => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume()
+        return fetchWaRevFromUrl(res.headers.location).then(resolve, reject)
+      }
+      let body = ''
+      res.on('data', (c) => { body += c; if (body.length > 400000) res.destroy() })
+      res.on('end', () => {
+        const m = body.match(/2\.3000\.(\d{7,12})/) || body.match(/"client_revision"\s*:\s*(\d{7,12})/)
+        if (m) resolve([2, 3000, Number(m[1])])
+        else reject(new Error('no wa rev in ' + url))
+      })
+    })
+    req.on('timeout', () => { req.destroy(); reject(new Error('timeout')) })
+    req.on('error', reject)
+  })
+}
 async function getBaileysVersionFast() {
-  if (_baileysVersionCache && Date.now() - _baileysVersionCacheAt < BAILEYS_VERSION_CACHE_MS) return _baileysVersionCache
+  if (_baileysVersionCache && _baileysVersionCache[2] >= WA_VER_FLOOR[2] && Date.now() - _baileysVersionCacheAt < BAILEYS_VERSION_CACHE_MS) {
+    return _baileysVersionCache
+  }
   try {
-    const v = await Promise.race([
-      fetchLatestBaileysVersion(),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000)),
-    ])
-    _baileysVersionCache = v.version
+    let ver = null
+    try { ver = await fetchWaRevFromUrl('https://web.whatsapp.com/sw.js') } catch (_) {}
+    if (!ver) { try { ver = await fetchWaRevFromUrl('https://wppconnect.io/whatsapp-versions/') } catch (_) {} }
+    if (!ver) {
+      const v = await Promise.race([
+        fetchLatestBaileysVersion(),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6000)),
+      ])
+      if (v && Array.isArray(v.version) && v.version[2] >= WA_VER_FLOOR[2]) ver = v.version
+    }
+    if (!ver) ver = WA_VER_FLOOR
+    _baileysVersionCache = ver
     _baileysVersionCacheAt = Date.now()
-    try { fs.writeFileSync(WA_VER_FILE, JSON.stringify({ version: v.version, at: _baileysVersionCacheAt })) } catch (_) {}
+    try { fs.writeFileSync(WA_VER_FILE, JSON.stringify({ version: ver, at: _baileysVersionCacheAt })) } catch (_) {}
     log('WA version', _baileysVersionCache.join('.'))
     return _baileysVersionCache
   } catch (e) {
-    log('version fetch failed, using ' + (_baileysVersionCache ? 'cached ' + _baileysVersionCache.join('.') : 'bundled'))
-    return _baileysVersionCache || undefined
+    const fb = (_baileysVersionCache && _baileysVersionCache[2] >= WA_VER_FLOOR[2]) ? _baileysVersionCache : WA_VER_FLOOR
+    log('version fetch failed, using ' + fb.join('.'))
+    return fb
   }
 }
 
