@@ -152,7 +152,7 @@ class NodeService : Service() {
                 nm.createNotificationChannel(android.app.NotificationChannel(chId, "Status Upload", android.app.NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) })
             }
             val n = androidx.core.app.NotificationCompat.Builder(this, chId)
-                .setSmallIcon(R.drawable.ic_notif_ayx)
+                .setSmallIcon(notifIcon(this))
                 .setContentTitle("WhatsAyX")
                 .setContentText("Uploading status in background…")
                 .setOngoing(true)
