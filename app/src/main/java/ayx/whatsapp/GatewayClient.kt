@@ -605,11 +605,37 @@ object GatewayClient {
     // peak memory is ~16 KB no matter how big the video is. The gateway
     // receives the exact same JSON it already expects (express.json
     // limit is 256mb), so NO gateway change is needed.
-    suspend fun postStatusFile(type: String, file: java.io.File, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = ""): Pair<Boolean, String> =
-        postStatusStream(type, java.io.FileInputStream(file), caption, audience, jids, songTitle, songArtist)
+    suspend fun postStatusFile(type: String, file: java.io.File, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = ""): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        try {
+            val arr = org.json.JSONArray(); jids.forEach { arr.put(it) }
+            val body = JSONObject()
+                .put("type", type)
+                .put("filePath", file.absolutePath)
+                .put("cleanupFile", true)
+                .put("caption", caption)
+                .put("audience", audience)
+                .put("jids", arr)
+                .put("songTitle", songTitle)
+                .put("songArtist", songArtist)
+                .toString()
+            val c = (URL("$base/status/post").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"; doOutput = true; connectTimeout = 15000
+                readTimeout = 30000
+                setRequestProperty("Content-Type", "application/json")
+                GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
+            }
+            c.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val txt = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
+            val o = JSONObject(txt)
+            if (o.optBoolean("accepted", false) && o.has("uploadId")) {
+                return@withContext awaitUploadStatus(o.getString("uploadId"))
+            }
+            o.optBoolean("ok", false) to (if (o.optBoolean("ok", false)) "Status uploaded" else (o.optString("error") + " | " + o.optString("diag")))
+        } catch (e: Exception) { false to (e.message ?: "connection error") }
+    }
 
     suspend fun postStatusBytes(type: String, bytes: ByteArray, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = ""): Pair<Boolean, String> =
-        postStatusStream(type, java.io.ByteArrayInputStream(bytes), caption, audience, jids, songTitle, songArtist)
+        postStatus(type, android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP), caption, audience, jids, songTitle, songArtist)
 
     suspend fun postStatusStream(type: String, input: java.io.InputStream, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = ""): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         try {

@@ -3549,18 +3549,33 @@ app.post('/status/post', async (req, res) => {
   try {
     if (!sock) return res.status(409).json({ ok: false, error: 'not connected' })
     const type = String(req.body?.type || 'image')
+    const filePath = String(req.body?.filePath || '')
+    const cleanupFile = !!req.body?.cleanupFile
     const b64 = String(req.body?.data || '')
     const caption = String(req.body?.caption || '')
     const songTitle = String(req.body?.songTitle || '')
     const songArtist = String(req.body?.songArtist || '')
-    if (!b64) return res.status(400).json({ ok: false, error: 'no data' })
-    const buf = Buffer.from(b64, 'base64')
-    if (!buf || buf.length === 0) return res.status(400).json({ ok: false, error: 'empty media' })
-    diag.push('bytes=' + buf.length)
-    fs.mkdirSync(MEDIA_DIR, { recursive: true })
-    const tmpExt = type === 'video' ? '.mp4' : '.jpg'
-    const tmpPath = path.join(MEDIA_DIR, 'up_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7) + tmpExt)
-    fs.writeFileSync(tmpPath, buf)
+    let tmpPath = ''
+    let ownTmp = false
+    let byteLen = 0
+    if (filePath) {
+      if (!fs.existsSync(filePath)) return res.status(400).json({ ok: false, error: 'file not found' })
+      byteLen = fs.statSync(filePath).size
+      if (byteLen <= 0) return res.status(400).json({ ok: false, error: 'empty media' })
+      tmpPath = filePath
+      ownTmp = cleanupFile
+    } else {
+      if (!b64) return res.status(400).json({ ok: false, error: 'no data' })
+      const buf = Buffer.from(b64, 'base64')
+      if (!buf || buf.length === 0) return res.status(400).json({ ok: false, error: 'empty media' })
+      byteLen = buf.length
+      fs.mkdirSync(MEDIA_DIR, { recursive: true })
+      const tmpExt = type === 'video' ? '.mp4' : '.jpg'
+      tmpPath = path.join(MEDIA_DIR, 'up_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7) + tmpExt)
+      fs.writeFileSync(tmpPath, buf)
+      ownTmp = true
+    }
+    diag.push('bytes=' + byteLen)
     const content = type === 'video'
       ? { video: { url: tmpPath }, mimetype: 'video/mp4', caption }
       : { image: { url: tmpPath }, caption }
@@ -3597,7 +3612,7 @@ app.post('/status/post', async (req, res) => {
           fs.mkdirSync(MEDIA_DIR, { recursive: true })
           const ext = type === 'video' ? '.mp4' : '.jpg'
           const mediaName = 'own_' + (id || Date.now()) + ext
-          fs.writeFileSync(path.join(MEDIA_DIR, mediaName), buf)
+          fs.copyFileSync(tmpPath, path.join(MEDIA_DIR, mediaName))
           const meJid = (sock && sock.user && sock.user.id) || 'me'
           statuses = statuses.filter(x => !(x.mine && x.id === id))
           statuses.unshift({ sender: meJid, name: 'My Status', mine: true, id, text: caption, ts: Date.now(), mediaName, mediaType: type === 'video' ? 'video' : 'image', songTitle, songArtist })
@@ -3615,7 +3630,7 @@ app.post('/status/post', async (req, res) => {
         log('status post ERR ' + errMsg)
         mediaUploads.set(uploadId, { state: 'error', jid: 'status@broadcast', type, error: errMsg })
       } finally {
-        try { fs.unlinkSync(tmpPath) } catch (_) {}
+        if (ownTmp) { try { fs.unlinkSync(tmpPath) } catch (_) {} }
       }
     })()
 

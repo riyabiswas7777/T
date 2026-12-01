@@ -654,18 +654,20 @@ class MainActivity : ComponentActivity() {
             val t0 = android.os.SystemClock.elapsedRealtime()
             setKeepOnScreenCondition {
                 val elapsed = android.os.SystemClock.elapsedRealtime() - t0
-                (!ayxChatsCacheReady.value && elapsed < 750) || elapsed < 300
+                (!ayxChatsCacheReady.value && elapsed < 850) || elapsed < 550
             }
             setOnExitAnimationListener { p ->
-                // v305 CRASH FIX: SplashScreenViewProvider.iconView is NULLABLE.
-                // Smooth M3 decelerate fade + gentle scale with hardware layer to prevent blinking.
                 try {
                     val interp = PathInterpolator(0.2f, 0f, 0f, 1f)
-                    p.iconView?.animate()?.let { iconAnim ->
-                        iconAnim.scaleX(1.6f).scaleY(1.6f)
-                            .setDuration(320).setInterpolator(interp).start()
+                    val icon = p.iconView
+                    if (icon != null) {
+                        icon.animate().scaleX(1.65f).scaleY(1.65f).alpha(0f)
+                            .setDuration(380).setInterpolator(interp).start()
+                    } else {
+                        p.view.animate().scaleX(1.35f).scaleY(1.35f)
+                            .setDuration(380).setInterpolator(interp).start()
                     }
-                    p.view.animate().withLayer().alpha(0f).setDuration(320).setInterpolator(interp)
+                    p.view.animate().withLayer().alpha(0f).setDuration(380).setInterpolator(interp)
                         .withEndAction { runCatching { p.remove() } }.start()
                 } catch (t: Throwable) {
                     runCatching { p.remove() }
@@ -2505,7 +2507,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                                     null
                                 }
                             }
-                            if (videoFile != null && videoFile.exists() && videoFile.length() > 0L) { notify("Uploading status…"); val res = GatewayClient.postStatusFile(t, videoFile, caption, audience, recipients); runCatching { videoFile.delete() }; notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
+                            if (videoFile != null && videoFile.exists() && videoFile.length() > 0L) { notify("Uploading status…"); val res = GatewayClient.postStatusFile(t, videoFile, caption, audience, recipients); notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
                             else if (videoFile != null) notify("❌ Video file is empty")
                         }
                     } else {
