@@ -12,7 +12,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
 
-internal fun notifIcon(c: android.content.Context): Int {
+private fun notifIcon(c: android.content.Context): Int {
     val id = c.resources.getIdentifier("ic_notification", "drawable", c.packageName)
     return if (id != 0) id else android.R.drawable.ic_dialog_email
 }
