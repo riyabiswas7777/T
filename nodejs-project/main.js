@@ -3590,6 +3590,7 @@ app.post('/status/post', async (req, res) => {
     else if (audience === 'except') jids = all.filter(j => !selJids.includes(j))
     else jids = Array.from(new Set([...all, ...selJids]))   // 'all': union gateway-known + client-supplied contacts
     try { const meJid = sock?.user?.id?.split(':')[0] + '@s.whatsapp.net'; if (meJid && !jids.includes(meJid)) jids.push(meJid) } catch (_) {}
+    jids = jids.filter(j => /^\d{7,15}@s\.whatsapp\.net$/.test(j))
     diag.push('recipients=' + jids.length)
     if (jids.length === 0) { diag.push('WARN:no-recipients') }
 
@@ -3603,6 +3604,7 @@ app.post('/status/post', async (req, res) => {
         diag.push('reconnedwait=' + ok)
         if (!ok) throw new Error('connection reconnecting — try again in a moment')
         diag.push('conn=' + status.connection)
+        try { await sock.refreshMediaConn(false) } catch (_) {}
         const r = await sendStatusWithUploadRetry(content, { statusJidList: jids, broadcast: true, backgroundColor: '#000000', font: 3 }, () => diag.push('upload-retry=fresh-mediaconn'))
         const id = (r && r.key && r.key.id) || null
         diag.push('id=' + id)
@@ -3612,7 +3614,13 @@ app.post('/status/post', async (req, res) => {
           fs.mkdirSync(MEDIA_DIR, { recursive: true })
           const ext = type === 'video' ? '.mp4' : '.jpg'
           const mediaName = 'own_' + (id || Date.now()) + ext
-          fs.copyFileSync(tmpPath, path.join(MEDIA_DIR, mediaName))
+          const destPath = path.join(MEDIA_DIR, mediaName)
+          if (ownTmp) {
+            try { fs.renameSync(tmpPath, destPath); ownTmp = false }
+            catch (_) { fs.copyFileSync(tmpPath, destPath) }
+          } else {
+            fs.copyFileSync(tmpPath, destPath)
+          }
           const meJid = (sock && sock.user && sock.user.id) || 'me'
           statuses = statuses.filter(x => !(x.mine && x.id === id))
           statuses.unshift({ sender: meJid, name: 'My Status', mine: true, id, text: caption, ts: Date.now(), mediaName, mediaType: type === 'video' ? 'video' : 'image', songTitle, songArtist })

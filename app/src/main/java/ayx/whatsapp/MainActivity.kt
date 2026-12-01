@@ -2454,7 +2454,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
             // the gateway's accumulated contact list (which can be empty after a fresh link / clear data).
             val recipients: List<String> = if (audience == "all") deviceContacts.map { c -> c.number + "@s.whatsapp.net" } else jids
             if (u == null) { notify("Add a photo or video first") } else {
-                NodeService.start(ctx.applicationContext)
+                NodeService.setUploadingStatus(ctx.applicationContext, true)
                 NodeService.bgScope.launch {
                 try {
                     val vTrimActive = t == "video" && vTrimEnd > vTrimStart && vTrimEnd > 0L
@@ -2581,7 +2581,10 @@ fun GatewayApp(updateBlur: Boolean = false) {
                         } else notify(bakeFail)
                     }
                 } catch (e: Exception) { notify("failed: " + e.message) }
-                finally { statusUploading = false }
+                finally {
+                    statusUploading = false
+                    NodeService.setUploadingStatus(ctx.applicationContext, false)
+                }
             }
             }
         }, onCancel = { pendingStatus = null })
@@ -14461,7 +14464,7 @@ private fun convertToJpeg(bytes: ByteArray): ByteArray? = runCatching {
 private fun copyUriToTempFile(ctx: android.content.Context, uri: android.net.Uri): java.io.File? = runCatching {
     val tmp = java.io.File(ctx.cacheDir, "vorig_${System.currentTimeMillis()}.mp4")
     ctx.contentResolver.openInputStream(uri)?.use { input ->
-        java.io.FileOutputStream(tmp).use { out -> input.copyTo(out) }
+        java.io.FileOutputStream(tmp).use { out -> input.copyTo(out, 262144) }
     } ?: return null
     if (tmp.exists() && tmp.length() > 0L) tmp else null
 }.getOrNull()
