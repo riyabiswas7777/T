@@ -613,33 +613,26 @@ object GatewayClient {
 
     suspend fun postStatusStream(type: String, input: java.io.InputStream, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = ""): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         try {
-            val jidsJson = org.json.JSONArray().apply { jids.forEach { put(it) } }.toString()
-            val prefix = "{\"type\":\"$type\",\"data\":\""
-            val suffix = "\",\"caption\":" + org.json.JSONObject.quote(caption) +
-                ",\"audience\":" + org.json.JSONObject.quote(audience) +
-                ",\"jids\":" + jidsJson +
-                ",\"songTitle\":" + org.json.JSONObject.quote(songTitle) +
-                ",\"songArtist\":" + org.json.JSONObject.quote(songArtist) + "}"
-            val c = (URL("$base/status/post").openConnection() as HttpURLConnection).apply {
+            val arr = org.json.JSONArray(); jids.forEach { arr.put(it) }
+            val metaJson = JSONObject()
+                .put("type", type)
+                .put("caption", caption)
+                .put("audience", audience)
+                .put("jids", arr)
+                .put("songTitle", songTitle)
+                .put("songArtist", songArtist)
+                .toString()
+            val metaB64 = android.util.Base64.encodeToString(metaJson.toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+            val c = (URL("$base/status/post_raw").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"; doOutput = true; connectTimeout = 15000
-                readTimeout = 420000
-                // Chunked: never buffer the whole body in RAM.
-                setChunkedStreamingMode(8192)
-                setRequestProperty("Content-Type", "application/json")
+                readTimeout = 600000
+                setChunkedStreamingMode(65536)
+                setRequestProperty("Content-Type", "application/octet-stream")
+                setRequestProperty("X-Status-Meta", metaB64)
                 GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
             }
             c.outputStream.use { rawOut ->
-                rawOut.write(prefix.toByteArray(Charsets.UTF_8))
-                // No-close wrapper: closing the Base64 encoder must
-                // finalize padding WITHOUT closing the connection stream
-                // (the JSON suffix still has to be written after it).
-                val noClose = object : java.io.FilterOutputStream(rawOut) {
-                    override fun close() { flush() }
-                }
-                val b64 = java.util.Base64.getEncoder().wrap(noClose)
-                input.use { it.copyTo(b64, 8192) }
-                b64.close()
-                rawOut.write(suffix.toByteArray(Charsets.UTF_8))
+                input.use { it.copyTo(rawOut, 65536) }
                 rawOut.flush()
             }
             val txt = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"

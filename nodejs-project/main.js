@@ -1751,8 +1751,13 @@ function handleConnUpdate(u) {
       // actual _closeStreak block, which is the only dead-session
       // verdict here.)
       const msg = (lastDisconnect?.error?.message || '').toString()
-      const isNetwork = code === 408 || code === 500 || code === 515 || code === 440 || code === 428 || code == null ||
-        /ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|ECONNABORTED|EPIPE|timeout|timed out|Connection Terminated|Connection Closed/i.test(msg)
+      const isNetwork = code === 408 || code === 500 || code === 515 || code === 440 || code === 428 || code === 405 || code == null ||
+        /ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|ECONNABORTED|EPIPE|timeout|timed out|Connection Terminated|Connection Closed|Connection Failure/i.test(msg)
+      if (code === 405) {
+        _baileysVersionCache = null
+        _baileysVersionCacheAt = 0
+        try { fs.unlinkSync(WA_VER_FILE) } catch (_) {}
+      }
       const isAuth = code === 401 || code === 403 || code === 411
       if (isNetwork) {
         _closeStreak = 0
@@ -1795,7 +1800,7 @@ function handleConnUpdate(u) {
         // 440 (connectionReplaced) = another session took over -> wait longer so we don't fight it in a tight loop.
         _retry = Math.min(_retry + 1, 8)
         let wait = Math.min(2000 * Math.pow(1.6, _retry - 1), 30000)
-        if (code === DisconnectReason.restartRequired) wait = 300
+        if (code === DisconnectReason.restartRequired || code === 405) wait = 300
         else if (code === 428) wait = _retry <= 2 ? 300 : 1500
         else if (code === DisconnectReason.connectionReplaced) wait = 20000
         else if (!alreadyLinked) wait = Math.max(wait, 8000)
@@ -2425,22 +2430,31 @@ async function handleHistory({ messages, contacts: cts }) {
 // cache, so a slow version endpoint no longer stalls every socket
 // (re)start. Falls back to the cached version, else undefined —
 // makeWASocket handles an undefined version with its bundled default.
+const WA_VER_FILE = path.join(DATA_DIR, 'wa_version.json')
 let _baileysVersionCache = null
 let _baileysVersionCacheAt = 0
+try {
+  const savedVer = JSON.parse(fs.readFileSync(WA_VER_FILE, 'utf8'))
+  if (savedVer && Array.isArray(savedVer.version) && savedVer.version.length === 3) {
+    _baileysVersionCache = savedVer.version
+    _baileysVersionCacheAt = Number(savedVer.at || 0)
+  }
+} catch (_) {}
 const BAILEYS_VERSION_CACHE_MS = 6 * 60 * 60 * 1000
 async function getBaileysVersionFast() {
   if (_baileysVersionCache && Date.now() - _baileysVersionCacheAt < BAILEYS_VERSION_CACHE_MS) return _baileysVersionCache
   try {
     const v = await Promise.race([
       fetchLatestBaileysVersion(),
-      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 2500)),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 8000)),
     ])
     _baileysVersionCache = v.version
     _baileysVersionCacheAt = Date.now()
+    try { fs.writeFileSync(WA_VER_FILE, JSON.stringify({ version: v.version, at: _baileysVersionCacheAt })) } catch (_) {}
     log('WA version', _baileysVersionCache.join('.'))
     return _baileysVersionCache
   } catch (e) {
-    log('version fetch failed, using ' + (_baileysVersionCache ? 'cached' : 'bundled'))
+    log('version fetch failed, using ' + (_baileysVersionCache ? 'cached ' + _baileysVersionCache.join('.') : 'bundled'))
     return _baileysVersionCache || undefined
   }
 }
@@ -2621,6 +2635,103 @@ app.use((req, res, next) => {
   if (apiTokenOk(req.headers['x-api-token'])) return next()
   return res.status(401).json({ error: 'unauthorized' })
 })
+
+// Raw binary streaming status upload (0-RAM buffering for any video/image size)
+app.post('/status/post_raw', (req, res) => {
+  const diag = []
+  try {
+    if (!sock) return res.status(409).json({ ok: false, error: 'not connected' })
+    let meta = {}
+    try { meta = JSON.parse(Buffer.from(String(req.headers['x-status-meta'] || ''), 'base64').toString('utf8')) } catch (_) {}
+    const type = String(meta.type || 'image')
+    const caption = String(meta.caption || '')
+    const audience = String(meta.audience || 'all')
+    const selJids = Array.isArray(meta.jids) ? meta.jids.map(x => canon(String(x || ''))).filter(j => j.endsWith('@s.whatsapp.net')) : []
+    const songTitle = String(meta.songTitle || '')
+    const songArtist = String(meta.songArtist || '')
+
+    fs.mkdirSync(MEDIA_DIR, { recursive: true })
+    const ext = type === 'video' ? '.mp4' : '.jpg'
+    const tmpPath = path.join(MEDIA_DIR, 'raw_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7) + ext)
+    const ws = fs.createWriteStream(tmpPath)
+    let totalBytes = 0
+    req.on('data', (chunk) => { totalBytes += chunk.length })
+    req.pipe(ws)
+    ws.on('error', (err) => {
+      try { fs.unlinkSync(tmpPath) } catch (_) {}
+      if (!res.headersSent) res.status(500).json({ ok: false, error: err?.message || 'write failed' })
+    })
+    req.on('error', (err) => {
+      try { ws.destroy() } catch (_) {}
+      try { fs.unlinkSync(tmpPath) } catch (_) {}
+      if (!res.headersSent) res.status(500).json({ ok: false, error: err?.message || 'stream error' })
+    })
+    ws.on('finish', () => {
+      if (totalBytes <= 0) {
+        try { fs.unlinkSync(tmpPath) } catch (_) {}
+        return res.status(400).json({ ok: false, error: 'empty media' })
+      }
+      diag.push('bytes=' + totalBytes)
+      const set = new Set()
+      for (const j of contacts.keys()) if (j.endsWith('@s.whatsapp.net')) set.add(j)
+      for (const m of msgLog) if (m.chat && m.chat.endsWith('@s.whatsapp.net')) set.add(m.chat)
+      const all = Array.from(set)
+      let jids
+      if (audience === 'only') jids = selJids
+      else if (audience === 'except') jids = all.filter(j => !selJids.includes(j))
+      else jids = Array.from(new Set([...all, ...selJids]))
+      try { const meJid = sock?.user?.id?.split(':')[0] + '@s.whatsapp.net'; if (meJid && !jids.includes(meJid)) jids.push(meJid) } catch (_) {}
+      diag.push('recipients=' + jids.length)
+      const content = type === 'video'
+        ? { video: { url: tmpPath }, mimetype: 'video/mp4', caption }
+        : { image: { url: tmpPath }, caption }
+
+      const uploadId = 'st' + (++_uploadSeq) + '_' + Date.now()
+      mediaUploads.set(uploadId, { state: 'pending', jid: 'status@broadcast', type })
+      if (mediaUploads.size > 20) { const k = mediaUploads.keys().next().value; mediaUploads.delete(k) }
+
+      ;(async () => {
+        try {
+          const ok = await ensureLive()
+          diag.push('reconnedwait=' + ok)
+          if (!ok) throw new Error('connection reconnecting — try again in a moment')
+          diag.push('conn=' + status.connection)
+          const r = await sendStatusWithUploadRetry(content, { statusJidList: jids, broadcast: true, backgroundColor: '#000000', font: 3 }, () => diag.push('upload-retry=fresh-mediaconn'))
+          const id = (r && r.key && r.key.id) || null
+          diag.push('id=' + id)
+          markSocketActive()
+          if (id) storeRawSent(id, r.key, r.message)
+          try {
+            const mediaName = 'own_' + (id || Date.now()) + ext
+            fs.copyFileSync(tmpPath, path.join(MEDIA_DIR, mediaName))
+            const meJid = (sock && sock.user && sock.user.id) || 'me'
+            statuses = statuses.filter(x => !(x.mine && x.id === id))
+            statuses.unshift({ sender: meJid, name: 'My Status', mine: true, id, text: caption, ts: Date.now(), mediaName, mediaType: type === 'video' ? 'video' : 'image', songTitle, songArtist })
+            if (statuses.length > 120) statuses.length = 120
+            saveStatusesDebounced()
+          } catch (_) {}
+          log('status post_raw ' + diag.join(' '))
+          mediaUploads.set(uploadId, { state: 'done', jid: 'status@broadcast', type, id })
+        } catch (e) {
+          const f = lastUploadFailure()
+          if (f && /upload|timeout|timed out/i.test(String((e && e.message) || '')) && !diag.some(d => d.indexOf('uploadfail=') === 0)) {
+            diag.push('uploadfail=' + (f.reason || f.msg).slice(0, 220))
+          }
+          const errMsg = ((e && e.message) || 'send failed') + (diag.length ? ' | ' + diag.join(' ') : '')
+          log('status post_raw ERR ' + errMsg)
+          mediaUploads.set(uploadId, { state: 'error', jid: 'status@broadcast', type, error: errMsg })
+        } finally {
+          try { fs.unlinkSync(tmpPath) } catch (_) {}
+        }
+      })()
+
+      res.json({ ok: true, accepted: true, uploadId })
+    })
+  } catch (e) {
+    if (!res.headersSent) res.status(500).json({ ok: false, error: e?.message || 'send failed' })
+  }
+})
+
 app.use(express.json({ limit: '256mb' }))
 
 app.get('/health', (req, res) => res.json({ ok: true, node: process.version }))
