@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -133,7 +134,17 @@ fun StatusViewersSheet(statusIds: List<String>, dpCache: MutableMap<String, Imag
                                     else -> "Unknown contact"   // unresolved hidden id — don't show its digits
                                 }
                                 Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Avatar(v.jid, name, dpCache, 50.dp, CircleShape)
+                                    Box(Modifier.size(50.dp)) {
+                                        Avatar(v.jid, name, dpCache, 50.dp, CircleShape)
+                                        if (v.liked || v.reaction.isNotBlank()) {
+                                            Box(
+                                                Modifier.align(Alignment.BottomEnd).size(19.dp).background(Color(0xFF111A1F), CircleShape),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                AyxIcon(Icons.Filled.Favorite, "liked", tint = Color(0xFF25D366), modifier = Modifier.size(13.dp))
+                                            }
+                                        }
+                                    }
                                     Spacer(Modifier.width(16.dp))
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                         Text(name, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1)

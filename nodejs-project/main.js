@@ -39,6 +39,7 @@ const NAMES_FILE = path.join(DATA_DIR, 'names.json')
 const STATUS_FILE = path.join(DATA_DIR, 'statuses.json')
 const STATUS_DELETED_FILE = path.join(DATA_DIR, 'status-deleted.json')
 const STATUS_VIEWERS_FILE = path.join(DATA_DIR, 'status-viewers.json')
+const STATUS_LIKES_FILE = path.join(DATA_DIR, 'status-likes.json')
 const AIMEM_FILE = path.join(DATA_DIR, 'aimemory.json')
 // v204: website pairing — custom linked-device name. Stored OUTSIDE AUTH_DIR
 // because POST /pair wipes AUTH_DIR on every fresh pairing.
@@ -291,14 +292,8 @@ const dpCache = new Map()      // jid -> profile picture url (or null)
 const contacts = new Map()     // jid -> { name, notify }
 const presences = new Map()
 const presenceSubscribed = new Map()   // jid -> last subscribe timestamp (re-subscribes on reconnect or if still empty)
-let statusViewers = {}  // statusId -> { viewerJid: lastViewMs }    // jid -> { presence, lastSeen }
-// v146: statusViewers is PERSISTED (status-viewers.json) like every
-// other dataset here. It used to live in RAM only — the one dataset
-// that did — so every gateway restart (service lifecycle, reconnect,
-// app update) silently wiped every recorded status view, and WhatsApp
-// never re-delivers status receipts to a companion that missed them.
-// The app then showed "No views yet" for statuses the primary phone
-// correctly showed as viewed. Load at boot, 24h prune like statuses.
+let statusViewers = {}  // statusId -> { viewerJid: lastViewMs }
+let statusLikes = {}    // statusId -> { viewerJid: emoji }
 try {
   const loadedV = JSON.parse(fs.readFileSync(STATUS_VIEWERS_FILE, 'utf8'))
   const cutoffV = Date.now() - 24 * 3600 * 1000
@@ -311,6 +306,14 @@ try {
     }
   }
 } catch (_) { statusViewers = {} }
+try {
+  const loadedL = JSON.parse(fs.readFileSync(STATUS_LIKES_FILE, 'utf8'))
+  if (loadedL && typeof loadedL === 'object') {
+    for (const [sid, lmap] of Object.entries(loadedL)) {
+      if (lmap && typeof lmap === 'object' && Object.keys(lmap).length) statusLikes[sid] = lmap
+    }
+  }
+} catch (_) { statusLikes = {} }
 let _statusViewersTimer = null
 function saveStatusViewersDebounced() {
   if (_statusViewersTimer) return
@@ -327,10 +330,88 @@ function saveStatusViewersDebounced() {
       // keep the newest 200 status ids only (statuses themselves cap at 120)
       const ids = Object.keys(out).sort((a, b) => Math.max(...Object.values(out[b])) - Math.max(...Object.values(out[a]))).slice(0, 200)
       const trimmed = {}
-      for (const sid of ids) trimmed[sid] = out[sid]
+      const trimmedLikes = {}
+      for (const sid of ids) {
+        trimmed[sid] = out[sid]
+        if (statusLikes[sid] && Object.keys(statusLikes[sid]).length) trimmedLikes[sid] = statusLikes[sid]
+      }
       fs.writeFileSync(STATUS_VIEWERS_FILE, JSON.stringify(trimmed))
+      fs.writeFileSync(STATUS_LIKES_FILE, JSON.stringify(trimmedLikes))
     } catch (_) {}
   }, 1500)
+}
+function toReceiptMs(x) {
+  if (!x) return 0
+  const n = (typeof x === 'object') ? (x.toNumber ? x.toNumber() : Number(x.low)) : Number(x)
+  if (!n || isNaN(n)) return 0
+  return n > 1e12 ? n : n * 1000
+}
+function myIdentitySet() {
+  const ids = new Set()
+  const u = sock && sock.user
+  if (!u) return ids
+  for (const raw of [u.id, u.lid]) {
+    if (!raw) continue
+    const b = baseJid(raw)
+    if (b) ids.add(b)
+    const c = canon(b)
+    if (c) ids.add(c)
+  }
+  return ids
+}
+function collectStatusAudience(audience = 'all', rawSel = []) {
+  const sel = Array.isArray(rawSel) ? rawSel.map(x => canon(String(x || ''))).filter(j => /^\d{7,15}@s\.whatsapp\.net$/.test(j)) : []
+  const allSet = new Set()
+  for (const j of contacts.keys()) { const cj = canon(j); if (/^\d{7,15}@s\.whatsapp\.net$/.test(cj)) allSet.add(cj) }
+  for (const m of msgLog) if (m && m.chat) { const cj = canon(m.chat); if (/^\d{7,15}@s\.whatsapp\.net$/.test(cj)) allSet.add(cj) }
+  for (const c of chatMap.values()) if (c && c.jid) { const cj = canon(c.jid); if (/^\d{7,15}@s\.whatsapp\.net$/.test(cj)) allSet.add(cj) }
+  const all = Array.from(allSet)
+  let jids
+  if (audience === 'only') jids = sel
+  else if (audience === 'except') jids = all.filter(j => !sel.includes(j))
+  else jids = Array.from(new Set([...all, ...sel]))
+  try {
+    const meId = sock && sock.user && canon(baseJid(sock.user.id))
+    if (meId && /^\d{7,15}@s\.whatsapp\.net$/.test(meId) && !jids.includes(meId)) jids.push(meId)
+  } catch (_) {}
+  return jids.filter(j => /^\d{7,15}@s\.whatsapp\.net$/.test(j))
+}
+function recordStatusView(id, viewerRaw, tsMs, reactionEmoji) {
+  if (!id || !viewerRaw) return
+  const b = baseJid(String(viewerRaw))
+  if (!b || b === 'status@broadcast') return
+  const c = canon(b)
+  const myIds = myIdentitySet()
+  if (myIds.has(b) || (c && myIds.has(c))) return
+  const key = (c && !c.endsWith('@lid')) ? c : b
+  const t = (tsMs && tsMs > 0) ? tsMs : Date.now()
+  if (!statusViewers[id]) statusViewers[id] = {}
+  const alt = (key !== b && statusViewers[id][b]) ? statusViewers[id][b] : 0
+  const prev = Math.max(statusViewers[id][key] || 0, alt)
+  if (alt && key !== b) delete statusViewers[id][b]
+  if (t > prev) statusViewers[id][key] = t
+  else if (!statusViewers[id][key] && prev > 0) statusViewers[id][key] = prev
+  if (reactionEmoji !== undefined) {
+    if (!statusLikes[id]) statusLikes[id] = {}
+    if (reactionEmoji) statusLikes[id][key] = String(reactionEmoji)
+    else delete statusLikes[id][key]
+  }
+  saveStatusViewersDebounced()
+  if (b.endsWith('@lid') && !lidToPn.has(b)) {
+    resolveLid(b).then(pn => {
+      if (pn && !pn.endsWith('@lid') && !myIds.has(pn)) {
+        if (statusViewers[id] && statusViewers[id][b]) {
+          statusViewers[id][pn] = Math.max(statusViewers[id][pn] || 0, statusViewers[id][b])
+          delete statusViewers[id][b]
+        }
+        if (statusLikes[id] && statusLikes[id][b]) {
+          statusLikes[id][pn] = statusLikes[id][b]
+          delete statusLikes[id][b]
+        }
+        saveStatusViewersDebounced()
+      }
+    }).catch(() => {})
+  }
 }
 let statuses = []              // status@broadcast items (newest first)
 try {
@@ -2186,7 +2267,23 @@ async function ingestStatusMessage(msg) {
     sEntry.media = { name: mName, type, thumb, saved: false }
     if (!sEntry.text && caption) sEntry.text = caption
   }
-  if (msg.key.id) storeRaw(msg.key.id, msg.key, msg.message)
+  if (msg.key.id) {
+    if (fromMe) storeRawSent(msg.key.id, msg.key, msg.message)
+    else storeRaw(msg.key.id, msg.key, msg.message)
+  }
+  if (msg.key.id && Array.isArray(msg.userReceipt)) {
+    for (const ur of msg.userReceipt) {
+      const t = toReceiptMs(ur && ur.readTimestamp) || toReceiptMs(ur && ur.playedTimestamp)
+      if (t > 0 && ur && ur.userJid) recordStatusView(msg.key.id, ur.userJid, t)
+    }
+  }
+  if (msg.key.id && Array.isArray(msg.reactions)) {
+    for (const rx of msg.reactions) {
+      const lk = rx && rx.key && (rx.key.participant || rx.key.remoteJid)
+      const t = toReceiptMs(rx && rx.senderTimestampMs) || sTs || Date.now()
+      if (lk && rx && rx.text) recordStatusView(msg.key.id, lk, t, rx.text)
+    }
+  }
   upsertStatusEntry(sEntry)
   if (kind) {
     enrichMedia(msg, sEntry)
@@ -2227,8 +2324,17 @@ async function handleMessagesBatch({ messages, type }) {
       const chatJid = (from && String(from).endsWith('@lid')) ? await resolveLid(from) : from
       const sender = msg.key.participant ? canon(msg.key.participant) : '' // group: who sent it
 
-      // standalone reaction arrives via messages.reaction; don't show as a message
-      if (msg.message.reactionMessage) continue
+      // standalone reaction arrives via messages.reaction; capture status likes before skipping
+      if (msg.message.reactionMessage) {
+        try {
+          const rk = msg.message.reactionMessage.key || {}
+          if (rk.remoteJid === 'status@broadcast' && rk.id) {
+            const lk = msg.key.participantAlt || msg.key.participantPn || msg.key.participant || msg.key.senderPn || sender || msg.key.remoteJidAlt || msg.key.remoteJid
+            recordStatusView(rk.id, lk, tsMs(msg.messageTimestamp), msg.message.reactionMessage.text || '')
+          }
+        } catch (_) {}
+        continue
+      }
       // delete-for-everyone -> protocol REVOKE
       const proto = msg.message.protocolMessage
       if (proto && (proto.type === 0 || proto.type === 'REVOKE')) {
@@ -2528,7 +2634,13 @@ function handleUpdates(updates) {
       } else if (upd.messageStubType === 1 /* REVOKE stub */) {
         captureDelete(u.key?.id)
       } else if (u.key?.remoteJid === 'status@broadcast' && upd.message) {
-        ingestStatusMessage({ key: u.key, message: upd.message, messageTimestamp: upd.messageTimestamp || u.messageTimestamp, pushName: u.pushName }).catch(() => {})
+        ingestStatusMessage({ key: u.key, message: upd.message, messageTimestamp: upd.messageTimestamp || u.messageTimestamp, pushName: u.pushName, userReceipt: upd.userReceipt || u.userReceipt }).catch(() => {})
+      }
+      if (u.key?.remoteJid === 'status@broadcast' && u.key?.id && Array.isArray(upd.userReceipt || u.userReceipt)) {
+        for (const ur of (upd.userReceipt || u.userReceipt)) {
+          const t = toReceiptMs(ur && ur.readTimestamp) || toReceiptMs(ur && ur.playedTimestamp)
+          if (t > 0 && ur && ur.userJid) recordStatusView(u.key.id, ur.userJid, t)
+        }
       }
       // delivery/read receipts for messages we sent (2 sent, 3 delivered, 4 read, 5 played)
       if (typeof upd.status === 'number' && u.key?.id) {
@@ -2713,6 +2825,10 @@ async function _startSocketInner() {
   sock.ev.on('messages.reaction', (reactions) => {
     for (const r of reactions || []) {
       const id = r.key?.id
+      if (r.key?.remoteJid === 'status@broadcast' && id) {
+        const lk = r.reaction?.key?.participant || r.reaction?.key?.participantAlt || r.participant || r.key?.participant || r.key?.participantAlt
+        recordStatusView(id, lk, toReceiptMs(r.reaction?.senderTimestampMs) || Date.now(), r.reaction?.text || '')
+      }
       const e = id ? msgStore.get(id) : null
       if (e) { e.reaction = r.reaction?.text || ''; saveMessagesDebounced() }
     }
@@ -2751,20 +2867,14 @@ async function _startSocketInner() {
     for (const u of updates || []) {
       try {
         const k = u.key || {}
-        if (k.remoteJid === 'status@broadcast' && k.fromMe) {
+        if (k.remoteJid === 'status@broadcast') {
           const id = k.id
           const rec = u.receipt || {}
-          const viewer = rec.userJid || k.participant
-          if (id && viewer) {
-            const toMs = (x) => { if (!x) return 0; const n = (typeof x === 'object') ? (x.toNumber ? x.toNumber() : Number(x.low)) : Number(x); return n > 0 ? n * 1000 : 0 }
-            // M: a status "view" is a READ (or played) receipt only. A bare delivery receipt (receiptTimestamp) just means
-            // the phone received the status — counting it (and falling back to Date.now()) produced fake "viewed by" rows.
-            const t = toMs(rec.readTimestamp) || toMs(rec.playedTimestamp)
-            if (t) {
-              if (!statusViewers[id]) statusViewers[id] = {}
-              const b = baseJid(viewer)
-              if (!(statusViewers[id][b] >= t)) { statusViewers[id][b] = t; saveStatusViewersDebounced() }
-            }
+          const viewer = rec.userJid || k.participant || k.participantAlt
+          const hasRead = rec.readTimestamp !== undefined || rec.playedTimestamp !== undefined
+          if (id && viewer && hasRead) {
+            const t = toReceiptMs(rec.readTimestamp) || toReceiptMs(rec.playedTimestamp) || Date.now()
+            recordStatusView(id, viewer, t)
           }
         } else if (k.fromMe && k.id) {
           // normal chat delivery/read receipt -> bump tick status
@@ -2778,6 +2888,36 @@ async function _startSocketInner() {
       } catch (_) {}
     }
   })
+  try {
+    sock.ws.on('CB:receipt', (node) => {
+      try {
+        const attrs = (node && node.attrs) || {}
+        const tp = attrs.type
+        if (tp !== 'read' && tp !== 'played') return
+        markSocketActive()
+        const rawItems = []
+        if (Array.isArray(node && node.content)) {
+          for (const ch of node.content) {
+            if (!ch) continue
+            if (ch.tag === 'item' && ch.attrs) rawItems.push(ch.attrs)
+            if (Array.isArray(ch.content)) {
+              for (const sub of ch.content) if (sub && sub.tag === 'item' && sub.attrs) rawItems.push(sub.attrs)
+            }
+          }
+        }
+        if (attrs.id || rawItems.length === 0) rawItems.unshift(attrs)
+        for (const ia of rawItems) {
+          const sid = ia.id || attrs.id
+          if (!sid) continue
+          const isSt = attrs.from === 'status@broadcast' || attrs.recipient === 'status@broadcast' || statuses.some(s => s && s.mine && s.id === sid)
+          if (!isSt) continue
+          const viewer = ia.participant || attrs.participant || (attrs.from && attrs.from !== 'status@broadcast' ? attrs.from : '')
+          const t = toReceiptMs(ia.t || attrs.t) || Date.now()
+          if (viewer) recordStatusView(sid, viewer, t)
+        }
+      } catch (_) {}
+    })
+  } catch (_) {}
   // v281: WhatsApp delivers presence under the hidden @lid id for many
   // contacts — the app queries by phone number, so every update is stored
   // under its canonical (phone) id too via resolveLid, plus the raw key.
@@ -2874,15 +3014,7 @@ app.post('/status/post_raw', (req, res) => {
         return res.status(400).json({ ok: false, error: 'empty media' })
       }
       diag.push('bytes=' + totalBytes)
-      const set = new Set()
-      for (const j of contacts.keys()) if (j.endsWith('@s.whatsapp.net')) set.add(j)
-      for (const m of msgLog) if (m.chat && m.chat.endsWith('@s.whatsapp.net')) set.add(m.chat)
-      const all = Array.from(set)
-      let jids
-      if (audience === 'only') jids = selJids
-      else if (audience === 'except') jids = all.filter(j => !selJids.includes(j))
-      else jids = Array.from(new Set([...all, ...selJids]))
-      try { const meJid = sock?.user?.id?.split(':')[0] + '@s.whatsapp.net'; if (meJid && !jids.includes(meJid)) jids.push(meJid) } catch (_) {}
+      const jids = collectStatusAudience(audience, selJids)
       diag.push('recipients=' + jids.length)
       const content = type === 'video'
         ? { video: { url: tmpPath }, mimetype: 'video/mp4', caption }
@@ -3148,6 +3280,13 @@ app.get('/contacts', (req, res) => {
   res.json({ items })
 })
 
+function waCandidateJids(jid, rawKey) {
+  const b = baseJid(jid)
+  const c = canon(b)
+  const alt = c && c.endsWith('@lid') ? lidToPn.get(c) : pnToLid.get(c || b)
+  return Array.from(new Set([rawKey && rawKey.remoteJid, c, b, alt].filter(Boolean)))
+}
+
 app.post('/message/delete', async (req, res) => {
   try {
     const jid = String(req.body?.jid || '')
@@ -3158,16 +3297,44 @@ app.post('/message/delete', async (req, res) => {
     const text = req.body?.text
     const ts = Number(req.body?.ts || 0)
     if (!jid) return res.status(400).json({ error: 'jid required' })
-    if (forEveryone && sock && id) {
+    const raw = id ? rawStore.get(id) : null
+    const existingEntry = id ? (msgStore.get(id) || msgLog.find(m => m && m.id === id)) : null
+    const isFromMe = fromMe || !!(raw && raw.key && raw.key.fromMe) || !!(existingEntry && existingEntry.fromMe)
+    let waOk = true, waErr = ''
+    if (sock && id) {
       try {
         await ensureLive()
-        const raw = rawStore.get(id)
-        const delKey = (raw && raw.key)
-          ? { ...raw.key, remoteJid: raw.key.remoteJid || jid, id: raw.key.id || id, fromMe: fromMe || !!raw.key.fromMe }
-          : { remoteJid: jid, id, fromMe }
-        await sock.sendMessage(delKey.remoteJid || jid, { delete: delKey })
+        if (forEveryone) {
+          const remoteJid = (raw && raw.key && raw.key.remoteJid) || (existingEntry && existingEntry.chat) || jid
+          const delKey = (raw && raw.key)
+            ? { ...raw.key, remoteJid, id: raw.key.id || id, fromMe: isFromMe }
+            : { remoteJid, id, fromMe: isFromMe }
+          if (String(delKey.remoteJid).endsWith('@g.us') && !delKey.participant) {
+            if (isFromMe) {
+              const meP = baseJid(sock.user && sock.user.lid) || baseJid(sock.user && sock.user.id)
+              if (meP) delKey.participant = meP
+            } else if (existingEntry && existingEntry.sender) {
+              delKey.participant = existingEntry.sender
+            }
+          }
+          await sock.sendMessage(delKey.remoteJid || jid, { delete: delKey })
+        } else {
+          const modJid = (raw && raw.key && raw.key.remoteJid) || canonChat || jid
+          const modTs = Math.floor(((existingEntry && existingEntry.ts) || ts || Date.now()) / 1000)
+          await sock.chatModify({
+            deleteForMe: {
+              deleteMedia: true,
+              key: { remoteJid: modJid, id, fromMe: isFromMe },
+              timestamp: modTs,
+            }
+          }, modJid)
+        }
         markSocketActive()
-      } catch (e) { log('delete forEveryone err', e?.message) }
+      } catch (e) {
+        waOk = false
+        waErr = (e && e.message) || 'wa delete failed'
+        log('message delete wa err', forEveryone ? 'everyone' : 'forme', waErr)
+      }
     }
     if (id) {
       msgLog = msgLog.filter(m => !(m && m.id === id))
@@ -3204,22 +3371,87 @@ app.post('/message/delete', async (req, res) => {
     }
     _dataRev++
     saveMessagesDebounced()
-    res.json({ ok: true })
+    res.json({ ok: true, waOk, ...(waErr ? { error: waErr } : {}) })
   } catch (e) { res.status(500).json({ error: e?.message }) }
 })
 
-app.post('/chat/delete', (req, res) => {
-  const jid = String(req.body?.jid || '')
-  if (!jid) return res.status(400).json({ error: 'jid required' })
-  msgLog = msgLog.filter(m => m.chat !== jid)
-  for (const [k, v] of msgStore) if (v.chat === jid) msgStore.delete(k)
-  chatHistory.delete(jid)
-  // The chat itself must go too — otherwise /chats keeps returning it
-  // and the deleted chat reappears in the list with a stale preview.
-  chatMap.delete(jid)
-  saveChatsDebounced()
-  saveMessagesDebounced()
-  res.json({ ok: true })
+app.post('/chat/delete', async (req, res) => {
+  try {
+    const jid = String(req.body?.jid || '')
+    if (!jid) return res.status(400).json({ error: 'jid required' })
+    const cands = waCandidateJids(jid, null)
+    const candSet = new Set(cands)
+    const modJid = canon(jid) || jid
+    // Build Baileys lastMessages range BEFORE filtering msgLog so WhatsApp App State accepts deleteChatAction
+    let waOk = true, waErr = ''
+    if (sock) {
+      try {
+        await ensureLive()
+        const recent = msgLog
+          .filter(m => m && m.id && (candSet.has(m.chat) || candSet.has(canon(m.chat))))
+          .sort((a, b) => (b.ts || 0) - (a.ts || 0))
+          .slice(0, 5)
+        const lastMsgs = recent.map(m => {
+          const r = rawStore.get(m.id)
+          const key = (r && r.key && r.key.id && r.key.remoteJid)
+            ? { ...r.key }
+            : { remoteJid: modJid, id: m.id, fromMe: !!m.fromMe, ...(modJid.endsWith('@g.us') && !m.fromMe && m.sender ? { participant: m.sender } : {}) }
+          return { key, messageTimestamp: Math.floor(((m.ts || Date.now())) / 1000) }
+        }).filter(x => x.key && x.key.id && x.key.remoteJid && x.messageTimestamp > 0 && !(String(x.key.remoteJid).endsWith('@g.us') && !x.key.fromMe && !x.key.participant))
+        const chatRow = chatMap.get(modJid) || chatMap.get(jid)
+        const lastMessages = lastMsgs.length > 0
+          ? lastMsgs
+          : { lastMessageTimestamp: Math.floor((((chatRow && chatRow.lastTs) || Date.now())) / 1000) }
+        await sock.chatModify({ delete: true, lastMessages }, modJid)
+        markSocketActive()
+      } catch (e) {
+        waOk = false
+        waErr = (e && e.message) || 'wa chat delete failed'
+        log('chat delete wa err', waErr)
+      }
+    }
+    msgLog = msgLog.filter(m => !(m && (candSet.has(m.chat) || candSet.has(canon(m.chat)))))
+    for (const [k, v] of msgStore) if (v && (candSet.has(v.chat) || candSet.has(canon(v.chat)))) msgStore.delete(k)
+    for (const cj of candSet) {
+      chatHistory.delete(cj)
+      chatMap.delete(cj)
+    }
+    _dataRev++
+    saveChatsDebounced()
+    saveMessagesDebounced()
+    res.json({ ok: true, waOk, ...(waErr ? { error: waErr } : {}) })
+  } catch (e) { res.status(500).json({ error: e?.message }) }
+})
+
+app.post('/contact/delete', async (req, res) => {
+  try {
+    const jid = String(req.body?.jid || '')
+    if (!jid) return res.status(400).json({ error: 'jid required' })
+    const cands = waCandidateJids(jid, null)
+    const modJid = canon(jid) || baseJid(jid)
+    let waOk = true, waErr = ''
+    if (sock && modJid && !modJid.endsWith('@g.us')) {
+      try {
+        await ensureLive()
+        if (typeof sock.removeContact === 'function') await sock.removeContact(modJid)
+        else await sock.chatModify({ contact: null }, modJid)
+        markSocketActive()
+      } catch (e) {
+        waOk = false
+        waErr = (e && e.message) || 'wa contact delete failed'
+        log('contact delete wa err', waErr)
+      }
+    }
+    for (const cj of cands) {
+      contacts.delete(cj)
+      if (nameStore[cj]) { delete nameStore[cj]; saveNamesDebounced() }
+      dpCache.delete(cj)
+      const c = chatMap.get(cj)
+      if (c && !String(cj).endsWith('@g.us')) { c.name = ''; chatMap.set(cj, c); saveChatsDebounced() }
+    }
+    _dataRev++
+    res.json({ ok: true, waOk, ...(waErr ? { error: waErr } : {}) })
+  } catch (e) { res.status(500).json({ error: e?.message }) }
 })
 
 app.post('/react', async (req, res) => {
@@ -3880,17 +4112,8 @@ app.post('/status/post', async (req, res) => {
       ? { video: { url: tmpPath }, mimetype: 'video/mp4', caption }
       : { image: { url: tmpPath }, caption }
     const audience = String(req.body?.audience || 'all')
-    const selJids = Array.isArray(req.body?.jids) ? req.body.jids.map(x => canon(String(x || ''))).filter(j => j.endsWith('@s.whatsapp.net')) : []
-    const set = new Set()
-    for (const j of contacts.keys()) if (j.endsWith('@s.whatsapp.net')) set.add(j)
-    for (const m of msgLog) if (m.chat && m.chat.endsWith('@s.whatsapp.net')) set.add(m.chat)
-    const all = Array.from(set)
-    let jids
-    if (audience === 'only') jids = selJids
-    else if (audience === 'except') jids = all.filter(j => !selJids.includes(j))
-    else jids = Array.from(new Set([...all, ...selJids]))   // 'all': union gateway-known + client-supplied contacts
-    try { const meJid = sock?.user?.id?.split(':')[0] + '@s.whatsapp.net'; if (meJid && !jids.includes(meJid)) jids.push(meJid) } catch (_) {}
-    jids = jids.filter(j => /^\d{7,15}@s\.whatsapp\.net$/.test(j))
+    const selJids = Array.isArray(req.body?.jids) ? req.body.jids : []
+    const jids = collectStatusAudience(audience, selJids)
     diag.push('recipients=' + jids.length)
     if (jids.length === 0) { diag.push('WARN:no-recipients') }
 
@@ -3960,15 +4183,7 @@ app.post('/status/text', async (req, res) => {
     const font = Number(req.body?.font || 3)
     const audience = String(req.body?.audience || 'all')
     const selJids = Array.isArray(req.body?.jids) ? req.body.jids : []
-    const set = new Set()
-    for (const j of contacts.keys()) if (j.endsWith('@s.whatsapp.net')) set.add(j)
-    for (const m of msgLog) if (m.chat && m.chat.endsWith('@s.whatsapp.net')) set.add(m.chat)
-    const all = Array.from(set)
-    let jids
-    if (audience === 'only') jids = selJids
-    else if (audience === 'except') jids = all.filter(j => !selJids.includes(j))
-    else jids = Array.from(new Set([...all, ...selJids]))
-    try { const meJid = sock?.user?.id?.split(':')[0] + '@s.whatsapp.net'; if (meJid && !jids.includes(meJid)) jids.push(meJid) } catch (_) {}
+    const jids = collectStatusAudience(audience, selJids)
     const r = await sendStatusWithUploadRetry({ text }, { statusJidList: jids, broadcast: true, backgroundColor: bg, font })
     const id = (r && r.key && r.key.id) || null
     if (id) storeRawSent(id, r.key, r.message)   // A+: was uncapped; unified 2000 cap + disk backup
@@ -4138,8 +4353,9 @@ app.post('/cleardata', async (req, res) => {
     chatMap.clear()
     groupSubjects = {}
     for (const k of Object.keys(statusViewers)) delete statusViewers[k]
+    for (const k of Object.keys(statusLikes)) delete statusLikes[k]
     wipeDirContents(MEDIA_DIR)
-    for (const F of [MESSAGES_FILE, STATUS_FILE, NAMES_FILE, SETTINGS_FILE, GROUP_SUBJECTS_FILE, CHATS_FILE, RAWSTORE_FILE, STATUS_VIEWERS_FILE, STATUS_DELETED_FILE, INITIAL_SYNC_FILE]) { try { fs.rmSync(F, { force: true }) } catch (_) {} }
+    for (const F of [MESSAGES_FILE, STATUS_FILE, NAMES_FILE, SETTINGS_FILE, GROUP_SUBJECTS_FILE, CHATS_FILE, RAWSTORE_FILE, STATUS_VIEWERS_FILE, STATUS_LIKES_FILE, STATUS_DELETED_FILE, INITIAL_SYNC_FILE]) { try { fs.rmSync(F, { force: true }) } catch (_) {} }
     wipeDirContents(AUTH_DIR)
     status.registered = false
     res.json({ ok: true })
@@ -4500,15 +4716,7 @@ app.post('/status/voice', async (req, res) => {
     if (!v || !v.buf) return res.json({ ok: false, error: 'Voice generation failed — check your Sarvam/Groq key in AI Voice settings.' })
     const audience = String((req.body && req.body.audience) || 'all')
     const selJids = Array.isArray(req.body && req.body.jids) ? req.body.jids : []
-    const set = new Set()
-    for (const j of contacts.keys()) if (j.endsWith('@s.whatsapp.net')) set.add(j)
-    for (const m of msgLog) if (m.chat && m.chat.endsWith('@s.whatsapp.net')) set.add(m.chat)
-    const all = Array.from(set)
-    let jids
-    if (audience === 'only') jids = selJids
-    else if (audience === 'except') jids = all.filter(j => !selJids.includes(j))
-    else jids = Array.from(new Set([...all, ...selJids]))
-    try { const meJid = sock?.user?.id?.split(':')[0] + '@s.whatsapp.net'; if (meJid && !jids.includes(meJid)) jids.push(meJid) } catch (_) {}
+    const jids = collectStatusAudience(audience, selJids)
     const content = { audio: v.buf, mimetype: v.mime, ptt: v.ptt !== false, seconds: estSeconds(text) }
     const r = await sendStatusWithUploadRetry(content, { statusJidList: jids, broadcast: true })
     const id = (r && r.key && r.key.id) || null
@@ -4604,7 +4812,20 @@ app.post('/status/delete', async (req, res) => {
       key.participant = st.sender
     }
     let ok = false, err = ''
-    try { await sock.sendMessage('status@broadcast', { delete: key }); ok = true; log('status delete sent → WhatsApp:', id, raw ? '(stored key)' : '(built key)') }
+    try {
+      // Baileys relayMessage('status@broadcast', ...) leaves participantsList EMPTY unless statusJidList is passed,
+      // so without statusJidList the REVOKE stanza never even reaches the user's own primary phone!
+      const revokeJids = collectStatusAudience('all', [])
+      const meLid = baseJid(sock.user && sock.user.lid)
+      const mePn = canon(baseJid(sock.user && sock.user.id))
+      if (meLid && !revokeJids.includes(meLid)) revokeJids.push(meLid)
+      if (mePn && !revokeJids.includes(mePn)) revokeJids.push(mePn)
+      if (key.participant && !revokeJids.includes(baseJid(key.participant))) revokeJids.push(baseJid(key.participant))
+      await sock.sendMessage('status@broadcast', { delete: key }, { statusJidList: revokeJids, broadcast: true })
+      markSocketActive()
+      ok = true
+      log('status delete sent → WhatsApp:', id, 'recipients=' + revokeJids.length, raw ? '(stored key)' : '(built key)')
+    }
     catch (e) { err = (e && e.message) || 'delete failed'; log('status delete err:', err) }
     // SD2: prune ONLY on success. The old code dropped the status entry AND the
     // stored raw key even when the send failed, so a retry had lost the exact
@@ -4623,22 +4844,35 @@ app.post('/status/delete', async (req, res) => {
 app.get('/status/viewers', async (req, res) => {
   try {
     const ids = String(req.query.id || '').split(',').map(x => x.trim()).filter(Boolean)
-    const myIds = new Set([baseJid(sock && sock.user && sock.user.id), baseJid(sock && sock.user && sock.user.lid)].filter(Boolean))
+    const myIds = myIdentitySet()
     const merged = new Map()   // ONE row per person, whichever id / device they came in as
     for (const id of ids) {
-      const v = statusViewers[id]; if (!v) continue
-      for (const [raw, ts] of Object.entries(v)) {
+      const v = statusViewers[id] || {}
+      const l = statusLikes[id] || {}
+      const keys = new Set([...Object.keys(v), ...Object.keys(l)])
+      for (const raw of keys) {
         const b = baseJid(raw)
         const c = await resolveLid(b)
         if (myIds.has(b) || myIds.has(c)) continue
-        const cur = merged.get(c) || { jid: c, lid: '', ts: 0 }
+        const key = (c && !c.endsWith('@lid')) ? c : b
+        const ts = Number(v[raw] || 0)
+        const rx = String(l[raw] || '')
+        const cur = merged.get(key) || { jid: key, lid: '', ts: 0, reaction: '' }
         if (b.endsWith('@lid')) cur.lid = b
-        cur.ts = Math.max(cur.ts, ts || 0)
-        merged.set(c, cur)
+        if (ts > cur.ts) cur.ts = ts
+        if (rx && !cur.reaction) cur.reaction = rx
+        merged.set(key, cur)
       }
     }
-    const out = Array.from(merged.values()).map(x => ({ jid: x.jid, lid: x.lid || pnToLid.get(x.jid) || '', name: nameOf(x.jid) || nameOf(x.lid) || '', ts: x.ts }))
-    out.sort((a, b) => b.ts - a.ts)
+    const out = Array.from(merged.values()).map(x => ({
+      jid: x.jid,
+      lid: x.lid || pnToLid.get(x.jid) || '',
+      name: nameOf(x.jid) || nameOf(x.lid) || '',
+      ts: x.ts,
+      liked: !!x.reaction,
+      reaction: x.reaction || '',
+    }))
+    out.sort((a, b) => ((b.liked ? 1 : 0) - (a.liked ? 1 : 0)) || (b.ts - a.ts))
     res.json({ viewers: out })
   } catch (e) { res.status(500).json({ error: e && e.message, viewers: [] }) }
 })
@@ -4679,6 +4913,7 @@ app.get('/me', async (req, res) => {
 app.get('/statuses', (req, res) => {
   const cutoff = Date.now() - 24 * 3600 * 1000
   statuses = statuses.filter(x => x && x.ts && x.ts > cutoff)
+  const myIds = myIdentitySet()
   // app reads NESTED media (o.media.{name,type,thumb}); normalise both own-posts (flat) and collected (nested) to nested
   const items = statuses.slice(0, 120).map(s => {
     const mn = s.mediaName || (s.media && s.media.name) || ''
@@ -4688,6 +4923,14 @@ app.get('/statuses', (req, res) => {
     if (mn) out.media = { name: mn, type: mt, thumb: th }
     if (s.bg) out.bg = s.bg   // coloured text status background
     if (s.songTitle) { out.songTitle = s.songTitle; out.songArtist = s.songArtist || '' }   // v276: music sticker
+    if (out.mine && out.id) {
+      const seenSet = new Set()
+      for (const raw of [...Object.keys(statusViewers[out.id] || {}), ...Object.keys(statusLikes[out.id] || {})]) {
+        const c = canon(baseJid(raw)) || baseJid(raw)
+        if (c && !myIds.has(c) && !myIds.has(baseJid(raw))) seenSet.add(c)
+      }
+      out.viewCount = seenSet.size
+    }
     return out
   })
   // SD2: deleted statuses ride along as tombstones (deleted:true, NO media) so

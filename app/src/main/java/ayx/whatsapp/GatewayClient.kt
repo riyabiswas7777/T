@@ -423,6 +423,9 @@ object GatewayClient {
     suspend fun deleteChat(jid: String) = withContext(Dispatchers.IO) {
         post("/chat/delete", JSONObject().put("jid", jid)).optBoolean("ok", false)
     }
+    suspend fun deleteContact(jid: String) = withContext(Dispatchers.IO) {
+        post("/contact/delete", JSONObject().put("jid", jid)).optBoolean("ok", false)
+    }
     suspend fun react(jid: String, id: String, emoji: String, fromMe: Boolean) = withContext(Dispatchers.IO) {
         post("/react", JSONObject().put("jid", jid).put("id", id).put("emoji", emoji).put("fromMe", fromMe)).optBoolean("ok", false)
     }
@@ -1025,20 +1028,24 @@ object GatewayClient {
         val deleted: Boolean = false,
         // v276: official-style music sticker — song title/artist posted
         // with the status; empty when no song was added.
-        val songTitle: String = "", val songArtist: String = "")
+        val songTitle: String = "", val songArtist: String = "",
+        val viewCount: Int = 0)
     /** (ok, error) — ok=true ONLY when the gateway confirms the revoke was sent to WhatsApp. */
     suspend fun deleteStatus(id: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val o = post("/status/delete", JSONObject().put("id", id))
         o.optBoolean("ok", false) to o.optString("error", "")
     }
     // who viewed my status (jid to display name)
-    data class StatusViewer(val jid: String, val lid: String, val name: String, val ts: Long)
+    data class StatusViewer(val jid: String, val lid: String, val name: String, val ts: Long, val liked: Boolean = false, val reaction: String = "")
     suspend fun getStatusViewers(ids: List<String>): List<StatusViewer> = withContext(Dispatchers.IO) {
         try {
             if (ids.isEmpty()) return@withContext emptyList()
             val idParam = java.net.URLEncoder.encode(ids.joinToString(","), "UTF-8")
             val arr = get("/status/viewers?id=$idParam").optJSONArray("viewers") ?: return@withContext emptyList()
-            (0 until arr.length()).map { val o = arr.getJSONObject(it); StatusViewer(o.optString("jid"), o.optString("lid"), o.optString("name"), o.optLong("ts", 0L)) }
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                StatusViewer(o.optString("jid"), o.optString("lid"), o.optString("name"), o.optLong("ts", 0L), o.optBoolean("liked", false), o.optString("reaction", ""))
+            }
         } catch (e: Exception) { emptyList() }
     }
     suspend fun getMe(): String = withContext(Dispatchers.IO) {
@@ -1083,6 +1090,7 @@ object GatewayClient {
                     deleted = o.optBoolean("deleted", false),
                     songTitle = o.optString("songTitle"),
                     songArtist = o.optString("songArtist"),
+                    viewCount = o.optInt("viewCount", 0),
                 )
             }
         } catch (e: Exception) { emptyList() }

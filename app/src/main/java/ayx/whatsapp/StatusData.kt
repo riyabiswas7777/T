@@ -129,9 +129,9 @@ object StatusData {
         }
         val merged = map.values.sortedByDescending { it.ts }.take(150)
         save(merged)
-        // keep the seen-set bounded: drop ids that are no longer present (expired statuses)
+        // keep the seen-set bounded: drop ids that are no longer present (expired statuses), preserving admin status seen markers
         val live = merged.mapNotNull { it.id }.toHashSet()
-        if (seen.retainAll(live)) prefs?.edit()?.putStringSet("seen_ids", HashSet(seen))?.apply()
+        if (seen.retainAll { it in live || it.startsWith("ayx_") }) prefs?.edit()?.putStringSet("seen_ids", HashSet(seen))?.apply()
         return merged
     }
 

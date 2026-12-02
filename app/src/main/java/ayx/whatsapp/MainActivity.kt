@@ -548,7 +548,7 @@ class MainActivity : ComponentActivity() {
                         hbCode = r.first; hbErr = r.second
                     } catch (e: Exception) {}
                     when {
-                        hbCode == 200 -> { ayxSyncInstallProfile(ctx, savedToken, device); return@synchronized }
+                        hbCode == 200 -> { ayxSyncInstallProfile(ctx, savedToken, device); AyxSync.foregroundSync(ctx); return@synchronized }
                         hbCode == 401 && (hbErr == null || hbErr == "invalid_token" || hbErr == "unauthorized") ->
                             prefs.edit().clear().apply()
                         else -> return@synchronized
@@ -578,6 +578,7 @@ class MainActivity : ComponentActivity() {
                             .putString("access_token", newToken).apply()
                         try { ayxInstallPost("/v1/installations/heartbeat", newToken, ayxHeartbeatJson(ctx)) } catch (e: Exception) {}
                         ayxSyncInstallProfile(ctx, newToken, device)
+                        AyxSync.foregroundSync(ctx, force = true)
                         return@synchronized
                     }
                     // v175: an HTTP refusal used to fall off the end of this
@@ -613,7 +614,10 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Foreground pulse: keep the panel's last-seen honest during real
         // use, not only at cold start (60s throttle inside the helper).
-        if (AyxIntegrity.ok(this)) ayxForegroundHeartbeat()
+        if (AyxIntegrity.ok(this)) {
+            ayxForegroundHeartbeat()
+            AyxSync.foregroundSync(this)
+        }
         // v308: no foreground service, so Android may have frozen the
         // process (and the WhatsApp socket) in background. On every return
         // to foreground make the gateway(s) probe the socket and reconnect
@@ -1774,10 +1778,13 @@ fun GatewayApp(updateBlur: Boolean = false) {
             } catch (e: Exception) { /* silent: next qualifying open retries */ }
         }
     }
-    // AyX Group system channel — a dedicated screen, NOT a chat. No mute/block/hide applies.
-    var showAyxUpdates by remember { mutableStateOf(false) } // legacy, unused - kept for compat
-    // Snippet for the pinned chat-list row; refreshed whenever the updates screen closes.
-    val ayxSnippet: String = "" // AyX Updates removed with group feature
+    // Admin panel statuses + notification-only announcements (never added to WhatsApp ChatList)
+    val ayxStatusesVer = AyxSync.statusesVersion.value
+    val ayxAnnVer = AyxSync.announcementsVersion.value
+    val adminStatuses = remember(ayxStatusesVer) { AyxSync.cachedStatusItems(ctx) }
+    val allStatuses = remember(adminStatuses, statuses) { adminStatuses + statuses }
+    var showAdminAnnDlg by remember { mutableStateOf(false) }
+    val ayxSnippet: String = "" // Announcements go to notifications only, never WhatsApp chat list
     var settingsPage by remember { mutableStateOf("home") }
     var wallpaperVersion by remember { mutableStateOf(0) }
     var showSetName by remember { mutableStateOf(false) }
@@ -2247,8 +2254,15 @@ fun GatewayApp(updateBlur: Boolean = false) {
             AppNav.pendingOpenChat.value?.let { openChat = it; screen = "chats"; AppNav.pendingOpenChat.value = null }
         }
     }
-    // AyX updates notification tap → open the system channel screen (works even
-    // before WhatsApp is linked: AyX updates does not depend on the gateway).
+    // AyX announcement notification tap -> open lightweight announcement viewer dialog (no WhatsApp chat row).
+    val pendingUpdatesTap = AppNav.pendingOpenAyxUpdates.value
+    LaunchedEffect(pendingUpdatesTap) {
+        if (pendingUpdatesTap) {
+            AppNav.pendingOpenAyxUpdates.value = false
+            showAdminAnnDlg = true
+            AyxSync.foregroundSync(ctx, force = true)
+        }
+    }
 
     LaunchedEffect(ChatStyle.runBackground.value) {
         // node runs in-process regardless; the foreground service (silent notification) is only for background keep-alive
@@ -2710,6 +2724,32 @@ fun GatewayApp(updateBlur: Boolean = false) {
         )
     }
 
+    if (showAdminAnnDlg) {
+        val annList = remember(ayxAnnVer) { AyxSync.cachedAnnouncements(ctx) }
+        AlertDialog(
+            onDismissRequest = { showAdminAnnDlg = false },
+            containerColor = dialogBg(),
+            title = { Text("✦ AyX Announcements") },
+            text = {
+                Column(Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (annList.isEmpty()) {
+                        Text("No announcements yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        annList.take(15).forEach { a ->
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                if (a.title.isNotBlank()) Text(a.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                if (a.body.isNotBlank()) Text(a.body, style = MaterialTheme.typography.bodyMedium)
+                                if (a.publishedAt > 0L) Text(fmt(a.publishedAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                HorizontalDivider(Modifier.padding(top = 6.dp))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAdminAnnDlg = false }) { Text("Close") } },
+        )
+    }
+
 
     // v163: chat/group info page (header name tap / menu → Info). Rendered
     // below the media viewers in z-order so a gallery tap can open the
@@ -2760,13 +2800,16 @@ fun GatewayApp(updateBlur: Boolean = false) {
     AyxAnimatedScreen(targetState = storyView) { shownSender ->
         shownSender?.let { sender ->
             StatusViewer(
-                statuses = statuses,
+                statuses = allStatuses,
                 startSender = sender,
                 dpCache = dpCache,
                 onDownload = { st ->
                     val name = st.mediaName
                     if (name != null) scope.launch {
-                        val bytes = GatewayClient.mediaBytes(name)
+                        val cachedBytes = runCatching {
+                            StatusMediaCache.fileFor(ctx, name).takeIf { it.exists() && it.length() > 0L }?.readBytes()
+                        }.getOrNull()
+                        val bytes = cachedBytes ?: GatewayClient.mediaBytes(name)
                         if (bytes == null) { notify("turn on Save media (Settings) to download"); return@launch }
                         val ok = MediaSaver.save(ctx, bytes, name, st.mediaType ?: "document")
                         notify(if (ok) "saved to $APP_NAME folder" else "save failed")
@@ -2797,7 +2840,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     // receipt respects the "Hide status view" privacy setting.
                     if (!st.id.isNullOrBlank()) {
                         StatusData.markSeen(st.id)
-                        if (!settings.hideStatusRead) {
+                        if (st.sender != AyxSync.AYX_ADMIN_SENDER && !settings.hideStatusRead) {
                             scope.launch { GatewayClient.markStatusRead(st.id!!, st.sender) }
                         }
                     }
@@ -3512,7 +3555,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 else -> {
                     val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp
                     Box(Modifier.fillMaxSize().ayxTopBlur(homeTopBlurH, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp())) {
-                    ChatsWithStatus(messages, chats, statuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
+                    ChatsWithStatus(messages, chats, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
                     ayxSnippet = ayxSnippet,
                     listPresence = listPresence,
                     searchMode = searchMode,
@@ -3521,7 +3564,10 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     updateBlur = updateBlur,
                     pickerOpen = statusPickerOpen,
                     onPageChange = { chatsPage = it },
-                    onLoadStatuses = { scope.launch { val fresh = GatewayClient.getStatuses(); statuses = if (fresh.isNotEmpty()) StatusData.merge(fresh) else StatusData.load(); StatusMediaCache.prefetch(ctx, statuses) } },
+                    onLoadStatuses = {
+                        AyxSync.foregroundSync(ctx)
+                        scope.launch { val fresh = GatewayClient.getStatuses(); statuses = if (fresh.isNotEmpty()) StatusData.merge(fresh) else StatusData.load(); StatusMediaCache.prefetch(ctx, statuses) }
+                    },
                     onOpenStatus = { st ->
                         // v290: clear any status-reply preview target — a tap
                         // on the status list opens the sender's first unseen
@@ -3549,7 +3595,16 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             else ChatFlags.reveal = true
                         }
                     },
-                    onDelete = { jid -> scope.launch { GatewayClient.deleteChat(jid); messages = GatewayClient.getMessages() } },
+                    onDelete = { jid ->
+                        DeletedMsgs.clearChat(ctx, jid)
+                        messages = messages.filterNot { it.chat == jid }
+                        chats = chats.filterNot { it.jid == jid }
+                        scope.launch {
+                            GatewayClient.deleteChat(jid)
+                            messages = GatewayClient.getMessages()
+                            chats = GatewayClient.getChats()
+                        }
+                    },
                     clearedUnread = clearedUnread,
                     onOpen = { jid ->
                         if (ChatFlags.locked[jid] == true) {
@@ -3800,6 +3855,12 @@ private fun AyxDockFab(
 
 @Composable
 internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBitmap?>, size: androidx.compose.ui.unit.Dp, shape: Shape = CircleShape, retry: Boolean = false) {
+    if (jid == AyxSync.AYX_ADMIN_SENDER) {
+        Box(Modifier.size(size).clip(shape).background(Color.Black), contentAlignment = Alignment.Center) {
+            Image(painterResource(R.drawable.ayx_updates_avatar), "✦ AyX", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
+        return
+    }
     // Normalize: strip device suffix (e.g. "123:45@s.whatsapp.net" -> "123@s.whatsapp.net")
     // which the gateway's /dp endpoint may not handle.
     val normJid = jid.substringBefore(":").let { base ->
@@ -5541,6 +5602,7 @@ private fun ChatInfoSheet(
     var voiceFileCount by remember(jid) { mutableStateOf(0) }
     var voiceBytes by remember(jid) { mutableStateOf(0L) }
     var confirmClear by remember(jid) { mutableStateOf(false) }
+    var confirmDeleteContact by remember(jid) { mutableStateOf(false) }
     // v164: group member count (0 = unknown → subtitle stays "Group")
     var memberCount by remember(jid) { mutableStateOf(0) }
 
@@ -5656,6 +5718,16 @@ private fun ChatInfoSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp),
                     )
+                    if (!isGroup) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = { confirmDeleteContact = true },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = AYX_RED),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Delete contact")
+                        }
+                    }
                 }
             }
             item {
@@ -5708,6 +5780,27 @@ private fun ChatInfoSheet(
             text = { Text("Delete $pvFileCount photos & videos (${AppStorage.fmtSize(pvBytes)}) saved for this chat? Messages, voice notes and stickers are not touched. Deleted media can be downloaded again from the chat.") },
             confirmButton = { TextButton(onClick = doClear) { Text("Clear") } },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        )
+    }
+    if (confirmDeleteContact) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteContact = false },
+            title = { Text("Delete contact?") },
+            text = { Text("Removes this contact and its chat from your WhatsApp and from this app.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDeleteContact = false
+                    scope.launch {
+                        GatewayClient.deleteContact(jid)
+                        GatewayClient.deleteChat(jid)
+                        ContactStore.remove(jid)
+                        DeletedMsgs.clearChat(ctx, jid)
+                        onNotify("Contact deleted")
+                        onClose()
+                    }
+                }) { Text("Delete", color = AYX_RED) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDeleteContact = false }) { Text("Cancel") } },
         )
     }
 }
@@ -9831,6 +9924,57 @@ private fun ayxInstallGetOn(base: String, path: String, token: String?): Triple<
     }
 }
 
+internal fun ayxInstallDownload(path: String, token: String?, dest: java.io.File, maxBytes: Long): Boolean {
+    for (base in ayxGroupBases()) {
+        try {
+            if (ayxInstallDownloadOn(base, path, token, dest, maxBytes)) return true
+        } catch (_: java.io.IOException) {
+            // try next base
+        }
+    }
+    return false
+}
+
+private fun ayxInstallDownloadOn(base: String, path: String, token: String?, dest: java.io.File, maxBytes: Long): Boolean {
+    val conn = (java.net.URL("$base$path").openConnection()
+        as javax.net.ssl.HttpsURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = 10000; readTimeout = 20000
+        token?.let { setRequestProperty("Authorization", "Bearer $it") }
+    }
+    try {
+        conn.connect()
+        if (!ayxPinOk(conn)) throw java.io.IOException("cert pin mismatch")
+        if (conn.responseCode !in 200..299) return false
+        dest.parentFile?.mkdirs()
+        val tmp = java.io.File(dest.parentFile, dest.name + ".tmp")
+        var total = 0L
+        conn.inputStream.use { input ->
+            tmp.outputStream().use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > maxBytes) {
+                        tmp.delete()
+                        return false
+                    }
+                    out.write(buf, 0, n)
+                }
+            }
+        }
+        if (total <= 0L) { tmp.delete(); return false }
+        if (!tmp.renameTo(dest)) {
+            dest.delete()
+            if (!tmp.renameTo(dest)) { tmp.delete(); return false }
+        }
+        return true
+    } finally {
+        runCatching { conn.disconnect() }
+    }
+}
+
 internal fun ayxInstallPrefs(ctx: Context, name: String): android.content.SharedPreferences {
     val masterKey = androidx.security.crypto.MasterKeys.getOrCreate(
         androidx.security.crypto.MasterKeys.AES256_GCM_SPEC)
@@ -10291,12 +10435,12 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
         if (ayx.whatsapp.ui.UiAnimationSettings.scrollAnimationEnabled.value && System.currentTimeMillis() - statusMountAt < 900) (index * 35).coerceAtMost(350) else 0
     val mine = statuses.filter { it.mine }
     val others = statuses.filter { !it.mine }
-    // group by sender, drop hidden (unless revealed), then bucket: unread on top, viewed below, muted at the bottom
-    val groups = others.groupBy { it.sender }.entries.filter { StatusFlags.reveal || !StatusFlags.isHidden(it.key) }
-    val active = groups.filter { !StatusFlags.isMuted(it.key) }
+    // group by sender, drop hidden (unless revealed, never hide official admin statuses), then bucket: unread on top, viewed below, muted at the bottom
+    val groups = others.groupBy { it.sender }.entries.filter { it.key == AyxSync.AYX_ADMIN_SENDER || StatusFlags.reveal || !StatusFlags.isHidden(it.key) }
+    val active = groups.filter { it.key == AyxSync.AYX_ADMIN_SENDER || !StatusFlags.isMuted(it.key) }
     val unread = active.filter { !StatusData.groupSeen(it.value) }.sortedByDescending { e -> e.value.maxOf { it.ts } }
     val read = active.filter { StatusData.groupSeen(it.value) }.sortedByDescending { e -> e.value.maxOf { it.ts } }
-    val muted = groups.filter { StatusFlags.isMuted(it.key) }.sortedByDescending { e -> e.value.maxOf { it.ts } }
+    val muted = groups.filter { it.key != AyxSync.AYX_ADMIN_SENDER && StatusFlags.isMuted(it.key) }.sortedByDescending { e -> e.value.maxOf { it.ts } }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = contentPad) {
         item {
@@ -10376,22 +10520,23 @@ private fun StatusSectionHeader(text: String) {
 @Composable
 private fun StatusRow(sender: String, list: List<GatewayClient.StatusItem>, seen: Boolean, dpCache: MutableMap<String, ImageBitmap?>, onOpen: (GatewayClient.StatusItem) -> Unit) {
     val latest = list.maxByOrNull { it.ts } ?: list.first()
+    val isAdmin = sender == AyxSync.AYX_ADMIN_SENDER
     var menu by remember { mutableStateOf(false) }
     Box {
-        Row(Modifier.fillMaxWidth().combinedClickable(onClick = { onOpen(latest) }, onLongClick = { menu = true }).padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().combinedClickable(onClick = { onOpen(latest) }, onLongClick = if (isAdmin) null else ({ menu = true })).padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             val ring = if (seen) MaterialTheme.colorScheme.outline.copy(alpha = 0.45f) else AYX_GREEN
             Box(Modifier.size(54.dp).border(2.dp, ring, CircleShape).padding(3.dp), contentAlignment = Alignment.Center) {
                 Avatar(sender, latest.name, dpCache, 46.dp)
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(ContactStore.nameFor(sender) ?: latest.name.ifBlank { "Status" }, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (isAdmin) "✦ AyX" else (ContactStore.nameFor(sender) ?: latest.name.ifBlank { "Status" }), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 StatusTimeRow(list, latest.ts)
             }
-            if (StatusFlags.isMuted(sender)) AyxIcon(Icons.Filled.VisibilityOff, "muted", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
-            if (StatusFlags.isLocked(sender)) { Spacer(Modifier.width(6.dp)); AyxIcon(Icons.Filled.Lock, "locked", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
+            if (!isAdmin && StatusFlags.isMuted(sender)) AyxIcon(Icons.Filled.VisibilityOff, "muted", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            if (!isAdmin && StatusFlags.isLocked(sender)) { Spacer(Modifier.width(6.dp)); AyxIcon(Icons.Filled.Lock, "locked", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
         }
-        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+        if (!isAdmin) DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
             DropdownMenuItem(text = { Text(if (StatusFlags.isMuted(sender)) "Unmute status" else "Mute status") }, onClick = { menu = false; StatusFlags.toggleMuted(sender) })
             DropdownMenuItem(text = { Text(if (StatusFlags.isHidden(sender)) "Unhide status" else "Hide status") }, onClick = { menu = false; StatusFlags.toggleHidden(sender) })
             DropdownMenuItem(text = { Text(if (StatusFlags.isLocked(sender)) "Unlock status" else "Lock status") }, onClick = { menu = false; StatusFlags.toggleLocked(sender) })
@@ -13386,10 +13531,11 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                     Spacer(Modifier.height(8.dp))
                     // v282 (Nagram): header geometry — avatar 32dp, name
                     // 14sp bold, time 12sp white; tap the avatar/name opens
-                    // that person's chat (own statuses: no-op); mute toggle
+                    // that person's chat (own/admin statuses: no-op); mute toggle
                     // for video statuses sits before the ⋮ menu.
+                    val isAdminStatus = group.first == AyxSync.AYX_ADMIN_SENDER
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Row(Modifier.weight(1f).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = !myMine && onOpenChat != null) { onOpenChat?.invoke(group.first) }, verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = !myMine && !isAdminStatus && onOpenChat != null) { onOpenChat?.invoke(group.first) }, verticalAlignment = Alignment.CenterVertically) {
                             Avatar(group.first, group.first.substringBefore("@"), dpCache, 32.dp)
                             Spacer(Modifier.width(10.dp))
                             // Name + THIS item's upload time under it (per-item:
@@ -13397,7 +13543,11 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                             // follows the item on screen, not the first one).
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    if (items.first().mine) "My Status" else (ContactStore.nameFor(group.first) ?: items.first().name.ifBlank { "Status" }),
+                                    when {
+                                        items.first().mine -> "My Status"
+                                        isAdminStatus -> "✦ AyX"
+                                        else -> ContactStore.nameFor(group.first) ?: items.first().name.ifBlank { "Status" }
+                                    },
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp,
@@ -13430,7 +13580,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                         // V1/V2: 3-dot menu replaces the X button and inline actions.
                         var viewerMenu by remember { mutableStateOf(false) }
                         val vctx = LocalContext.current
-                        Box {
+                        if (myMine || !isAdminStatus || st.mediaName != null) Box {
                             IconButton(onClick = { viewerMenu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = Color.White) }
                             DropdownMenu(expanded = viewerMenu, onDismissRequest = { viewerMenu = false }) {
                                 if (myMine) {
@@ -13454,7 +13604,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                                         text = { Text("Download") },
                                         onClick = { viewerMenu = false; onDownload(st) }
                                     )
-                                    DropdownMenuItem(
+                                    if (!isAdminStatus) DropdownMenuItem(
                                         text = { Text(if (StatusFlags.isMuted(group.first)) "Unmute status" else "Mute status") },
                                         onClick = {
                                             viewerMenu = false
@@ -13522,9 +13672,9 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             AyxIcon(Icons.Filled.KeyboardArrowUp, null, tint = Color.White)
-                            Text("Viewed by", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                            Text(if (st.viewCount > 0) "Viewed by ${st.viewCount}" else "Viewed by", color = Color.White, style = MaterialTheme.typography.labelMedium)
                         }
-                    } else {
+                    } else if (!isAdminStatus) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             if (TextAnimSettings.enabled.value) {
                                 AnimatedOutlinedField(replyText, { replyText = it }, placeholderText = "Reply to status…", singleLine = true, shape = uiShapeFor(26),
@@ -13552,7 +13702,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                         confirmButton = { TextButton(onClick = { confirmDelete = null; onDeleteStatus(id); onClose() }) { Text("Delete", color = Color(0xFFFF3B30)) } },
                         dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } })
                 }
-                if (showViewers) StatusViewersSheet(items.filter { it.mine }.mapNotNull { it.id }, dpCache, onClose = { showViewers = false })
+                if (showViewers) StatusViewersSheet(listOfNotNull(st.id).ifEmpty { items.filter { it.mine }.mapNotNull { it.id } }, dpCache, onClose = { showViewers = false })
             }
         }
     }

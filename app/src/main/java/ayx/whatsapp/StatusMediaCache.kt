@@ -98,7 +98,7 @@ object StatusMediaCache {
                 runCatching {
                     val cutoff = System.currentTimeMillis() - MAX_AGE_MS
                     dir(ctx).listFiles()?.forEach { f ->
-                        if (f.isFile && !f.name.endsWith(".tmp") && !live.contains(f.name) && f.lastModified() < cutoff) f.delete()
+                        if (f.isFile && !f.name.endsWith(".tmp") && !f.name.startsWith(AyxSync.AYX_MEDIA_PREFIX) && !live.contains(f.name) && f.lastModified() < cutoff) f.delete()
                     }
                 }
             }

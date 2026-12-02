@@ -67,6 +67,19 @@ object ContactStore {
 
     fun putAll(pairs: List<Pair<String, String>>) { pairs.forEach { put(it.first, it.second) } }
 
+    fun remove(jid: String) {
+        if (jid.isBlank()) return
+        val digits = jid.substringBefore("@").substringBefore(":").filter { it.isDigit() }
+        val pe = prefs?.edit()
+        val de = devicePrefs?.edit()
+        for (k in listOf(jid, digits).filter { it.isNotBlank() }) {
+            map.remove(k); pe?.remove(k)
+            deviceMap.remove(k); de?.remove(k)
+        }
+        pe?.apply()
+        de?.apply()
+    }
+
     /** Device-layer lookup. Same safety rules as the main map: groups
      *  are never device-matched, and a LID only ever hits an EXACT key
      *  (the number->LID association learned from the phonebook) — a LID
