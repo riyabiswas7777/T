@@ -1778,13 +1778,6 @@ fun GatewayApp(updateBlur: Boolean = false) {
             } catch (e: Exception) { /* silent: next qualifying open retries */ }
         }
     }
-    // Admin panel statuses + notification-only announcements (never added to WhatsApp ChatList)
-    val ayxStatusesVer = AyxSync.statusesVersion.value
-    val ayxAnnVer = AyxSync.announcementsVersion.value
-    val adminStatuses = remember(ayxStatusesVer) { AyxSync.cachedStatusItems(ctx) }
-    val allStatuses = remember(adminStatuses, statuses) { adminStatuses + statuses }
-    var showAdminAnnDlg by remember { mutableStateOf(false) }
-    val ayxSnippet: String = "" // Announcements go to notifications only, never WhatsApp chat list
     var settingsPage by remember { mutableStateOf("home") }
     var wallpaperVersion by remember { mutableStateOf(0) }
     var showSetName by remember { mutableStateOf(false) }
@@ -2073,6 +2066,13 @@ fun GatewayApp(updateBlur: Boolean = false) {
     }
 
     var statuses by remember { mutableStateOf(StatusData.load()) }
+    // Admin panel statuses + notification-only announcements (never added to WhatsApp ChatList)
+    val ayxStatusesVer = AyxSync.statusesVersion.value
+    val ayxAnnVer = AyxSync.announcementsVersion.value
+    val adminStatuses = remember(ayxStatusesVer) { AyxSync.cachedStatusItems(ctx) }
+    val allStatuses = remember(adminStatuses, statuses) { adminStatuses + statuses }
+    var showAdminAnnDlg by remember { mutableStateOf(false) }
+    val ayxSnippet: String = "" // Announcements go to notifications only, never WhatsApp chat list
 
     val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) scope.launch {
@@ -13139,7 +13139,8 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
     }
     if (groups.isEmpty()) { LaunchedEffect(Unit) { onClose() }; return }
     val target = startSender.substringBefore("@").substringBefore(":").filter { it.isDigit() }
-    val startGroup = groups.indexOfFirst { g -> g.first.substringBefore("@").substringBefore(":").filter { it.isDigit() } == target }.coerceAtLeast(0)
+    val startGroup = (groups.indexOfFirst { it.first == startSender }.takeIf { it >= 0 }
+        ?: if (target.isNotEmpty()) groups.indexOfFirst { g -> g.first.substringBefore("@").substringBefore(":").filter { it.isDigit() } == target } else -1).coerceAtLeast(0)
     var si by remember { mutableStateOf(startGroup) }
     // BUG3 fix: reopening a contact starts at their first UNSEEN status, not
     // always at the first one. Uses StatusData's persistent seen-set — the
@@ -13237,6 +13238,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
     var confirmDelete by remember { mutableStateOf<String?>(null) }
     var showViewers by remember { mutableStateOf(false) }
     val myMine = items.first().mine
+    val isAdminStatus = group.first == AyxSync.AYX_ADMIN_SENDER
     // v259: local status-media cache (StatusMediaCache) — the viewer
     // reads deleted statuses from the prefetched file on this device.
     val ctx = LocalContext.current
@@ -13533,7 +13535,6 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                     // 14sp bold, time 12sp white; tap the avatar/name opens
                     // that person's chat (own/admin statuses: no-op); mute toggle
                     // for video statuses sits before the ⋮ menu.
-                    val isAdminStatus = group.first == AyxSync.AYX_ADMIN_SENDER
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Row(Modifier.weight(1f).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = !myMine && !isAdminStatus && onOpenChat != null) { onOpenChat?.invoke(group.first) }, verticalAlignment = Alignment.CenterVertically) {
                             Avatar(group.first, group.first.substringBefore("@"), dpCache, 32.dp)
