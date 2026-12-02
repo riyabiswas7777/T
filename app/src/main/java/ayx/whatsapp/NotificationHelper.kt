@@ -45,7 +45,7 @@ object NotificationHelper {
     const val EXTRA_ACCOUNT = "account"
     const val EXTRA_OPEN_ACCOUNT = "openAccount"
 
-    /** AyX Group system channel — dedicated "✦ AyX updates" announcements, NOT a chat. */
+    /** AyX Group system channel — dedicated "AyX updates" announcements, NOT a chat. */
     const val CHANNEL_UPDATES = "ayx_updates"
     const val EXTRA_OPEN_AYX_UPDATES = "open_ayx_updates"
 
@@ -120,7 +120,7 @@ object NotificationHelper {
     }
 
     /**
-     * Post an "✦ AyX updates" announcement notification.
+     * Post an "AyX updates" announcement notification.
      * Deliberately does NOT consult ChatFlags/StatusFlags: this is a system
      * channel, not a chat JID — it cannot be muted, blocked, hidden or deleted
      * by the user. Notification id is stable per announcement so re-delivery
@@ -134,6 +134,7 @@ object NotificationHelper {
             .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
         val openPending = PendingIntent.getActivity(ctx, id, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val largeIcon = AyxSync.adminAvatarBitmap(ctx) ?: appIconBitmap(ctx)
         val n = NotificationCompat.Builder(ctx, CHANNEL_UPDATES)
             .setSmallIcon(notifIcon(ctx))
             .setContentTitle(title)
@@ -143,7 +144,7 @@ object NotificationHelper {
             .setAutoCancel(true)
             .setContentIntent(openPending)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .apply { appIconBitmap(ctx)?.let { setLargeIcon(it) } }
+            .apply { largeIcon?.let { setLargeIcon(it) } }
             .build()
         try { NotificationManagerCompat.from(ctx).notify(id, n) } catch (_: SecurityException) {}
     }

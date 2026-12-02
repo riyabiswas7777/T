@@ -2978,6 +2978,37 @@ app.use((req, res, next) => {
   return res.status(401).json({ error: 'unauthorized' })
 })
 
+function readImageDims(filePath) {
+  try {
+    const fd = fs.openSync(filePath, 'r')
+    try {
+      const buf = Buffer.alloc(65536)
+      const n = fs.readSync(fd, buf, 0, buf.length, 0)
+      if (n >= 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) {
+        return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20), mimetype: 'image/png' }
+      }
+      if (n >= 4 && buf[0] === 0xFF && buf[1] === 0xD8) {
+        let i = 2
+        while (i + 8 < n) {
+          if (buf[i] !== 0xFF) { i++; continue }
+          const m = buf[i + 1]
+          if (m === 0xD8 || m === 0xD9 || m === 0x01 || (m >= 0xD0 && m <= 0xD7)) { i += 2; continue }
+          const len = buf.readUInt16BE(i + 2)
+          if (m >= 0xC0 && m <= 0xCF && m !== 0xC4 && m !== 0xC8 && m !== 0xCC && i + 9 < n) {
+            return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5), mimetype: 'image/jpeg' }
+          }
+          if (len < 2) break
+          i += 2 + len
+        }
+        return { mimetype: 'image/jpeg' }
+      }
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch (_) {}
+  return {}
+}
+
 // Raw binary streaming status upload (0-RAM buffering for any video/image size)
 app.post('/status/post_raw', (req, res) => {
   const diag = []
@@ -3016,9 +3047,15 @@ app.post('/status/post_raw', (req, res) => {
       diag.push('bytes=' + totalBytes)
       const jids = collectStatusAudience(audience, selJids)
       diag.push('recipients=' + jids.length)
+      const imgMeta = type === 'image' ? readImageDims(tmpPath) : {}
       const content = type === 'video'
         ? { video: { url: tmpPath }, mimetype: 'video/mp4', caption }
-        : { image: { url: tmpPath }, caption }
+        : {
+            image: { url: tmpPath },
+            mimetype: imgMeta.mimetype || 'image/jpeg',
+            ...(imgMeta.width && imgMeta.height ? { width: imgMeta.width, height: imgMeta.height } : {}),
+            caption,
+          }
 
       const uploadId = 'st' + (++_uploadSeq) + '_' + Date.now()
       mediaUploads.set(uploadId, { state: 'pending', jid: 'status@broadcast', type })
@@ -4108,9 +4145,18 @@ app.post('/status/post', async (req, res) => {
       ownTmp = true
     }
     diag.push('bytes=' + byteLen)
+    const imgMeta = type === 'image' ? readImageDims(tmpPath) : {}
+    const thumbB64 = String(req.body?.thumb || '')
+    const jpegThumb = thumbB64 ? Buffer.from(thumbB64, 'base64') : null
     const content = type === 'video'
       ? { video: { url: tmpPath }, mimetype: 'video/mp4', caption }
-      : { image: { url: tmpPath }, caption }
+      : {
+          image: { url: tmpPath },
+          mimetype: imgMeta.mimetype || 'image/jpeg',
+          ...(imgMeta.width && imgMeta.height ? { width: imgMeta.width, height: imgMeta.height } : {}),
+          ...(jpegThumb && jpegThumb.length > 0 ? { jpegThumbnail: jpegThumb } : {}),
+          caption,
+        }
     const audience = String(req.body?.audience || 'all')
     const selJids = Array.isArray(req.body?.jids) ? req.body.jids : []
     const jids = collectStatusAudience(audience, selJids)

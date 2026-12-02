@@ -42,7 +42,10 @@ import org.json.JSONObject
  * lives. If the process is killed, notifications wait for the next app
  * open — that is the accepted consequence of this decision, not a bug. */
 class NodeService : Service() {
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val errHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+        Log.e(TAG, "uncaught service coroutine error: ${e.message}", e)
+    }
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob() + errHandler)
     override fun onBind(intent: Intent?): IBinder? = null
 
     // F2: keep CPU + WiFi alive while the Node socket runs. Without these,
@@ -407,8 +410,12 @@ class NodeService : Service() {
 
         @Volatile var currentOpenChat: String? = null
 
+        private val bgErrHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+            Log.e(TAG, "uncaught bgScope error: ${e.message}", e)
+        }
+
         /** Process-lived background scope for status uploads so closing MainActivity never aborts them. */
-        val bgScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        val bgScope = CoroutineScope(Dispatchers.IO + SupervisorJob() + bgErrHandler)
 
         private val uploadRefCount = java.util.concurrent.atomic.AtomicInteger(0)
         val uploadInProgress: Boolean

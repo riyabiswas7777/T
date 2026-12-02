@@ -100,7 +100,10 @@ private fun notifIcon(c: Context): Int {
 }
 
 class BroadcastService : Service() {
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val errHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+        Log.e(TAG, "uncaught broadcast coroutine error: ${e.message}", e)
+    }
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob() + errHandler)
     override fun onBind(intent: Intent?): IBinder? = null
 
     // Guard: a second Start tap while a broadcast is running is ignored

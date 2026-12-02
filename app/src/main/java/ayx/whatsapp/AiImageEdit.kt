@@ -338,7 +338,7 @@ private fun decodeCapped(ctx: Context, uri: Uri, maxSide: Int = 2048): Bitmap? {
         ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         var sample = 1
         val biggest = maxOf(bounds.outWidth, bounds.outHeight)
-        while (biggest / sample > maxSide) sample *= 2
+        while (biggest / (sample * 2) >= maxSide) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
     } catch (_: Exception) { null }
@@ -393,7 +393,7 @@ fun AiImageEditSheet(ctx: Context, sourceUri: Uri, onDone: (ByteArray) -> Unit, 
         }
     }
     fun resultBytes(bmp: Bitmap): ByteArray {
-        val out = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.JPEG, 92, out); return out.toByteArray()
+        val out = ByteArrayOutputStream(); bmp.compress(Bitmap.CompressFormat.JPEG, 100, out); return out.toByteArray()
     }
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         // Subtle dark teal → charcoal gradient so the sheet doesn't look flat pure-black.

@@ -420,14 +420,20 @@ object GatewayClient {
     suspend fun setProfilePicture(dataB64: String): Boolean = withContext(Dispatchers.IO) {
         post("/profile/picture", JSONObject().put("data", dataB64)).optBoolean("ok", false)
     }
-    suspend fun deleteChat(jid: String) = withContext(Dispatchers.IO) {
-        post("/chat/delete", JSONObject().put("jid", jid)).optBoolean("ok", false)
+    suspend fun deleteChat(jid: String): Boolean = withContext(Dispatchers.IO) {
+        try { post("/chat/delete", JSONObject().put("jid", jid)).optBoolean("ok", false) }
+        catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+        catch (_: Exception) { false }
     }
-    suspend fun deleteContact(jid: String) = withContext(Dispatchers.IO) {
-        post("/contact/delete", JSONObject().put("jid", jid)).optBoolean("ok", false)
+    suspend fun deleteContact(jid: String): Boolean = withContext(Dispatchers.IO) {
+        try { post("/contact/delete", JSONObject().put("jid", jid)).optBoolean("ok", false) }
+        catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+        catch (_: Exception) { false }
     }
-    suspend fun react(jid: String, id: String, emoji: String, fromMe: Boolean) = withContext(Dispatchers.IO) {
-        post("/react", JSONObject().put("jid", jid).put("id", id).put("emoji", emoji).put("fromMe", fromMe)).optBoolean("ok", false)
+    suspend fun react(jid: String, id: String, emoji: String, fromMe: Boolean): Boolean = withContext(Dispatchers.IO) {
+        try { post("/react", JSONObject().put("jid", jid).put("id", id).put("emoji", emoji).put("fromMe", fromMe)).optBoolean("ok", false) }
+        catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+        catch (_: Exception) { false }
     }
     // translate (or transliterate) one message's text; returns the result text, or null on failure
     suspend fun translate(text: String, lang: String, romanize: Boolean = false): String? = withContext(Dispatchers.IO) {
@@ -608,10 +614,10 @@ object GatewayClient {
     // peak memory is ~16 KB no matter how big the video is. The gateway
     // receives the exact same JSON it already expects (express.json
     // limit is 256mb), so NO gateway change is needed.
-    suspend fun postStatusFile(type: String, file: java.io.File, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = ""): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+    suspend fun postStatusFile(type: String, file: java.io.File, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = "", thumbB64: String = ""): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         try {
             val arr = org.json.JSONArray(); jids.forEach { arr.put(it) }
-            val body = JSONObject()
+            val bodyObj = JSONObject()
                 .put("type", type)
                 .put("filePath", file.absolutePath)
                 .put("cleanupFile", true)
@@ -620,7 +626,8 @@ object GatewayClient {
                 .put("jids", arr)
                 .put("songTitle", songTitle)
                 .put("songArtist", songArtist)
-                .toString()
+            if (thumbB64.isNotBlank()) bodyObj.put("thumb", thumbB64)
+            val body = bodyObj.toString()
             val c = (URL("$base/status/post").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"; doOutput = true; connectTimeout = 15000
                 readTimeout = 30000
@@ -725,30 +732,48 @@ object GatewayClient {
         } catch (e: Exception) { emptyMap() }
     }
 
-    suspend fun sendReply(jid: String, text: String, quotedId: String) = withContext(Dispatchers.IO) {
-        post("/sendreply", JSONObject().put("jid", jid).put("text", text).put("quotedId", quotedId)).optBoolean("ok", false)
+    suspend fun sendReply(jid: String, text: String, quotedId: String): Boolean = withContext(Dispatchers.IO) {
+        try { post("/sendreply", JSONObject().put("jid", jid).put("text", text).put("quotedId", quotedId)).optBoolean("ok", false) }
+        catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+        catch (_: Exception) { false }
     }
 
     suspend fun editMessage(jid: String, id: String, text: String): JSONObject = withContext(Dispatchers.IO) {
-        post("/editmessage", JSONObject().put("jid", jid).put("id", id).put("text", text))
+        try { post("/editmessage", JSONObject().put("jid", jid).put("id", id).put("text", text)) }
+        catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+        catch (e: Exception) { JSONObject().put("ok", false).put("error", e.message ?: "connection error") }
     }
 
     suspend fun forward(id: String, jids: List<String>): JSONObject = withContext(Dispatchers.IO) {
-        val arr = org.json.JSONArray(); jids.forEach { arr.put(it) }
-        post("/forward", JSONObject().put("id", id).put("jids", arr))
+        try {
+            val arr = org.json.JSONArray(); jids.forEach { arr.put(it) }
+            post("/forward", JSONObject().put("id", id).put("jids", arr))
+        } catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+        catch (e: Exception) { JSONObject().put("ok", false).put("error", e.message ?: "connection error") }
     }
 
     suspend fun markStatusRead(id: String, sender: String) = withContext(Dispatchers.IO) {
         runCatching { post("/status/read", JSONObject().put("id", id).put("sender", sender)) }
     }
 
-    suspend fun clearCache(): JSONObject = withContext(Dispatchers.IO) { post("/clearcache", JSONObject()) }
-    suspend fun clearData(): JSONObject = withContext(Dispatchers.IO) { post("/cleardata", JSONObject()) }
+    suspend fun clearCache(): JSONObject = withContext(Dispatchers.IO) {
+        try { post("/clearcache", JSONObject()) }
+        catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+        catch (e: Exception) { JSONObject().put("ok", false).put("error", e.message ?: "connection error") }
+    }
+    suspend fun clearData(): JSONObject = withContext(Dispatchers.IO) {
+        try { post("/cleardata", JSONObject()) }
+        catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+        catch (e: Exception) { JSONObject().put("ok", false).put("error", e.message ?: "connection error") }
+    }
 
-    suspend fun deleteMessage(jid: String, id: String?, text: String, ts: Long, forEveryone: Boolean, fromMe: Boolean) = withContext(Dispatchers.IO) {
-        val o = JSONObject().put("jid", jid).put("forEveryone", forEveryone).put("fromMe", fromMe).put("text", text).put("ts", ts)
-        if (id != null) o.put("id", id)
-        post("/message/delete", o).optBoolean("ok", false)
+    suspend fun deleteMessage(jid: String, id: String?, text: String, ts: Long, forEveryone: Boolean, fromMe: Boolean): Boolean = withContext(Dispatchers.IO) {
+        try {
+            val o = JSONObject().put("jid", jid).put("forEveryone", forEveryone).put("fromMe", fromMe).put("text", text).put("ts", ts)
+            if (id != null) o.put("id", id)
+            post("/message/delete", o).optBoolean("ok", false)
+        } catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
+        catch (_: Exception) { false }
     }
     suspend fun getContacts(): List<Contact> = withContext(Dispatchers.IO) {
         try {
@@ -1032,8 +1057,14 @@ object GatewayClient {
         val viewCount: Int = 0)
     /** (ok, error) — ok=true ONLY when the gateway confirms the revoke was sent to WhatsApp. */
     suspend fun deleteStatus(id: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        val o = post("/status/delete", JSONObject().put("id", id))
-        o.optBoolean("ok", false) to o.optString("error", "")
+        try {
+            val o = post("/status/delete", JSONObject().put("id", id))
+            o.optBoolean("ok", false) to o.optString("error", "")
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            false to (e.message ?: "connection error")
+        }
     }
     // who viewed my status (jid to display name)
     data class StatusViewer(val jid: String, val lid: String, val name: String, val ts: Long, val liked: Boolean = false, val reaction: String = "")
@@ -1300,7 +1331,7 @@ object GatewayClient {
 
     private fun get(path: String, port: Int = activePort): JSONObject {
         val c = (URL(Env.gatewayBase(port) + path).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"; connectTimeout = 3000; readTimeout = 8000
+            requestMethod = "GET"; connectTimeout = 5000; readTimeout = 15000
             // SECURITY: Gateway API authentication. Token is per-installation,
             // never logged, never in URL. Gateway rejects requests without it.
             GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
@@ -1311,21 +1342,30 @@ object GatewayClient {
     private fun post(path: String, body: JSONObject, readTimeoutMs: Int = 20000, port: Int = activePort): JSONObject {
         val c = (URL(Env.gatewayBase(port) + path).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"; doOutput = true
-            connectTimeout = 3000; readTimeout = readTimeoutMs
+            connectTimeout = 5000; readTimeout = readTimeoutMs
             setRequestProperty("Content-Type", "application/json")
             GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
         }
-        c.outputStream.use { it.write(body.toString().toByteArray()) }
-        return readJson(c)
+        return try {
+            c.outputStream.use { it.write(body.toString().toByteArray()) }
+            readJson(c)
+        } catch (t: Throwable) {
+            runCatching { c.disconnect() }
+            throw t
+        }
     }
 
     private fun readJson(c: HttpURLConnection): JSONObject {
-        val stream = if (c.responseCode in 200..299) c.inputStream else c.errorStream
-        val text = stream?.bufferedReader()?.use { it.readText() } ?: "{}"
         return try {
-            JSONObject(if (text.isBlank()) "{}" else text)
-        } catch (e: Exception) {
-            JSONObject().put("ok", false).put("error", text.take(180))
+            val stream = if (c.responseCode in 200..299) c.inputStream else c.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() } ?: "{}"
+            try {
+                JSONObject(if (text.isBlank()) "{}" else text)
+            } catch (e: Exception) {
+                JSONObject().put("ok", false).put("error", text.take(180))
+            }
+        } finally {
+            runCatching { c.disconnect() }
         }
     }
 }

@@ -60,7 +60,10 @@ import kotlinx.coroutines.cancel
  * main app process is never touched.
  */
 class Gateway2Service : Service() {
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val errHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+        Log.e(TAG, "uncaught gateway2 coroutine error: ${e.message}", e)
+    }
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob() + errHandler)
     override fun onBind(intent: Intent?): IBinder? = null
 
     // Keep CPU + WiFi alive while the Node socket runs (same as NodeService:

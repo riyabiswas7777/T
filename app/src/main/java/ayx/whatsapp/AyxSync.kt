@@ -1,7 +1,11 @@
 package ayx.whatsapp
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -17,7 +21,7 @@ import java.util.TimeZone
  *      * Admin announcements -> posted ONLY as Android notifications on CHANNEL_UPDATES
  *        (never injected into WhatsApp ChatList).
  *      * Admin statuses (text / image / video) -> cached + pre-downloaded so they appear
- *        directly in the Status tab under "✦ AyX".
+ *        directly in the Status tab under "AyX".
  */
 object AyxSync {
     const val AYX_ADMIN_SENDER = "ayx_official@ayx.group"
@@ -49,6 +53,45 @@ object AyxSync {
 
     private val syncLock = Any()
     @Volatile private var lastFgAttemptMs = 0L
+    @Volatile private var cachedAdminBmp: Bitmap? = null
+    @Volatile private var cachedAdminImgBmp: ImageBitmap? = null
+
+    /**
+     * Center-cropped square DP from About artwork (`about_art`) used for both
+     * the AyX status avatar and AyX update notifications. Falls back to `ayx_updates_avatar`.
+     */
+    fun adminAvatarBitmap(ctx: Context): Bitmap? {
+        cachedAdminBmp?.let { if (!it.isRecycled) return it }
+        return synchronized(syncLock) {
+            cachedAdminBmp?.let { if (!it.isRecycled) return it }
+            val appCtx = ctx.applicationContext
+            val artId = appCtx.resources.getIdentifier("about_art", "drawable", appCtx.packageName)
+            val cropped = if (artId != 0) {
+                runCatching {
+                    val raw = BitmapFactory.decodeResource(appCtx.resources, artId) ?: return@runCatching null
+                    val side = minOf(raw.width, raw.height).coerceAtLeast(1)
+                    val left = ((raw.width - side) / 2).coerceAtLeast(0)
+                    val sq = Bitmap.createBitmap(raw, left, 0, side, side)
+                    val scaled = if (side != 256) Bitmap.createScaledBitmap(sq, 256, 256, true) else sq
+                    if (sq !== raw && sq !== scaled) sq.recycle()
+                    if (raw !== scaled) raw.recycle()
+                    scaled
+                }.getOrNull()
+            } else null
+            val finalBmp = cropped ?: runCatching {
+                val fbId = appCtx.resources.getIdentifier("ayx_updates_avatar", "drawable", appCtx.packageName)
+                if (fbId != 0) BitmapFactory.decodeResource(appCtx.resources, fbId) else null
+            }.getOrNull()
+            if (finalBmp != null) cachedAdminBmp = finalBmp
+            finalBmp
+        }
+    }
+
+    fun adminAvatarImageBitmap(ctx: Context): ImageBitmap? {
+        cachedAdminImgBmp?.let { return it }
+        val bmp = adminAvatarBitmap(ctx) ?: return null
+        return bmp.asImageBitmap().also { cachedAdminImgBmp = it }
+    }
 
     private fun storeDir(ctx: Context): File = File(ctx.filesDir, "ayx_group").apply { mkdirs() }
     private fun announcementsFile(ctx: Context): File = File(storeDir(ctx), "announcements.json")
@@ -143,7 +186,7 @@ object AyxSync {
             out.add(
                 GatewayClient.StatusItem(
                     sender = AYX_ADMIN_SENDER,
-                    name = "✦ AyX",
+                    name = "AyX",
                     text = text,
                     mediaName = if (hasMedia) mediaKey else null,
                     mediaType = if (hasMedia) kind else null,
@@ -151,7 +194,7 @@ object AyxSync {
                     ts = createdMs,
                     mine = false,
                     id = "ayx_$rawId",
-                    bg = if (!hasMedia) "#128C7E" else null,
+                    bg = if (!hasMedia) "#000000" else null,
                     deleted = false,
                     songTitle = "",
                     songArtist = "",
@@ -304,7 +347,7 @@ object AyxSync {
         if (id.isEmpty()) return
         val rawTitle = a.optString("title").trim()
         val body = a.optString("body").trim().ifEmpty { rawTitle }
-        val title = if (rawTitle.isNotEmpty()) "✦ $rawTitle" else "✦ AyX Update"
+        val title = rawTitle.ifEmpty { "AyX Update" }
         NotificationHelper.notifyUpdate(ctx, id, title, body)
     }
 

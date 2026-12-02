@@ -2294,6 +2294,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
         var unreachableSince = 0L   // v198: start of the current unbroken "gateway unreachable" window
         var autoRestartDone = false // v236: auto-restart once when gateway down >45s (v195 gate blocks in-process restart)
         while (true) {
+            try {
             status = GatewayClient.status()
             if (!status.reachable) {
                 if (unreachableSince == 0L) unreachableSince = System.currentTimeMillis()
@@ -2374,9 +2375,12 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 restoreSince = 0L; restoreTimedOut = false   // v175: registered — the restore window resets
                 qr = null; lastQrHash = 0
                 if (!settingsLoaded) {
-                    settings = GatewayClient.getSettings(); settingsLoaded = true
-                    // keep the download-link auto-reply fed from the encrypted AyxHere store (single source of truth)
-                    runCatching { GatewayClient.patchSettings(JSONObject().put("ayxDownloadUrl", AyxHere.githubReleases).put("ayxShareMsg", AyxHere.shareMsg)) }
+                    runCatching { GatewayClient.getSettings() }.onSuccess {
+                        settings = it
+                        settingsLoaded = true
+                        // keep the download-link auto-reply fed from the encrypted AyxHere store (single source of truth)
+                        runCatching { GatewayClient.patchSettings(JSONObject().put("ayxDownloadUrl", AyxHere.githubReleases).put("ayxShareMsg", AyxHere.shareMsg)) }
+                    }
                 }
                 // v148: the session is NEVER copied out of the private auth
                 // dir — the old Download/WhatsAyX/session backup is abolished.
@@ -2464,6 +2468,10 @@ fun GatewayApp(updateBlur: Boolean = false) {
                         }
                 }
             }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+            }
             // v297: the launch splash is NO LONGER gated on this poll —
             // it exits the moment the disk cache is ready (v302: no more
             // 700ms minimum hold) from the onCreate thread, so a slow
@@ -2526,11 +2534,27 @@ fun GatewayApp(updateBlur: Boolean = false) {
                         if (t == "image") {
                             // AI-edited bytes win over the raw file — what you see is what posts.
                             val rawBytes = editedBytes ?: withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(u)?.use { it.readBytes() } }
-                            // Stock WhatsApp renders non-JPEG status photos as broken — re-encode.
+                            // Stock WhatsApp renders non-JPEG status photos as broken — re-encode losslessly (q100).
                             val bytes = if (rawBytes != null && !isJpeg(rawBytes)) {
                                 withContext(Dispatchers.IO) { convertToJpeg(rawBytes) } ?: rawBytes
                             } else rawBytes
-                            if (bytes != null) { notify("Uploading status…"); val res = GatewayClient.postStatusBytes(t, bytes, caption, audience, recipients); notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
+                            if (bytes != null) {
+                                notify("Uploading status…")
+                                val imgFile = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        File(ctx.cacheDir, "stimg_${System.currentTimeMillis()}.jpg").also { it.writeBytes(bytes) }
+                                    }.getOrNull()
+                                }
+                                val thumbB64 = withContext(Dispatchers.IO) { makeMicroJpegThumbB64(bytes) }
+                                val res = if (imgFile != null && imgFile.exists()) {
+                                    GatewayClient.postStatusFile(t, imgFile, caption, audience, recipients, thumbB64 = thumbB64)
+                                } else {
+                                    GatewayClient.postStatusBytes(t, bytes, caption, audience, recipients)
+                                }
+                                if (!res.first && imgFile != null) runCatching { imgFile.delete() }
+                                notify((if (res.first) "✅ " else "❌ ") + res.second)
+                                if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) }
+                            }
                         } else {
                             // Video, no song: trim + mute apply for real (no re-encode, sample copy).
                             // V1: NEVER silently skip — every failure path notifies the user explicitly.
@@ -2729,7 +2753,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
         AlertDialog(
             onDismissRequest = { showAdminAnnDlg = false },
             containerColor = dialogBg(),
-            title = { Text("✦ AyX Announcements") },
+            title = { Text("AyX Announcements") },
             text = {
                 Column(Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (annList.isEmpty()) {
@@ -3538,8 +3562,8 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     // saved number) gets no back button; back exits as before.
                     onBack = if (AccountStore.activeId() == "2" && AccountStore.numberFor("1") != null) ({ switchAccount("1") }) else null) }
                 slotScreen == "settings" -> Box(Modifier.padding(pad)) { SettingsScreen(status, settings, page = slotPage, onPage = { settingsPage = it }, wallpaperVersion = wallpaperVersion,
-                    onToggle = { patch -> scope.launch { settings = GatewayClient.patchSettings(patch) } },
-                    onRules = { r -> scope.launch { settings = GatewayClient.setRules(r) } },
+                    onToggle = { patch -> scope.launch { runCatching { GatewayClient.patchSettings(patch) }.onSuccess { settings = it }.onFailure { notify("save failed: " + (it.message ?: "gateway busy")) } } },
+                    onRules = { r -> scope.launch { runCatching { GatewayClient.setRules(r) }.onSuccess { settings = it }.onFailure { notify("save failed: " + (it.message ?: "gateway busy")) } } },
                     onLogout = { scope.launch { GatewayClient.logout(); ChatCache.clear(ctx); SessionMigration.purgePublic(ctx); notify("logged out") } }, ctx = ctx,
                     onPickWallpaper = { wallpaperPicker.launch("image/*") },
                     onRemoveWallpaper = { File(ctx.filesDir, "wallpaper.jpg").delete(); loadWallpaper(); wallpaperVersion++; notify("wallpaper removed") },
@@ -3856,8 +3880,14 @@ private fun AyxDockFab(
 @Composable
 internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBitmap?>, size: androidx.compose.ui.unit.Dp, shape: Shape = CircleShape, retry: Boolean = false) {
     if (jid == AyxSync.AYX_ADMIN_SENDER) {
+        val navCtx = LocalContext.current
+        val adminBmp = remember(navCtx) { AyxSync.adminAvatarImageBitmap(navCtx) }
         Box(Modifier.size(size).clip(shape).background(Color.Black), contentAlignment = Alignment.Center) {
-            Image(painterResource(R.drawable.ayx_updates_avatar), "✦ AyX", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            if (adminBmp != null) {
+                Image(adminBmp, "AyX", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            } else {
+                Image(painterResource(R.drawable.ayx_updates_avatar), "AyX", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            }
         }
         return
     }
@@ -6066,7 +6096,7 @@ private fun MsgTicks(status: Int, base: Color) {
 }
 
 // bubble color/text/shape for the selected chat bubble style (reads ChatStyle live)
-private fun bubbleSpec(fromMe: Boolean, dark: Boolean): Triple<Color, Color, Shape> {
+internal fun bubbleSpec(fromMe: Boolean, dark: Boolean): Triple<Color, Color, Shape> {
     val recvGrey = if (dark) Color(0xFF2C2C2E) else Color(0xFFE9E9EB)
     val recvText = if (dark) Color.White else Color.Black
     val base = styleSpec(fromMe, dark, recvGrey, recvText)
@@ -9394,16 +9424,33 @@ private fun UiDivider() {
     Spacer(Modifier.height(2.dp))
 }
 
+private fun normalizeWebUrl(raw: String): String {
+    val trimmed = raw.trim().trimEnd('.', ',', '!', '?', ')', ']', '"', '\'', ';')
+    return when {
+        trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) -> trimmed
+        trimmed.contains("://") || trimmed.startsWith("mailto:", ignoreCase = true) || trimmed.startsWith("upi:", ignoreCase = true) -> trimmed
+        else -> "https://$trimmed"
+    }
+}
+
 private fun openUrl(ctx: Context, url: String) {
     // v230: wa.me links — show toast with number (deep link not implemented yet)
-    val waMeRegex = Regex("""wa\.me/(\d+)""")
+    val waMeRegex = Regex("""wa\.me/(\d+)""", RegexOption.IGNORE_CASE)
     val waMatch = waMeRegex.find(url)
     if (waMatch != null) {
         val number = waMatch.groupValues[1]
         android.widget.Toast.makeText(ctx, "Chat: " + number, android.widget.Toast.LENGTH_SHORT).show()
         return
     }
-    runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    val finalUrl = normalizeWebUrl(url)
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(finalUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (runCatching { ctx.startActivity(intent) }.isFailure) {
+        runCatching {
+            ctx.startActivity(Intent.createChooser(intent, "Open link").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure {
+            android.widget.Toast.makeText(ctx, "No browser found to open link", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
 }
 
 private fun openMail(ctx: Context, email: String) {
@@ -10530,7 +10577,7 @@ private fun StatusRow(sender: String, list: List<GatewayClient.StatusItem>, seen
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(if (isAdmin) "✦ AyX" else (ContactStore.nameFor(sender) ?: latest.name.ifBlank { "Status" }), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (isAdmin) "AyX" else (ContactStore.nameFor(sender) ?: latest.name.ifBlank { "Status" }), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 StatusTimeRow(list, latest.ts)
             }
             if (!isAdmin && StatusFlags.isMuted(sender)) AyxIcon(Icons.Filled.VisibilityOff, "muted", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
@@ -10551,8 +10598,8 @@ private fun LinkText(text: String, color: Color, onPhoneClick: ((String) -> Unit
     val ctx = LocalContext.current
     val annotated = remember(text) {
         buildAnnotatedString {
-            // v225: URLs + phone numbers (91..., +91..., 10-digit)
-            val regex = Regex("""(https?://\S+|www\.\S+|\+?91\d{10}|\b\d{10}\b)""")
+            // v225: URLs (full & bare domains like imayx.in) + phone numbers (91..., +91..., 10-digit)
+            val regex = Regex("""\+?91\d{10}|\b\d{10}\b|https?://\S+|www\.\S+|(?<![@/\w.])(?:[a-z0-9-]+\.)+(?:in|com|org|net|edu|gov|io|app|dev|co|me|xyz|info|biz|tv|cc|gg|ly|be|gl|to|sh|ai|cloud|tech|site|online|store|live|link|pro|top|us|uk)(?::\d{2,5})?(?:/\S*)?""", RegexOption.IGNORE_CASE)
             var last = 0
             for (mt in regex.findAll(text)) {
                 if (mt.range.first > last) append(text.substring(last, mt.range.first))
@@ -10581,7 +10628,7 @@ private fun LinkText(text: String, color: Color, onPhoneClick: ((String) -> Unit
                     }
                 } else {
                     // v233: wa.me links — open chat via onPhoneClick (like number tap)
-                    val waMeCheck = Regex(""".*wa\.me/(\d+).*""").find(raw)
+                    val waMeCheck = Regex(""".*wa\.me/(\d+).*""", RegexOption.IGNORE_CASE).find(raw)
                     if (waMeCheck != null) {
                         val rawNum = waMeCheck.groupValues[1]
                         val fullNumber = if (rawNum.length == 10) "91" + rawNum else rawNum
@@ -10599,7 +10646,7 @@ private fun LinkText(text: String, color: Color, onPhoneClick: ((String) -> Unit
                             append(raw)
                         }
                     } else {
-                        val url = if (raw.startsWith("http")) raw else "https://" + raw
+                        val url = normalizeWebUrl(raw)
                         withLink(LinkAnnotation.Url(url, TextLinkStyles(SpanStyle(color = Color(0xFF4EA1FF), textDecoration = TextDecoration.Underline)))) {
                             append(raw)
                         }
@@ -11977,7 +12024,7 @@ private fun PhotoCropDialog(ctx: android.content.Context, uri: android.net.Uri, 
             val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
             ctx.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
             var sample = 1
-            while (maxOf(opts.outWidth, opts.outHeight) / sample > 2048) sample *= 2
+            while (maxOf(opts.outWidth, opts.outHeight) / (sample * 2) >= 2048) sample *= 2
             val o2 = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
             ctx.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, o2) }
         }.getOrNull()
@@ -12039,7 +12086,7 @@ private fun PhotoCropDialog(ctx: android.content.Context, uri: android.net.Uri, 
                         try {
                             val c = cropped(b, ratios[ratioIdx].second)
                             val out = java.io.ByteArrayOutputStream()
-                            c.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, out)
+                            c.compress(android.graphics.Bitmap.CompressFormat.JPEG, 100, out)
                             val bytes = out.toByteArray()
                             android.os.Handler(android.os.Looper.getMainLooper()).post {
                                 working = false
@@ -13012,7 +13059,10 @@ private fun DefaultProgress(frac: Float, loading: Boolean, modifier: Modifier = 
     }
 }
 
-private val STATUS_URL_RE = Regex("""https?://[^\s]+|www\.[^\s]+""")
+private val STATUS_URL_RE = Regex(
+    """https?://[^\s]+|www\.[^\s]+|(?<![@/\w.])(?:[a-z0-9-]+\.)+(?:in|com|org|net|edu|gov|io|app|dev|co|me|xyz|info|biz|tv|cc|gg|ly|be|gl|to|sh|ai|cloud|tech|site|online|store|live|link|pro|top|us|uk)(?::\d{2,5})?(?:/[^\s]*)?""",
+    RegexOption.IGNORE_CASE,
+)
 
 /** Status text with URLs annotated (href stored in the "URL" annotation,
  * trailing sentence punctuation excluded from the link itself). */
@@ -13021,11 +13071,13 @@ private fun buildStatusLinks(raw: String): AnnotatedString = buildAnnotatedStrin
     for (m in STATUS_URL_RE.findAll(raw)) {
         append(raw.substring(last, m.range.first))
         val full = m.value
-        val href = full.trimEnd('.', ',', '!', '?', ')', ']', '"', '\'')
+        val href = full.trimEnd('.', ',', '!', '?', ')', ']', '"', '\'', ';')
         val tail = full.substring(href.length)
-        pushStringAnnotation("URL", if (href.startsWith("www.")) "https://$href" else href)
-        withStyle(SpanStyle(color = Color(0xFF6EC1FF), textDecoration = TextDecoration.Underline)) { append(href) }
-        pop()
+        if (href.isNotEmpty()) {
+            pushStringAnnotation("URL", normalizeWebUrl(href))
+            withStyle(SpanStyle(color = Color(0xFF6EC1FF), textDecoration = TextDecoration.Underline)) { append(href) }
+            pop()
+        }
         append(tail)
         last = m.range.last + 1
     }
@@ -13035,7 +13087,7 @@ private fun buildStatusLinks(raw: String): AnnotatedString = buildAnnotatedStrin
 @Composable
 /**
  * Status caption / text-status body with tappable links (v146). A tap
- * on a URL opens it in the browser; a tap anywhere else reports its
+ * on a URL opens it in the browser / starts downloads; a tap anywhere else reports its
  * x-fraction via [onNavTap] so the caller can reproduce the viewer's
  * prev/next tap zones (the text itself sits above those zones, so it
  * must forward plain taps itself); a long press anywhere — including
@@ -13053,7 +13105,7 @@ private fun StatusLinkText(
     onHoldChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val uriHandler = LocalUriHandler.current
+    val ctx = LocalContext.current
     val annotated = remember(text) { buildStatusLinks(text) }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Text(
@@ -13068,9 +13120,15 @@ private fun StatusLinkText(
         modifier = modifier.pointerInput(annotated) {
             detectTapGestures(
                 onTap = { pos ->
-                    val off = layout?.getOffsetForPosition(pos) ?: -1
-                    val url = if (off >= 0) annotated.getStringAnnotations("URL", off, off).firstOrNull()?.item else null
-                    if (url != null) runCatching { uriHandler.openUri(url) }
+                    val l = layout
+                    val url = if (l != null) {
+                        val off = l.getOffsetForPosition(pos)
+                        annotated.getStringAnnotations("URL", off, off).firstOrNull()?.item
+                            ?: if (off > 0 && runCatching { l.getBoundingBox(off - 1).contains(pos) }.getOrDefault(false)) {
+                                annotated.getStringAnnotations("URL", off - 1, off - 1).firstOrNull()?.item
+                            } else null
+                    } else null
+                    if (url != null) openUrl(ctx, url)
                     else onNavTap(if (size.width > 0) pos.x / size.width.toFloat() else 1f)
                 },
                 onLongPress = { onHoldChange(true) },
@@ -13546,7 +13604,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                                 Text(
                                     when {
                                         items.first().mine -> "My Status"
-                                        isAdminStatus -> "✦ AyX"
+                                        isAdminStatus -> "AyX"
                                         else -> ContactStore.nameFor(group.first) ?: items.first().name.ifBlank { "Status" }
                                     },
                                     color = Color.White,
@@ -14772,11 +14830,39 @@ private fun isJpeg(bytes: ByteArray): Boolean =
     bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte()
 
 private fun convertToJpeg(bytes: ByteArray): ByteArray? = runCatching {
-    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+    val src = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@runCatching null
+    val rgb = if (src.hasAlpha()) {
+        android.graphics.Bitmap.createBitmap(src.width, src.height, android.graphics.Bitmap.Config.ARGB_8888).also { dst ->
+            android.graphics.Canvas(dst).apply {
+                drawColor(android.graphics.Color.BLACK)
+                drawBitmap(src, 0f, 0f, null)
+            }
+            src.recycle()
+        }
+    } else src
     val out = java.io.ByteArrayOutputStream()
-    bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+    rgb.compress(Bitmap.CompressFormat.JPEG, 100, out)
+    if (rgb !== src) rgb.recycle() else src.recycle()
     out.toByteArray()
 }.getOrNull()
+
+private fun makeMicroJpegThumbB64(bytes: ByteArray): String = runCatching {
+    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    var sample = 1
+    while (maxOf(opts.outWidth, opts.outHeight) / (sample * 2) >= 96) sample *= 2
+    val o2 = BitmapFactory.Options().apply { inSampleSize = sample }
+    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o2) ?: return@runCatching ""
+    val scale = (48f / maxOf(bmp.width, bmp.height).coerceAtLeast(1)).coerceAtMost(1f)
+    val thumb = if (scale < 1f) {
+        android.graphics.Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt().coerceAtLeast(1), (bmp.height * scale).toInt().coerceAtLeast(1), true)
+    } else bmp
+    val out = java.io.ByteArrayOutputStream()
+    thumb.compress(Bitmap.CompressFormat.JPEG, 70, out)
+    if (thumb !== bmp) thumb.recycle()
+    bmp.recycle()
+    Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+}.getOrDefault("")
 
 /**
  * OOM fix (2026-11-12): copy a content-URI to a cache temp file so the

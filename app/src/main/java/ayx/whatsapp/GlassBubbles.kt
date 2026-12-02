@@ -641,10 +641,11 @@ fun GlassBubblesSettingsPage() {
                 .padding(horizontal = 14.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // Incoming preview bubble
-            val recvBase = if (dark) Color(0xFF2C2C2E) else Color(0xFFE9E9EB)
-            val recvText = if (dark) Color.White else Color.Black
-            val inShape = RoundedCornerShape(18.dp, 18.dp, 18.dp, 5.dp)
+            // Incoming preview bubble (matches configured bubble style/color)
+            val inSpec = bubbleSpec(fromMe = false, dark = dark)
+            val recvBase = inSpec.first
+            val recvText = inSpec.second
+            val inShape = inSpec.third
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
                 val mod = if (GlassBubblesStore.incoming.value) {
                     Modifier.ayxGlassBubble(inShape, recvBase, fromMe = false, dark = dark, accent = accent) { previewGlare }
@@ -656,9 +657,11 @@ fun GlassBubblesSettingsPage() {
                 }
             }
 
-            // Outgoing preview bubble
-            val outBase = IOS_BLUE
-            val outShape = RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp)
+            // Outgoing preview bubble (matches configured bubble style/color)
+            val outSpec = bubbleSpec(fromMe = true, dark = dark)
+            val outBase = outSpec.first
+            val outText = outSpec.second
+            val outShape = outSpec.third
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 val mod = if (GlassBubblesStore.outgoing.value) {
                     Modifier.ayxGlassBubble(outShape, outBase, fromMe = true, dark = dark, accent = accent) { previewGlare }
@@ -666,7 +669,7 @@ fun GlassBubblesSettingsPage() {
                     Modifier.clip(outShape).background(outBase)
                 }
                 Box(mod.padding(horizontal = 14.dp, vertical = 9.dp)) {
-                    Text("Zero scroll lag & crisp edges 🚀", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                    Text("Zero scroll lag & crisp edges 🚀", color = outText, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
