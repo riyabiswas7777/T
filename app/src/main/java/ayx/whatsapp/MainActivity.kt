@@ -13160,16 +13160,6 @@ private fun buildStatusLinks(raw: String): AnnotatedString = buildAnnotatedStrin
 }
 
 @Composable
-/**
- * Status caption / text-status body with tappable links (v146). A tap
- * on a URL opens it in the browser / starts downloads; a tap anywhere else reports its
- * x-fraction via [onNavTap] so the caller can reproduce the viewer's
- * prev/next tap zones (the text itself sits above those zones, so it
- * must forward plain taps itself); a long press anywhere — including
- * starting on a link — reports via [onHoldChange] (hold-to-pause wins
- * over the link: the link only ever fires on a clean tap).
- */
-@Composable
 private fun AyxUpdatesDialog(
     ctx: Context,
     annVersion: Int,
@@ -13604,6 +13594,16 @@ private fun AyxUpdatesDialog(
     }
 }
 
+/**
+ * Status caption / text-status body with tappable links (v146). A tap
+ * on a URL opens it in the browser / starts downloads; a tap anywhere else reports its
+ * x-fraction via [onNavTap] so the caller can reproduce the viewer's
+ * prev/next tap zones (the text itself sits above those zones, so it
+ * must forward plain taps itself); a long press anywhere — including
+ * starting on a link — reports via [onHoldChange] (hold-to-pause wins
+ * over the link: the link only ever fires on a clean tap).
+ */
+@Composable
 private fun StatusLinkText(
     text: String,
     style: androidx.compose.ui.text.TextStyle,
