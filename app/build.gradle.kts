@@ -11,7 +11,7 @@ android {
         applicationId = "ayx.whatsapp"
         minSdk = 24
         targetSdk = 34
-        versionCode = 315
+        versionCode = 316
         versionName = "8.51"
 
         ndk {
