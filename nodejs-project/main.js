@@ -2152,10 +2152,28 @@ function handleConnUpdate(u) {
         // queueing forever. Outbox is NOT retried for a dead session.
         status.needRelogin = true
       } else {
-        log('401 while unlinked -> wiping auth, restarting clean')
-        try { fs.rmSync(AUTH_DIR, { recursive: true, force: true }) } catch (_) {}
-        state = null; sock = null
-        setTimeout(async () => { await loadAuth(); startSocket().catch(e => log('fresh start err', e?.message)) }, 5000)
+        // v317: alreadyLinked reads in-memory state only — it can be false
+        // while valid creds sit on disk (boot race / state cleared). The
+        // phone still shows this device as linked, so verify against disk
+        // (loadAuth repairs from .bak) before wiping anything: only wipe
+        // when disk truly has no session. A genuine logout re-401s on the
+        // next connect and the close-streak logic then declares
+        // needRelogin — no infinite loop.
+        log('401 while unlinked -> verifying against disk before wiping')
+        setTimeout(async () => {
+          try { await loadAuth() } catch (_) {}
+          if (isPaired()) {
+            log('401: session recovered from disk — reconnecting, NOT wiping')
+            status.needRelogin = false
+            sock = null
+            startSocket().catch(e => log('recovered start err', e?.message))
+          } else {
+            log('401 while unlinked (disk empty) -> wiping auth, restarting clean')
+            try { fs.rmSync(AUTH_DIR, { recursive: true, force: true }) } catch (_) {}
+            state = null; sock = null
+            await loadAuth(); startSocket().catch(e => log('fresh start err', e?.message))
+          }
+        }, 5000)
       }
     } else {
       // v298: dead session — stop retrying. If needRelogin is set (close
@@ -3441,6 +3459,18 @@ app.post('/pair', async (req, res) => {
   try {
     const number = String(req.body?.number || '').replace(/\D/g, '')
     if (isPaired()) return res.json({ registered: true })
+    // v317: isPaired() reads in-memory state only — it can be false while
+    // valid creds sit on disk (fresh boot, or a restart before loadAuth).
+    // Reload + repair from disk before deciding this is a fresh pairing:
+    // wiping here would destroy a live session and force a QR re-login,
+    // even though the phone still shows this device as linked.
+    try { await loadAuth() } catch (_) {}
+    if (isPaired()) {
+      try { await sock?.ws?.close() } catch (_) {}
+      sock = null
+      await startSocket()
+      return res.json({ registered: true })
+    }
     if (!number) return res.status(400).json({ error: 'number required' })
     // v204: website pairing — custom device name. Sanitized with the same
     // rule as readDeviceName(); written BEFORE the wipe/reconnect flow so
