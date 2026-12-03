@@ -40,7 +40,13 @@ import org.json.JSONObject
  * but the alive-path is new: notifications are EVENT-DRIVEN (gateway
  * /events stream, see startNotifPolling) and instant while this process
  * lives. If the process is killed, notifications wait for the next app
- * open — that is the accepted consequence of this decision, not a bug. */
+ * open — that is the accepted consequence of this decision, not a bug.
+ *
+ * v317: foreground service AGAIN — user approval 2026-12-04 for 24hr
+ * non-stop stability, with ONE silent notice (IMPORTANCE_MIN,
+ * NotificationHelper.gatewayNotification, id 7301). The v307 order is
+ * superseded: two notices never come back, but one quiet notice is what
+ * keeps lmkd and the cached-binder kill away. */
 class NodeService : Service() {
     private val errHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
         Log.e(TAG, "uncaught service coroutine error: ${e.message}", e)
@@ -96,28 +102,40 @@ class NodeService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        // v312: optional silent foreground notification (Settings > Background & battery). OFF by default.
-        // Must run first: startForegroundService() requires startForeground within 5 seconds.
+        // v317: 24hr stability — the gateway runs as a foreground service
+        // with ONE silent notice whenever "Run in background" is ON
+        // (AyxKeepAlive.enterForeground: NotificationHelper
+        // .gatewayNotification, id 7301, IMPORTANCE_MIN). A foreground
+        // process is never "cached", so this stops both the lmkd SIGNALED
+        // kills and the "excessive binder traffic while cached" kill.
+        // Must run first: startForegroundService() requires startForeground
+        // within 5 seconds. "Run in background" OFF remains the off-switch
+        // (service stops, no notice). The Settings keep-alive toggle still
+        // forces foreground on top via sync().
         val mustFg = intent?.getBooleanExtra(EXTRA_MUST_FOREGROUND, false) == true
         val keepAliveOn = AyxKeepAlive.enabled(this)
-        AyxKeepAlive.sync(this)
-        if (!keepAliveOn) {
-            if (uploadInProgress) {
-                promoteUploadForeground()
-            } else if (mustFg) {
-                // Honor startForegroundService() contract even if upload ended before onStartCommand ran.
-                promoteUploadForeground()
-                demoteForeground()
-            } else {
-                demoteForeground()
+        if (runBackgroundOn()) {
+            AyxKeepAlive.enterForeground(this)
+        } else {
+            AyxKeepAlive.sync(this)
+            if (!keepAliveOn) {
+                if (uploadInProgress) {
+                    promoteUploadForeground()
+                } else if (mustFg) {
+                    // Honor startForegroundService() contract even if upload ended before onStartCommand ran.
+                    promoteUploadForeground()
+                    demoteForeground()
+                } else {
+                    demoteForeground()
+                }
             }
         }
-        // v307: NO startForeground — the user ordered BOTH persistent
-        // notices removed ("Dono hata de", 2026-11-19), accepting the
-        // v292 trade-off after it was explained: this is a plain
-        // background service again. While the process lives, the
-        // event-driven notification path is instant; if the process is
-        // killed, notifications wait until the app next runs.
+        // v317: the foreground service is back (see above) — the v307
+        // "Dono hata de" order is superseded by the user's 2026-12-04
+        // approval for 24hr non-stop stability with ONE silent notice.
+        // While the process lives, the event-driven notification path is
+        // instant; the foreground service is what keeps the process
+        // living, so notifications no longer wait for the next app open.
         // Integrity gate: on a failed verdict the gateway stays dead —
         // stop immediately without starting Node or the polling loop.
         if (!AyxIntegrity.ok(this)) {
@@ -157,6 +175,13 @@ class NodeService : Service() {
     }
 
     internal fun demoteForeground() {
+        // v317: when the gateway foreground is active, demote only refreshes
+        // the ONE notice back to "Connected" — it must NEVER stopForeground,
+        // or the 24hr protection dies the moment an upload finishes.
+        if (AyxKeepAlive.isForeground()) {
+            AyxKeepAlive.enterForeground(this)
+            return
+        }
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) stopForeground(STOP_FOREGROUND_REMOVE)
             else @Suppress("DEPRECATION") stopForeground(true)
@@ -164,6 +189,12 @@ class NodeService : Service() {
     }
 
     private fun promoteUploadForeground() {
+        // v317: gateway already foreground -> just refresh the ONE notice
+        // with uploading text. No second notification (9002) anymore.
+        if (AyxKeepAlive.isForeground()) {
+            AyxKeepAlive.enterForeground(this)
+            return
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         runCatching {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
@@ -198,26 +229,18 @@ class NodeService : Service() {
         }
     }
 
-    private fun runBackgroundOn(): Boolean {
-        return try {
-            ChatStyle.init(applicationContext)
-            ChatStyle.runBackground.value
-        } catch (_: Exception) {
-            true
-        }
-    }
+    private fun runBackgroundOn(): Boolean = runBackgroundOn(applicationContext)
 
     private fun restartIfAllowed(reason: String) {
         if (!allowRestart || !runBackgroundOn()) return
         try {
             Log.i(TAG, "NodeService restarting after $reason")
             NodeRuntime.ensureStarted(applicationContext)
-            // v307: plain start() (startService) — from this dying /
-            // background context it can throw on Android 12+ and the
-            // restart then silently never happens (the accepted v292
-            // trade-off of removing the foreground service). The
-            // NodeRestartReceiver alarm scheduled by the callers is the
-            // reliable path — it fires inside an allowlist window.
+            // v317: start() uses startForegroundService when background
+            // is on, so a restart from this dying/background context no
+            // longer silently never happens. The NodeRestartReceiver
+            // alarm scheduled by the callers is the other reliable path
+            // — it fires inside an allowlist window.
             start(applicationContext)
         } catch (e: Exception) {
             Log.w(TAG, "restart after $reason failed: ${e.message}")
@@ -452,19 +475,28 @@ class NodeService : Service() {
             }
         }
 
+        private fun runBackgroundOn(ctx: Context): Boolean {
+            return try {
+                ChatStyle.init(ctx)
+                ChatStyle.runBackground.value
+            } catch (_: Exception) {
+                true
+            }
+        }
+
         fun start(ctx: Context) {
             // Integrity gate: never (re)start the gateway on a failed verdict.
             if (!AyxIntegrity.ok(ctx)) return
             allowRestart = true
             val i = Intent(ctx, NodeService::class.java)
-            // v307: PLAIN background-service start (v292-style; the v306
-            // foreground service was removed on user order). A background
-            // startService outside an allowlist window throws on
-            // Android 8+ — runCatching keeps the caller safe; the
-            // alarm/boot receiver paths and the next app open are the
-            // fallbacks.
-            // v312: with the optional keep-alive ON the service starts as a foreground service.
-            if (AyxKeepAlive.enabled(ctx) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            // v317: with "Run in background" ON (or the keep-alive toggle
+            // ON) the service starts as a foreground service —
+            // onStartCommand enters the single-notice foreground within
+            // 5s. A plain startService from a dying/background context
+            // throws on Android 12+ and the restart silently never
+            // happens; the alarm/boot receiver paths and the next app
+            // open are the other fallbacks.
+            if ((AyxKeepAlive.enabled(ctx) || runBackgroundOn(ctx)) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val fgIntent = Intent(ctx, NodeService::class.java).putExtra(EXTRA_MUST_FOREGROUND, true)
                 runCatching { ctx.startForegroundService(fgIntent) }
                     .onFailure { runCatching { ctx.startService(i) } }
