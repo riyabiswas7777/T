@@ -3,13 +3,17 @@ package ayx.whatsapp
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
@@ -22,6 +26,8 @@ import java.util.TimeZone
  *        (never injected into WhatsApp ChatList).
  *      * Admin statuses (text / image / video) -> cached + pre-downloaded so they appear
  *        directly in the Status tab under "AyX".
+ *      * User messages + admin replies -> cached locally and new admin replies notify
+ *        on CHANNEL_UPDATES even when the app is closed (via AyxUpdatesWorker).
  */
 object AyxSync {
     const val AYX_ADMIN_SENDER = "ayx_official@ayx.group"
@@ -29,6 +35,7 @@ object AyxSync {
 
     val statusesVersion = mutableStateOf(0)
     val announcementsVersion = mutableStateOf(0)
+    val messagesVersion = mutableStateOf(0)
 
     data class AdminAnnouncement(
         val id: String,
@@ -38,12 +45,33 @@ object AyxSync {
         val createdAt: Long,
     )
 
+    data class AdminReplyItem(
+        val id: String,
+        val body: String,
+        val createdAt: Long,
+    )
+
+    data class UserMessageItem(
+        val id: String,
+        val body: String,
+        val kind: String,
+        val status: String,
+        val mediaId: String?,
+        val mediaUrl: String?,
+        val mediaMime: String?,
+        val statusId: String?,
+        val statusText: String?,
+        val createdAt: Long,
+        val replies: List<AdminReplyItem>,
+    )
+
     private const val PREFS = "ayx_sync_tick"
     private const val KEY_LAST_HB = "last_hb_wall_ms"
     private const val KEY_LAST_SYNC = "last_sync_wall_ms"
     private const val KEY_CURSOR = "sync_cursor"
     private const val KEY_BOOTSTRAPPED_V2 = "bootstrapped_v2"
     private const val KEY_NOTIFIED_ANN = "notified_ann_ids"
+    private const val KEY_NOTIFIED_REPLIES = "notified_reply_ids"
     private const val KEY_PROFILE_SIG = "profile_sig"
     private const val HB_INTERVAL_MS = 4 * 60 * 1000L
     private const val SYNC_INTERVAL_MS = 60 * 1000L
@@ -96,6 +124,7 @@ object AyxSync {
     private fun storeDir(ctx: Context): File = File(ctx.filesDir, "ayx_group").apply { mkdirs() }
     private fun announcementsFile(ctx: Context): File = File(storeDir(ctx), "announcements.json")
     private fun statusesFile(ctx: Context): File = File(storeDir(ctx), "statuses.json")
+    private fun messagesFile(ctx: Context): File = File(storeDir(ctx), "messages.json")
 
     /** Time-gated background sync. Safe to call often; never throws. */
     fun tick(ctx: Context) {
@@ -226,6 +255,278 @@ object AyxSync {
         return out.sortedByDescending { it.publishedAt }
     }
 
+    /** Cached user <-> admin message thread. */
+    fun cachedMessages(ctx: Context): List<UserMessageItem> {
+        val arr = readJsonArray(messagesFile(ctx))
+        val out = ArrayList<UserMessageItem>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id").trim()
+            if (id.isEmpty()) continue
+            val rArr = o.optJSONArray("replies")
+            val replies = ArrayList<AdminReplyItem>()
+            if (rArr != null) {
+                for (ri in 0 until rArr.length()) {
+                    val ro = rArr.optJSONObject(ri) ?: continue
+                    val rid = ro.optString("id").trim()
+                    if (rid.isEmpty()) continue
+                    replies.add(
+                        AdminReplyItem(
+                            id = rid,
+                            body = cleanStr(ro, "body"),
+                            createdAt = parseIsoOrEpoch(ro.opt("created_at")),
+                        )
+                    )
+                }
+            }
+            out.add(
+                UserMessageItem(
+                    id = id,
+                    body = cleanStr(o, "body"),
+                    kind = cleanStr(o, "kind").ifEmpty { "feedback" },
+                    status = cleanStr(o, "status").ifEmpty { "pending" },
+                    mediaId = cleanStr(o, "media_id").ifEmpty { null },
+                    mediaUrl = cleanStr(o, "media_url").ifEmpty { null },
+                    mediaMime = cleanStr(o, "media_mime").ifEmpty { null },
+                    statusId = cleanStr(o, "status_id").ifEmpty { null },
+                    statusText = cleanStr(o, "status_text").ifEmpty { null },
+                    createdAt = parseIsoOrEpoch(o.opt("created_at")),
+                    replies = replies.sortedBy { it.createdAt },
+                )
+            )
+        }
+        return out.sortedBy { it.createdAt }
+    }
+
+    /** Pull user's own messages + admin replies now (call off main thread). */
+    fun refreshMessages(ctx: Context): Boolean = synchronized(syncLock) {
+        val appCtx = ctx.applicationContext
+        val token = ayxInstallPrefs(appCtx, "ayx_install").getString("access_token", null) ?: return@synchronized false
+        val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        refreshMessagesLocked(appCtx, token, prefs, notifyNew = true)
+    }
+
+    private fun refreshMessagesLocked(
+        ctx: Context,
+        token: String,
+        prefs: android.content.SharedPreferences,
+        notifyNew: Boolean,
+    ): Boolean {
+        return try {
+            val (code, _, body) = ayxInstallGet("/v1/messages/mine?page=1&per_page=50", token)
+            if (code != 200 || body == null) return false
+            val root = JSONObject(body)
+            val rows = filterJsonObjects(root.optJSONArray("data"))
+            val sorted = rows.sortedBy { parseIsoOrEpoch(it.opt("created_at")) }
+            writeJsonObjects(messagesFile(ctx), sorted)
+            notifyUnseenReplies(ctx, prefs, sorted, notifyNew = notifyNew)
+            messagesVersion.value++
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Send a message (or reply to an AyX Admin status) optionally with an image or video attachment.
+     * Call off main thread.
+     */
+    fun sendUserMessage(
+        ctx: Context,
+        body: String,
+        kind: String = "feedback",
+        mediaUri: Uri? = null,
+        statusId: String? = null,
+        statusText: String? = null,
+    ): Pair<Boolean, String> {
+        val appCtx = ctx.applicationContext
+        val token = ayxInstallPrefs(appCtx, "ayx_install").getString("access_token", null)
+            ?: return false to "Connecting to AyX… please try again in a second"
+        val trimmed = body.trim()
+        val rawStatusId = statusId?.removePrefix("ayx_")?.trim()?.take(120)?.ifEmpty { null }
+        val cleanStatusText = statusText?.trim()?.take(500)?.ifEmpty { null }
+
+        if (trimmed.isEmpty() && mediaUri == null) {
+            return false to "Write a message or pick an image/video"
+        }
+
+        var tmpFile: File? = null
+        return try {
+            val formattedBody = if (trimmed.isNotEmpty() && cleanStatusText != null) {
+                "[Status: \"${cleanStatusText.take(120)}\"]\n$trimmed"
+            } else {
+                trimmed
+            }
+            val result: Triple<Int, String?, String?> = if (mediaUri != null) {
+                val prepared = prepareUploadFile(appCtx, mediaUri)
+                    ?: return false to "Could not read selected image/video (max 25 MB)"
+                tmpFile = prepared.first
+                val fields = LinkedHashMap<String, String>()
+                fields["body"] = formattedBody
+                fields["kind"] = kind
+                if (rawStatusId != null) fields["status_id"] = rawStatusId
+                if (cleanStatusText != null) fields["status_text"] = cleanStatusText
+                ayxInstallPostMultipart("/v1/messages", token, fields, "file", tmpFile!!, prepared.second)
+            } else {
+                val json = JSONObject().apply {
+                    put("body", formattedBody)
+                    put("kind", kind)
+                    if (rawStatusId != null) put("status_id", rawStatusId)
+                    if (cleanStatusText != null) put("status_text", cleanStatusText)
+                }.toString()
+                ayxInstallPost("/v1/messages", token, json)
+            }
+
+            val code = result.first
+            val errCode = result.second
+            val respBody = result.third
+            if (code !in 200..299) {
+                val hint = if (mediaUri != null && (code == 400 || code == 415 || code == 422)) {
+                    "Media upload rejected (HTTP $code${if (errCode != null) " $errCode" else ""})"
+                } else {
+                    "Failed to send (HTTP $code${if (errCode != null) ": $errCode" else ""})"
+                }
+                return false to hint
+            }
+
+            val respObj = runCatching { JSONObject(respBody ?: "{}") }.getOrNull() ?: JSONObject()
+            val newId = respObj.optString("message_id").ifBlank { "local_${System.currentTimeMillis()}" }
+            val mediaId = respObj.optString("media_id").takeIf { it.isNotBlank() && it != "null" }
+            val mediaUrl = respObj.optString("media_url").takeIf { it.isNotBlank() && it != "null" }
+            val nowIsoStr = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }.format(Date())
+
+            val entry = JSONObject().apply {
+                put("id", newId)
+                put("body", formattedBody)
+                put("kind", kind)
+                put("status", "pending")
+                if (mediaId != null) put("media_id", mediaId)
+                if (mediaUrl != null) put("media_url", mediaUrl)
+                if (rawStatusId != null) put("status_id", rawStatusId)
+                if (cleanStatusText != null) put("status_text", cleanStatusText)
+                put("created_at", nowIsoStr)
+                put("replies", JSONArray())
+            }
+            synchronized(syncLock) {
+                val existing = toObjectList(readJsonArray(messagesFile(appCtx)))
+                val merged = mergeById(existing, listOf(entry), emptySet())
+                    .sortedBy { parseIsoOrEpoch(it.opt("created_at")) }
+                writeJsonObjects(messagesFile(appCtx), merged)
+                messagesVersion.value++
+            }
+            true to "Sent to AyX"
+        } catch (e: Exception) {
+            false to (e.message ?: "Send failed")
+        } finally {
+            tmpFile?.let { runCatching { it.delete() } }
+        }
+    }
+
+    private fun prepareUploadFile(ctx: Context, uri: Uri): Pair<File, String>? {
+        return try {
+            val cr = ctx.contentResolver
+            val declared = cr.getType(uri)?.lowercase(Locale.US) ?: ""
+            val displayName = cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            } ?: ""
+            val lowerName = displayName.lowercase(Locale.US)
+            val isVideo = declared.startsWith("video/") ||
+                lowerName.endsWith(".mp4") || lowerName.endsWith(".webm") || lowerName.endsWith(".mov")
+
+            val tmpDir = File(ctx.cacheDir, "ayx_upload").apply { mkdirs() }
+            if (isVideo) {
+                val mime = when {
+                    declared in setOf("video/mp4", "video/webm", "video/quicktime") -> declared
+                    lowerName.endsWith(".webm") -> "video/webm"
+                    lowerName.endsWith(".mov") -> "video/quicktime"
+                    else -> "video/mp4"
+                }
+                val ext = when (mime) {
+                    "video/webm" -> "webm"
+                    "video/quicktime" -> "mov"
+                    else -> "mp4"
+                }
+                val dst = File(tmpDir, "msg_${System.currentTimeMillis()}.$ext")
+                var total = 0L
+                cr.openInputStream(uri)?.use { input ->
+                    FileOutputStream(dst).use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            total += n
+                            if (total > MAX_MEDIA_BYTES) {
+                                dst.delete()
+                                return null
+                            }
+                            out.write(buf, 0, n)
+                        }
+                    }
+                } ?: return null
+                if (total <= 0L) { dst.delete(); return null }
+                dst to mime
+            } else {
+                val allowedDirect = setOf("image/jpeg", "image/png", "image/gif", "image/webp")
+                if (declared in allowedDirect) {
+                    val ext = when (declared) {
+                        "image/png" -> "png"
+                        "image/gif" -> "gif"
+                        "image/webp" -> "webp"
+                        else -> "jpg"
+                    }
+                    val dst = File(tmpDir, "msg_${System.currentTimeMillis()}.$ext")
+                    var total = 0L
+                    cr.openInputStream(uri)?.use { input ->
+                        FileOutputStream(dst).use { out ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                total += n
+                                if (total > MAX_MEDIA_BYTES) {
+                                    dst.delete()
+                                    return null
+                                }
+                                out.write(buf, 0, n)
+                            }
+                        }
+                    } ?: return null
+                    if (total > 0L) return dst to declared
+                    dst.delete()
+                }
+                // Re-encode unusual/unspecified image types (e.g. HEIC) to JPEG so magic-byte check passes
+                val rawBytes = cr.openInputStream(uri)?.use { it.readBytes() } ?: return null
+                val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+                val dst = File(tmpDir, "msg_${System.currentTimeMillis()}.jpg")
+                FileOutputStream(dst).use { out ->
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)
+                }
+                bmp.recycle()
+                if (!dst.exists() || dst.length() <= 0L || dst.length() > MAX_MEDIA_BYTES) {
+                    dst.delete(); return null
+                }
+                dst to "image/jpeg"
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Download a message media attachment locally for preview inside the AyX dialog. */
+    fun ensureMessageMediaLocal(ctx: Context, msgId: String, mediaUrl: String?): File? {
+        if (mediaUrl.isNullOrBlank()) return null
+        val appCtx = ctx.applicationContext
+        val token = ayxInstallPrefs(appCtx, "ayx_install").getString("access_token", null) ?: return null
+        val dest = StatusMediaCache.fileFor(appCtx, "ayx_msg_$msgId")
+        if (dest.exists() && dest.length() > 0L) return dest
+        val path = if (mediaUrl.contains("/v1/media/")) {
+            "/v1/media/" + mediaUrl.substringAfter("/v1/media/").substringBefore("?")
+        } else return null
+        return if (ayxInstallDownload(path, token, dest, MAX_MEDIA_BYTES) && dest.exists() && dest.length() > 0L) dest else null
+    }
+
     /** POST /v1/installations/heartbeat — returns (httpCode, errCode). */
     private fun heartbeat(ctx: Context, token: String): Pair<Int, String?> {
         return try {
@@ -274,6 +575,7 @@ object AyxSync {
             notified.add(id)
         }
         ensureStatusMediaDownloaded(ctx, token, sts)
+        refreshMessagesLocked(ctx, token, prefs, notifyNew = true)
 
         prefs.edit()
             .putLong(KEY_CURSOR, cursor)
@@ -299,6 +601,10 @@ object AyxSync {
         val stObj = root.optJSONObject("statuses")
         val stUpsert = filterJsonObjects(stObj?.optJSONArray("upsert"))
         val stDel = stringSet(stObj?.optJSONArray("deleted"))
+
+        val msgObj = root.optJSONObject("messages")
+        val msgUpsert = filterJsonObjects(msgObj?.optJSONArray("upsert"))
+        val msgDel = stringSet(msgObj?.optJSONArray("deleted"))
 
         val now = System.currentTimeMillis()
 
@@ -327,6 +633,16 @@ object AyxSync {
         }.sortedByDescending { parseIsoOrEpoch(it.opt("created_at")) }
         writeJsonObjects(statusesFile(ctx), liveSts)
 
+        // Merge private user messages + admin replies and notify ONCE per new admin reply
+        if (msgUpsert.isNotEmpty() || msgDel.isNotEmpty()) {
+            val oldMsgs = toObjectList(readJsonArray(messagesFile(ctx)))
+            val mergedMsgs = mergeById(oldMsgs, msgUpsert, msgDel)
+                .sortedBy { parseIsoOrEpoch(it.opt("created_at")) }
+            writeJsonObjects(messagesFile(ctx), mergedMsgs)
+            notifyUnseenReplies(ctx, prefs, msgUpsert, notifyNew = true)
+            messagesVersion.value++
+        }
+
         val liveIds = liveSts.mapNotNull { it.optString("id").takeIf { s -> s.isNotBlank() } }.toSet()
         cleanupStaleMedia(ctx, liveIds)
         val downloadedAny = ensureStatusMediaDownloaded(ctx, token, liveSts)
@@ -340,6 +656,31 @@ object AyxSync {
             statusesVersion.value++
         }
         return true
+    }
+
+    private fun notifyUnseenReplies(
+        ctx: Context,
+        prefs: android.content.SharedPreferences,
+        msgs: List<JSONObject>,
+        notifyNew: Boolean,
+    ) {
+        val notifiedReplies = (prefs.getStringSet(KEY_NOTIFIED_REPLIES, emptySet()) ?: emptySet()).toMutableSet()
+        var changed = false
+        for (m in msgs) {
+            val rArr = m.optJSONArray("replies") ?: continue
+            for (i in 0 until rArr.length()) {
+                val r = rArr.optJSONObject(i) ?: continue
+                val rid = r.optString("id").trim()
+                if (rid.isEmpty() || rid in notifiedReplies) continue
+                val rBody = cleanStr(r, "body")
+                if (notifyNew && rBody.isNotEmpty()) {
+                    NotificationHelper.notifyUpdate(ctx, "reply_$rid", "AyX replied", rBody)
+                }
+                notifiedReplies.add(rid)
+                changed = true
+            }
+        }
+        if (changed) prefs.edit().putStringSet(KEY_NOTIFIED_REPLIES, notifiedReplies).apply()
     }
 
     private fun notifyAnnouncement(ctx: Context, a: JSONObject) {

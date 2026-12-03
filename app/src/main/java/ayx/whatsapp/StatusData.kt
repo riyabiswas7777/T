@@ -90,11 +90,25 @@ object StatusData {
                     deleted = o.optBoolean("deleted", false),
                     songTitle = o.optString("songTitle"),
                     songArtist = o.optString("songArtist"),
+                    viewCount = o.optInt("viewCount", 0),
+                    likedByMe = o.optBoolean("likedByMe", false),
+                    myReaction = o.optString("myReaction"),
                 )
             }
         } catch (e: Exception) { emptyList() }
-        // SD1: never hand a tombstoned (user-deleted) status back to the UI.
-        return items.filterNot { isDeleted(it.id) }
+        // SD1: never hand a tombstoned (user-deleted) or completely empty ghost status back to the UI.
+        return items.filter { !isDeleted(it.id) && isPlayable(it) }
+    }
+
+    private fun isPlayable(s: GatewayClient.StatusItem): Boolean =
+        !s.mediaName.isNullOrBlank() || s.text.isNotBlank() || s.songTitle.isNotBlank()
+
+    fun setLiked(id: String?, liked: Boolean, reaction: String = if (liked) "💚" else "") {
+        if (id.isNullOrBlank()) return
+        val cur = load().map { s ->
+            if (s.id == id) s.copy(likedByMe = liked, myReaction = reaction) else s
+        }
+        save(cur)
     }
 
     /** Merge fresh items with the cached ones (by sender+ts+id), keep last 24h, persist. */
@@ -102,7 +116,7 @@ object StatusData {
         val cutoff = System.currentTimeMillis() - 24L * 3600L * 1000L
         val map = LinkedHashMap<String, GatewayClient.StatusItem>()
         // keep existing first, then overlay fresh (fresh wins)
-        for (s in load()) if (s.ts >= cutoff) map[keyOf(s)] = s
+        for (s in load()) if (s.ts >= cutoff && isPlayable(s)) map[keyOf(s)] = s
         // SD1: a tombstoned id must not re-enter via the fresh list either (stale gateway copy).
         for (s in fresh) if (s.ts >= cutoff && !isDeleted(s.id)) {
             // v146: a gateway tombstone (deleted on WhatsApp) arrives with
@@ -116,7 +130,7 @@ object StatusData {
             // Anti-delete: preserve cached media/caption/bg/music so the viewer keeps playing
             // the local copy, AND keep deleted=true so the UI displays "Deleted" next to the time.
             val wasDeleted = s.deleted || (prev?.deleted == true)
-            map[keyOf(s)] = if (wasDeleted && prev != null) s.copy(
+            val resolved = if (wasDeleted && prev != null) s.copy(
                 mediaName = s.mediaName ?: prev.mediaName,
                 mediaType = s.mediaType ?: prev.mediaType,
                 thumb = s.thumb ?: prev.thumb,
@@ -124,8 +138,15 @@ object StatusData {
                 bg = s.bg ?: prev.bg,
                 songTitle = s.songTitle.ifBlank { prev.songTitle },
                 songArtist = s.songArtist.ifBlank { prev.songArtist },
+                likedByMe = s.likedByMe || prev.likedByMe,
+                myReaction = s.myReaction.ifBlank { prev.myReaction },
                 deleted = true,
-            ) else if (wasDeleted) s.copy(deleted = true) else s
+            ) else if (wasDeleted) s.copy(deleted = true) else if (prev != null) s.copy(
+                likedByMe = if (s.sender == AyxSync.AYX_ADMIN_SENDER) prev.likedByMe else s.likedByMe,
+                myReaction = if (s.sender == AyxSync.AYX_ADMIN_SENDER) prev.myReaction else s.myReaction,
+                viewCount = maxOf(s.viewCount, prev.viewCount),
+            ) else s
+            if (isPlayable(resolved)) map[keyOf(s)] = resolved
         }
         val merged = map.values.sortedByDescending { it.ts }.take(150)
         save(merged)
@@ -165,6 +186,9 @@ object StatusData {
                     put("deleted", s.deleted)
                     put("songTitle", s.songTitle)
                     put("songArtist", s.songArtist)
+                    put("viewCount", s.viewCount)
+                    put("likedByMe", s.likedByMe)
+                    put("myReaction", s.myReaction)
                 })
             }
             prefs?.edit()?.putString("items", arr.toString())?.apply()

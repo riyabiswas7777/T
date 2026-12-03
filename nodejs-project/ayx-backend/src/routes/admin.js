@@ -2,10 +2,8 @@
 // lookup + CSRF for mutating methods). Mounted at /v1/admin in app.js with
 // the middleware applied at mount time — no route is reachable without it.
 
-import { randomUUID } from 'node:crypto';
 import { Router } from 'express';
 import { rateLimit } from 'express-rate-limit';
-import multer from 'multer';
 import { z } from 'zod';
 import bcrypt from 'bcryptjs';
 import { authenticator } from 'otplib';
@@ -21,11 +19,11 @@ import {
 } from '../services/sync.js';
 import { createPushJob } from '../services/push.js';
 import {
-  ALLOWED_MIME,
   ingestUpload,
   deleteAssetFile,
-  tmpDir,
   ensureUploadDir,
+  createMediaUpload,
+  streamMediaAsset,
 } from '../services/media.js';
 
 const router = Router();
@@ -370,20 +368,7 @@ router.get('/push-jobs/:id', async (req, res, next) => {
 
 // ---------------------------------------------------------------- statuses
 
-const upload = multer({
-  storage: multer.diskStorage({
-    destination: (req, file, cb) => cb(null, tmpDir()),
-    filename: (req, file, cb) => cb(null, `${randomUUID()}.tmp`),
-  }),
-  limits: { fileSize: config.maxUploadMb * 1024 * 1024, files: 1 },
-  fileFilter: (req, file, cb) => {
-    if (ALLOWED_MIME.has(file.mimetype)) return cb(null, true);
-    const err = new Error(`MIME type not allowed: ${file.mimetype}`);
-    err.status = 422;
-    err.code = 'unsupported_media_type';
-    cb(err);
-  },
-});
+const upload = createMediaUpload();
 
 const statusBodySchema = z.object({
   kind: z.enum(['text', 'image', 'video']),
@@ -667,8 +652,10 @@ router.get('/messages', validate(inboxQuery, 'query'), async (req, res, next) =>
     const rows = all(
       'user_messages',
       `SELECT m.*,
+              ma.mime AS media_mime,
               (SELECT COUNT(*) FROM admin_replies r WHERE r.message_id = m.id) AS reply_count
          FROM user_messages m
+         LEFT JOIN media_assets ma ON ma.id = m.media_id
         WHERE ${where}
         ORDER BY m.created_at DESC
         LIMIT ? OFFSET ?`,
@@ -682,6 +669,11 @@ router.get('/messages', validate(inboxQuery, 'query'), async (req, res, next) =>
           body: m.body,
           kind: m.kind,
           status: m.status,
+          media_id: m.mediaId ?? null,
+          media_url: m.mediaId ? `${config.apiPublicBase}/v1/admin/media/${m.mediaId}` : null,
+          media_mime: m.mediaMime ?? null,
+          status_id: m.statusId ?? null,
+          status_text: m.statusText ?? null,
           read_at: m.readAt,
           archived: m.archived,
           reply_count: m.replyCount,
@@ -700,7 +692,14 @@ router.get('/messages', validate(inboxQuery, 'query'), async (req, res, next) =>
 
 router.get('/messages/:id', async (req, res, next) => {
   try {
-    const m = get('user_messages', 'SELECT * FROM user_messages WHERE id = ?', [req.params.id]);
+    const m = get(
+      'user_messages',
+      `SELECT m.*, ma.mime AS media_mime
+         FROM user_messages m
+         LEFT JOIN media_assets ma ON ma.id = m.media_id
+        WHERE m.id = ?`,
+      [req.params.id]
+    );
     if (!m) {
       return res.status(404).json({ error: { code: 'not_found', message: 'Message not found.' } });
     }
@@ -728,11 +727,29 @@ router.get('/messages/:id', async (req, res, next) => {
       body: m.body,
       kind: m.kind,
       status: m.status,
+      media_id: m.mediaId ?? null,
+      media_url: m.mediaId ? `${config.apiPublicBase}/v1/admin/media/${m.mediaId}` : null,
+      media_mime: m.mediaMime ?? null,
+      status_id: m.statusId ?? null,
+      status_text: m.statusText ?? null,
       read_at: m.readAt,
       archived: m.archived,
       created_at: m.createdAt,
       replies: replies.map((r) => ({ id: r.id, body: r.body, created_at: r.createdAt })),
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// GET /v1/admin/media/:id — stream any uploaded media (status or user message attachment) for admin panel
+router.get('/media/:id', async (req, res, next) => {
+  try {
+    const asset = get('media_assets', 'SELECT * FROM media_assets WHERE id = ?', [req.params.id]);
+    if (!asset) {
+      return res.status(404).json({ error: { code: 'not_found', message: 'Media not found.' } });
+    }
+    await streamMediaAsset(res, asset);
   } catch (err) {
     next(err);
   }

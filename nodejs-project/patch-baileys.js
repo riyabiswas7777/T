@@ -87,6 +87,90 @@ patchFile(path.join('Socket', 'messages-recv.js'), [
       '    ]), {'
   },
   {
+    name: 'handleReceipt status@broadcast list/item/participant support',
+    marker: 'AYX_STATUS_RECEIPT_PATCH',
+    target:
+      '        const ids = [attrs.id];\n' +
+      '        if (Array.isArray(content)) {\n' +
+      "            const items = getBinaryNodeChildren(content[0], 'item');\n" +
+      '            ids.push(...items.map(i => i.attrs.id));\n' +
+      '        }\n' +
+      '        try {\n' +
+      '            await Promise.all([\n' +
+      '                receiptMutex.mutex(async () => {\n' +
+      '                    const status = getStatusFromReceiptType(attrs.type);\n' +
+      "                    if (typeof status !== 'undefined' &&\n" +
+      '                        // basically, we only want to know when a message from us has been delivered to/read by the other person\n' +
+      '                        // or another device of ours has read some messages\n' +
+      '                        (status >= proto.WebMessageInfo.Status.SERVER_ACK || !isNodeFromMe)) {\n' +
+      '                        if (isJidGroup(remoteJid) || isJidStatusBroadcast(remoteJid)) {\n' +
+      '                            if (attrs.participant) {\n' +
+      "                                const updateKey = status === proto.WebMessageInfo.Status.DELIVERY_ACK ? 'receiptTimestamp' : 'readTimestamp';\n" +
+      "                                ev.emit('message-receipt.update', ids.map(id => ({\n" +
+      '                                    key: { ...key, id },\n' +
+      '                                    receipt: {\n' +
+      '                                        userJid: jidNormalizedUser(attrs.participant),\n' +
+      '                                        [updateKey]: +attrs.t\n' +
+      '                                    }\n' +
+      '                                })));\n' +
+      '                            }\n' +
+      '                        }',
+    replace:
+      '        // AYX_STATUS_RECEIPT_PATCH: collect direct & nested <item>/<user>/<participant> receipts including status@broadcast viewer lists\n' +
+      '        const itemNodes = [];\n' +
+      '        if (Array.isArray(content)) {\n' +
+      '            for (const ch of content) {\n' +
+      '                if (!ch) continue;\n' +
+      "                if (ch.tag === 'item' || ch.tag === 'user' || ch.tag === 'participant') itemNodes.push(ch);\n" +
+      '                if (Array.isArray(ch.content)) {\n' +
+      "                    itemNodes.push(...getBinaryNodeChildren(ch, 'item'));\n" +
+      "                    itemNodes.push(...getBinaryNodeChildren(ch, 'user'));\n" +
+      "                    itemNodes.push(...getBinaryNodeChildren(ch, 'participant'));\n" +
+      '                }\n' +
+      '            }\n' +
+      '        }\n' +
+      '        const ids = [attrs.id, ...itemNodes.map(i => i?.attrs?.id)].filter(Boolean);\n' +
+      '        try {\n' +
+      '            await Promise.all([\n' +
+      '                receiptMutex.mutex(async () => {\n' +
+      '                    const status = getStatusFromReceiptType(attrs.type);\n' +
+      '                    const isStatusReceipt = isJidStatusBroadcast(remoteJid) || isJidStatusBroadcast(attrs.recipient);\n' +
+      "                    if (typeof status !== 'undefined' &&\n" +
+      '                        // basically, we only want to know when a message from us has been delivered to/read by the other person\n' +
+      '                        // or another device of ours has read some messages\n' +
+      '                        (status >= proto.WebMessageInfo.Status.SERVER_ACK || !isNodeFromMe)) {\n' +
+      '                        if (isJidGroup(remoteJid) || isStatusReceipt) {\n' +
+      "                            const updateKey = status === proto.WebMessageInfo.Status.DELIVERY_ACK ? 'receiptTimestamp' : (status === proto.WebMessageInfo.Status.PLAYED ? 'playedTimestamp' : 'readTimestamp');\n" +
+      '                            const entries = [];\n' +
+      '                            const baseTs = +(attrs.t || 0);\n' +
+      '                            const baseParticipant = attrs.participant || attrs.participant_lid || attrs.participant_pn || attrs.sender_pn || (!isJidGroup(attrs.from) && !isJidStatusBroadcast(attrs.from) ? attrs.from : undefined);\n' +
+      '                            if (attrs.id && baseParticipant) {\n' +
+      '                                entries.push({ id: attrs.id, viewer: baseParticipant, t: baseTs, type: attrs.type });\n' +
+      '                            }\n' +
+      '                            for (const it of itemNodes) {\n' +
+      '                                const ia = it?.attrs || {};\n' +
+      '                                const iid = ia.id || attrs.id;\n' +
+      '                                const iviewer = ia.participant || ia.participant_lid || ia.participant_pn || ia.user_jid || ia.jid || ia.sender_pn || baseParticipant;\n' +
+      '                                if (!iid || !iviewer) continue;\n' +
+      '                                entries.push({ id: iid, viewer: iviewer, t: +(ia.t || attrs.t || 0), type: ia.type || attrs.type });\n' +
+      '                            }\n' +
+      '                            if (entries.length) {\n' +
+      '                                const effRemote = isJidStatusBroadcast(attrs.recipient) ? attrs.recipient : remoteJid;\n' +
+      "                                ev.emit('message-receipt.update', entries.map(e => {\n" +
+      '                                    const eStatus = getStatusFromReceiptType(e.type) ?? status;\n' +
+      "                                    const eKey = eStatus === proto.WebMessageInfo.Status.DELIVERY_ACK ? 'receiptTimestamp' : (eStatus === proto.WebMessageInfo.Status.PLAYED ? 'playedTimestamp' : 'readTimestamp');\n" +
+      '                                    return {\n' +
+      '                                        key: { ...key, remoteJid: effRemote, id: e.id },\n' +
+      '                                        receipt: {\n' +
+      '                                            userJid: jidNormalizedUser(e.viewer),\n' +
+      '                                            [eKey]: e.t\n' +
+      '                                        }\n' +
+      '                                    };\n' +
+      '                                }));\n' +
+      '                            }\n' +
+      '                        }'
+  },
+  {
     name: 'ws CB:status listener',
     marker: "ws.on('CB:status'",
     target:

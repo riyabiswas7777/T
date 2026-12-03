@@ -1054,7 +1054,56 @@ object GatewayClient {
         // v276: official-style music sticker — song title/artist posted
         // with the status; empty when no song was added.
         val songTitle: String = "", val songArtist: String = "",
-        val viewCount: Int = 0)
+        val viewCount: Int = 0,
+        val likedByMe: Boolean = false,
+        val myReaction: String = "",
+    )
+    suspend fun reactStatus(id: String, sender: String, reaction: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        try {
+            val o = post("/status/react", JSONObject().put("id", id).put("sender", sender).put("reaction", reaction))
+            o.optBoolean("ok", false) to o.optString("error", "")
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            false to (e.message ?: "connection error")
+        }
+    }
+    suspend fun repostStatus(
+        id: String?,
+        sender: String?,
+        caption: String,
+        mediaName: String? = null,
+        mediaType: String? = null,
+        text: String? = null,
+        bg: String? = null,
+        songTitle: String = "",
+        songArtist: String = "",
+        audience: String = "all",
+        jids: List<String> = emptyList(),
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        try {
+            val arr = org.json.JSONArray()
+            jids.forEach { arr.put(it) }
+            val body = JSONObject()
+                .put("caption", caption)
+                .put("audience", audience)
+                .put("jids", arr)
+                .put("songTitle", songTitle)
+                .put("songArtist", songArtist)
+            if (!id.isNullOrBlank()) body.put("id", id)
+            if (!sender.isNullOrBlank()) body.put("sender", sender)
+            if (!mediaName.isNullOrBlank()) body.put("mediaName", mediaName)
+            if (!mediaType.isNullOrBlank()) body.put("mediaType", mediaType)
+            if (!text.isNullOrBlank()) body.put("text", text)
+            if (!bg.isNullOrBlank()) body.put("bg", bg)
+            val o = post("/status/repost", body, readTimeoutMs = 90000)
+            o.optBoolean("ok", false) to o.optString("error", "")
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            false to (e.message ?: "connection error")
+        }
+    }
     /** (ok, error) — ok=true ONLY when the gateway confirms the revoke was sent to WhatsApp. */
     suspend fun deleteStatus(id: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         try {
@@ -1122,6 +1171,8 @@ object GatewayClient {
                     songTitle = o.optString("songTitle"),
                     songArtist = o.optString("songArtist"),
                     viewCount = o.optInt("viewCount", 0),
+                    likedByMe = o.optBoolean("likedByMe", false),
+                    myReaction = o.optString("myReaction"),
                 )
             }
         } catch (e: Exception) { emptyList() }

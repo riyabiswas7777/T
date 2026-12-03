@@ -232,6 +232,8 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.PermMedia
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Image
@@ -393,6 +395,7 @@ class MainActivity : ComponentActivity() {
         // the active account, the app switches to it in-process first.
         intent?.getStringExtra(NotificationHelper.EXTRA_OPEN_ACCOUNT)?.let { AppNav.pendingOpenAccount.value = it }
         if (intent?.getBooleanExtra(NotificationHelper.EXTRA_OPEN_AYX_UPDATES, false) == true) {
+            AppNav.pendingOpenAyxUpdatesTab.value = intent.getIntExtra(NotificationHelper.EXTRA_OPEN_AYX_TAB, 0)
             AppNav.pendingOpenAyxUpdates.value = true
         }
         intent?.data?.let { uri ->
@@ -718,6 +721,7 @@ class MainActivity : ComponentActivity() {
         // run and the first onResume don't double-fire a heartbeat.
         lastAyxPulseMs = android.os.SystemClock.elapsedRealtime()
         registerAyxInstallation(this)
+        AyxUpdatesWorker.enqueue(applicationContext)
 
         // v147: pick up any crash report the previous run left behind, and
         // run the light update check off the main thread (fail-open: any
@@ -2069,9 +2073,11 @@ fun GatewayApp(updateBlur: Boolean = false) {
     // Admin panel statuses + notification-only announcements (never added to WhatsApp ChatList)
     val ayxStatusesVer = AyxSync.statusesVersion.value
     val ayxAnnVer = AyxSync.announcementsVersion.value
+    val ayxMsgVer = AyxSync.messagesVersion.value
     val adminStatuses = remember(ayxStatusesVer) { AyxSync.cachedStatusItems(ctx) }
     val allStatuses = remember(adminStatuses, statuses) { adminStatuses + statuses }
     var showAdminAnnDlg by remember { mutableStateOf(false) }
+    var adminDlgTab by remember { mutableStateOf(0) }
     val ayxSnippet: String = "" // Announcements go to notifications only, never WhatsApp chat list
 
     val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -2259,6 +2265,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
     LaunchedEffect(pendingUpdatesTap) {
         if (pendingUpdatesTap) {
             AppNav.pendingOpenAyxUpdates.value = false
+            adminDlgTab = AppNav.pendingOpenAyxUpdatesTab.value
             showAdminAnnDlg = true
             AyxSync.foregroundSync(ctx, force = true)
         }
@@ -2749,28 +2756,15 @@ fun GatewayApp(updateBlur: Boolean = false) {
     }
 
     if (showAdminAnnDlg) {
-        val annList = remember(ayxAnnVer) { AyxSync.cachedAnnouncements(ctx) }
-        AlertDialog(
-            onDismissRequest = { showAdminAnnDlg = false },
-            containerColor = dialogBg(),
-            title = { Text("AyX Announcements") },
-            text = {
-                Column(Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (annList.isEmpty()) {
-                        Text("No announcements yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    } else {
-                        annList.take(15).forEach { a ->
-                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                if (a.title.isNotBlank()) Text(a.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                                if (a.body.isNotBlank()) Text(a.body, style = MaterialTheme.typography.bodyMedium)
-                                if (a.publishedAt > 0L) Text(fmt(a.publishedAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                HorizontalDivider(Modifier.padding(top = 6.dp))
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { showAdminAnnDlg = false }) { Text("Close") } },
+        AyxUpdatesDialog(
+            ctx = ctx,
+            annVersion = ayxAnnVer,
+            msgVersion = ayxMsgVer,
+            initialTab = adminDlgTab,
+            onTabChange = { adminDlgTab = it },
+            onPhoneClick = { jid -> showAdminAnnDlg = false; openChat = jid; screen = "chats" },
+            onNotify = { notify(it) },
+            onClose = { showAdminAnnDlg = false },
         )
     }
 
@@ -2872,6 +2866,8 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 onForwardStatus = { id -> forwardStatusId = id },
                 // v282 (Nagram): tap the viewer header opens that person's chat.
                 onOpenChat = { jid -> storyView = null; storyStatusId = null; openChat = jid; screen = "chats" },
+                onRefreshStatuses = { scope.launch { statuses = StatusData.merge(GatewayClient.getStatuses()) } },
+                onOpenAyxUpdates = { storyView = null; storyStatusId = null; adminDlgTab = 1; showAdminAnnDlg = true },
                 onClose = { storyView = null; storyStatusId = null },
                 startStatusId = storyStatusId
             )
@@ -9929,6 +9925,85 @@ private fun ayxInstallPostOn(base: String, path: String, token: String?, body: S
     }
 }
 
+internal fun ayxInstallPostMultipart(
+    path: String,
+    token: String?,
+    fields: Map<String, String>,
+    fileField: String,
+    file: java.io.File,
+    mimeType: String,
+): Triple<Int, String?, String?> {
+    var lastErr: java.io.IOException? = null
+    for (base in ayxGroupBases()) {
+        try {
+            return ayxInstallPostMultipartOn(base, path, token, fields, fileField, file, mimeType)
+        } catch (e: java.io.IOException) {
+            lastErr = e
+        }
+    }
+    throw lastErr ?: java.io.IOException("no AyX backend reachable")
+}
+
+private fun ayxInstallPostMultipartOn(
+    base: String,
+    path: String,
+    token: String?,
+    fields: Map<String, String>,
+    fileField: String,
+    file: java.io.File,
+    mimeType: String,
+): Triple<Int, String?, String?> {
+    val boundary = "----AyxBoundary${System.currentTimeMillis()}"
+    val conn = (java.net.URL("$base$path").openConnection()
+        as javax.net.ssl.HttpsURLConnection).apply {
+        requestMethod = "POST"; doOutput = true; useCaches = false
+        setChunkedStreamingMode(64 * 1024)
+        connectTimeout = 12000; readTimeout = 60000
+        token?.let { setRequestProperty("Authorization", "Bearer $it") }
+        setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+    }
+    try {
+        conn.connect()
+        if (!ayxPinOk(conn)) throw java.io.IOException("cert pin mismatch")
+        java.io.DataOutputStream(java.io.BufferedOutputStream(conn.outputStream)).use { out ->
+            for ((k, v) in fields) {
+                out.writeBytes("--$boundary\r\n")
+                out.writeBytes("Content-Disposition: form-data; name=\"$k\"\r\n\r\n")
+                out.write(v.toByteArray(Charsets.UTF_8))
+                out.writeBytes("\r\n")
+            }
+            val safeName = file.name.replace("\"", "_")
+            out.writeBytes("--$boundary\r\n")
+            out.writeBytes("Content-Disposition: form-data; name=\"$fileField\"; filename=\"$safeName\"\r\n")
+            out.writeBytes("Content-Type: $mimeType\r\n\r\n")
+            file.inputStream().use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = input.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                }
+            }
+            out.writeBytes("\r\n--$boundary--\r\n")
+            out.flush()
+        }
+        val code = conn.responseCode
+        return if (code == 200 || code == 201) {
+            Triple(code, null, conn.inputStream.bufferedReader().use { it.readText() })
+        } else {
+            var errCode: String? = null
+            try {
+                val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
+                if (!err.isNullOrBlank())
+                    errCode = org.json.JSONObject(err).optJSONObject("error")?.optString("code")?.ifBlank { null }
+            } catch (e: Exception) {}
+            Triple(code, errCode, null)
+        }
+    } finally {
+        runCatching { conn.disconnect() }
+    }
+}
+
 // v204: pinned GET twin of ayxInstallPost, for the website-pairing session
 // poll. Same cert pin, same auth header, same return triple.
 // v293: same dual-base fallback as the POST twin.
@@ -13094,6 +13169,441 @@ private fun buildStatusLinks(raw: String): AnnotatedString = buildAnnotatedStrin
  * starting on a link — reports via [onHoldChange] (hold-to-pause wins
  * over the link: the link only ever fires on a clean tap).
  */
+@Composable
+private fun AyxUpdatesDialog(
+    ctx: Context,
+    annVersion: Int,
+    msgVersion: Int,
+    initialTab: Int,
+    onTabChange: (Int) -> Unit,
+    onPhoneClick: (String) -> Unit,
+    onNotify: (String) -> Unit,
+    onClose: () -> Unit,
+) {
+    val annList = remember(annVersion) { AyxSync.cachedAnnouncements(ctx) }
+    val msgList = remember(msgVersion) { AyxSync.cachedMessages(ctx) }
+    val scope = rememberCoroutineScope()
+    var tab by remember(initialTab) { mutableStateOf(initialTab) }
+    var draft by remember { mutableStateOf("") }
+    var attachedUri by remember { mutableStateOf<Uri?>(null) }
+    var sending by remember { mutableStateOf(false) }
+    var loadingMsgs by remember { mutableStateOf(false) }
+
+    val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        if (uri != null) attachedUri = uri
+    }
+
+    LaunchedEffect(Unit) {
+        loadingMsgs = true
+        withContext(Dispatchers.IO) {
+            AyxSync.syncNow(ctx)
+            AyxSync.refreshMessages(ctx)
+        }
+        loadingMsgs = false
+    }
+
+    val totalReplies = remember(msgList) { msgList.sumOf { it.replies.size } }
+
+    Dialog(
+        onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .heightIn(min = 280.dp, max = 640.dp),
+            shape = uiShapeFor(24),
+            color = dialogBg(),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+            tonalElevation = 8.dp,
+            shadowElevation = 16.dp,
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                // Header
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .background(AYX_GREEN.copy(alpha = 0.12f))
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val dpCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
+                    Avatar(AyxSync.AYX_ADMIN_SENDER, "AyX", dpCache, 42.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "AyX",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "Official updates & direct support",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = onClose) {
+                        AyxIcon(Icons.Filled.Close, "Close")
+                    }
+                }
+
+                // Segmented tabs: Announcements / Messages
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val tabs = listOf(
+                        "Updates (${annList.size})",
+                        if (totalReplies > 0) "Messages ($totalReplies)" else "Messages",
+                    )
+                    tabs.forEachIndexed { idx, label ->
+                        val active = tab == idx
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(uiShapeFor(14))
+                                .clickable { tab = idx; onTabChange(idx) },
+                            color = if (active) AYX_GREEN else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = uiShapeFor(14),
+                        ) {
+                            Box(Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    label,
+                                    color = if (active) Color.Black else MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+
+                if (tab == 0) {
+                    // Announcements tab
+                    Column(
+                        Modifier
+                            .weight(1f, fill = false)
+                            .fillMaxWidth()
+                            .heightIn(max = 430.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        if (annList.isEmpty()) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 36.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "No announcements yet.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        } else {
+                            annList.take(20).forEach { a ->
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = uiShapeFor(16),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f),
+                                    ),
+                                ) {
+                                    Column(
+                                        Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Row(
+                                            Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Surface(
+                                                shape = uiShapeFor(8),
+                                                color = AYX_GREEN.copy(alpha = 0.18f),
+                                            ) {
+                                                Text(
+                                                    "ANNOUNCEMENT",
+                                                    color = AYX_GREEN,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                                )
+                                            }
+                                            if (a.publishedAt > 0L) {
+                                                Text(
+                                                    statusTimeLabel(a.publishedAt),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        val displayTitle = when {
+                                            a.title.isBlank() || a.title.equals("Admin", ignoreCase = true) -> "AyX Update"
+                                            else -> a.title
+                                        }
+                                        Text(
+                                            displayTitle,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        if (a.body.isNotBlank()) {
+                                            LinkText(
+                                                text = a.body,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                onPhoneClick = onPhoneClick,
+                                            )
+                                        }
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                            TextButton(
+                                                onClick = { tab = 1; onTabChange(1) },
+                                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                            ) {
+                                                AyxIcon(Icons.AutoMirrored.Filled.Reply, null, modifier = Modifier.size(16.dp), tint = AYX_GREEN)
+                                                Spacer(Modifier.width(5.dp))
+                                                Text("Message AyX", color = AYX_GREEN, style = MaterialTheme.typography.labelMedium)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Messages + Admin replies tab
+                    Column(
+                        Modifier
+                            .weight(1f, fill = false)
+                            .fillMaxWidth()
+                            .heightIn(max = 440.dp),
+                    ) {
+                        Column(
+                            Modifier
+                                .weight(1f, fill = false)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (loadingMsgs && msgList.isEmpty()) {
+                                Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(modifier = Modifier.size(26.dp), color = AYX_GREEN)
+                                }
+                            } else if (msgList.isEmpty()) {
+                                Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        "Send a message, photo, or video to AyX. Replies from the admin panel appear right here.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                }
+                            } else {
+                                msgList.forEach { m ->
+                                    // Outgoing user message
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                        Surface(
+                                            shape = uiShapeFor(16),
+                                            color = AYX_GREEN.copy(alpha = 0.20f),
+                                            modifier = Modifier.widthIn(max = 280.dp),
+                                        ) {
+                                            Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                if (!m.statusText.isNullOrBlank()) {
+                                                    Surface(
+                                                        shape = uiShapeFor(8),
+                                                        color = Color.Black.copy(alpha = 0.25f),
+                                                    ) {
+                                                        Text(
+                                                            "Status: ${m.statusText}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                        )
+                                                    }
+                                                }
+                                                if (!m.mediaUrl.isNullOrBlank()) {
+                                                    val isVid = (m.mediaMime ?: "").startsWith("video/")
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        AyxIcon(
+                                                            if (isVid) Icons.Filled.Videocam else Icons.Filled.Image,
+                                                            null,
+                                                            tint = AYX_GREEN,
+                                                            modifier = Modifier.size(16.dp),
+                                                        )
+                                                        Spacer(Modifier.width(6.dp))
+                                                        Text(
+                                                            if (isVid) "Video attachment" else "Image attachment",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = AYX_GREEN,
+                                                        )
+                                                    }
+                                                }
+                                                if (m.body.isNotBlank()) {
+                                                    LinkText(
+                                                        text = m.body,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        onPhoneClick = onPhoneClick,
+                                                    )
+                                                }
+                                                if (m.createdAt > 0L) {
+                                                    Text(
+                                                        statusTimeLabel(m.createdAt),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.align(Alignment.End),
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // Incoming admin replies
+                                    m.replies.forEach { r ->
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                                            Surface(
+                                                shape = uiShapeFor(16),
+                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                                modifier = Modifier.widthIn(max = 280.dp),
+                                            ) {
+                                                Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                    Text(
+                                                        "AyX",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = AYX_GREEN,
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                    LinkText(
+                                                        text = r.body,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        onPhoneClick = onPhoneClick,
+                                                    )
+                                                    if (r.createdAt > 0L) {
+                                                        Text(
+                                                            statusTimeLabel(r.createdAt),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.align(Alignment.End),
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+
+                        if (attachedUri != null) {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Surface(
+                                    shape = uiShapeFor(10),
+                                    color = AYX_GREEN.copy(alpha = 0.16f),
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        val isVid = (ctx.contentResolver.getType(attachedUri!!) ?: "").startsWith("video/")
+                                        AyxIcon(
+                                            if (isVid) Icons.Filled.Videocam else Icons.Filled.Image,
+                                            null,
+                                            tint = AYX_GREEN,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            if (isVid) "Video attached" else "Image attached",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = AYX_GREEN,
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        AyxIcon(
+                                            Icons.Filled.Close,
+                                            "Remove",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp).clickable { attachedUri = null },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                                },
+                                enabled = !sending,
+                            ) {
+                                AyxIcon(Icons.Filled.AttachFile, "Attach media", tint = AYX_GREEN)
+                            }
+                            OutlinedTextField(
+                                value = draft,
+                                onValueChange = { draft = it },
+                                placeholder = { Text("Write to AyX…", style = MaterialTheme.typography.bodySmall) },
+                                maxLines = 3,
+                                shape = uiShapeFor(18),
+                                modifier = Modifier.weight(1f),
+                            )
+                            FilledIconButton(
+                                onClick = {
+                                    if (sending || (draft.isBlank() && attachedUri == null)) return@FilledIconButton
+                                    val txt = draft.trim()
+                                    val uri = attachedUri
+                                    sending = true
+                                    scope.launch {
+                                        val res = withContext(Dispatchers.IO) {
+                                            AyxSync.sendUserMessage(ctx, txt, kind = "feedback", mediaUri = uri)
+                                        }
+                                        sending = false
+                                        if (res.first) {
+                                            draft = ""
+                                            attachedUri = null
+                                            onNotify("Sent to AyX")
+                                        } else {
+                                            onNotify(res.second)
+                                        }
+                                    }
+                                },
+                                enabled = !sending && (draft.isNotBlank() || attachedUri != null),
+                            ) {
+                                if (sending) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                                } else {
+                                    AyxIcon(Icons.AutoMirrored.Filled.Send, "Send")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 private fun StatusLinkText(
     text: String,
     style: androidx.compose.ui.text.TextStyle,
@@ -13104,6 +13614,7 @@ private fun StatusLinkText(
     onNavTap: (Float) -> Unit,
     onHoldChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    onOverflowChange: (Boolean) -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val annotated = remember(text) { buildStatusLinks(text) }
@@ -13116,7 +13627,7 @@ private fun StatusLinkText(
         textAlign = textAlign,
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
-        onTextLayout = { layout = it },
+        onTextLayout = { layout = it; onOverflowChange(it.hasVisualOverflow) },
         modifier = modifier.pointerInput(annotated) {
             detectTapGestures(
                 onTap = { pos ->
@@ -13189,7 +13700,7 @@ private fun MusicStickerChip(title: String, artist: String, modifier: Modifier =
 }
 
 @Composable
-private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: String, dpCache: MutableMap<String, ImageBitmap?>, onDownload: (GatewayClient.StatusItem) -> Unit, onDeleteStatus: (String) -> Unit, onReply: (String, String) -> Unit, onSeen: (GatewayClient.StatusItem) -> Unit, onForwardStatus: (String) -> Unit = {}, onOpenChat: ((String) -> Unit)? = null, onClose: () -> Unit, startStatusId: String? = null) {
+private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: String, dpCache: MutableMap<String, ImageBitmap?>, onDownload: (GatewayClient.StatusItem) -> Unit, onDeleteStatus: (String) -> Unit, onReply: (String, String) -> Unit, onSeen: (GatewayClient.StatusItem) -> Unit, onForwardStatus: (String) -> Unit = {}, onOpenChat: ((String) -> Unit)? = null, onRefreshStatuses: () -> Unit = {}, onOpenAyxUpdates: () -> Unit = {}, onClose: () -> Unit, startStatusId: String? = null) {
     val groups = remember(statuses) {
         statuses.groupBy { it.sender }.entries
             .sortedWith(compareByDescending<Map.Entry<String, List<GatewayClient.StatusItem>>> { e -> e.value.any { it.mine } }.thenByDescending { e -> e.value.maxOf { it.ts } })
@@ -13307,6 +13818,19 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
     var imgLoading by remember(st.mediaName, si, ii) { mutableStateOf(st.mediaName != null && st.mediaType != "video") }
     var reloadKey by remember(st.mediaName, si, ii) { mutableStateOf(0) }
     var fullLoaded by remember(st.mediaName, si, ii) { mutableStateOf(false) }
+    val viewerScope = rememberCoroutineScope()
+    var videoError by remember(st.mediaName, si, ii, reloadKey) { mutableStateOf(false) }
+    var captionExpanded by remember(si, ii) { mutableStateOf(false) }
+    var captionOverflow by remember(si, ii) { mutableStateOf(false) }
+    var showRepostConfirm by remember(si, ii) { mutableStateOf(false) }
+    var repostCaption by remember(si, ii) { mutableStateOf(st.text) }
+    var repostBusy by remember { mutableStateOf(false) }
+    val likedState = remember { mutableStateMapOf<String, Boolean>() }
+    var adminMediaUri by remember(si, ii) { mutableStateOf<Uri?>(null) }
+    var adminSending by remember { mutableStateOf(false) }
+    val adminMediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        if (uri != null) adminMediaUri = uri
+    }
     // v144: pinch-zoom for this status's image/video (fresh per item).
     // The tap zones below consult it so zooming never navigates.
     val zoom = remember(si, ii) { ViewerZoom() }
@@ -13342,12 +13866,17 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
         val dur = 10000L; val step = 40L; var elapsed = 0L
         while (elapsed < dur) {
             delay(step)
-            if (showViewers) continue   // paused while the viewers sheet is open
-            if (held) continue   // v146: hold-to-pause freezes the countdown too
+            if (showViewers || held || captionExpanded || showRepostConfirm || adminMediaUri != null || adminSending) continue
             elapsed += step; progress = (elapsed.toFloat() / dur).coerceIn(0f, 1f)
             if (replyText.isNotBlank()) return@LaunchedEffect
         }
         goNextLive()
+    }
+    LaunchedEffect(st.mediaName, si, ii, reloadKey, videoReady) {
+        if (st.mediaType == "video" && st.mediaName != null && !videoReady) {
+            delay(12_000L)
+            if (!videoReady) videoError = true
+        }
     }
     // video: drive the top bar from REAL playback position so it never looks stuck
     LaunchedEffect(exoPlayer, videoReady, si, ii) {
@@ -13360,13 +13889,11 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
     }
 
     // video: pause while the viewers sheet is open, the user is
-    // holding (v146 hold-to-pause), or the app is not in the
-    // foreground (v158: a prepare landing after ON_PAUSE used to
-    // re-play the video in the background through this very effect);
-    // resume when all clear
-    LaunchedEffect(showViewers, held, exoPlayer, videoReady, foreground) {
+    // holding (v146 hold-to-pause), reading expanded caption, reposting, or backgrounded
+    LaunchedEffect(showViewers, held, exoPlayer, videoReady, foreground, captionExpanded, showRepostConfirm, adminMediaUri, adminSending) {
         val pl = exoPlayer ?: return@LaunchedEffect
-        if (showViewers || held || !foreground) runCatching { pl.pause() } else if (videoReady) runCatching { pl.play() }
+        if (showViewers || held || !foreground || captionExpanded || showRepostConfirm || adminMediaUri != null || adminSending) runCatching { pl.pause() }
+        else if (videoReady) runCatching { pl.play() }
     }
     // v282 (Nagram): mute toggle drives the video player's volume.
     LaunchedEffect(muted, exoPlayer) { exoPlayer?.let { runCatching { it.volume = if (muted) 0f else 1f } } }
@@ -13420,26 +13947,26 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                         }
                     }
                 } else if (st.mediaType == "video" && st.mediaName != null) {
-                    key(si, ii, st.mediaName) {
-                        // v144: zoom gestures sit on a wrapping Box (pure
-                        // Compose node) rather than on the player view
-                        // itself — the graphicsLayer scales the whole
-                        // player surface, playback untouched.
-                        Box(Modifier.fillMaxSize().viewerGestures(zoom, doubleTap = false)) {
-                            ExoVideoPlayer(
-                                uri = Uri.parse(StatusMediaCache.localUri(ctx, st.mediaName) ?: GatewayClient.mediaUrl(st.mediaName!!)),
-                                headers = buildMap { GatewayAuth.token()?.let { put("X-Api-Token", it) } },
-                                modifier = Modifier.fillMaxSize(),
-                                autoPlay = true,
-                                onPlayer = { exoPlayer = it },
-                                onReady = { videoReady = true },
-                                onCompletion = { goNextLive() },
-                                onError = { goNextLive() },   // failed video -> skip instead of black screen
-                            )
+                    key(si, ii, st.mediaName, reloadKey) {
+                        val vThumb = remember(st.thumb) { decodeThumb(st.thumb) }
+                        if (!videoError) {
+                            Box(Modifier.fillMaxSize().viewerGestures(zoom, doubleTap = false)) {
+                                ExoVideoPlayer(
+                                    uri = Uri.parse(StatusMediaCache.localUri(ctx, st.mediaName) ?: GatewayClient.mediaUrl(st.mediaName!!)),
+                                    headers = buildMap { GatewayAuth.token()?.let { put("X-Api-Token", it) } },
+                                    modifier = Modifier.fillMaxSize(),
+                                    autoPlay = true,
+                                    onPlayer = { exoPlayer = it },
+                                    onReady = { videoReady = true; videoError = false },
+                                    onCompletion = { goNextLive() },
+                                    onError = { videoError = true },
+                                )
+                            }
                         }
-                        // C4: show a spinner while the video buffers — previously
-                        // it was a black screen with no feedback (felt like "lag").
-                        if (!videoReady) {
+                        if (!videoReady && !videoError) {
+                            if (vThumb != null) {
+                                Image(vThumb, null, Modifier.fillMaxSize().blur(12.dp), contentScale = ContentScale.Fit, alpha = 0.65f)
+                            }
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                 CircularProgressIndicator(color = Color.White.copy(alpha = 0.7f))
                             }
@@ -13520,15 +14047,48 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                 // (zone weights 1 : 2 → boundary at 1/3).
                 if (st.mediaType == null && st.mediaName == null) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        StatusLinkText(
-                            text = st.text.ifBlank { "…" },
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold,
-                            onNavTap = { f -> zoneTapLive(f >= 1f / 3f) },
-                            onHoldChange = { held = it },
-                            modifier = Modifier.padding(28.dp),
-                        )
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 520.dp)
+                                .verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            StatusLinkText(
+                                text = st.text.ifBlank { " " },
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                onNavTap = { f -> zoneTapLive(f >= 1f / 3f) },
+                                onHoldChange = { held = it },
+                                modifier = Modifier.padding(28.dp),
+                            )
+                        }
+                    }
+                }
+                if (st.mediaType == "video" && videoError && !held) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = Color.Black.copy(alpha = 0.75f),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                        ) {
+                            Column(
+                                Modifier.padding(horizontal = 22.dp, vertical = 16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text("Video couldn't load", color = Color.White, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    TextButton(onClick = { videoReady = false; videoError = false; reloadKey++ }) {
+                                        Text("Retry", color = Color(0xFF25D366), fontWeight = FontWeight.Bold)
+                                    }
+                                    TextButton(onClick = { goNextLive() }) {
+                                        Text("Next", color = Color.White.copy(alpha = 0.85f))
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 // v146: while held, the chrome (header + bottom stack)
@@ -13639,7 +14199,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                         // V1/V2: 3-dot menu replaces the X button and inline actions.
                         var viewerMenu by remember { mutableStateOf(false) }
                         val vctx = LocalContext.current
-                        if (myMine || !isAdminStatus || st.mediaName != null) Box {
+                        Box {
                             IconButton(onClick = { viewerMenu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = Color.White) }
                             DropdownMenu(expanded = viewerMenu, onDismissRequest = { viewerMenu = false }) {
                                 if (myMine) {
@@ -13662,6 +14222,10 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                                     if (st.mediaName != null) DropdownMenuItem(
                                         text = { Text("Download") },
                                         onClick = { viewerMenu = false; onDownload(st) }
+                                    )
+                                    if (isAdminStatus) DropdownMenuItem(
+                                        text = { Text("Updates & messages") },
+                                        onClick = { viewerMenu = false; onOpenAyxUpdates() }
                                     )
                                     if (!isAdminStatus) DropdownMenuItem(
                                         text = { Text(if (StatusFlags.isMuted(group.first)) "Unmute status" else "Mute status") },
@@ -13699,30 +14263,74 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                         Box(
                             Modifier.fillMaxWidth().padding(horizontal = 6.dp)
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(Color.Black.copy(alpha = 0.48f))
+                                .background(Color.Black.copy(alpha = if (captionExpanded) 0.72f else 0.48f))
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
-                            contentAlignment = Alignment.Center
                         ) {
-                            // v291 (FIX 4): caption BIGGER (17.sp, was 14.sp
-                            // bodyMedium) with one more visible line, so it
-                            // reads clearly without zooming.
-                            // v146: links in the caption are tappable
-                            // (StatusLinkText); plain taps forward to the
-                            // viewer's zone logic, holds hold-to-pause.
-                            StatusLinkText(
-                                text = st.text,
-                                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp),
-                                color = Color.White,
-                                maxLines = 5,
-                                onNavTap = { f -> zoneTapLive(f >= 1f / 3f) },
-                                onHoldChange = { held = it },
-                            )
+                            if (captionExpanded) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    Column(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 300.dp)
+                                            .verticalScroll(rememberScrollState()),
+                                    ) {
+                                        StatusLinkText(
+                                            text = st.text,
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp),
+                                            color = Color.White,
+                                            textAlign = TextAlign.Start,
+                                            maxLines = Int.MAX_VALUE,
+                                            onNavTap = { f -> zoneTapLive(f >= 1f / 3f) },
+                                            onHoldChange = { held = it },
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        "less",
+                                        color = Color(0xFF25D366),
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .align(Alignment.End)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable { captionExpanded = false }
+                                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                                    )
+                                }
+                            } else {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.Bottom,
+                                ) {
+                                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                        StatusLinkText(
+                                            text = st.text,
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 17.sp),
+                                            color = Color.White,
+                                            maxLines = 5,
+                                            onNavTap = { f -> zoneTapLive(f >= 1f / 3f) },
+                                            onHoldChange = { held = it },
+                                            onOverflowChange = { captionOverflow = it },
+                                        )
+                                    }
+                                    if (captionOverflow) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            "more",
+                                            color = Color(0xFF25D366),
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(Color.White.copy(alpha = 0.14f))
+                                                .clickable { captionExpanded = true }
+                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
-                        // v146: extra clearance so the caption rides
-                        // clearly ABOVE the reply pill / Viewed-by row
-                        // and can never crowd or overlap it.
-                        // v291 (FIX 4): 14.dp, was 10.dp — the caption box
-                        // sits a little higher above the reply input.
                         Spacer(Modifier.height(14.dp))
                     }
                     if (myMine) {
@@ -13734,7 +14342,8 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                             Text(if (st.viewCount > 0) "Viewed by ${st.viewCount}" else "Viewed by", color = Color.White, style = MaterialTheme.typography.labelMedium)
                         }
                     } else if (!isAdminStatus) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        val isLiked = st.id?.let { likedState[it] } ?: st.likedByMe
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (TextAnimSettings.enabled.value) {
                                 AnimatedOutlinedField(replyText, { replyText = it }, placeholderText = "Reply to status…", singleLine = true, shape = uiShapeFor(26),
                                     textColor = Color.White, hintColor = Color.White.copy(alpha = 0.6f), accentColor = Color.White,
@@ -13748,10 +14357,224 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                                         focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White),
                                     modifier = Modifier.weight(1f))
                             }
-                            Spacer(Modifier.width(8.dp))
-                            FilledIconButton(onClick = { if (replyText.isNotBlank()) { onReply(group.first, replyText.trim()); replyText = "" } }, enabled = replyText.isNotBlank()) { AyxIcon(Icons.AutoMirrored.Filled.Send, "send") }
+                            if (replyText.isNotBlank()) {
+                                FilledIconButton(onClick = { onReply(group.first, replyText.trim()); replyText = "" }) {
+                                    AyxIcon(Icons.AutoMirrored.Filled.Send, "send")
+                                }
+                            } else {
+                                Surface(
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(CircleShape)
+                                        .clickable { repostCaption = st.text; showRepostConfirm = true },
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.48f),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        AyxIcon(Icons.Filled.Repeat, "Repost status", tint = Color.White, modifier = Modifier.size(21.dp))
+                                    }
+                                }
+                                Surface(
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            val sid = st.id ?: return@clickable
+                                            val nextLiked = !isLiked
+                                            likedState[sid] = nextLiked
+                                            StatusData.setLiked(sid, nextLiked, if (nextLiked) "💚" else "")
+                                            viewerScope.launch {
+                                                val (ok, err) = GatewayClient.reactStatus(sid, group.first, if (nextLiked) "💚" else "")
+                                                if (ok) {
+                                                    Toast.makeText(ctx, if (nextLiked) "Liked status 💚" else "Like removed", Toast.LENGTH_SHORT).show()
+                                                    onRefreshStatuses()
+                                                } else {
+                                                    likedState[sid] = !nextLiked
+                                                    StatusData.setLiked(sid, !nextLiked, if (!nextLiked) "💚" else "")
+                                                    Toast.makeText(ctx, err.ifBlank { "Couldn't send like" }, Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        },
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.48f),
+                                    border = androidx.compose.foundation.BorderStroke(
+                                        1.dp,
+                                        if (isLiked) Color(0xFF25D366).copy(alpha = 0.7f) else Color.White.copy(alpha = 0.22f),
+                                    ),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        AyxIcon(
+                                            if (isLiked) Icons.Filled.Favorite else Icons.Filled.FavoriteBorder,
+                                            "Like status",
+                                            tint = if (isLiked) Color(0xFF25D366) else Color.White,
+                                            modifier = Modifier.size(21.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // Admin AyX status: reply text + optional image/video upload + repost
+                        if (adminMediaUri != null) {
+                            val isVid = (ctx.contentResolver.getType(adminMediaUri!!) ?: "").startsWith("video/")
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color.Black.copy(alpha = 0.65f),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF25D366).copy(alpha = 0.5f)),
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    AyxIcon(if (isVid) Icons.Filled.Videocam else Icons.Filled.Image, null, tint = Color(0xFF25D366), modifier = Modifier.size(16.dp))
+                                    Text(if (isVid) "Video ready to send" else "Image ready to send", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                                    AyxIcon(Icons.Filled.Close, "Remove", tint = Color.White.copy(alpha = 0.75f), modifier = Modifier.size(16.dp).clickable { adminMediaUri = null })
+                                }
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Surface(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = !adminSending) {
+                                        adminMediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+                                    },
+                                shape = CircleShape,
+                                color = Color.Black.copy(alpha = 0.48f),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    AyxIcon(Icons.Filled.AttachFile, "Attach photo or video", tint = Color.White, modifier = Modifier.size(21.dp))
+                                }
+                            }
+                            if (TextAnimSettings.enabled.value) {
+                                AnimatedOutlinedField(replyText, { replyText = it }, placeholderText = "Reply to AyX…", singleLine = true, shape = uiShapeFor(26),
+                                    textColor = Color.White, hintColor = Color.White.copy(alpha = 0.6f), accentColor = Color.White,
+                                    borderColor = Color.White.copy(alpha = 0.25f), focusedBorderColor = Color.White.copy(alpha = 0.4f),
+                                    containerColor = Color.Black.copy(alpha = 0.4f),
+                                    modifier = Modifier.weight(1f))
+                            } else {
+                                OutlinedTextField(replyText, { replyText = it }, placeholder = { Text("Reply to AyX…", color = Color.White.copy(alpha = 0.6f)) }, singleLine = true, shape = uiShapeFor(26),
+                                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color.White.copy(alpha = 0.4f), unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                                        focusedContainerColor = Color.Black.copy(alpha = 0.4f), unfocusedContainerColor = Color.Black.copy(alpha = 0.4f),
+                                        focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White),
+                                    modifier = Modifier.weight(1f))
+                            }
+                            if (replyText.isNotBlank() || adminMediaUri != null) {
+                                FilledIconButton(
+                                    onClick = {
+                                        if (adminSending) return@FilledIconButton
+                                        val txt = replyText.trim()
+                                        val uri = adminMediaUri
+                                        adminSending = true
+                                        viewerScope.launch {
+                                            val res = withContext(Dispatchers.IO) {
+                                                AyxSync.sendUserMessage(ctx, txt, kind = "feedback", mediaUri = uri, statusId = st.id, statusText = st.text)
+                                            }
+                                            adminSending = false
+                                            if (res.first) {
+                                                replyText = ""
+                                                adminMediaUri = null
+                                                Toast.makeText(ctx, "✅ Reply sent to AyX", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(ctx, res.second, Toast.LENGTH_SHORT).show()
+                                            }
+                                        }
+                                    },
+                                    enabled = !adminSending,
+                                ) {
+                                    if (adminSending) CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                                    else AyxIcon(Icons.AutoMirrored.Filled.Send, "send")
+                                }
+                            } else {
+                                Surface(
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .clip(CircleShape)
+                                        .clickable { repostCaption = st.text; showRepostConfirm = true },
+                                    shape = CircleShape,
+                                    color = Color.Black.copy(alpha = 0.48f),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        AyxIcon(Icons.Filled.Repeat, "Repost status", tint = Color.White, modifier = Modifier.size(21.dp))
+                                    }
+                                }
+                            }
                         }
                     }
+                }
+                if (showRepostConfirm) {
+                    AlertDialog(
+                        onDismissRequest = { if (!repostBusy) showRepostConfirm = false },
+                        containerColor = dialogBg(),
+                        title = { Text("Repost to My Status?") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("This will post to your WhatsApp status contacts.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                OutlinedTextField(
+                                    value = repostCaption,
+                                    onValueChange = { repostCaption = it },
+                                    label = { Text(if (st.mediaName != null) "Caption (optional)" else "Status text") },
+                                    maxLines = 4,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        },
+                        confirmButton = {
+                            TextButton(
+                                enabled = !repostBusy && (st.mediaName != null || repostCaption.isNotBlank()),
+                                onClick = {
+                                    repostBusy = true
+                                    viewerScope.launch {
+                                        val res: Pair<Boolean, String> = if (isAdminStatus) {
+                                            val mn = st.mediaName
+                                            if (mn != null) {
+                                                val src = StatusMediaCache.fileFor(ctx, mn)
+                                                if (!src.exists() || src.length() <= 0L) {
+                                                    false to "Status media not downloaded yet"
+                                                } else {
+                                                    val ext = if (st.mediaType == "video") "mp4" else "jpg"
+                                                    val tmp = withContext(Dispatchers.IO) {
+                                                        File(ctx.cacheDir, "repost_${System.currentTimeMillis()}.$ext").also { src.copyTo(it, overwrite = true) }
+                                                    }
+                                                    GatewayClient.postStatusFile(st.mediaType ?: "image", tmp, repostCaption.trim(), "all", emptyList())
+                                                }
+                                            } else {
+                                                GatewayClient.postTextStatus(repostCaption.trim().ifBlank { st.text }, st.bg ?: "#000000", "all", emptyList())
+                                            }
+                                        } else {
+                                            GatewayClient.repostStatus(
+                                                id = st.id,
+                                                sender = group.first,
+                                                caption = repostCaption,
+                                                mediaName = st.mediaName,
+                                                mediaType = st.mediaType,
+                                                text = st.text,
+                                                bg = st.bg,
+                                                songTitle = st.songTitle,
+                                                songArtist = st.songArtist,
+                                            )
+                                        }
+                                        repostBusy = false
+                                        showRepostConfirm = false
+                                        if (res.first) {
+                                            Toast.makeText(ctx, "✅ Reposted to your status", Toast.LENGTH_SHORT).show()
+                                            onRefreshStatuses()
+                                        } else {
+                                            Toast.makeText(ctx, "❌ " + res.second.ifBlank { "Repost failed" }, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                            ) { Text(if (repostBusy) "Posting…" else "Repost", color = AYX_GREEN) }
+                        },
+                        dismissButton = {
+                            TextButton(enabled = !repostBusy, onClick = { showRepostConfirm = false }) { Text("Cancel") }
+                        },
+                    )
                 }
                 confirmDelete?.let { id ->
                     AlertDialog(onDismissRequest = { confirmDelete = null },

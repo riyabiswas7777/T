@@ -5,9 +5,10 @@
 // bytes, (3) size limit. Mismatches are rejected with 422 and the temp file
 // is deleted.
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createReadStream, promises as fs } from 'node:fs';
 import path from 'node:path';
+import multer from 'multer';
 import { get, all, insertRow, updateById, deleteById, newId, nowIso } from '../db.js';
 import { config } from '../config.js';
 
@@ -93,6 +94,39 @@ export function tmpDir() {
   return path.join(uploadDir(), 'tmp');
 }
 
+export function createMediaUpload() {
+  return multer({
+    storage: multer.diskStorage({
+      destination: (req, file, cb) => cb(null, tmpDir()),
+      filename: (req, file, cb) => cb(null, `${randomUUID()}.tmp`),
+    }),
+    limits: { fileSize: config.maxUploadMb * 1024 * 1024, files: 1 },
+    fileFilter: (req, file, cb) => {
+      if (ALLOWED_MIME.has(file.mimetype)) return cb(null, true);
+      const err = new Error(`MIME type not allowed: ${file.mimetype}`);
+      err.status = 422;
+      err.code = 'unsupported_media_type';
+      cb(err);
+    },
+  });
+}
+
+export async function streamMediaAsset(res, asset) {
+  const filePath = path.join(uploadDir(), asset.filename);
+  try {
+    await fs.access(filePath);
+  } catch {
+    res.status(404).json({ error: { code: 'not_found', message: 'Media not found.' } });
+    return false;
+  }
+  res.setHeader('Content-Type', asset.mime);
+  res.setHeader('Content-Length', asset.sizeBytes);
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.setHeader('Content-Disposition', `inline; filename="${asset.filename}"`);
+  createReadStream(filePath).pipe(res);
+  return true;
+}
+
 /**
  * Validate a multer temp file and promote it into the media library.
  * Returns the MediaAsset row. Throws { status, code, message } on failure.
@@ -169,7 +203,8 @@ export async function cleanupOrphanMedia() {
     'media_assets',
     `SELECT * FROM media_assets
       WHERE created_at < ?
-        AND NOT EXISTS (SELECT 1 FROM statuses WHERE media_id = media_assets.id)`,
+        AND NOT EXISTS (SELECT 1 FROM statuses WHERE media_id = media_assets.id)
+        AND NOT EXISTS (SELECT 1 FROM user_messages WHERE media_id = media_assets.id)`,
     [oneHourAgo]
   );
   let removed = 0;

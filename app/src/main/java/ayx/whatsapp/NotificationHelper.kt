@@ -33,6 +33,7 @@ object AppNav {
     // the pending chat then opens once the new account is registered.
     val pendingOpenAccount = mutableStateOf<String?>(null)
     val pendingOpenAyxUpdates = mutableStateOf(false)
+    val pendingOpenAyxUpdatesTab = mutableStateOf(0)
 }
 
 object NotificationHelper {
@@ -48,6 +49,7 @@ object NotificationHelper {
     /** AyX Group system channel — dedicated "AyX updates" announcements, NOT a chat. */
     const val CHANNEL_UPDATES = "ayx_updates"
     const val EXTRA_OPEN_AYX_UPDATES = "open_ayx_updates"
+    const val EXTRA_OPEN_AYX_TAB = "open_ayx_tab"
 
     /** v306: quiet channel for the gateway foreground-service notice. */
     const val CHANNEL_GATEWAY = "gateway"
@@ -126,11 +128,18 @@ object NotificationHelper {
      * by the user. Notification id is stable per announcement so re-delivery
      * updates the same notification instead of stacking duplicates.
      */
-    fun notifyUpdate(ctx: Context, announcementId: String, title: String, body: String) {
+    fun notifyUpdate(
+        ctx: Context,
+        announcementId: String,
+        title: String,
+        body: String,
+        tab: Int = if (announcementId.startsWith("reply_")) 1 else 0,
+    ) {
         ensureUpdatesChannel(ctx)
         val id = ("ayx_update_" + announcementId).hashCode()
         val openIntent = Intent(ctx, MainActivity::class.java)
             .putExtra(EXTRA_OPEN_AYX_UPDATES, true)
+            .putExtra(EXTRA_OPEN_AYX_TAB, tab)
             .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
         val openPending = PendingIntent.getActivity(ctx, id, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)

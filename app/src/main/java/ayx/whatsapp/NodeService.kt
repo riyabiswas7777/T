@@ -125,6 +125,7 @@ class NodeService : Service() {
             return START_NOT_STICKY
         }
         NodeRuntime.ensureStarted(applicationContext)
+        AyxUpdatesWorker.enqueue(applicationContext)
         startNotifPolling()
         return START_STICKY
     }

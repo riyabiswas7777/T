@@ -40,6 +40,7 @@ class NodeRestartReceiver : BroadcastReceiver() {
                 return
             }
             ChatStyle.init(ctx)
+            AyxUpdatesWorker.enqueue(ctx.applicationContext)
             if (!ChatStyle.runBackground.value) {
                 Log.i(TAG, "restart skipped: Run in background OFF")
                 return

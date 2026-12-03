@@ -5,6 +5,7 @@
 // own messages) — private events are only ever served to their owner.
 
 import { get, insertRow, nowIso } from '../db.js';
+import { config } from '../config.js';
 
 export async function emitEvent({ kind, entity, entityId, installationId = null, payload = null }) {
   // Append-only event log; id is AUTOINCREMENT (monotonic cursor).
@@ -52,12 +53,17 @@ export function serializeStatus(s, apiPublicBase) {
   };
 }
 
-export function serializeMessage(m) {
+export function serializeMessage(m, apiPublicBase = config.apiPublicBase) {
   return {
     id: m.id,
     body: m.body,
     kind: m.kind,
     status: m.status,
+    media_id: m.mediaId ?? null,
+    media_url: m.mediaId ? `${apiPublicBase}/v1/media/${m.mediaId}` : null,
+    media_mime: m.mediaMime ?? null,
+    status_id: m.statusId ?? null,
+    status_text: m.statusText ?? null,
     created_at: m.createdAt,
     replies: (m.replies ?? []).map((r) => ({
       id: r.id,

@@ -1,8 +1,6 @@
 // Public + installation-authenticated client endpoints:
 // health, bootstrap, incremental sync, announcements, statuses, media.
 
-import { createReadStream, promises as fs } from 'node:fs';
-import path from 'node:path';
 import { Router } from 'express';
 import { z } from 'zod';
 import { get, all, run, insertRow, transaction, nowIso } from '../db.js';
@@ -17,8 +15,9 @@ import {
   maxEventId,
   serializeAnnouncement,
   serializeStatus,
+  serializeMessage,
 } from '../services/sync.js';
-import { uploadDir } from '../services/media.js';
+import { streamMediaAsset } from '../services/media.js';
 
 const router = Router();
 
@@ -143,7 +142,10 @@ router.get('/sync', installationAuth, validate(syncQuery, 'query'), async (req, 
           // Private event — the query already scoped installationId = me.
           const m = get(
             'user_messages',
-            'SELECT * FROM user_messages WHERE id = ? AND installation_id = ?',
+            `SELECT m.*, ma.mime AS media_mime
+               FROM user_messages m
+               LEFT JOIN media_assets ma ON ma.id = m.media_id
+              WHERE m.id = ? AND m.installation_id = ?`,
             [ev.entityId, me]
           );
           if (m) {
@@ -152,14 +154,7 @@ router.get('/sync', installationAuth, validate(syncQuery, 'query'), async (req, 
               'SELECT * FROM admin_replies WHERE message_id = ? ORDER BY created_at ASC',
               [m.id]
             );
-            msgUpsert.push({
-              id: m.id,
-              body: m.body,
-              kind: m.kind,
-              status: m.status,
-              created_at: m.createdAt,
-              replies: replies.map((r) => ({ id: r.id, body: r.body, created_at: r.createdAt })),
-            });
+            msgUpsert.push(serializeMessage({ ...m, replies }, config.apiPublicBase));
           }
           break;
         }
@@ -238,33 +233,29 @@ router.get('/statuses', installationAuth, async (req, res, next) => {
 
 // ---------------------------------------------------------------- media streaming
 
-// GET /v1/media/{id} — installation auth REQUIRED. Only streams media linked
-// to a currently visible (non-expired) status. `Cache-Control: private`.
+// GET /v1/media/{id} — installation auth REQUIRED. Streams media linked
+// to a visible published status OR to the caller's own message. `Cache-Control: private`.
 router.get('/media/:id', installationAuth, async (req, res, next) => {
   try {
     const asset = get('media_assets', 'SELECT * FROM media_assets WHERE id = ?', [req.params.id]);
     if (!asset) {
       return res.status(404).json({ error: { code: 'not_found', message: 'Media not found.' } });
     }
-    const visible = get(
-      null,
-      `SELECT id FROM statuses WHERE media_id = ? AND status = ? AND expires_at > ? LIMIT 1`,
-      [asset.id, 'published', new Date()]
-    );
+    const visible =
+      get(
+        null,
+        `SELECT id FROM statuses WHERE media_id = ? AND status = ? AND expires_at > ? LIMIT 1`,
+        [asset.id, 'published', new Date()]
+      ) ||
+      get(
+        null,
+        `SELECT id FROM user_messages WHERE media_id = ? AND installation_id = ? LIMIT 1`,
+        [asset.id, req.installation.id]
+      );
     if (!visible) {
       return res.status(404).json({ error: { code: 'not_found', message: 'Media not found.' } });
     }
-    const filePath = path.join(uploadDir(), asset.filename);
-    try {
-      await fs.access(filePath);
-    } catch {
-      return res.status(404).json({ error: { code: 'not_found', message: 'Media not found.' } });
-    }
-    res.setHeader('Content-Type', asset.mime);
-    res.setHeader('Content-Length', asset.sizeBytes);
-    res.setHeader('Cache-Control', 'private, max-age=86400');
-    res.setHeader('Content-Disposition', `inline; filename="${asset.filename}"`);
-    createReadStream(filePath).pipe(res);
+    await streamMediaAsset(res, asset);
   } catch (err) {
     next(err);
   }

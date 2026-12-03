@@ -40,6 +40,7 @@ const STATUS_FILE = path.join(DATA_DIR, 'statuses.json')
 const STATUS_DELETED_FILE = path.join(DATA_DIR, 'status-deleted.json')
 const STATUS_VIEWERS_FILE = path.join(DATA_DIR, 'status-viewers.json')
 const STATUS_LIKES_FILE = path.join(DATA_DIR, 'status-likes.json')
+const MY_STATUS_LIKES_FILE = path.join(DATA_DIR, 'my-status-likes.json')
 const AIMEM_FILE = path.join(DATA_DIR, 'aimemory.json')
 // v204: website pairing — custom linked-device name. Stored OUTSIDE AUTH_DIR
 // because POST /pair wipes AUTH_DIR on every fresh pairing.
@@ -294,6 +295,26 @@ const presences = new Map()
 const presenceSubscribed = new Map()   // jid -> last subscribe timestamp (re-subscribes on reconnect or if still empty)
 let statusViewers = {}  // statusId -> { viewerJid: lastViewMs }
 let statusLikes = {}    // statusId -> { viewerJid: emoji }
+let myStatusLikes = {}  // statusId -> emoji I reacted with
+const pendingStatusReceipts = new Map() // statusId -> [{ viewer, ts, emoji, alt, queuedAt }]
+const _statusReceiptDiag = []
+function noteStatusReceiptDiag(tag, id, viewer, tp, ok) {
+  try {
+    _statusReceiptDiag.push({ ts: Date.now(), tag, id: String(id || '').slice(0, 24), viewer: String(viewer || '').slice(0, 28), tp: String(tp || ''), ok: !!ok })
+    if (_statusReceiptDiag.length > 16) _statusReceiptDiag.shift()
+  } catch (_) {}
+}
+try {
+  const loadedMyL = JSON.parse(fs.readFileSync(MY_STATUS_LIKES_FILE, 'utf8'))
+  if (loadedMyL && typeof loadedMyL === 'object') {
+    for (const [sid, em] of Object.entries(loadedMyL)) {
+      if (sid && em) myStatusLikes[sid] = String(em)
+    }
+  }
+} catch (_) { myStatusLikes = {} }
+function saveMyStatusLikes() {
+  try { fs.writeFileSync(MY_STATUS_LIKES_FILE, JSON.stringify(myStatusLikes)) } catch (_) {}
+}
 try {
   const loadedV = JSON.parse(fs.readFileSync(STATUS_VIEWERS_FILE, 'utf8'))
   const cutoffV = Date.now() - 24 * 3600 * 1000
@@ -376,19 +397,55 @@ function collectStatusAudience(audience = 'all', rawSel = []) {
   } catch (_) {}
   return jids.filter(j => /^\d{7,15}@s\.whatsapp\.net$/.test(j))
 }
-function recordStatusView(id, viewerRaw, tsMs, reactionEmoji) {
+let _lastViewerFlushMs = 0
+function flushStatusViewersNow() {
+  try {
+    const cutoff = Date.now() - 24 * 3600 * 1000
+    const out = {}
+    for (const [sid, map] of Object.entries(statusViewers)) {
+      if (!map || typeof map !== 'object') continue
+      const kept = {}
+      for (const [j, t] of Object.entries(map)) {
+        if (typeof t === 'number' && t > cutoff) kept[j] = t
+      }
+      if (Object.keys(kept).length) out[sid] = kept
+    }
+    const ids = Object.keys(out).sort((a, b) => {
+      const va = Object.values(out[a] || {}); const vb = Object.values(out[b] || {})
+      return (vb.length ? Math.max(...vb) : 0) - (va.length ? Math.max(...va) : 0)
+    }).slice(0, 200)
+    const trimmed = {}, trimmedLikes = {}
+    for (const sid of ids) {
+      trimmed[sid] = out[sid]
+      if (statusLikes[sid] && Object.keys(statusLikes[sid]).length) trimmedLikes[sid] = statusLikes[sid]
+    }
+    fs.writeFileSync(STATUS_VIEWERS_FILE, JSON.stringify(trimmed))
+    fs.writeFileSync(STATUS_LIKES_FILE, JSON.stringify(trimmedLikes))
+    _lastViewerFlushMs = Date.now()
+  } catch (_) {}
+}
+try {
+  process.on('SIGTERM', flushStatusViewersNow)
+  process.on('SIGINT', flushStatusViewersNow)
+  process.on('beforeExit', flushStatusViewersNow)
+} catch (_) {}
+
+function recordStatusView(id, viewerRaw, tsMs, reactionEmoji, altRaw) {
   if (!id || !viewerRaw) return
   const b = baseJid(String(viewerRaw))
-  if (!b || b === 'status@broadcast') return
+  if (!b || b === 'status@broadcast' || b.endsWith('@g.us')) return
+  const alt = altRaw ? baseJid(String(altRaw)) : ''
+  if (alt && alt !== 'status@broadcast') learnLid(b, alt)
   const c = canon(b)
   const myIds = myIdentitySet()
-  if (myIds.has(b) || (c && myIds.has(c))) return
-  const key = (c && !c.endsWith('@lid')) ? c : b
+  if (myIds.has(b) || (c && myIds.has(c)) || (alt && (myIds.has(alt) || myIds.has(canon(alt))))) return
+  const key = (c && !c.endsWith('@lid')) ? c : ((alt && !alt.endsWith('@lid')) ? alt : b)
   const t = (tsMs && tsMs > 0) ? tsMs : Date.now()
   if (!statusViewers[id]) statusViewers[id] = {}
-  const alt = (key !== b && statusViewers[id][b]) ? statusViewers[id][b] : 0
-  const prev = Math.max(statusViewers[id][key] || 0, alt)
-  if (alt && key !== b) delete statusViewers[id][b]
+  const altMs = (key !== b && statusViewers[id][b]) ? statusViewers[id][b] : 0
+  const prev = Math.max(statusViewers[id][key] || 0, altMs)
+  if (altMs && key !== b) delete statusViewers[id][b]
+  const isNewViewer = !statusViewers[id][key]
   if (t > prev) statusViewers[id][key] = t
   else if (!statusViewers[id][key] && prev > 0) statusViewers[id][key] = prev
   if (reactionEmoji !== undefined) {
@@ -396,17 +453,19 @@ function recordStatusView(id, viewerRaw, tsMs, reactionEmoji) {
     if (reactionEmoji) statusLikes[id][key] = String(reactionEmoji)
     else delete statusLikes[id][key]
   }
+  if (isNewViewer || reactionEmoji !== undefined) _dataRev++
+  if (isNewViewer && (Date.now() - _lastViewerFlushMs) >= 400) flushStatusViewersNow()
   saveStatusViewersDebounced()
-  if (b.endsWith('@lid') && !lidToPn.has(b)) {
-    resolveLid(b).then(pn => {
+  if (key.endsWith('@lid') && !lidToPn.has(key)) {
+    resolveLid(key).then(pn => {
       if (pn && !pn.endsWith('@lid') && !myIds.has(pn)) {
-        if (statusViewers[id] && statusViewers[id][b]) {
-          statusViewers[id][pn] = Math.max(statusViewers[id][pn] || 0, statusViewers[id][b])
-          delete statusViewers[id][b]
+        if (statusViewers[id] && statusViewers[id][key]) {
+          statusViewers[id][pn] = Math.max(statusViewers[id][pn] || 0, statusViewers[id][key])
+          delete statusViewers[id][key]
         }
-        if (statusLikes[id] && statusLikes[id][b]) {
-          statusLikes[id][pn] = statusLikes[id][b]
-          delete statusLikes[id][b]
+        if (statusLikes[id] && statusLikes[id][key]) {
+          statusLikes[id][pn] = statusLikes[id][key]
+          delete statusLikes[id][key]
         }
         saveStatusViewersDebounced()
       }
@@ -2117,27 +2176,50 @@ async function enrichMedia(msg, entry) {
   entry.media = { name, type, thumb, saved: false }
   if (!entry.text) entry.text = caption
   if (settings.saveMedia || type === 'image' || type === 'video' || type === 'sticker' || (type === 'audio' && settings.aiReplyVoice)) {
-    try {
-      // top-level media downloads via downloadMediaMessage; nested business-header
-      // media (interactive/template/buttons) must download the node directly.
-      const topLevel = !!pickMedia(msg.message)
-      let buf
-      if (topLevel) {
-        buf = await withTimeout(downloadMediaMessage(msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage }), 20000, 'media-dl')
-      } else {
-        buf = await withTimeout((async () => {
-          const stream = await downloadContentFromMessage(node, type)
-          const chunks = []
-          for await (const ch of stream) chunks.push(ch)
-          return Buffer.concat(chunks)
-        })(), 20000, 'media-dl')
+    const outPath = path.join(MEDIA_DIR, name)
+    if (fs.existsSync(outPath)) {
+      try {
+        if (fs.statSync(outPath).size > 0) { entry.media.saved = true; return }
+        fs.unlinkSync(outPath)
+      } catch (_) {}
+    }
+    if (_mediaInflight.has(name)) {
+      const ok = await _mediaInflight.get(name)
+      if (ok) entry.media.saved = true
+      return
+    }
+    const job = (async () => {
+      try {
+        // top-level media downloads via downloadMediaMessage; nested business-header
+        // media (interactive/template/buttons) must download the node directly.
+        const topLevel = !!pickMedia(msg.message)
+        let buf
+        if (topLevel) {
+          buf = await withTimeout(downloadMediaMessage(msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage }), 20000, 'media-dl')
+        } else {
+          buf = await withTimeout((async () => {
+            const stream = await downloadContentFromMessage(node, type)
+            const chunks = []
+            for await (const ch of stream) chunks.push(ch)
+            return Buffer.concat(chunks)
+          })(), 20000, 'media-dl')
+        }
+        if (!buf || !buf.length) return false
+        fs.mkdirSync(MEDIA_DIR, { recursive: true })
+        const tmp = outPath + '.tmp.' + process.pid
+        fs.writeFileSync(tmp, buf)
+        fs.renameSync(tmp, outPath)
+        entry.media.saved = true
+        pruneMediaDir()
+        log('media saved', name, type)
+        return true
+      } catch (e) {
+        log('media dl err', e?.message)
+        return false
       }
-      fs.mkdirSync(MEDIA_DIR, { recursive: true })
-      fs.writeFileSync(path.join(MEDIA_DIR, name), buf)
-      entry.media.saved = true
-      pruneMediaDir()
-      log('media saved', name, type)
-    } catch (e) { log('media dl err', e?.message) }
+    })()
+    _mediaInflight.set(name, job)
+    try { await job } finally { if (_mediaInflight.get(name) === job) _mediaInflight.delete(name) }
   }
 }
 
@@ -2284,6 +2366,18 @@ async function ingestStatusMessage(msg) {
       if (lk && rx && rx.text) recordStatusView(msg.key.id, lk, t, rx.text)
     }
   }
+  if (msg.key.id && pendingStatusReceipts.has(msg.key.id)) {
+    const pend = pendingStatusReceipts.get(msg.key.id) || []
+    pendingStatusReceipts.delete(msg.key.id)
+    for (const p of pend) {
+      recordStatusView(msg.key.id, p.viewer, p.t, undefined, p.alt)
+      noteStatusReceiptDiag('drain', msg.key.id, p.viewer, 'read', true)
+    }
+  }
+  const _hasSong = !!(sEntry.songTitle && String(sEntry.songTitle).trim())
+  const _hasText = !!(sEntry.text && String(sEntry.text).trim())
+  const _hasMedia = !!(sEntry.media && sEntry.media.name)
+  if (!_hasMedia && !_hasText && !_hasSong) return
   upsertStatusEntry(sEntry)
   if (kind) {
     enrichMedia(msg, sEntry)
@@ -2871,10 +2965,12 @@ async function _startSocketInner() {
           const id = k.id
           const rec = u.receipt || {}
           const viewer = rec.userJid || k.participant || k.participantAlt
+          const alt = k.participantAlt || k.participantPn || ''
           const hasRead = rec.readTimestamp !== undefined || rec.playedTimestamp !== undefined
           if (id && viewer && hasRead) {
             const t = toReceiptMs(rec.readTimestamp) || toReceiptMs(rec.playedTimestamp) || Date.now()
-            recordStatusView(id, viewer, t)
+            recordStatusView(id, viewer, t, undefined, alt)
+            noteStatusReceiptDiag('ev-receipt', id, viewer, rec.playedTimestamp !== undefined ? 'played' : 'read', true)
           }
         } else if (k.fromMe && k.id) {
           // normal chat delivery/read receipt -> bump tick status
@@ -2892,30 +2988,63 @@ async function _startSocketInner() {
     sock.ws.on('CB:receipt', (node) => {
       try {
         const attrs = (node && node.attrs) || {}
-        const tp = attrs.type
-        if (tp !== 'read' && tp !== 'played') return
-        markSocketActive()
         const rawItems = []
-        if (Array.isArray(node && node.content)) {
-          for (const ch of node.content) {
+        const collectItems = (arr) => {
+          if (!Array.isArray(arr)) return
+          for (const ch of arr) {
             if (!ch) continue
-            if (ch.tag === 'item' && ch.attrs) rawItems.push(ch.attrs)
-            if (Array.isArray(ch.content)) {
-              for (const sub of ch.content) if (sub && sub.tag === 'item' && sub.attrs) rawItems.push(sub.attrs)
-            }
+            if ((ch.tag === 'item' || ch.tag === 'user' || ch.tag === 'participant') && ch.attrs) rawItems.push(ch.attrs)
+            if (Array.isArray(ch.content)) collectItems(ch.content)
           }
         }
+        collectItems(node && node.content)
         if (attrs.id || rawItems.length === 0) rawItems.unshift(attrs)
         for (const ia of rawItems) {
+          const tp = ia.type || attrs.type || ''
+          if (tp !== 'read' && tp !== 'played' && tp !== 'read-self' && tp !== 'played-self') continue
+          markSocketActive()
           const sid = ia.id || attrs.id
           if (!sid) continue
-          const isSt = attrs.from === 'status@broadcast' || attrs.recipient === 'status@broadcast' || statuses.some(s => s && s.mine && s.id === sid)
-          if (!isSt) continue
-          const viewer = ia.participant || attrs.participant || (attrs.from && attrs.from !== 'status@broadcast' ? attrs.from : '')
+          const isKnownMine = statuses.some(s => s && s.mine && s.id === sid) || statusDeleted.some(s => s && s.mine && s.id === sid)
+          const isKnownSt = isKnownMine || statuses.some(s => s && s.id === sid) || statusDeleted.some(s => s && s.id === sid)
+          const isSt = attrs.from === 'status@broadcast' || attrs.recipient === 'status@broadcast' || ia.recipient === 'status@broadcast' || isKnownSt
+          // read-self/played-self on someone else's status means WE read it, not another viewer
+          if ((tp === 'read-self' || tp === 'played-self') && !isKnownMine) continue
+          const viewer = ia.participant || ia.participant_lid || ia.participant_pn || ia.user_jid || ia.jid || ia.sender_pn || attrs.participant || attrs.participant_lid || attrs.participant_pn || attrs.sender_pn || (attrs.from && attrs.from !== 'status@broadcast' ? attrs.from : '')
+          const alt = ia.participant_pn || ia.participant_lid || attrs.participant_pn || attrs.participant_lid || attrs.sender_pn || ''
+          if (!viewer) continue
           const t = toReceiptMs(ia.t || attrs.t) || Date.now()
-          if (viewer) recordStatusView(sid, viewer, t)
+          if (isSt) {
+            recordStatusView(sid, viewer, t, undefined, alt)
+            noteStatusReceiptDiag('cb-receipt', sid, viewer, tp, true)
+          } else {
+            // Buffer briefly in case the status stanza arrives slightly after an offline receipt on reconnect
+            const arr = pendingStatusReceipts.get(sid) || []
+            arr.push({ viewer, t, alt, queuedAt: Date.now() })
+            if (arr.length <= 200) pendingStatusReceipts.set(sid, arr)
+            if (pendingStatusReceipts.size > 120) { const fk = pendingStatusReceipts.keys().next().value; pendingStatusReceipts.delete(fk) }
+            noteStatusReceiptDiag('cb-pending', sid, viewer, tp, false)
+          }
         }
       } catch (_) {}
+    })
+  } catch (_) {}
+  try {
+    let _lastStatusPdoMs = 0
+    sock.ev.on('connection.update', ({ connection }) => {
+      if (connection !== 'open') return
+      const now = Date.now()
+      if (now - _lastStatusPdoMs < 5 * 60 * 1000) return
+      _lastStatusPdoMs = now
+      setTimeout(async () => {
+        try {
+          if (!sock || status.connection !== 'open' || typeof sock.fetchMessageHistory !== 'function') return
+          const mine = statuses.filter(s => s && s.mine && s.id).sort((a, b) => (a.ts || 0) - (b.ts || 0))
+          if (!mine.length) return
+          const oldest = mine[0]
+          await sock.fetchMessageHistory(50, { remoteJid: 'status@broadcast', id: oldest.id, fromMe: true }, oldest.ts || (Date.now() - 24 * 3600 * 1000))
+        } catch (_) {}
+      }, 4500)
     })
   } catch (_) {}
   // v281: WhatsApp delivers presence under the hidden @lid id for many
@@ -4887,6 +5016,133 @@ app.post('/status/delete', async (req, res) => {
   } catch (e) { res.status(500).json({ ok: false, error: e && e.message }) }
 })
 
+app.post('/status/react', async (req, res) => {
+  try {
+    const id = String(req.body?.id || '').trim()
+    const sender = String(req.body?.sender || '').trim()
+    const reaction = req.body?.reaction !== undefined ? String(req.body.reaction) : '💚'
+    if (!id) return res.status(400).json({ ok: false, error: 'id required' })
+    const raw = rawStore.get(id)
+    const st = statuses.find(s => s && s.id === id)
+    const author = (raw && raw.key && (raw.key.participantAlt || raw.key.participant)) || (st && st.sender) || sender
+    const targetKey = (raw && raw.key)
+      ? { ...raw.key, remoteJid: 'status@broadcast', id: raw.key.id || id, fromMe: false }
+      : { remoteJid: 'status@broadcast', id, fromMe: false, ...(author ? { participant: author } : {}) }
+    if (!targetKey.participant && author) targetKey.participant = author
+    let waOk = true, waErr = ''
+    if (sock && status.connection === 'open') {
+      try {
+        await ensureLive()
+        const candSet = new Set()
+        for (const cand of [raw?.key?.participant, raw?.key?.participantAlt, author, sender, canon(author), canon(sender), pnToLid.get(canon(author)), baseJid(sock?.user?.id), canon(baseJid(sock?.user?.id)), baseJid(sock?.user?.lid)]) {
+          const b = baseJid(cand)
+          if (b && b !== 'status@broadcast') candSet.add(b)
+        }
+        const statusJidList = Array.from(candSet)
+        await sock.sendMessage('status@broadcast', { react: { text: reaction, key: targetKey } }, { statusJidList, broadcast: true })
+        markSocketActive()
+      } catch (e) {
+        waOk = false
+        waErr = (e && e.message) || 'react failed'
+        log('status react err:', waErr)
+      }
+    } else {
+      waOk = false
+      waErr = 'not connected'
+    }
+    if (reaction) myStatusLikes[id] = reaction
+    else delete myStatusLikes[id]
+    saveMyStatusLikes()
+    _dataRev++
+    res.json({ ok: true, waOk, liked: !!reaction, reaction, ...(waErr ? { error: waErr } : {}) })
+  } catch (e) { res.status(500).json({ ok: false, error: e?.message || 'react failed' }) }
+})
+
+app.post('/status/repost', async (req, res) => {
+  try {
+    await ensureLive()
+    if (!sock || status.connection !== 'open') return res.json({ ok: false, error: 'not connected' })
+    const id = String(req.body?.id || '').trim()
+    const st = id ? statuses.find(s => s && s.id === id) : null
+    const raw = id ? rawStore.get(id) : null
+    const reqType = String(req.body?.mediaType || '').trim()
+    const reqMedia = String(req.body?.mediaName || '').trim()
+    const mn = (st && (st.mediaName || (st.media && st.media.name))) || reqMedia || ''
+    const mt = (st && (st.mediaType || (st.media && st.media.type))) || reqType || ''
+    const cap = req.body?.caption !== undefined ? String(req.body.caption) : ((st && st.text) || String(req.body?.text || ''))
+    const bg = String(req.body?.bg || (st && st.bg) || '#128C7E')
+    const songTitle = String(req.body?.songTitle || (st && st.songTitle) || '')
+    const songArtist = String(req.body?.songArtist || (st && st.songArtist) || '')
+    const audience = String(req.body?.audience || 'all')
+    const selJids = Array.isArray(req.body?.jids) ? req.body.jids : []
+    const jids = collectStatusAudience(audience, selJids)
+
+    let content = null
+    let outMediaName = ''
+    let outMediaType = ''
+    if (mn && mt) {
+      const f = path.join(MEDIA_DIR, path.basename(mn))
+      const okFile = await ensureDownloadedMediaFile(f, raw)
+      if (!okFile || !fs.existsSync(f) || fs.statSync(f).size <= 0) {
+        return res.json({ ok: false, error: 'media not available yet' })
+      }
+      if (mt === 'video') {
+        content = { video: { url: f }, mimetype: 'video/mp4', caption: cap }
+        outMediaType = 'video'
+      } else if (mt === 'audio') {
+        const buf = fs.readFileSync(f)
+        const ak = audioKind(buf)
+        content = { audio: { url: f }, mimetype: ak.mime, ptt: ak.ptt }
+        outMediaType = 'audio'
+      } else {
+        content = { image: { url: f }, caption: cap }
+        outMediaType = 'image'
+      }
+    } else if (cap.trim()) {
+      content = { text: cap.trim() }
+    } else {
+      return res.status(400).json({ ok: false, error: 'nothing to repost' })
+    }
+
+    const r = await sendStatusWithUploadRetry(content, { statusJidList: jids, broadcast: true, backgroundColor: outMediaType ? '#000000' : bg, font: 3 })
+    const newId = (r && r.key && r.key.id) || null
+    markSocketActive()
+    if (newId) storeRawSent(newId, r.key, r.message)
+    try {
+      const meJid = (sock && sock.user && sock.user.id) || 'me'
+      if (mn && outMediaType) {
+        const ext = path.extname(mn) || (outMediaType === 'video' ? '.mp4' : (outMediaType === 'audio' ? '.ogg' : '.jpg'))
+        outMediaName = 'own_' + (newId || Date.now()) + ext
+        fs.copyFileSync(path.join(MEDIA_DIR, path.basename(mn)), path.join(MEDIA_DIR, outMediaName))
+      }
+      statuses = statuses.filter(x => !(x.mine && x.id === newId))
+      statuses.unshift({
+        sender: meJid,
+        name: 'My Status',
+        mine: true,
+        id: newId,
+        text: cap,
+        ts: Date.now(),
+        ...(outMediaName ? { mediaName: outMediaName, mediaType: outMediaType } : { bg }),
+        ...(songTitle ? { songTitle, songArtist } : {}),
+      })
+      if (statuses.length > 120) statuses.length = 120
+      saveStatusesDebounced()
+    } catch (_) {}
+    res.json({ ok: true, id: newId })
+  } catch (e) {
+    res.json({ ok: false, error: (e && e.message) || 'repost failed' })
+  }
+})
+
+app.get('/status/receipt-diag', (req, res) => {
+  res.json({
+    diag: _statusReceiptDiag,
+    viewerKeys: Object.keys(statusViewers).length,
+    pendingKeys: pendingStatusReceipts.size,
+  })
+})
+
 app.get('/status/viewers', async (req, res) => {
   try {
     const ids = String(req.query.id || '').split(',').map(x => x.trim()).filter(Boolean)
@@ -4961,7 +5217,13 @@ app.get('/statuses', (req, res) => {
   statuses = statuses.filter(x => x && x.ts && x.ts > cutoff)
   const myIds = myIdentitySet()
   // app reads NESTED media (o.media.{name,type,thumb}); normalise both own-posts (flat) and collected (nested) to nested
-  const items = statuses.slice(0, 120).map(s => {
+  const items = statuses.slice(0, 120).filter(s => {
+    if (!s) return false
+    const mn = s.mediaName || (s.media && s.media.name) || ''
+    const txt = s.text ? String(s.text).trim() : ''
+    const song = s.songTitle ? String(s.songTitle).trim() : ''
+    return !!(mn || txt || song)
+  }).map(s => {
     const mn = s.mediaName || (s.media && s.media.name) || ''
     const mt = s.mediaType || (s.media && s.media.type) || ''
     const th = s.thumb || (s.media && s.media.thumb) || ''
@@ -4969,6 +5231,10 @@ app.get('/statuses', (req, res) => {
     if (mn) out.media = { name: mn, type: mt, thumb: th }
     if (s.bg) out.bg = s.bg   // coloured text status background
     if (s.songTitle) { out.songTitle = s.songTitle; out.songArtist = s.songArtist || '' }   // v276: music sticker
+    if (out.id && myStatusLikes[out.id]) {
+      out.likedByMe = true
+      out.myReaction = myStatusLikes[out.id]
+    }
     if (out.mine && out.id) {
       const seenSet = new Set()
       for (const raw of [...Object.keys(statusViewers[out.id] || {}), ...Object.keys(statusLikes[out.id] || {})]) {
@@ -5073,20 +5339,53 @@ app.get('/messages', (req, res) => {
 app.get('/chats', (req, res) => res.json({ items: chatsList() }))
 app.get('/deleted', (req, res) => res.json({ items: deletedList }))
 
+const _mediaInflight = new Map()
+async function ensureDownloadedMediaFile(f, raw) {
+  try {
+    if (fs.existsSync(f)) {
+      const st = fs.statSync(f)
+      if (st.size > 0) return true
+      try { fs.unlinkSync(f) } catch (_) {}
+    }
+  } catch (_) {}
+  const key = path.basename(f)
+  if (_mediaInflight.has(key)) return _mediaInflight.get(key)
+  const job = (async () => {
+    try {
+      if (!raw || !raw.message || !sock) return false
+      const dlPromise = downloadMediaMessage({ key: raw.key, message: raw.message }, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage })
+      const timeoutPromise = new Promise((_, rej) => setTimeout(() => rej(new Error('media download timeout')), 22000))
+      const buf = await Promise.race([dlPromise, timeoutPromise])
+      if (!buf || !buf.length) return false
+      fs.mkdirSync(path.dirname(f), { recursive: true })
+      const tmp = f + '.tmp.' + process.pid
+      fs.writeFileSync(tmp, buf)
+      fs.renameSync(tmp, f)
+      return true
+    } catch (e) {
+      log('media re-download failed', key, e?.message)
+      return false
+    }
+  })()
+  _mediaInflight.set(key, job)
+  try { return await job } finally { if (_mediaInflight.get(key) === job) _mediaInflight.delete(key) }
+}
 app.get('/media/:name', async (req, res) => {
   const name = path.basename(req.params.name)
   const f = path.join(MEDIA_DIR, name)
-  if (fs.existsSync(f)) return res.sendFile(f)
-  // missing (pruned / cache cleared) -> re-download from the raw message if we still have it
-  const id = name.replace(/\.[^.]+$/, '')
-  const raw = rawStore.get(id)
-  if (raw && raw.message && sock) {
+  if (fs.existsSync(f)) {
     try {
-      const buf = await downloadMediaMessage({ key: raw.key, message: raw.message }, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage })
-      fs.mkdirSync(MEDIA_DIR, { recursive: true })
-      fs.writeFileSync(f, buf)
-      return res.sendFile(f)
-    } catch (e) { log('media re-download failed', name, e?.message) }
+      const st = fs.statSync(f)
+      if (st.size > 0) return res.sendFile(f)
+      fs.unlinkSync(f)
+    } catch (_) {}
+  }
+  const id = name.replace(/\.[^.]+$/, '').replace(/^(own_|st_)/, '')
+  const raw = rawStore.get(id) || rawStore.get(name.replace(/\.[^.]+$/, ''))
+  if (await ensureDownloadedMediaFile(f, raw)) {
+    try {
+      if (fs.existsSync(f) && fs.statSync(f).size > 0) return res.sendFile(f)
+    } catch (_) {}
   }
   res.status(404).end()
 })

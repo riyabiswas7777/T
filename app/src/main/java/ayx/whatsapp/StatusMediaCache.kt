@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 object StatusMediaCache {
     private const val DIR = "status-media"
-    private const val RETRY_MS = 60_000L
+    private const val RETRY_MS = 12_000L
     private const val MAX_AGE_MS = 24L * 3600L * 1000L
 
     private val running = AtomicBoolean(false)
@@ -75,12 +75,9 @@ object StatusMediaCache {
                 val now = System.currentTimeMillis()
                 for (s in items) {
                     val name = s.mediaName ?: continue
-                    // v266: deleted items carry their media name now (the
-                    // gateway tombstone preserves it) — prefetch them too.
-                    // The gateway copy is gone after a revoke, so the file
-                    // downloaded here is the copy the viewer will play.
                     val f = fileFor(ctx, name)
                     live.add(f.name)
+                    if (name.startsWith(AyxSync.AYX_MEDIA_PREFIX)) continue
                     if (f.exists() && f.length() > 0) continue
                     val last = synchronized(lastAttempt) { lastAttempt[name] ?: 0L }
                     if (now - last < RETRY_MS) continue
