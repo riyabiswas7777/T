@@ -4236,11 +4236,22 @@ private fun ChatList(messages: List<GatewayClient.Msg>, chats: List<GatewayClien
                     synth.add(GatewayClient.Msg(AyxSync.AYX_ADMIN_SENDER, "AyX", false, rep.body, rep.createdAt, id = rep.id))
                 }
             }
-            val maxTs = synth.maxOfOrNull { it.ts } ?: 0L
+            val latestSynth = synth.maxByOrNull { it.ts }
             byJid[AyxSync.AYX_ADMIN_SENDER] = ChatRow(
                 jid = AyxSync.AYX_ADMIN_SENDER,
                 msgs = synth,
-                info = GatewayClient.ChatInfo(jid = AyxSync.AYX_ADMIN_SENDER, name = "AyX", unreadCount = ayxUnread, lastTs = maxTs),
+                info = GatewayClient.ChatInfo(
+                    jid = AyxSync.AYX_ADMIN_SENDER,
+                    name = "AyX",
+                    chatName = "AyX",
+                    lastTs = latestSynth?.ts ?: 0L,
+                    lastText = latestSynth?.text ?: "",
+                    lastFromMe = latestSynth?.fromMe ?: false,
+                    lastMediaType = latestSynth?.mediaType ?: "",
+                    archived = false,
+                    muted = false,
+                    unreadCount = ayxUnread,
+                ),
             )
         }
         byJid.values.toList()

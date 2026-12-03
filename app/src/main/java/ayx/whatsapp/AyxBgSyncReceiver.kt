@@ -73,8 +73,11 @@ class AyxBgSyncReceiver : BroadcastReceiver() {
             val am = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    val canExact = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                    val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         runCatching { am.canScheduleExactAlarms() }.getOrDefault(false)
+                    } else {
+                        true
+                    }
                     if (canExact && exempt) {
                         runCatching { am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi) }
                             .onFailure { am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi) }

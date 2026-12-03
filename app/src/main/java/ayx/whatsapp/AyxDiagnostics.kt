@@ -76,6 +76,7 @@ object AyxDiagnostics {
         else -> b.toString()
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
     private fun updateCutoffMs(ctx: Context, list: List<android.app.ApplicationExitInfo>): Long {
         return runCatching {
             val prefs = ctx.getSharedPreferences("ayx_diag_prefs", Context.MODE_PRIVATE)

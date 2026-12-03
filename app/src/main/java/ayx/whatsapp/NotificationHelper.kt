@@ -210,7 +210,7 @@ object NotificationHelper {
 
     fun cancelUpdates(ctx: Context) {
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val mgr = ctx.getSystemService(NotificationManager::class.java) ?: return
                 for (sbn in mgr.activeNotifications) {
                     if (sbn.notification.channelId == CHANNEL_UPDATES) {
