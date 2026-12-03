@@ -3345,6 +3345,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
             AyxAnimatedScreen<String>(targetState = "chat|${AyxSync.AYX_ADMIN_SENDER}", isChat = true) { _ ->
                 AyxSupportChatScreen(
                     dpCache = dpCache,
+                    previewCache = previewCache,
                     wallpaper = chatWp,
                     msgVersion = ayxMsgVer,
                     onBack = { markChatRead(AyxSync.AYX_ADMIN_SENDER); openChat = null },
@@ -10869,20 +10870,28 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                             }
                         }
                         if (activeUp != null) {
-                            val sz = formatUploadBytes(activeUp.bytes).let { if (it.isNotBlank()) " ($it)" else "" }
                             Text(
-                                if (activeUp.stage == "sending") "Delivering ${activeUp.type}$sz…" else "Uploading ${activeUp.type}$sz…",
+                                formatUploadProgressHeadline(activeUp),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = AYX_GREEN,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Spacer(Modifier.height(4.dp))
-                            LinearProgressIndicator(
-                                color = AYX_GREEN,
-                                trackColor = AYX_GREEN.copy(alpha = 0.18f),
-                                modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
-                            )
+                            if (activeUp.progress > 0) {
+                                LinearProgressIndicator(
+                                    progress = { (activeUp.progress / 100f).coerceIn(0.02f, 1f) },
+                                    color = AYX_GREEN,
+                                    trackColor = AYX_GREEN.copy(alpha = 0.18f),
+                                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                                )
+                            } else {
+                                LinearProgressIndicator(
+                                    color = AYX_GREEN,
+                                    trackColor = AYX_GREEN.copy(alpha = 0.18f),
+                                    modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                                )
+                            }
                         } else if (st != null) {
                             val delCount = mine.count { it.deleted }
                             val sub = buildString {

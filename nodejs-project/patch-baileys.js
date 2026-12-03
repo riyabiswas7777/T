@@ -324,3 +324,90 @@ patchFile(path.join('Socket', 'messages-send.js'), [
       '                    const hasKey = !!senderKeyMap[deviceJid];'
   }
 ])
+
+patchFile(path.join('Utils', 'messages-media.js'), [
+  {
+    name: 'pass onProgress and stat file size in uploadWithNodeHttp',
+    marker: 'export const uploadWithNodeHttp = async ({ url, filePath, headers, timeoutMs, agent, onProgress }',
+    target: 'export const uploadWithNodeHttp = async ({ url, filePath, headers, timeoutMs, agent }, redirectCount = 0) => {',
+    replace:
+      'export const uploadWithNodeHttp = async ({ url, filePath, headers, timeoutMs, agent, onProgress }, redirectCount = 0) => {\n' +
+      '    let totalBytes = 0;\n' +
+      "    if (typeof onProgress === 'function') {\n" +
+      '        try {\n' +
+      '            totalBytes = (await fs.stat(filePath)).size;\n' +
+      '        } catch {}\n' +
+      '    }'
+  },
+  {
+    name: 'preserve onProgress on uploadWithNodeHttp redirect',
+    marker: '                    agent,\n' + '                    onProgress\n' + '                }, redirectCount + 1));',
+    target:
+      '                resolve(uploadWithNodeHttp({\n' +
+      '                    url: newUrl,\n' +
+      '                    filePath,\n' +
+      '                    headers,\n' +
+      '                    timeoutMs,\n' +
+      '                    agent\n' +
+      '                }, redirectCount + 1));',
+    replace:
+      '                resolve(uploadWithNodeHttp({\n' +
+      '                    url: newUrl,\n' +
+      '                    filePath,\n' +
+      '                    headers,\n' +
+      '                    timeoutMs,\n' +
+      '                    agent,\n' +
+      '                    onProgress\n' +
+      '                }, redirectCount + 1));'
+  },
+  {
+    name: 'emit upload chunk byte progress from stream in uploadWithNodeHttp',
+    marker: '// AYX_UPLOAD_PROGRESS_STREAM',
+    target:
+      '        const stream = createReadStream(filePath);\n' +
+      '        stream.pipe(req);',
+    replace:
+      '        const stream = createReadStream(filePath);\n' +
+      '        // AYX_UPLOAD_PROGRESS_STREAM\n' +
+      "        if (typeof onProgress === 'function') {\n" +
+      '            let sentBytes = 0;\n' +
+      '            try { onProgress(0, totalBytes); } catch {}\n' +
+      "            stream.on('data', (chunk) => {\n" +
+      '                sentBytes += chunk.length;\n' +
+      '                try { onProgress(sentBytes, totalBytes); } catch {}\n' +
+      '            });\n' +
+      '        }\n' +
+      '        stream.pipe(req);'
+  },
+  {
+    name: 'accept onProgress in getWAUploadToServer',
+    marker: '{ mediaType, fileEncSha256B64, timeoutMs, onProgress }',
+    target:
+      'export const getWAUploadToServer = ({ customUploadHosts, fetchAgent, logger, options }, refreshMediaConn) => {\n' +
+      '    return async (filePath, { mediaType, fileEncSha256B64, timeoutMs }) => {',
+    replace:
+      'export const getWAUploadToServer = ({ customUploadHosts, fetchAgent, logger, options }, refreshMediaConn) => {\n' +
+      '    return async (filePath, { mediaType, fileEncSha256B64, timeoutMs, onProgress }) => {'
+  },
+  {
+    name: 'forward onProgress from getWAUploadToServer to uploadMedia',
+    marker: '                    agent: fetchAgent,\n' + '                    onProgress',
+    target:
+      '                result = await uploadMedia({\n' +
+      '                    url,\n' +
+      '                    filePath,\n' +
+      '                    headers,\n' +
+      '                    timeoutMs,\n' +
+      '                    agent: fetchAgent\n' +
+      '                }, logger);',
+    replace:
+      '                result = await uploadMedia({\n' +
+      '                    url,\n' +
+      '                    filePath,\n' +
+      '                    headers,\n' +
+      '                    timeoutMs,\n' +
+      '                    agent: fetchAgent,\n' +
+      '                    onProgress\n' +
+      '                }, logger);'
+  }
+])

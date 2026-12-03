@@ -54,6 +54,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -207,6 +208,20 @@ internal fun formatUploadBytes(bytes: Long): String {
     }
 }
 
+internal fun formatUploadProgressHeadline(up: GatewayClient.StatusUploadInfo): String {
+    val pct = up.progress.coerceIn(0, 100)
+    val pctPart = if (pct > 0) " · $pct%" else ""
+    val totalStr = formatUploadBytes(up.bytes)
+    val sentStr = if (up.sentBytes in 1L until up.bytes) formatUploadBytes(up.sentBytes) else ""
+    val sizePart = when {
+        sentStr.isNotBlank() && totalStr.isNotBlank() -> " ($sentStr / $totalStr)"
+        totalStr.isNotBlank() -> " ($totalStr)"
+        else -> ""
+    }
+    val verb = if (up.stage == "sending") "Delivering" else "Uploading"
+    return "$verb ${up.type}$pctPart$sizePart…"
+}
+
 /** Circular status thumbnail preview shared across My Status row, MyStatusSheet, and Repost dialog. */
 @Composable
 fun StatusThumbCircle(
@@ -301,9 +316,9 @@ fun MyStatusSheet(
     LaunchedEffect(Unit) {
         runCatching { GatewayClient.syncStatusUploadsFromGateway() }
         while (true) {
-            delay(1500)
-            val list = GatewayClient.statusUploads.value
-            if (list.any { it.state == "pending" }) {
+            val hasPending = GatewayClient.statusUploads.value.any { it.state == "pending" }
+            delay(if (hasPending) 500 else 1500)
+            if (GatewayClient.statusUploads.value.any { it.state == "pending" }) {
                 runCatching { GatewayClient.syncStatusUploadsFromGateway() }
             }
         }
@@ -375,40 +390,99 @@ fun MyStatusSheet(
                                             else accentGreen.copy(alpha = 0.38f),
                                         ),
                                     ) {
-                                        Row(
-                                            Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                        ) {
-                                            if (isErr) {
-                                                AyxIcon(Icons.Filled.ErrorOutline, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(26.dp))
-                                            } else {
-                                                CircularProgressIndicator(
-                                                    color = accentGreen,
-                                                    strokeWidth = 2.5.dp,
-                                                    modifier = Modifier.size(26.dp),
-                                                )
-                                            }
-                                            Column(Modifier.weight(1f)) {
-                                                val sizeStr = formatUploadBytes(up.bytes)
-                                                val titleStr = when {
-                                                    isErr -> "Failed to upload ${up.type}"
-                                                    up.stage == "sending" -> "Delivering ${up.type} to ${if (up.recipients > 0) "${up.recipients} contacts" else "contacts"}…"
-                                                    else -> "Uploading ${up.type}…"
+                                        Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                            ) {
+                                                if (isErr) {
+                                                    AyxIcon(Icons.Filled.ErrorOutline, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(26.dp))
+                                                } else if (up.progress > 0) {
+                                                    CircularProgressIndicator(
+                                                        progress = { (up.progress / 100f).coerceIn(0.02f, 1f) },
+                                                        color = accentGreen,
+                                                        trackColor = accentGreen.copy(alpha = 0.20f),
+                                                        strokeWidth = 2.5.dp,
+                                                        modifier = Modifier.size(26.dp),
+                                                    )
+                                                } else {
+                                                    CircularProgressIndicator(
+                                                        color = accentGreen,
+                                                        strokeWidth = 2.5.dp,
+                                                        modifier = Modifier.size(26.dp),
+                                                    )
                                                 }
-                                                Text(titleStr, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                                val detail = listOfNotNull(
-                                                    sizeStr.takeIf { it.isNotBlank() },
-                                                    up.caption.takeIf { it.isNotBlank() },
-                                                    if (isErr) up.error.take(90).takeIf { it.isNotBlank() } else null,
-                                                ).joinToString(" · ")
-                                                if (detail.isNotBlank()) {
-                                                    Text(
-                                                        detail,
-                                                        color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        maxLines = 2,
-                                                        overflow = TextOverflow.Ellipsis,
+                                                Column(Modifier.weight(1f)) {
+                                                    val sizeStr = formatUploadBytes(up.bytes)
+                                                    val sentStr = if (up.sentBytes in 1L until up.bytes) formatUploadBytes(up.sentBytes) else ""
+                                                    val bytesText = when {
+                                                        sentStr.isNotBlank() && sizeStr.isNotBlank() -> "$sentStr / $sizeStr"
+                                                        sizeStr.isNotBlank() -> sizeStr
+                                                        else -> ""
+                                                    }
+                                                    val titleStr = when {
+                                                        isErr -> "Failed to upload ${up.type}"
+                                                        up.stage == "sending" -> "Delivering ${up.type} to ${if (up.recipients > 0) "${up.recipients} contacts" else "contacts"}…"
+                                                        else -> "Uploading ${up.type}…"
+                                                    }
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    ) {
+                                                        Text(
+                                                            titleStr,
+                                                            modifier = Modifier.weight(1f),
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            style = MaterialTheme.typography.bodyMedium,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        if (!isErr && up.progress > 0) {
+                                                            Surface(
+                                                                shape = CircleShape,
+                                                                color = accentGreen.copy(alpha = 0.16f),
+                                                            ) {
+                                                                Text(
+                                                                    "${up.progress}%",
+                                                                    color = accentGreen,
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                    val detail = listOfNotNull(
+                                                        bytesText.takeIf { it.isNotBlank() },
+                                                        up.caption.takeIf { it.isNotBlank() },
+                                                        if (isErr) up.error.take(90).takeIf { it.isNotBlank() } else null,
+                                                    ).joinToString(" · ")
+                                                    if (detail.isNotBlank()) {
+                                                        Text(
+                                                            detail,
+                                                            color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            if (!isErr) {
+                                                Spacer(Modifier.height(10.dp))
+                                                if (up.progress > 0) {
+                                                    LinearProgressIndicator(
+                                                        progress = { (up.progress / 100f).coerceIn(0.02f, 1f) },
+                                                        color = accentGreen,
+                                                        trackColor = accentGreen.copy(alpha = 0.18f),
+                                                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                                                    )
+                                                } else {
+                                                    LinearProgressIndicator(
+                                                        color = accentGreen,
+                                                        trackColor = accentGreen.copy(alpha = 0.18f),
+                                                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
                                                     )
                                                 }
                                             }

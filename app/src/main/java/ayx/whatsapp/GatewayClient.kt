@@ -637,26 +637,30 @@ object GatewayClient {
     }
 
     private suspend fun awaitUploadStatus(uploadId: String, type: String = "image", caption: String = "", approxBytes: Long = 0L, recipients: Int = 0): Pair<Boolean, String> {
-        trackUploadLocal(StatusUploadInfo(uploadId, type, "pending", "sending", caption, approxBytes, recipients))
-        repeat(900) {
-            delay(700)
+        trackUploadLocal(StatusUploadInfo(uploadId, type, "pending", "uploading", caption, approxBytes, recipients, progress = 5))
+        repeat(1800) {
+            delay(350)
             val st = try { get("/sendmedia/status/$uploadId") } catch (_: Exception) { null } ?: return@repeat
             val curState = st.optString("state")
             val curStage = st.optString("stage", curState)
             val curBytes = st.optLong("bytes", approxBytes).let { if (it > 0L) it else approxBytes }
             val curRec = st.optInt("recipients", recipients).let { if (it > 0) it else recipients }
+            val curProgress = st.optInt("progress", 0).coerceIn(0, 100)
+            val curSent = st.optLong("sentBytes", 0L).coerceAtLeast(0L)
             trackUploadLocal(
                 StatusUploadInfo(
                     uploadId = uploadId,
                     type = type,
                     state = curState.ifBlank { "pending" },
-                    stage = curStage.ifBlank { "sending" },
+                    stage = curStage.ifBlank { "uploading" },
                     caption = caption,
                     bytes = curBytes,
                     recipients = curRec,
                     id = st.optString("id").ifEmpty { null },
                     error = st.optString("error", ""),
                     updatedAt = System.currentTimeMillis(),
+                    progress = curProgress,
+                    sentBytes = curSent,
                 )
             )
             when (curState) {
@@ -743,8 +747,22 @@ object GatewayClient {
                 setRequestProperty("X-Status-Meta", metaB64)
                 GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
             }
+            var totalCopied = 0L
             c.outputStream.use { rawOut ->
-                input.use { it.copyTo(rawOut, 65536) }
+                input.use { src ->
+                    val buf = ByteArray(65536)
+                    var lastReport = 0L
+                    while (true) {
+                        val n = src.read(buf)
+                        if (n < 0) break
+                        rawOut.write(buf, 0, n)
+                        totalCopied += n
+                        if (totalCopied - lastReport >= 262144L) {
+                            lastReport = totalCopied
+                            trackUploadLocal(StatusUploadInfo(localId, type, "pending", "uploading", caption.take(60), totalCopied, jids.size, progress = 2))
+                        }
+                    }
+                }
                 rawOut.flush()
             }
             val txt = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
@@ -752,11 +770,11 @@ object GatewayClient {
             if (o.optBoolean("accepted", false) && o.has("uploadId")) {
                 val gwId = o.getString("uploadId")
                 _statusUploads.value = _statusUploads.value.filterNot { it.uploadId == localId }
-                return@withContext awaitUploadStatus(gwId, type, caption.take(60), 0L, jids.size)
+                return@withContext awaitUploadStatus(gwId, type, caption.take(60), totalCopied, jids.size)
             }
             val ok = o.optBoolean("ok", false)
             val msg = if (ok) "Status uploaded" else (o.optString("error") + " | " + o.optString("diag"))
-            trackUploadLocal(StatusUploadInfo(localId, type, if (ok) "done" else "error", if (ok) "done" else "error", caption.take(60), 0L, jids.size, error = if (ok) "" else msg, updatedAt = System.currentTimeMillis()))
+            trackUploadLocal(StatusUploadInfo(localId, type, if (ok) "done" else "error", if (ok) "done" else "error", caption.take(60), totalCopied, jids.size, error = if (ok) "" else msg, updatedAt = System.currentTimeMillis(), progress = if (ok) 100 else 0, sentBytes = totalCopied))
             ok to msg
         } catch (e: Exception) {
             val msg = e.message ?: "connection error"
@@ -1323,6 +1341,8 @@ object GatewayClient {
         val error: String = "",
         val startedAt: Long = System.currentTimeMillis(),
         val updatedAt: Long = startedAt,
+        val progress: Int = 0,
+        val sentBytes: Long = 0L,
     )
 
     suspend fun getStatusUploads(): List<StatusUploadInfo> = withContext(Dispatchers.IO) {
@@ -1342,6 +1362,8 @@ object GatewayClient {
                     error = o.optString("error", ""),
                     startedAt = o.optLong("startedAt", System.currentTimeMillis()),
                     updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+                    progress = o.optInt("progress", 0).coerceIn(0, 100),
+                    sentBytes = o.optLong("sentBytes", 0L).coerceAtLeast(0L),
                 )
             }
         } catch (_: Exception) { emptyList() }

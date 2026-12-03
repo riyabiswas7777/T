@@ -3273,7 +3273,7 @@ app.post('/status/post_raw', (req, res) => {
 
       const uploadId = 'st' + (++_uploadSeq) + '_' + Date.now()
       const upNow = Date.now()
-      mediaUploads.set(uploadId, { uploadId, state: 'pending', jid: 'status@broadcast', type, caption: caption.slice(0, 80), bytes: totalBytes, recipients: jids.length, stage: 'uploading', startedAt: upNow, updatedAt: upNow })
+      mediaUploads.set(uploadId, { uploadId, state: 'pending', jid: 'status@broadcast', type, caption: caption.slice(0, 80), bytes: totalBytes, sentBytes: 0, progress: 5, recipients: jids.length, stage: 'uploading', startedAt: upNow, updatedAt: upNow })
       if (mediaUploads.size > 20) { const k = mediaUploads.keys().next().value; mediaUploads.delete(k) }
 
       ;(async () => {
@@ -3282,9 +3282,12 @@ app.post('/status/post_raw', (req, res) => {
           diag.push('reconnedwait=' + ok)
           if (!ok) throw new Error('connection reconnecting — try again in a moment')
           diag.push('conn=' + status.connection)
-          const prevUp = mediaUploads.get(uploadId) || {}
-          mediaUploads.set(uploadId, { ...prevUp, stage: 'sending', updatedAt: Date.now() })
-          const r = await sendStatusWithUploadRetry(content, { statusJidList: jids, broadcast: true, backgroundColor: '#000000', font: 3 }, (d) => diag.push(d))
+          const r = await sendStatusWithUploadRetry(
+            content,
+            { statusJidList: jids, broadcast: true, backgroundColor: '#000000', font: 3 },
+            (d) => diag.push(d),
+            makeStatusProgressUpdater(uploadId, totalBytes),
+          )
           const id = (r && r.key && r.key.id) || null
           diag.push('id=' + id)
           markSocketActive()
@@ -3300,7 +3303,7 @@ app.post('/status/post_raw', (req, res) => {
             saveStatusesDebounced()
           } catch (_) {}
           log('status post_raw ' + diag.join(' '))
-          mediaUploads.set(uploadId, { ...(mediaUploads.get(uploadId) || {}), uploadId, state: 'done', stage: 'done', jid: 'status@broadcast', type, id, updatedAt: Date.now() })
+          mediaUploads.set(uploadId, { ...(mediaUploads.get(uploadId) || {}), uploadId, state: 'done', stage: 'done', progress: 100, sentBytes: totalBytes, jid: 'status@broadcast', type, id, updatedAt: Date.now() })
         } catch (e) {
           const f = lastUploadFailure()
           if (f && /upload|timeout|timed out/i.test(String((e && e.message) || '')) && !diag.some(d => d.indexOf('uploadfail=') === 0)) {
@@ -3850,6 +3853,8 @@ app.get('/sendmedia/status/:id', (req, res) => {
     ok: true,
     state: t.state,
     stage: t.stage || t.state,
+    progress: Number(t.progress || 0),
+    sentBytes: Number(t.sentBytes || 0),
     bytes: Number(t.bytes || 0),
     recipients: Number(t.recipients || 0),
     id: t.id || null,
@@ -3870,6 +3875,8 @@ app.get('/status/uploads', (req, res) => {
       state: v.state || 'pending',
       stage: v.stage || v.state || 'pending',
       caption: v.caption || '',
+      progress: Number(v.progress || 0),
+      sentBytes: Number(v.sentBytes || 0),
       bytes: Number(v.bytes || 0),
       recipients: Number(v.recipients || 0),
       id: v.id || null,
@@ -4223,7 +4230,45 @@ function endMediaUpload() {
   markSocketActive()
 }
 
-async function sendStatusWithUploadRetry(content, opts, onDiag) {
+function makeStatusProgressUpdater(uploadId, fallbackBytes) {
+  let lastPct = -1
+  let lastAt = 0
+  return (phase, sentBytes, totalBytes) => {
+    const prev = mediaUploads.get(uploadId)
+    if (!prev || prev.state !== 'pending') return
+    const rawTotal = Number(totalBytes || fallbackBytes || prev.bytes || 0)
+    const displayTotal = Number(prev.bytes || fallbackBytes || rawTotal || 0)
+    const rawSent = Math.min(Number(sentBytes || 0), rawTotal || Number(sentBytes || 0))
+    const displaySent = phase === 'relay'
+      ? displayTotal
+      : (rawTotal > 0 && displayTotal > 0
+          ? Math.min(displayTotal, Math.round((rawSent / rawTotal) * displayTotal))
+          : rawSent)
+    let pct = Number(prev.progress || 5)
+    let stage = prev.stage || 'uploading'
+    if (phase === 'relay') {
+      pct = 95
+      stage = 'sending'
+    } else if (rawTotal > 0) {
+      pct = Math.max(5, Math.min(92, 5 + Math.round((rawSent / rawTotal) * 87)))
+      stage = 'uploading'
+    }
+    const now = Date.now()
+    if (phase !== 'relay' && pct === lastPct && now - lastAt < 300) return
+    lastPct = pct
+    lastAt = now
+    mediaUploads.set(uploadId, {
+      ...prev,
+      stage,
+      progress: pct,
+      sentBytes: displaySent,
+      bytes: displayTotal,
+      updatedAt: now,
+    })
+  }
+}
+
+async function sendStatusWithUploadRetry(content, opts, onDiag, onProgress) {
   const fullOpts = { mediaUploadTimeoutMs: 600000, ...(opts || {}) }
   const diagFn = typeof onDiag === 'function' ? onDiag : () => {}
   beginMediaUpload()
@@ -4239,7 +4284,16 @@ async function sendStatusWithUploadRetry(content, opts, onDiag) {
         fullMsg = await generateWAMessage('status@broadcast', content, {
           logger,
           userJid,
-          upload: sock.waUploadToServer,
+          upload: async (filePath, uOpts) => {
+            const res = await sock.waUploadToServer(filePath, {
+              ...uOpts,
+              onProgress: typeof onProgress === 'function'
+                ? (sent, total) => onProgress('uploading', sent, total)
+                : undefined,
+            })
+            if (typeof onProgress === 'function') onProgress('relay', 0, 0)
+            return res
+          },
           messageId: typeof generateMessageIDV2 === 'function' ? generateMessageIDV2(userJid) : undefined,
           ...fullOpts,
         })
@@ -4434,7 +4488,7 @@ app.post('/status/post', async (req, res) => {
 
     const uploadId = 'st' + (++_uploadSeq) + '_' + Date.now()
     const upNow = Date.now()
-    mediaUploads.set(uploadId, { uploadId, state: 'pending', jid: 'status@broadcast', type, caption: caption.slice(0, 80), bytes: byteLen, recipients: jids.length, stage: 'sending', startedAt: upNow, updatedAt: upNow })
+    mediaUploads.set(uploadId, { uploadId, state: 'pending', jid: 'status@broadcast', type, caption: caption.slice(0, 80), bytes: byteLen, sentBytes: 0, progress: 5, recipients: jids.length, stage: 'uploading', startedAt: upNow, updatedAt: upNow })
     if (mediaUploads.size > 20) { const k = mediaUploads.keys().next().value; mediaUploads.delete(k) }
 
     ;(async () => {
@@ -4444,7 +4498,12 @@ app.post('/status/post', async (req, res) => {
         if (!ok) throw new Error('connection reconnecting — try again in a moment')
         diag.push('conn=' + status.connection)
         try { await sock.refreshMediaConn(false) } catch (_) {}
-        const r = await sendStatusWithUploadRetry(content, { statusJidList: jids, broadcast: true, backgroundColor: '#000000', font: 3 }, (d) => diag.push(d))
+        const r = await sendStatusWithUploadRetry(
+          content,
+          { statusJidList: jids, broadcast: true, backgroundColor: '#000000', font: 3 },
+          (d) => diag.push(d),
+          makeStatusProgressUpdater(uploadId, byteLen),
+        )
         const id = (r && r.key && r.key.id) || null
         diag.push('id=' + id)
         markSocketActive()
@@ -4468,7 +4527,7 @@ app.post('/status/post', async (req, res) => {
           saveStatusesDebounced()
         } catch (_) {}
         log('status post ' + diag.join(' '))
-        mediaUploads.set(uploadId, { ...(mediaUploads.get(uploadId) || {}), uploadId, state: 'done', stage: 'done', jid: 'status@broadcast', type, id, updatedAt: Date.now() })
+        mediaUploads.set(uploadId, { ...(mediaUploads.get(uploadId) || {}), uploadId, state: 'done', stage: 'done', progress: 100, sentBytes: byteLen, jid: 'status@broadcast', type, id, updatedAt: Date.now() })
       } catch (e) {
         const f = lastUploadFailure()
         if (f && /upload|timeout|timed out/i.test(String((e && e.message) || '')) && !diag.some(d => d.indexOf('uploadfail=') === 0)) {
