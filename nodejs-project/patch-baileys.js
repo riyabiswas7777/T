@@ -305,5 +305,22 @@ patchFile(path.join('Socket', 'messages-send.js'), [
       '                await parseAndInjectE2ESessions(result, signalRepository);\n' +
       '                didFetchNewSession = true;\n' +
       '            }'
+  },
+  {
+    name: 'skip exact sender device in status@broadcast senderKey recipients',
+    marker: 'if (isStatus && (deviceJid === meId || (meLid && deviceJid === meLid)))',
+    target:
+      '                const senderKeyRecipients = [];\n' +
+      '                for (const device of devices) {\n' +
+      '                    const deviceJid = device.jid;\n' +
+      '                    const hasKey = !!senderKeyMap[deviceJid];',
+    replace:
+      '                const senderKeyRecipients = [];\n' +
+      '                for (const device of devices) {\n' +
+      '                    const deviceJid = device.jid;\n' +
+      '                    if (isStatus && (deviceJid === meId || (meLid && deviceJid === meLid))) {\n' +
+      '                        continue;\n' +
+      '                    }\n' +
+      '                    const hasKey = !!senderKeyMap[deviceJid];'
   }
 ])

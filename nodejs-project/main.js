@@ -41,6 +41,8 @@ const STATUS_DELETED_FILE = path.join(DATA_DIR, 'status-deleted.json')
 const STATUS_VIEWERS_FILE = path.join(DATA_DIR, 'status-viewers.json')
 const STATUS_LIKES_FILE = path.join(DATA_DIR, 'status-likes.json')
 const MY_STATUS_LIKES_FILE = path.join(DATA_DIR, 'my-status-likes.json')
+const STATUS_RAW_FILE = path.join(DATA_DIR, 'status-raw.json')
+const PROFILE_FILE = path.join(DATA_DIR, 'profile.json')
 const AIMEM_FILE = path.join(DATA_DIR, 'aimemory.json')
 // v204: website pairing — custom linked-device name. Stored OUTSIDE AUTH_DIR
 // because POST /pair wipes AUTH_DIR on every fresh pairing.
@@ -286,6 +288,73 @@ function loadRawStoreDisk() {
     log('rawstore.json loaded: ' + n + ' outgoing msgs restored')
   } catch (e) { log('rawstore load failed', e?.message) }
 }
+// Persist 24h status keys+messages so status replies & green-heart likes
+// retain exact WhatsApp key.participant (PN/LID) across service restarts.
+const _statusRawOrder = []
+let _statusRawDirty = false
+let _statusRawTimer = null
+function storeStatusRaw(id, key, message) {
+  if (!id || !key || !message) return
+  try {
+    storeRaw(id, key, message)
+    const i = _statusRawOrder.indexOf(id)
+    if (i >= 0) _statusRawOrder.splice(i, 1)
+    _statusRawOrder.push(id)
+    while (_statusRawOrder.length > 180) _statusRawOrder.shift()
+    _statusRawDirty = true
+    if (_statusRawTimer) return
+    _statusRawTimer = setTimeout(() => {
+      _statusRawTimer = null
+      if (!_statusRawDirty) return
+      _statusRawDirty = false
+      try {
+        const cutoff = Date.now() - 24 * 3600 * 1000
+        const activeIds = new Set(statuses.filter(s => s && s.ts > cutoff && s.id).map(s => s.id))
+        const obj = {}
+        for (const sid of _statusRawOrder) {
+          if (activeIds.size > 0 && !activeIds.has(sid)) continue
+          const e = rawStore.get(sid)
+          if (e && e.key && e.message) obj[sid] = { key: e.key, message: e.message }
+        }
+        const tmp = STATUS_RAW_FILE + '.tmp'
+        fs.writeFileSync(tmp, JSON.stringify(obj))
+        fs.renameSync(tmp, STATUS_RAW_FILE)
+      } catch (_) {}
+    }, 3000)
+  } catch (_) {}
+}
+function loadStatusRawDisk() {
+  try {
+    if (!fs.existsSync(STATUS_RAW_FILE)) return
+    const obj = JSON.parse(fs.readFileSync(STATUS_RAW_FILE, 'utf8'))
+    if (!obj || typeof obj !== 'object') return
+    let n = 0
+    for (const [id, e] of Object.entries(obj)) {
+      if (e && e.key && e.message) {
+        rawStore.set(id, { key: reviveBuffers(e.key), message: reviveBuffers(e.message) })
+        if (!_statusRawOrder.includes(id)) _statusRawOrder.push(id)
+        n++
+      }
+    }
+    log('status-raw.json loaded: ' + n + ' status keys restored')
+  } catch (_) {}
+}
+let savedProfile = { name: '', bio: '' }
+function loadProfileFile() {
+  try {
+    if (!fs.existsSync(PROFILE_FILE)) return
+    const o = JSON.parse(fs.readFileSync(PROFILE_FILE, 'utf8'))
+    if (o && typeof o === 'object') {
+      savedProfile = { name: String(o.name || ''), bio: String(o.bio || '') }
+    }
+  } catch (_) {}
+}
+function saveProfileFile() {
+  try { fs.writeFileSync(PROFILE_FILE, JSON.stringify(savedProfile)) } catch (_) {}
+}
+loadProfileFile()
+let _lastBioFetchAt = 0
+let _bioFetchFlight = null
 let deletedList = []        // [{ chat, fromMe, text, ts }]
 let msgLog = []             // [{ chat, fromMe, text, ts }]
 const chatHistory = new Map()  // jid -> [{ role:'user'|'assistant', content }] for AI context
@@ -2350,6 +2419,7 @@ async function ingestStatusMessage(msg) {
     if (!sEntry.text && caption) sEntry.text = caption
   }
   if (msg.key.id) {
+    storeStatusRaw(msg.key.id, msg.key, msg.message)
     if (fromMe) storeRawSent(msg.key.id, msg.key, msg.message)
     else storeRaw(msg.key.id, msg.key, msg.message)
   }
@@ -2423,8 +2493,16 @@ async function handleMessagesBatch({ messages, type }) {
         try {
           const rk = msg.message.reactionMessage.key || {}
           if (rk.remoteJid === 'status@broadcast' && rk.id) {
-            const lk = msg.key.participantAlt || msg.key.participantPn || msg.key.participant || msg.key.senderPn || sender || msg.key.remoteJidAlt || msg.key.remoteJid
-            recordStatusView(rk.id, lk, tsMs(msg.messageTimestamp), msg.message.reactionMessage.text || '')
+            const rxText = msg.message.reactionMessage.text || ''
+            if (fromMe) {
+              if (rxText) myStatusLikes[rk.id] = rxText
+              else delete myStatusLikes[rk.id]
+              saveMyStatusLikes()
+              _dataRev++
+            } else {
+              const lk = msg.key.participantAlt || msg.key.participantPn || msg.key.participant || msg.key.senderPn || sender || msg.key.remoteJidAlt || msg.key.remoteJid
+              recordStatusView(rk.id, lk, tsMs(msg.messageTimestamp), rxText)
+            }
           }
         } catch (_) {}
         continue
@@ -3187,7 +3265,8 @@ app.post('/status/post_raw', (req, res) => {
           }
 
       const uploadId = 'st' + (++_uploadSeq) + '_' + Date.now()
-      mediaUploads.set(uploadId, { state: 'pending', jid: 'status@broadcast', type })
+      const upNow = Date.now()
+      mediaUploads.set(uploadId, { uploadId, state: 'pending', jid: 'status@broadcast', type, caption: caption.slice(0, 80), bytes: totalBytes, recipients: jids.length, stage: 'uploading', startedAt: upNow, updatedAt: upNow })
       if (mediaUploads.size > 20) { const k = mediaUploads.keys().next().value; mediaUploads.delete(k) }
 
       ;(async () => {
@@ -3196,6 +3275,8 @@ app.post('/status/post_raw', (req, res) => {
           diag.push('reconnedwait=' + ok)
           if (!ok) throw new Error('connection reconnecting — try again in a moment')
           diag.push('conn=' + status.connection)
+          const prevUp = mediaUploads.get(uploadId) || {}
+          mediaUploads.set(uploadId, { ...prevUp, stage: 'sending', updatedAt: Date.now() })
           const r = await sendStatusWithUploadRetry(content, { statusJidList: jids, broadcast: true, backgroundColor: '#000000', font: 3 }, (d) => diag.push(d))
           const id = (r && r.key && r.key.id) || null
           diag.push('id=' + id)
@@ -3211,7 +3292,7 @@ app.post('/status/post_raw', (req, res) => {
             saveStatusesDebounced()
           } catch (_) {}
           log('status post_raw ' + diag.join(' '))
-          mediaUploads.set(uploadId, { state: 'done', jid: 'status@broadcast', type, id })
+          mediaUploads.set(uploadId, { ...(mediaUploads.get(uploadId) || {}), uploadId, state: 'done', stage: 'done', jid: 'status@broadcast', type, id, updatedAt: Date.now() })
         } catch (e) {
           const f = lastUploadFailure()
           if (f && /upload|timeout|timed out/i.test(String((e && e.message) || '')) && !diag.some(d => d.indexOf('uploadfail=') === 0)) {
@@ -3219,7 +3300,7 @@ app.post('/status/post_raw', (req, res) => {
           }
           const errMsg = ((e && e.message) || 'send failed') + (diag.length ? ' | ' + diag.join(' ') : '')
           log('status post_raw ERR ' + errMsg)
-          mediaUploads.set(uploadId, { state: 'error', jid: 'status@broadcast', type, error: errMsg })
+          mediaUploads.set(uploadId, { ...(mediaUploads.get(uploadId) || {}), uploadId, state: 'error', stage: 'error', jid: 'status@broadcast', type, error: errMsg, updatedAt: Date.now() })
         } finally {
           try { fs.unlinkSync(tmpPath) } catch (_) {}
         }
@@ -3647,16 +3728,25 @@ app.post('/profile/name', async (req, res) => {
     const name = String(req.body?.name || '').trim()
     if (!sock || !name) return res.status(400).json({ error: 'name required' })
     await sock.updateProfileName(name)
-    res.json({ ok: true })
+    try { if (sock.user) sock.user.name = name } catch (_) {}
+    savedProfile.name = name
+    saveProfileFile()
+    res.json({ ok: true, name })
   } catch (e) { res.status(500).json({ error: e?.message }) }
 })
 
 app.post('/profile/bio', async (req, res) => {
   try {
-    const bio = String(req.body?.bio || '')
+    const bio = String(req.body?.bio || '').trim().slice(0, 139)
     if (!sock) return res.status(409).json({ error: 'not connected' })
-    await sock.updateProfileStatus(bio)
-    res.json({ ok: true })
+    try {
+      await sock.updateProfileStatus(bio || ' ')
+    } catch (e) {
+      if (bio) throw e
+    }
+    savedProfile.bio = bio
+    saveProfileFile()
+    res.json({ ok: true, bio })
   } catch (e) { res.status(500).json({ error: e?.message }) }
 })
 
@@ -3739,7 +3829,40 @@ app.post('/sendmedia', async (req, res) => {
 app.get('/sendmedia/status/:id', (req, res) => {
   const t = mediaUploads.get(String(req.params.id || ''))
   if (!t) return res.json({ ok: false, error: 'unknown upload' })
-  res.json({ ok: true, state: t.state, id: t.id || null, error: t.error || null })
+  res.json({
+    ok: true,
+    state: t.state,
+    stage: t.stage || t.state,
+    bytes: Number(t.bytes || 0),
+    recipients: Number(t.recipients || 0),
+    id: t.id || null,
+    error: t.error || null,
+  })
+})
+
+app.get('/status/uploads', (req, res) => {
+  const cutoff = Date.now() - 2 * 3600 * 1000
+  const uploads = []
+  for (const [k, v] of mediaUploads.entries()) {
+    if (!v || v.jid !== 'status@broadcast') continue
+    const ts = Number(v.startedAt || v.updatedAt || 0)
+    if (ts && ts < cutoff && v.state !== 'pending') continue
+    uploads.push({
+      uploadId: v.uploadId || k,
+      type: v.type || 'image',
+      state: v.state || 'pending',
+      stage: v.stage || v.state || 'pending',
+      caption: v.caption || '',
+      bytes: Number(v.bytes || 0),
+      recipients: Number(v.recipients || 0),
+      id: v.id || null,
+      error: v.error || '',
+      startedAt: ts || Date.now(),
+      updatedAt: Number(v.updatedAt || ts || Date.now()),
+    })
+  }
+  uploads.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0))
+  res.json({ ok: true, uploads })
 })
 
 // .vv command: the app sends ONLY the text; the gateway makes the speech (Sarvam → OGG/Opus) and sends
@@ -4293,7 +4416,8 @@ app.post('/status/post', async (req, res) => {
     if (jids.length === 0) { diag.push('WARN:no-recipients') }
 
     const uploadId = 'st' + (++_uploadSeq) + '_' + Date.now()
-    mediaUploads.set(uploadId, { state: 'pending', jid: 'status@broadcast', type })
+    const upNow = Date.now()
+    mediaUploads.set(uploadId, { uploadId, state: 'pending', jid: 'status@broadcast', type, caption: caption.slice(0, 80), bytes: byteLen, recipients: jids.length, stage: 'sending', startedAt: upNow, updatedAt: upNow })
     if (mediaUploads.size > 20) { const k = mediaUploads.keys().next().value; mediaUploads.delete(k) }
 
     ;(async () => {
@@ -4307,7 +4431,7 @@ app.post('/status/post', async (req, res) => {
         const id = (r && r.key && r.key.id) || null
         diag.push('id=' + id)
         markSocketActive()
-        if (id) storeRawSent(id, r.key, r.message)
+        if (id) { storeStatusRaw(id, r.key, r.message); storeRawSent(id, r.key, r.message) }
         try {
           fs.mkdirSync(MEDIA_DIR, { recursive: true })
           const ext = type === 'video' ? '.mp4' : '.jpg'
@@ -4326,7 +4450,7 @@ app.post('/status/post', async (req, res) => {
           saveStatusesDebounced()
         } catch (_) {}
         log('status post ' + diag.join(' '))
-        mediaUploads.set(uploadId, { state: 'done', jid: 'status@broadcast', type, id })
+        mediaUploads.set(uploadId, { ...(mediaUploads.get(uploadId) || {}), uploadId, state: 'done', stage: 'done', jid: 'status@broadcast', type, id, updatedAt: Date.now() })
       } catch (e) {
         const f = lastUploadFailure()
         if (f && /upload|timeout|timed out/i.test(String((e && e.message) || '')) && !diag.some(d => d.indexOf('uploadfail=') === 0)) {
@@ -4334,7 +4458,7 @@ app.post('/status/post', async (req, res) => {
         }
         const errMsg = ((e && e.message) || 'send failed') + (diag.length ? ' | ' + diag.join(' ') : '')
         log('status post ERR ' + errMsg)
-        mediaUploads.set(uploadId, { state: 'error', jid: 'status@broadcast', type, error: errMsg })
+        mediaUploads.set(uploadId, { ...(mediaUploads.get(uploadId) || {}), uploadId, state: 'error', stage: 'error', jid: 'status@broadcast', type, error: errMsg, updatedAt: Date.now() })
       } finally {
         if (ownTmp) { try { fs.unlinkSync(tmpPath) } catch (_) {} }
       }
@@ -4361,7 +4485,7 @@ app.post('/status/text', async (req, res) => {
     const jids = collectStatusAudience(audience, selJids)
     const r = await sendStatusWithUploadRetry({ text }, { statusJidList: jids, broadcast: true, backgroundColor: bg, font })
     const id = (r && r.key && r.key.id) || null
-    if (id) storeRawSent(id, r.key, r.message)   // A+: was uncapped; unified 2000 cap + disk backup
+    if (id) { storeStatusRaw(id, r.key, r.message); storeRawSent(id, r.key, r.message) }   // A+: was uncapped; unified 2000 cap + disk backup
     const meJid = (sock && sock.user && sock.user.id) || 'me'
     statuses = statuses.filter(x => !(x.mine && x.id === id))
     statuses.unshift({ sender: meJid, name: 'My Status', mine: true, id, text, ts: Date.now(), bg })
@@ -4371,7 +4495,35 @@ app.post('/status/text', async (req, res) => {
   } catch (e) { res.status(500).json({ ok: false, error: (e && e.message) || 'failed' }) }
 })
 
-app.post('/sendreply', async (req, res) => {
+function buildSyntheticStatusQuoted(quotedId, raw, st, targetJid, body) {
+  const rawKey = (raw && raw.key) || {}
+  const stAuthorRaw = String(body?.statusSender || rawKey.participantAlt || rawKey.participantPn || rawKey.participant || (st && st.sender) || targetJid || '')
+  const targetIsLid = String(targetJid || '').endsWith('@lid')
+  const stParticipant = targetIsLid
+    ? baseJid(rawKey.participant || pnToLid.get(canon(stAuthorRaw)) || stAuthorRaw)
+    : (canon(stAuthorRaw) || baseJid(rawKey.participantAlt || rawKey.participant || stAuthorRaw))
+  const qKey = {
+    remoteJid: 'status@broadcast',
+    id: rawKey.id || quotedId || ('ST_' + Date.now()),
+    fromMe: !!(rawKey.fromMe || (st && st.mine)),
+    participant: stParticipant,
+  }
+  let qMsg = (raw && raw.message) ? unwrapInner(raw.message) : null
+  if (!qMsg || Object.keys(qMsg).length === 0) {
+    const mt = String(body?.statusMediaType || (st && (st.mediaType || (st.media && st.media.type))) || '')
+    const sTxt = String(body?.statusText || (st && st.text) || '')
+    const thumbStr = (st && (st.thumb || (st.media && st.media.thumb))) || ''
+    let thumbBuf = null
+    if (thumbStr) { try { thumbBuf = Buffer.from(thumbStr, 'base64') } catch (_) {} }
+    if (mt === 'video') qMsg = { videoMessage: { caption: sTxt, mimetype: 'video/mp4', ...(thumbBuf ? { jpegThumbnail: thumbBuf } : {}) } }
+    else if (mt === 'image') qMsg = { imageMessage: { caption: sTxt, mimetype: 'image/jpeg', ...(thumbBuf ? { jpegThumbnail: thumbBuf } : {}) } }
+    else if (mt === 'audio') qMsg = { audioMessage: { mimetype: 'audio/ogg; codecs=opus', ptt: true } }
+    else qMsg = { extendedTextMessage: { text: sTxt || 'Status' } }
+  }
+  return { key: qKey, message: qMsg }
+}
+
+async function handleSendReplyRoute(req, res) {
   try {
     const jid = String(req.body?.jid || '')
     const text = String(req.body?.text || '')
@@ -4386,7 +4538,12 @@ app.post('/sendreply', async (req, res) => {
       if (status.needRelogin) return res.json({ ok: false, needRelogin: true, error: 'session expired — scan QR again' })
       return res.json({ ok: false, queued: true, error: 'reconnecting — queued, will send automatically' })
     }
-    const quoted = rawStore.get(quotedId)
+    const rawQuoted = quotedId ? rawStore.get(quotedId) : null
+    const st = quotedId ? statuses.find(x => x && x.id === quotedId) : null
+    const isStatusQuote = !!req.body?.isStatus || !!(rawQuoted && rawQuoted.key && rawQuoted.key.remoteJid === 'status@broadcast') || !!st
+    const quoted = isStatusQuote
+      ? buildSyntheticStatusQuoted(quotedId, rawQuoted, st, jid, req.body)
+      : rawQuoted
     let sentId = null
     let sentRaw = null
     try {
@@ -4395,7 +4552,24 @@ app.post('/sendreply', async (req, res) => {
       else r = await sock.sendMessage(jid, { text })
       sentId = r?.key?.id || null
       sentRaw = r
-    } catch (e) { const r2 = await sock.sendMessage(jid, { text }); sentId = r2?.key?.id || null; sentRaw = r2 }
+    } catch (e) {
+      if (isStatusQuote && quoted && quoted.key) {
+        try {
+          const fallbackTxt = String(req.body?.statusText || (st && st.text) || 'Status')
+          const rStub = await sock.sendMessage(jid, { text }, { quoted: { key: quoted.key, message: { extendedTextMessage: { text: fallbackTxt } } } })
+          sentId = rStub?.key?.id || null
+          sentRaw = rStub
+        } catch (e2) {
+          const r2 = await sock.sendMessage(jid, { text })
+          sentId = r2?.key?.id || null
+          sentRaw = r2
+        }
+      } else {
+        const r2 = await sock.sendMessage(jid, { text })
+        sentId = r2?.key?.id || null
+        sentRaw = r2
+      }
+    }
     markSendId(String(req.body?.clientMsgId || ''))
     markSocketActive()  // F3: successful send proves the socket is alive
     if (sentId && sentRaw) storeRawSent(sentId, sentRaw.key, sentRaw.message)  // A+: decrypt-retry + disk backup
@@ -4403,6 +4577,8 @@ app.post('/sendreply', async (req, res) => {
     // receipts can find it even if the messages.upsert echo is delayed.
     if (sentId) {
       const entry = { chat: canon(jid), fromMe: true, text, ts: Date.now(), id: sentId, status: 2 }
+      const qMeta = quotedOf(sentRaw && sentRaw.message) || (quoted && quoted.key ? { text: extractText(quoted.message) || (isStatusQuote ? 'Status' : '[media]'), sender: quoted.key.participant || '', id: quoted.key.id || quotedId } : null)
+      if (qMeta) entry.quoted = qMeta
       if (!msgStore.has(sentId)) { adoptPendingStatus(entry); msgStore.set(sentId, entry); msgLog.unshift(entry); saveMessagesDebounced() }
     }
     res.json({ ok: true, id: sentId })
@@ -4410,7 +4586,10 @@ app.post('/sendreply', async (req, res) => {
     if (isLoggedOutError(e)) { status.needRelogin = true; return res.json({ ok: false, needRelogin: true, error: 'session expired — scan QR again' }) }
     res.json({ ok: false, queued: false, error: e?.message || 'send failed' })
   }
-})
+}
+
+app.post('/sendreply', handleSendReplyRoute)
+app.post('/status/reply', handleSendReplyRoute)
 
 app.post('/editmessage', async (req, res) => {
   try {
@@ -4530,7 +4709,9 @@ app.post('/cleardata', async (req, res) => {
     for (const k of Object.keys(statusViewers)) delete statusViewers[k]
     for (const k of Object.keys(statusLikes)) delete statusLikes[k]
     wipeDirContents(MEDIA_DIR)
-    for (const F of [MESSAGES_FILE, STATUS_FILE, NAMES_FILE, SETTINGS_FILE, GROUP_SUBJECTS_FILE, CHATS_FILE, RAWSTORE_FILE, STATUS_VIEWERS_FILE, STATUS_LIKES_FILE, STATUS_DELETED_FILE, INITIAL_SYNC_FILE]) { try { fs.rmSync(F, { force: true }) } catch (_) {} }
+    for (const F of [MESSAGES_FILE, STATUS_FILE, NAMES_FILE, SETTINGS_FILE, GROUP_SUBJECTS_FILE, CHATS_FILE, RAWSTORE_FILE, STATUS_RAW_FILE, PROFILE_FILE, STATUS_VIEWERS_FILE, STATUS_LIKES_FILE, STATUS_DELETED_FILE, INITIAL_SYNC_FILE]) { try { fs.rmSync(F, { force: true }) } catch (_) {} }
+    savedProfile = { name: '', bio: '' }
+    _statusRawOrder.length = 0
     wipeDirContents(AUTH_DIR)
     status.registered = false
     res.json({ ok: true })
@@ -5024,37 +5205,54 @@ app.post('/status/react', async (req, res) => {
     if (!id) return res.status(400).json({ ok: false, error: 'id required' })
     const raw = rawStore.get(id)
     const st = statuses.find(s => s && s.id === id)
-    const author = (raw && raw.key && (raw.key.participantAlt || raw.key.participant)) || (st && st.sender) || sender
-    const targetKey = (raw && raw.key)
-      ? { ...raw.key, remoteJid: 'status@broadcast', id: raw.key.id || id, fromMe: false }
-      : { remoteJid: 'status@broadcast', id, fromMe: false, ...(author ? { participant: author } : {}) }
-    if (!targetKey.participant && author) targetKey.participant = author
-    let waOk = true, waErr = ''
-    if (sock && status.connection === 'open') {
+    const authorAlt = (raw && raw.key && (raw.key.participantAlt || raw.key.participantPn || raw.key.senderPn)) || (st && st.sender) || sender
+    const authorRaw = (raw && raw.key && raw.key.participant) || authorAlt
+    const resolvedAuthor = await resolveLid(baseJid(authorAlt || authorRaw))
+    const canonAuthor = canon(resolvedAuthor || authorAlt || authorRaw) || baseJid(resolvedAuthor || authorAlt || authorRaw)
+    let authorLid = [raw?.key?.participant, raw?.key?.participantAlt, pnToLid.get(canonAuthor), authorRaw, sender]
+      .map(baseJid)
+      .find(j => j && j.endsWith('@lid')) || ''
+    if (!authorLid && canonAuthor && canonAuthor.endsWith('@s.whatsapp.net')) {
       try {
-        await ensureLive()
-        const candSet = new Set()
-        for (const cand of [raw?.key?.participant, raw?.key?.participantAlt, author, sender, canon(author), canon(sender), pnToLid.get(canon(author)), baseJid(sock?.user?.id), canon(baseJid(sock?.user?.id)), baseJid(sock?.user?.lid)]) {
-          const b = baseJid(cand)
-          if (b && b !== 'status@broadcast') candSet.add(b)
-        }
-        const statusJidList = Array.from(candSet)
-        await sock.sendMessage('status@broadcast', { react: { text: reaction, key: targetKey } }, { statusJidList, broadcast: true })
+        const mapped = await sock?.signalRepository?.lidMapping?.getLIDForPN?.(canonAuthor)
+        if (mapped) authorLid = baseJid(mapped)
+      } catch (_) {}
+    }
+    const myPn = baseJid(sock?.user?.id || '')
+    const myLid = baseJid(sock?.user?.lid || '')
+    // Baileys 7 status@broadcast defaults groupSenderIdentity to meLid when meLid exists;
+    // keep statusJidList cleanly deduplicated to ONE consistent JID per participant.
+    const useLid = !!(myLid && (authorLid || String(raw?.key?.participant || '').endsWith('@lid')))
+    const listAuthor = useLid ? (authorLid || baseJid(authorRaw)) : (canonAuthor || baseJid(authorRaw))
+    const listMe = useLid ? myLid : (canon(myPn) || myPn)
+    const keyParticipant = baseJid(raw?.key?.participant) || listAuthor
+    const targetKey = {
+      remoteJid: 'status@broadcast',
+      id: (raw && raw.key && raw.key.id) || id,
+      fromMe: !!(raw && raw.key && raw.key.fromMe),
+      ...(keyParticipant ? { participant: keyParticipant } : {}),
+    }
+    let waOk = false, waErr = ''
+    if (sock && (await ensureLive())) {
+      try {
+        const statusJidList = Array.from(new Set([listAuthor, listMe].filter(j => j && j !== 'status@broadcast')))
+        await sock.sendMessage('status@broadcast', { react: { text: reaction, key: targetKey } }, { statusJidList })
+        waOk = true
         markSocketActive()
       } catch (e) {
-        waOk = false
         waErr = (e && e.message) || 'react failed'
         log('status react err:', waErr)
       }
     } else {
-      waOk = false
       waErr = 'not connected'
     }
-    if (reaction) myStatusLikes[id] = reaction
-    else delete myStatusLikes[id]
-    saveMyStatusLikes()
-    _dataRev++
-    res.json({ ok: true, waOk, liked: !!reaction, reaction, ...(waErr ? { error: waErr } : {}) })
+    if (waOk) {
+      if (reaction) myStatusLikes[id] = reaction
+      else delete myStatusLikes[id]
+      saveMyStatusLikes()
+      _dataRev++
+    }
+    res.json({ ok: waOk, waOk, liked: waOk ? !!reaction : !!myStatusLikes[id], reaction: waOk ? reaction : (myStatusLikes[id] || ''), ...(waErr ? { error: waErr } : {}) })
   } catch (e) { res.status(500).json({ ok: false, error: e?.message || 'react failed' }) }
 })
 
@@ -5107,7 +5305,7 @@ app.post('/status/repost', async (req, res) => {
     const r = await sendStatusWithUploadRetry(content, { statusJidList: jids, broadcast: true, backgroundColor: outMediaType ? '#000000' : bg, font: 3 })
     const newId = (r && r.key && r.key.id) || null
     markSocketActive()
-    if (newId) storeRawSent(newId, r.key, r.message)
+    if (newId) { storeStatusRaw(newId, r.key, r.message); storeRawSent(newId, r.key, r.message) }
     try {
       const meJid = (sock && sock.user && sock.user.id) || 'me'
       if (mn && outMediaType) {
@@ -5210,7 +5408,32 @@ app.get('/me', async (req, res) => {
       if (!resolved) number = numPart
     }
   }
-  res.json({ jid, name: (sock && sock.user && sock.user.name) || '', number, resolved, lid: isLid })
+  const liveName = String((sock && sock.user && sock.user.name) || '').trim()
+  if (liveName && liveName !== savedProfile.name) {
+    savedProfile.name = liveName
+    saveProfileFile()
+  }
+  const meTarget = resolved && number ? (number + '@s.whatsapp.net') : jid
+  if (sock && status.connection === 'open' && meTarget && (Date.now() - _lastBioFetchAt > 30000) && !_bioFetchFlight) {
+    _lastBioFetchAt = Date.now()
+    _bioFetchFlight = (async () => {
+      try {
+        const list = await withTimeout(sock.fetchStatus(meTarget), 2500, 'fetchStatus')
+        const first = Array.isArray(list) ? list[0] : list
+        const rawAbout = typeof first?.status === 'string'
+          ? first.status
+          : (first?.status?.status || '')
+        const cleanAbout = String(rawAbout || '').trim()
+        if (cleanAbout && cleanAbout !== savedProfile.bio) {
+          savedProfile.bio = cleanAbout
+          saveProfileFile()
+        }
+      } catch (_) {}
+      finally { _bioFetchFlight = null }
+    })()
+    await Promise.race([_bioFetchFlight, new Promise(r => setTimeout(r, 900))])
+  }
+  res.json({ jid, name: liveName || savedProfile.name || '', about: savedProfile.bio || '', number, resolved, lid: isLid })
 })
 app.get('/statuses', (req, res) => {
   const cutoff = Date.now() - 24 * 3600 * 1000
@@ -5404,6 +5627,10 @@ app.post('/logout', async (req, res) => {
     try { fs.rmSync(CHATS_FILE, { force: true }) } catch (_) {}
     try { fs.rmSync(INITIAL_SYNC_FILE, { force: true }) } catch (_) {} // v297: logout → next pairing re-does the one bulk history sync
     try { fs.rmSync(RAWSTORE_FILE, { force: true }) } catch (_) {}  // A+: auth wiped → persisted outgoing msgs are stale
+    try { fs.rmSync(STATUS_RAW_FILE, { force: true }) } catch (_) {}
+    try { fs.rmSync(PROFILE_FILE, { force: true }) } catch (_) {}
+    savedProfile = { name: '', bio: '' }
+    _statusRawOrder.length = 0
     status = { connection: 'close', registered: false, me: null, lastError: null }
     await loadAuth(); await startSocket()
     res.json({ ok: true })
@@ -5415,7 +5642,7 @@ app.use((err, req, res, next) => { log('http err', err?.message); res.status(500
 
 const srv = app.listen(PORT, '127.0.0.1', async () => {
   log('server on 127.0.0.1:' + PORT, 'auth=', AUTH_DIR)
-  loadSettings(); loadChats(); loadMessages(); loadInitialSyncFlag(); loadAiMem(); loadRawStoreDisk(); await loadAuth()
+  loadSettings(); loadChats(); loadMessages(); loadInitialSyncFlag(); loadAiMem(); loadRawStoreDisk(); loadStatusRawDisk(); await loadAuth()
   startSocket().catch(e => log('initial start err', e?.message))
 })
 srv.timeout = 0

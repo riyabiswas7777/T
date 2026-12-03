@@ -2,6 +2,8 @@ package ayx.whatsapp
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -574,7 +576,37 @@ object GatewayClient {
         } catch (e: Exception) { emptyList<Song>() to (e.message ?: "connection error") }
     }
 
+    private val _statusUploads = MutableStateFlow<List<StatusUploadInfo>>(emptyList())
+    val statusUploads = _statusUploads.asStateFlow()
+
+    private fun trackUploadLocal(entry: StatusUploadInfo) {
+        val next = _statusUploads.value.toMutableList()
+        val idx = next.indexOfFirst { it.uploadId == entry.uploadId }
+        if (idx >= 0) next[idx] = entry else next.add(0, entry)
+        if (next.size > 15) next.subList(15, next.size).clear()
+        _statusUploads.value = next
+    }
+
+    suspend fun syncStatusUploadsFromGateway(): List<StatusUploadInfo> {
+        val remote = getStatusUploads()
+        if (remote.isEmpty() && _statusUploads.value.isEmpty()) return emptyList()
+        val merged = LinkedHashMap<String, StatusUploadInfo>()
+        for (r in remote) merged[r.uploadId] = r
+        val cutoff = System.currentTimeMillis() - 10 * 60 * 1000L
+        for (l in _statusUploads.value) {
+            if (!merged.containsKey(l.uploadId) && (l.state == "pending" || l.updatedAt > cutoff)) {
+                merged[l.uploadId] = l
+            }
+        }
+        val list = merged.values.sortedByDescending { it.startedAt }.take(15)
+        _statusUploads.value = list
+        return list
+    }
+
     suspend fun postStatus(type: String, dataB64: String, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = ""): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val localId = "local_${System.currentTimeMillis()}"
+        val approxBytes = (dataB64.length * 3L) / 4L
+        trackUploadLocal(StatusUploadInfo(localId, type, "pending", "uploading", caption.take(60), approxBytes, jids.size))
         try {
             val arr = org.json.JSONArray(); jids.forEach { arr.put(it) }
             val body = JSONObject().put("type", type).put("data", dataB64).put("caption", caption).put("audience", audience).put("jids", arr).put("songTitle", songTitle).put("songArtist", songArtist).toString()
@@ -588,21 +620,50 @@ object GatewayClient {
             val txt = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
             val o = JSONObject(txt)
             if (o.optBoolean("accepted", false) && o.has("uploadId")) {
-                return@withContext awaitUploadStatus(o.getString("uploadId"))
+                val gwId = o.getString("uploadId")
+                _statusUploads.value = _statusUploads.value.filterNot { it.uploadId == localId }
+                return@withContext awaitUploadStatus(gwId, type, caption.take(60), approxBytes, jids.size)
             }
-            o.optBoolean("ok", false) to (if (o.optBoolean("ok", false)) "Status uploaded" else (o.optString("error") + " | " + o.optString("diag")))
-        } catch (e: Exception) { false to (e.message ?: "connection error") }
+            val ok = o.optBoolean("ok", false)
+            val msg = if (ok) "Status uploaded" else (o.optString("error") + " | " + o.optString("diag"))
+            trackUploadLocal(StatusUploadInfo(localId, type, if (ok) "done" else "error", if (ok) "done" else "error", caption.take(60), approxBytes, jids.size, error = if (ok) "" else msg, updatedAt = System.currentTimeMillis()))
+            ok to msg
+        } catch (e: Exception) {
+            val msg = e.message ?: "connection error"
+            trackUploadLocal(StatusUploadInfo(localId, type, "error", "error", caption.take(60), approxBytes, jids.size, error = msg, updatedAt = System.currentTimeMillis()))
+            false to msg
+        }
     }
 
-    private suspend fun awaitUploadStatus(uploadId: String): Pair<Boolean, String> {
+    private suspend fun awaitUploadStatus(uploadId: String, type: String = "image", caption: String = "", approxBytes: Long = 0L, recipients: Int = 0): Pair<Boolean, String> {
+        trackUploadLocal(StatusUploadInfo(uploadId, type, "pending", "sending", caption, approxBytes, recipients))
         repeat(900) {
             delay(700)
             val st = try { get("/sendmedia/status/$uploadId") } catch (_: Exception) { null } ?: return@repeat
-            when (st.optString("state")) {
+            val curState = st.optString("state")
+            val curStage = st.optString("stage", curState)
+            val curBytes = st.optLong("bytes", approxBytes).let { if (it > 0L) it else approxBytes }
+            val curRec = st.optInt("recipients", recipients).let { if (it > 0) it else recipients }
+            trackUploadLocal(
+                StatusUploadInfo(
+                    uploadId = uploadId,
+                    type = type,
+                    state = curState.ifBlank { "pending" },
+                    stage = curStage.ifBlank { "sending" },
+                    caption = caption,
+                    bytes = curBytes,
+                    recipients = curRec,
+                    id = st.optString("id").ifEmpty { null },
+                    error = st.optString("error", ""),
+                    updatedAt = System.currentTimeMillis(),
+                )
+            )
+            when (curState) {
                 "done" -> return true to "Status uploaded"
                 "error" -> return false to st.optString("error").ifBlank { "Status upload failed" }
             }
         }
+        trackUploadLocal(StatusUploadInfo(uploadId, type, "error", "error", caption, approxBytes, recipients, error = "Status upload timed out", updatedAt = System.currentTimeMillis()))
         return false to "Status upload timed out"
     }
 
@@ -615,6 +676,9 @@ object GatewayClient {
     // receives the exact same JSON it already expects (express.json
     // limit is 256mb), so NO gateway change is needed.
     suspend fun postStatusFile(type: String, file: java.io.File, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = "", thumbB64: String = ""): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val localId = "local_${System.currentTimeMillis()}"
+        val fileBytes = runCatching { file.length() }.getOrDefault(0L)
+        trackUploadLocal(StatusUploadInfo(localId, type, "pending", "uploading", caption.take(60), fileBytes, jids.size))
         try {
             val arr = org.json.JSONArray(); jids.forEach { arr.put(it) }
             val bodyObj = JSONObject()
@@ -638,16 +702,27 @@ object GatewayClient {
             val txt = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
             val o = JSONObject(txt)
             if (o.optBoolean("accepted", false) && o.has("uploadId")) {
-                return@withContext awaitUploadStatus(o.getString("uploadId"))
+                val gwId = o.getString("uploadId")
+                _statusUploads.value = _statusUploads.value.filterNot { it.uploadId == localId }
+                return@withContext awaitUploadStatus(gwId, type, caption.take(60), fileBytes, jids.size)
             }
-            o.optBoolean("ok", false) to (if (o.optBoolean("ok", false)) "Status uploaded" else (o.optString("error") + " | " + o.optString("diag")))
-        } catch (e: Exception) { false to (e.message ?: "connection error") }
+            val ok = o.optBoolean("ok", false)
+            val msg = if (ok) "Status uploaded" else (o.optString("error") + " | " + o.optString("diag"))
+            trackUploadLocal(StatusUploadInfo(localId, type, if (ok) "done" else "error", if (ok) "done" else "error", caption.take(60), fileBytes, jids.size, error = if (ok) "" else msg, updatedAt = System.currentTimeMillis()))
+            ok to msg
+        } catch (e: Exception) {
+            val msg = e.message ?: "connection error"
+            trackUploadLocal(StatusUploadInfo(localId, type, "error", "error", caption.take(60), fileBytes, jids.size, error = msg, updatedAt = System.currentTimeMillis()))
+            false to msg
+        }
     }
 
     suspend fun postStatusBytes(type: String, bytes: ByteArray, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = ""): Pair<Boolean, String> =
         postStatus(type, android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP), caption, audience, jids, songTitle, songArtist)
 
     suspend fun postStatusStream(type: String, input: java.io.InputStream, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = ""): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val localId = "local_${System.currentTimeMillis()}"
+        trackUploadLocal(StatusUploadInfo(localId, type, "pending", "uploading", caption.take(60), 0L, jids.size))
         try {
             val arr = org.json.JSONArray(); jids.forEach { arr.put(it) }
             val metaJson = JSONObject()
@@ -674,14 +749,25 @@ object GatewayClient {
             val txt = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
             val o = JSONObject(txt)
             if (o.optBoolean("accepted", false) && o.has("uploadId")) {
-                return@withContext awaitUploadStatus(o.getString("uploadId"))
+                val gwId = o.getString("uploadId")
+                _statusUploads.value = _statusUploads.value.filterNot { it.uploadId == localId }
+                return@withContext awaitUploadStatus(gwId, type, caption.take(60), 0L, jids.size)
             }
-            o.optBoolean("ok", false) to (if (o.optBoolean("ok", false)) "Status uploaded" else (o.optString("error") + " | " + o.optString("diag")))
-        } catch (e: Exception) { false to (e.message ?: "connection error") }
+            val ok = o.optBoolean("ok", false)
+            val msg = if (ok) "Status uploaded" else (o.optString("error") + " | " + o.optString("diag"))
+            trackUploadLocal(StatusUploadInfo(localId, type, if (ok) "done" else "error", if (ok) "done" else "error", caption.take(60), 0L, jids.size, error = if (ok) "" else msg, updatedAt = System.currentTimeMillis()))
+            ok to msg
+        } catch (e: Exception) {
+            val msg = e.message ?: "connection error"
+            trackUploadLocal(StatusUploadInfo(localId, type, "error", "error", caption.take(60), 0L, jids.size, error = msg, updatedAt = System.currentTimeMillis()))
+            false to msg
+        }
     }
 
     // AI voice status: gateway synthesizes the text and posts it as a voice-note status
     suspend fun postVoiceStatus(text: String, audience: String, jids: List<String>): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val localId = "voice_${System.currentTimeMillis()}"
+        trackUploadLocal(StatusUploadInfo(localId, "audio", "pending", "sending", text.take(60), 0L, jids.size))
         try {
             val arr = org.json.JSONArray(); jids.forEach { arr.put(it) }
             val body = JSONObject().put("text", text).put("audience", audience).put("jids", arr).toString()
@@ -693,12 +779,20 @@ object GatewayClient {
             c.outputStream.use { it.write(body.toByteArray()) }
             val txt = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
             val o = JSONObject(txt)
-            o.optBoolean("ok", false) to (if (o.optBoolean("ok", false)) "Status uploaded" else o.optString("error"))
-        } catch (e: Exception) { false to (e.message ?: "connection error") }
+            val ok = o.optBoolean("ok", false)
+            trackUploadLocal(StatusUploadInfo(localId, "audio", if (ok) "done" else "error", if (ok) "done" else "error", text.take(60), 0L, o.optInt("recipients", jids.size), id = o.optString("id").ifEmpty { null }, error = if (ok) "" else o.optString("error"), updatedAt = System.currentTimeMillis()))
+            ok to (if (ok) "Status uploaded" else o.optString("error"))
+        } catch (e: Exception) {
+            val msg = e.message ?: "connection error"
+            trackUploadLocal(StatusUploadInfo(localId, "audio", "error", "error", text.take(60), 0L, jids.size, error = msg, updatedAt = System.currentTimeMillis()))
+            false to msg
+        }
     }
 
     // Coloured text status (like WhatsApp's text status)
     suspend fun postTextStatus(text: String, bg: String, audience: String, jids: List<String>): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val localId = "text_${System.currentTimeMillis()}"
+        trackUploadLocal(StatusUploadInfo(localId, "text", "pending", "sending", text.take(60), 0L, jids.size))
         try {
             val arr = org.json.JSONArray(); jids.forEach { arr.put(it) }
             val body = JSONObject().put("text", text).put("bg", bg).put("audience", audience).put("jids", arr).toString()
@@ -710,8 +804,14 @@ object GatewayClient {
             c.outputStream.use { it.write(body.toByteArray()) }
             val txt = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
             val o = JSONObject(txt)
-            o.optBoolean("ok", false) to (if (o.optBoolean("ok", false)) "Status uploaded" else o.optString("error"))
-        } catch (e: Exception) { false to (e.message ?: "connection error") }
+            val ok = o.optBoolean("ok", false)
+            trackUploadLocal(StatusUploadInfo(localId, "text", if (ok) "done" else "error", if (ok) "done" else "error", text.take(60), 0L, o.optInt("recipients", jids.size), id = o.optString("id").ifEmpty { null }, error = if (ok) "" else o.optString("error"), updatedAt = System.currentTimeMillis()))
+            ok to (if (ok) "Status uploaded" else o.optString("error"))
+        } catch (e: Exception) {
+            val msg = e.message ?: "connection error"
+            trackUploadLocal(StatusUploadInfo(localId, "text", "error", "error", text.take(60), 0L, jids.size, error = msg, updatedAt = System.currentTimeMillis()))
+            false to msg
+        }
     }
 
     suspend fun onWhatsApp(numbers: List<String>): Map<String, String?> = withContext(Dispatchers.IO) {
@@ -736,6 +836,44 @@ object GatewayClient {
         try { post("/sendreply", JSONObject().put("jid", jid).put("text", text).put("quotedId", quotedId)).optBoolean("ok", false) }
         catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
         catch (_: Exception) { false }
+    }
+
+    /** Send a quoted WhatsApp status reply in 1:1 DM (preserves status@broadcast contextInfo even after gateway restart). */
+    suspend fun sendStatusReply(
+        jid: String,
+        statusId: String?,
+        text: String,
+        statusSender: String = jid,
+        statusText: String = "",
+        statusMediaType: String? = null,
+        clientMsgId: String = newClientMsgId(),
+    ): SendOutcome = withContext(Dispatchers.IO) {
+        repeat(3) { attempt ->
+            try {
+                val payload = JSONObject()
+                    .put("jid", jid)
+                    .put("text", text)
+                    .put("quotedId", statusId ?: "")
+                    .put("isStatus", true)
+                    .put("statusSender", statusSender)
+                    .put("statusText", statusText)
+                    .put("statusMediaType", statusMediaType ?: "")
+                    .put("clientMsgId", clientMsgId)
+                val o = post("/status/reply", payload)
+                if (o.optBoolean("queued", false)) {
+                    return@withContext SendOutcome.Queued(o.optString("error", "queued"))
+                }
+                if (o.optBoolean("ok", false)) return@withContext SendOutcome.Sent
+                if (o.optBoolean("needRelogin", false) || isLoggedOutError(o.optString("error", ""))) {
+                    return@withContext SendOutcome.NeedRelogin
+                }
+                if (attempt < 2) delay(if (attempt == 0) 1000L else 2000L)
+            } catch (_: Exception) {
+                if (attempt < 2) delay(if (attempt == 0) 1000L else 2000L)
+                else return@withContext SendOutcome.Queued("connection unavailable")
+            }
+        }
+        SendOutcome.Queued("connection unavailable — queued")
     }
 
     suspend fun editMessage(jid: String, id: String, text: String): JSONObject = withContext(Dispatchers.IO) {
@@ -1081,6 +1219,9 @@ object GatewayClient {
         audience: String = "all",
         jids: List<String> = emptyList(),
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val localId = "repost_${System.currentTimeMillis()}"
+        val rType = mediaType?.ifBlank { null } ?: "text"
+        trackUploadLocal(StatusUploadInfo(localId, rType, "pending", "sending", caption.ifBlank { text ?: "" }.take(60), 0L, jids.size))
         try {
             val arr = org.json.JSONArray()
             jids.forEach { arr.put(it) }
@@ -1097,11 +1238,28 @@ object GatewayClient {
             if (!text.isNullOrBlank()) body.put("text", text)
             if (!bg.isNullOrBlank()) body.put("bg", bg)
             val o = post("/status/repost", body, readTimeoutMs = 90000)
-            o.optBoolean("ok", false) to o.optString("error", "")
+            val ok = o.optBoolean("ok", false)
+            trackUploadLocal(
+                StatusUploadInfo(
+                    uploadId = localId,
+                    type = rType,
+                    state = if (ok) "done" else "error",
+                    stage = if (ok) "done" else "error",
+                    caption = caption.ifBlank { text ?: "" }.take(60),
+                    recipients = jids.size,
+                    id = o.optString("id").ifEmpty { null },
+                    error = if (ok) "" else o.optString("error", ""),
+                    updatedAt = System.currentTimeMillis(),
+                )
+            )
+            ok to o.optString("error", "")
         } catch (ce: kotlinx.coroutines.CancellationException) {
+            _statusUploads.value = _statusUploads.value.filterNot { it.uploadId == localId }
             throw ce
         } catch (e: Exception) {
-            false to (e.message ?: "connection error")
+            val msg = e.message ?: "connection error"
+            trackUploadLocal(StatusUploadInfo(localId, rType, "error", "error", caption.ifBlank { text ?: "" }.take(60), recipients = jids.size, error = msg, updatedAt = System.currentTimeMillis()))
+            false to msg
         }
     }
     /** (ok, error) — ok=true ONLY when the gateway confirms the revoke was sent to WhatsApp. */
@@ -1136,7 +1294,7 @@ object GatewayClient {
      * gateway via Baileys' LID store). `number` is digits only; `resolved`
      * is false when the LID could not be decoded (number is then the raw
      * LID digits). `lid` is true when the paired identity is a LID. */
-    data class MeInfo(val jid: String, val name: String, val number: String, val resolved: Boolean, val lid: Boolean)
+    data class MeInfo(val jid: String, val name: String, val number: String, val resolved: Boolean, val lid: Boolean, val about: String = "")
 
     suspend fun getMeInfo(): MeInfo? = withContext(Dispatchers.IO) {
         try {
@@ -1147,8 +1305,45 @@ object GatewayClient {
                 number = o.optString("number"),
                 resolved = o.optBoolean("resolved", false),
                 lid = o.optBoolean("lid", false),
+                about = o.optString("about", ""),
             )
         } catch (e: Exception) { null }
+    }
+
+    data class StatusUploadInfo(
+        val uploadId: String,
+        val type: String,
+        val state: String,
+        val stage: String = state,
+        val caption: String = "",
+        val bytes: Long = 0L,
+        val recipients: Int = 0,
+        val id: String? = null,
+        val error: String = "",
+        val startedAt: Long = System.currentTimeMillis(),
+        val updatedAt: Long = startedAt,
+    )
+
+    suspend fun getStatusUploads(): List<StatusUploadInfo> = withContext(Dispatchers.IO) {
+        try {
+            val arr = get("/status/uploads").optJSONArray("uploads") ?: return@withContext emptyList()
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                StatusUploadInfo(
+                    uploadId = o.optString("uploadId"),
+                    type = o.optString("type", "image"),
+                    state = o.optString("state", "pending"),
+                    stage = o.optString("stage", o.optString("state", "pending")),
+                    caption = o.optString("caption", ""),
+                    bytes = o.optLong("bytes", 0L),
+                    recipients = o.optInt("recipients", 0),
+                    id = o.optString("id").ifEmpty { null },
+                    error = o.optString("error", ""),
+                    startedAt = o.optLong("startedAt", System.currentTimeMillis()),
+                    updatedAt = o.optLong("updatedAt", System.currentTimeMillis()),
+                )
+            }
+        } catch (_: Exception) { emptyList() }
     }
     suspend fun getStatuses(): List<StatusItem> = withContext(Dispatchers.IO) {
         try {

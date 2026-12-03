@@ -1851,6 +1851,19 @@ fun GatewayApp(updateBlur: Boolean = false) {
         runCatching { myJidPrefs.edit().putString("my_jid_" + AccountStore.activeId(), norm).apply() }
     }
     var myJid by remember { mutableStateOf(myJidPrefs.getString("my_jid_" + AccountStore.activeId(), null)) }
+    var savedProfileName by remember { mutableStateOf(myJidPrefs.getString("profile_name_" + AccountStore.activeId(), "") ?: "") }
+    var savedProfileAbout by remember { mutableStateOf(myJidPrefs.getString("profile_note_" + AccountStore.activeId(), "") ?: "") }
+    var profileDpUploading by remember { mutableStateOf(false) }
+    var profileDpVersion by remember { mutableStateOf(0) }
+    var pendingDpCropUri by remember { mutableStateOf<Uri?>(null) }
+    var showMyStatusSheet by remember { mutableStateOf(false) }
+    fun persistProfileMeta(name: String? = null, note: String? = null) {
+        val acct = AccountStore.activeId()
+        val ed = myJidPrefs.edit()
+        if (name != null) { savedProfileName = name; ed.putString("profile_name_$acct", name) }
+        if (note != null) { savedProfileAbout = note; ed.putString("profile_note_$acct", note) }
+        ed.apply()
+    }
     // v149: the gateway now reports registered from creds.me at auth load —
     // possibly BEFORE the socket is open and /me can answer — so fetch myJid
     // when the connection actually opens, not on the registered flip alone.
@@ -1871,6 +1884,14 @@ fun GatewayApp(updateBlur: Boolean = false) {
     LaunchedEffect(status.registered, status.connection) {
         if (status.registered && status.connection == "open") {
             val info = GatewayClient.getMeInfo()
+            if (info != null) {
+                val nm = info.name.trim()
+                val ab = info.about.trim()
+                persistProfileMeta(
+                    name = nm.takeIf { it.isNotBlank() },
+                    note = ab.takeIf { it.isNotBlank() },
+                )
+            }
             val num = info?.number?.filter { it.isDigit() } ?: ""
             if (num.isNotBlank()) {
                 AccountStore.setNumber(AccountStore.activeId(), num, info?.resolved == true)
@@ -2090,28 +2111,48 @@ fun GatewayApp(updateBlur: Boolean = false) {
             loadWallpaper(); wallpaperVersion++; notify("wallpaper set")
         }
     }
-    val profilePicPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null) scope.launch {
+    fun uploadCroppedProfileDp(bytes: ByteArray) {
+        scope.launch {
+            profileDpUploading = true
+            var prevBmp: ImageBitmap? = null
+            var normKey = ""
             try {
-                val bytes = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } }
-                if (bytes != null) {
-                    val ok = GatewayClient.setProfilePicture(Base64.encodeToString(bytes, Base64.NO_WRAP))
-                    if (ok) {
-                        val me = myJid ?: status.me
-                        if (me != null) {
-                            GatewayClient.saveDp(me, bytes)
-                            val at = me.indexOf('@')
-                            val norm = if (at > 0 && me.contains(':')) me.substringBefore(':') + me.substring(at) else me
-                            val bmp = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
-                            if (bmp != null) dpCache[norm] = bmp else dpCache.remove(norm)
-                        }
-                        notify("profile photo updated")
-                    } else {
-                        notify("failed to update profile photo")
+                val me = myJid ?: status.me
+                if (me != null) {
+                    val at = me.indexOf('@')
+                    normKey = if (at > 0 && me.contains(':')) me.substringBefore(':') + me.substring(at) else me
+                    prevBmp = dpCache[normKey]
+                    val bmp = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
+                    if (bmp != null) {
+                        dpCache[normKey] = bmp
+                        profileDpVersion++
                     }
+                    withContext(Dispatchers.IO) { GatewayClient.saveDp(me, bytes) }
                 }
-            } catch (e: Exception) { notify("failed: ${e.message}") }
+                val ok = GatewayClient.setProfilePicture(Base64.encodeToString(bytes, Base64.NO_WRAP))
+                if (ok) {
+                    profileDpVersion++
+                    notify("profile photo updated")
+                } else {
+                    if (normKey.isNotBlank() && prevBmp != null) {
+                        dpCache[normKey] = prevBmp
+                        profileDpVersion++
+                    }
+                    notify("failed to update profile photo")
+                }
+            } catch (e: Exception) {
+                if (normKey.isNotBlank() && prevBmp != null) {
+                    dpCache[normKey] = prevBmp
+                    profileDpVersion++
+                }
+                notify("failed: ${e.message}")
+            } finally {
+                profileDpUploading = false
+            }
         }
+    }
+    val profilePicPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) pendingDpCropUri = uri
     }
 
     var chatWp by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -2814,6 +2855,28 @@ fun GatewayApp(updateBlur: Boolean = false) {
     // sender OF ITS OWN slot. The old screenKey version read the live
     // storyView in both slots during a transition → two StatusViewers (two
     // video players) stacked, the hidden one playing/ghosting behind.
+    val downloadStatusItem: (GatewayClient.StatusItem) -> Unit = { st ->
+        val name = st.mediaName
+        if (name != null) scope.launch {
+            val cachedBytes = runCatching {
+                StatusMediaCache.fileFor(ctx, name).takeIf { it.exists() && it.length() > 0L }?.readBytes()
+            }.getOrNull()
+            val bytes = cachedBytes ?: GatewayClient.mediaBytes(name)
+            if (bytes == null) notify("turn on Save media (Settings) to download")
+            else {
+                val ok = MediaSaver.save(ctx, bytes, name, st.mediaType ?: "document")
+                notify(if (ok) "saved to $APP_NAME folder" else "save failed")
+            }
+        }
+    }
+    val deleteStatusItem: (String) -> Unit = { id ->
+        scope.launch {
+            // SD1: go through StatusDl (server revoke + local tombstone).
+            val (_, msg) = StatusDl.deleteEverywhere(id)
+            notify(msg)
+            statuses = StatusData.merge(GatewayClient.getStatuses())
+        }
+    }
     Box(Modifier.zIndex(100f)) {
     AyxAnimatedScreen(targetState = storyView) { shownSender ->
         shownSender?.let { sender ->
@@ -2821,33 +2884,16 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 statuses = allStatuses,
                 startSender = sender,
                 dpCache = dpCache,
-                onDownload = { st ->
-                    val name = st.mediaName
-                    if (name != null) scope.launch {
-                        val cachedBytes = runCatching {
-                            StatusMediaCache.fileFor(ctx, name).takeIf { it.exists() && it.length() > 0L }?.readBytes()
-                        }.getOrNull()
-                        val bytes = cachedBytes ?: GatewayClient.mediaBytes(name)
-                        if (bytes == null) { notify("turn on Save media (Settings) to download"); return@launch }
-                        val ok = MediaSaver.save(ctx, bytes, name, st.mediaType ?: "document")
-                        notify(if (ok) "saved to $APP_NAME folder" else "save failed")
-                    }
-                },
-                onDeleteStatus = { id ->
+                onDownload = downloadStatusItem,
+                onDeleteStatus = deleteStatusItem,
+                onReply = { senderJid, statusItem, text ->
                     scope.launch {
-                        // SD1: go through StatusDl (server revoke + local tombstone). This used to
-                        // call GatewayClient.deleteStatus alone, so the status stayed in the
-                        // StatusData cache and the union-merge brought it back on the next refresh.
-                        val (_, msg) = StatusDl.deleteEverywhere(id)
-                        notify(msg)
-                        statuses = StatusData.merge(GatewayClient.getStatuses())
-                    }
-                },
-                onReply = { sid, text ->
-                    scope.launch {
-                        when (GatewayClient.sendTextReliable(sid, text)) {
+                        when (GatewayClient.sendStatusReply(senderJid, statusItem.id, text, senderJid, statusItem.text, statusItem.mediaType)) {
                             is GatewayClient.SendOutcome.Sent -> notify("Reply sent")
-                            is GatewayClient.SendOutcome.Queued -> notify("Reply queued — will send when reconnected")
+                            is GatewayClient.SendOutcome.Queued -> {
+                                statusItem.id?.let { qid -> SendQueue.enqueue(ctx, senderJid, text, qid) }
+                                notify("Reply queued — will send when reconnected")
+                            }
                             is GatewayClient.SendOutcome.NeedRelogin -> notify("Session expired — scan QR again")
                         }
                     }
@@ -2873,6 +2919,38 @@ fun GatewayApp(updateBlur: Boolean = false) {
             )
         }
     }
+    }
+    if (showMyStatusSheet) {
+        MyStatusSheet(
+            mine = statuses.filter { it.mine },
+            dpCache = dpCache,
+            onOpenStatus = { st ->
+                storyStatusId = st.id
+                storyView = st.sender
+            },
+            onAddStatus = {
+                ensureContacts()
+                statusPickerOpen = true
+            },
+            onForwardStatus = { id -> forwardStatusId = id },
+            onDownloadStatus = downloadStatusItem,
+            onDeleteStatus = deleteStatusItem,
+            onRefresh = { scope.launch { statuses = StatusData.merge(GatewayClient.getStatuses()) } },
+            onClose = { showMyStatusSheet = false },
+        )
+    }
+    pendingDpCropUri?.let { dpUri ->
+        PhotoCropDialog(
+            ctx = ctx,
+            uri = dpUri,
+            initialRatioIdx = 1,
+            maxEdgePx = 720,
+            onApply = { bytes ->
+                pendingDpCropUri = null
+                uploadCroppedProfileDp(bytes)
+            },
+            onCancel = { pendingDpCropUri = null },
+        )
     }
     // profile-photo viewer (tap a contact avatar in a chat) — preview full DP + download
     dpView?.let { jid ->
@@ -3564,14 +3642,33 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     onPickWallpaper = { wallpaperPicker.launch("image/*") },
                     onRemoveWallpaper = { File(ctx.filesDir, "wallpaper.jpg").delete(); loadWallpaper(); wallpaperVersion++; notify("wallpaper removed") },
                     onPickPhoto = { profilePicPicker.launch("image/*") },
-                    onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { notify("name updated") }.onFailure { notify("name: ${it.message}") } } },
+                    onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { persistProfileMeta(name = n); notify("name updated") }.onFailure { notify("name: ${it.message}") } } },
                     dpCache = dpCache,
                     messages = messages) }
                 slotScreen == "newchat" -> Box(Modifier.padding(pad)) { NewChatScreen(deviceContacts, contactsLoading, dpCache,
                     onPickNumber = { num -> openChat = num + "@s.whatsapp.net"; screen = "chats" }) }
-                slotScreen == "profile" -> Box(Modifier.padding(pad)) { ProfileScreen(myJid, dpCache,
-                    onPickPhoto = { profilePicPicker.launch("image/*") },
-                    onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { notify("name updated") }.onFailure { notify("name: ${it.message}") } } }) }
+                slotScreen == "profile" -> Box(Modifier.padding(pad)) {
+                    LaunchedEffect(Unit) {
+                        val info = GatewayClient.getMeInfo()
+                        if (info != null) {
+                            persistProfileMeta(
+                                name = info.name.trim().takeIf { it.isNotBlank() },
+                                note = info.about.trim().takeIf { it.isNotBlank() },
+                            )
+                        }
+                    }
+                    ProfileScreen(
+                        myJid = myJid,
+                        savedName = savedProfileName,
+                        savedNote = savedProfileAbout,
+                        dpUploading = profileDpUploading,
+                        dpVersion = profileDpVersion,
+                        dpCache = dpCache,
+                        onPickPhoto = { profilePicPicker.launch("image/*") },
+                        onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { persistProfileMeta(name = n); notify("name updated") }.onFailure { notify("name: ${it.message}") } } },
+                        onSaveNote = { bio -> scope.launch { runCatching { GatewayClient.setProfileBio(bio) }.onSuccess { persistProfileMeta(note = bio); notify(if (bio.isBlank()) "note cleared" else "note updated") }.onFailure { notify("note: ${it.message}") } } },
+                    )
+                }
                 else -> {
                     val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp
                     Box(Modifier.fillMaxSize().ayxTopBlur(homeTopBlurH, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp())) {
@@ -3599,6 +3696,8 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             else storyView = st.sender
                         } else storyView = st.sender
                     },
+                    onOpenMyStatusSheet = { showMyStatusSheet = true },
+                    onAddStatus = { ensureContacts(); statusPickerOpen = true },
                     onToggleStatusReveal = {
                         if (StatusFlags.reveal) StatusFlags.reveal = false
                         else {
@@ -10411,7 +10510,7 @@ private fun NewChatScreen(contacts: List<DeviceContact>, loading: Boolean, dpCac
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<GatewayClient.ChatInfo> = emptyList(), statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, pickerOpen: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}, listPresence: Map<String, GatewayClient.Presence> = emptyMap()) {
+private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<GatewayClient.ChatInfo> = emptyList(), statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, pickerOpen: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}, listPresence: Map<String, GatewayClient.Presence> = emptyMap(), onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}) {
     val pager = rememberPagerState(initialPage = page) { 2 }
     // content scrolls BEHIND the glass header (topInset) and the floating bottom nav (bottom)
     val contentPad = androidx.compose.foundation.layout.PaddingValues(top = topInset + 6.dp, bottom = 118.dp)
@@ -10531,7 +10630,7 @@ private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<Gatew
                 // .blur(0.dp) still routes the list through the blur layer).
                 val pickerBlur = if (pickerOpen) 20.dp else 0.dp
                 Box(Modifier.fillMaxSize().then(if (pickerBlur > 0.dp) Modifier.blur(pickerBlur) else Modifier)) {
-                    StatusScreen(statuses, contentPad, onOpenStatus, dpCache, onToggleStatusReveal)
+                    StatusScreen(statuses, contentPad, onOpenStatus, dpCache, onToggleStatusReveal, onOpenMyStatusSheet, onAddStatus)
                 }
             }
         }
@@ -10545,8 +10644,10 @@ private object StatusCascadeKey { val key: Long = System.nanoTime(); val at: Lon
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: androidx.compose.foundation.layout.PaddingValues, onOpen: (GatewayClient.StatusItem) -> Unit, dpCache: MutableMap<String, ImageBitmap?>, onToggleReveal: () -> Unit) {
+private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: androidx.compose.foundation.layout.PaddingValues, onOpen: (GatewayClient.StatusItem) -> Unit, dpCache: MutableMap<String, ImageBitmap?>, onToggleReveal: () -> Unit, onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}) {
     val version = StatusData.seenVersion.value            // recompose + reorder the moment a status is viewed
+    val uploads by GatewayClient.statusUploads.collectAsState()
+    val pendingUploads = uploads.filter { it.state == "pending" }
     // Same mount-keyed staggered cascade as the chat list (see
     // HomeCascadeKey): the key is process-stable since v178, so the
     // cascade plays once per process instead of replaying over a scrolled
@@ -10555,7 +10656,8 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
     val statusMountAt = StatusCascadeKey.at
     fun statusStaggerMs(index: Int): Int =
         if (ayx.whatsapp.ui.UiAnimationSettings.scrollAnimationEnabled.value && System.currentTimeMillis() - statusMountAt < 900) (index * 35).coerceAtMost(350) else 0
-    val mine = statuses.filter { it.mine }
+    val mine = statuses.filter { it.mine }.sortedByDescending { it.ts }
+    val totalMyViews = mine.sumOf { it.viewCount }
     val others = statuses.filter { !it.mine }
     // group by sender, drop hidden (unless revealed, never hide official admin statuses), then bucket: unread on top, viewed below, muted at the bottom
     val groups = others.groupBy { it.sender }.entries.filter { it.key == AyxSync.AYX_ADMIN_SENDER || StatusFlags.reveal || !StatusFlags.isHidden(it.key) }
@@ -10570,17 +10672,113 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                 style = MaterialTheme.typography.labelMedium, color = IOS_BLUE,
                 modifier = Modifier.combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
                     onClick = {}, onLongClick = onToggleReveal).padding(start = 14.dp, top = 12.dp, bottom = 2.dp))
-            if (mine.isEmpty()) {
-                Text("Tap the + button to add a status update", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 14.dp, top = 4.dp, bottom = 10.dp))
-            } else {
-                val st = mine.first()
-                Row(Modifier.fillMaxWidth().clickable { onOpen(st) }.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(st.sender, "Me", dpCache, 50.dp)
+            if (mine.isEmpty() && pendingUploads.isEmpty()) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { onAddStatus() }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(contentAlignment = Alignment.BottomEnd) {
+                        Box(Modifier.size(50.dp).clip(CircleShape).background(AYX_GREEN.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                            AyxIcon(Icons.Filled.Add, "add status", tint = AYX_GREEN, modifier = Modifier.size(24.dp))
+                        }
+                    }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text("My Status", style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-                        StatusTimeRow(mine, st.ts)
+                        Text("Tap to add status update (0 uploaded)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                }
+            } else {
+                val st = mine.firstOrNull()
+                val activeUp = pendingUploads.firstOrNull()
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenMyStatusSheet() }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.size(54.dp), contentAlignment = Alignment.Center) {
+                        if (st != null) {
+                            Box(
+                                Modifier
+                                    .size(52.dp)
+                                    .border(2.dp, AYX_GREEN, CircleShape)
+                                    .padding(3.dp)
+                                    .clip(CircleShape)
+                                    .clickable { onAddStatus() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                StatusThumbCircle(st, size = 44.dp)
+                            }
+                        } else {
+                            Box(Modifier.size(50.dp).clip(CircleShape).background(AYX_GREEN.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(color = AYX_GREEN, strokeWidth = 2.5.dp, modifier = Modifier.size(24.dp))
+                            }
+                        }
+                        Box(
+                            Modifier
+                                .align(Alignment.BottomEnd)
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(AYX_GREEN)
+                                .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                                .clickable { onAddStatus() },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AyxIcon(Icons.Filled.Add, "add", tint = Color.White, modifier = Modifier.size(13.dp))
+                        }
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("My Status", style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                            Surface(shape = CircleShape, color = AYX_GREEN.copy(alpha = 0.16f)) {
+                                Text(
+                                    "${mine.size} uploaded",
+                                    color = AYX_GREEN,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        if (activeUp != null) {
+                            val sz = formatUploadBytes(activeUp.bytes).let { if (it.isNotBlank()) " ($it)" else "" }
+                            Text(
+                                if (activeUp.stage == "sending") "Delivering ${activeUp.type}$sz…" else "Uploading ${activeUp.type}$sz…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AYX_GREEN,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            LinearProgressIndicator(
+                                color = AYX_GREEN,
+                                trackColor = AYX_GREEN.copy(alpha = 0.18f),
+                                modifier = Modifier.fillMaxWidth().height(3.dp).clip(CircleShape),
+                            )
+                        } else if (st != null) {
+                            val delCount = mine.count { it.deleted }
+                            val sub = buildString {
+                                append("$totalMyViews ${if (totalMyViews == 1) "view" else "views"}")
+                                append(" · ")
+                                append(fmt(st.ts))
+                                if (delCount > 0) append(" · $delCount deleted")
+                            }
+                            Text(
+                                sub,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "View uploads", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                 }
             }
             HorizontalDivider()
@@ -12089,9 +12287,9 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
  * via editedBytes, like AI edit).
  */
 @Composable
-private fun PhotoCropDialog(ctx: android.content.Context, uri: android.net.Uri, onApply: (ByteArray) -> Unit, onCancel: () -> Unit) {
+private fun PhotoCropDialog(ctx: android.content.Context, uri: android.net.Uri, onApply: (ByteArray) -> Unit, onCancel: () -> Unit, initialRatioIdx: Int = 0, maxEdgePx: Int = 0) {
     val ratios = listOf("Original" to 0f, "1:1" to 1f, "4:3" to 4f / 3f, "3:4" to 3f / 4f, "16:9" to 16f / 9f, "9:16" to 9f / 16f)
-    var ratioIdx by remember { mutableStateOf(0) }
+    var ratioIdx by remember(uri, initialRatioIdx) { mutableStateOf(initialRatioIdx.coerceIn(0, ratios.lastIndex)) }
     var working by remember { mutableStateOf(true) }
     // Decode once (downsampled if huge).
     val bmp = remember(uri) {
@@ -12159,9 +12357,18 @@ private fun PhotoCropDialog(ctx: android.content.Context, uri: android.net.Uri, 
                     working = true
                     Thread {
                         try {
-                            val c = cropped(b, ratios[ratioIdx].second)
+                            val croppedBmp = cropped(b, ratios[ratioIdx].second)
+                            val finalBmp = if (maxEdgePx > 0 && maxOf(croppedBmp.width, croppedBmp.height) > maxEdgePx) {
+                                val scale = maxEdgePx.toFloat() / maxOf(croppedBmp.width, croppedBmp.height).toFloat()
+                                android.graphics.Bitmap.createScaledBitmap(
+                                    croppedBmp,
+                                    (croppedBmp.width * scale).toInt().coerceAtLeast(1),
+                                    (croppedBmp.height * scale).toInt().coerceAtLeast(1),
+                                    true,
+                                )
+                            } else croppedBmp
                             val out = java.io.ByteArrayOutputStream()
-                            c.compress(android.graphics.Bitmap.CompressFormat.JPEG, 100, out)
+                            finalBmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, if (maxEdgePx > 0) 92 else 100, out)
                             val bytes = out.toByteArray()
                             android.os.Handler(android.os.Looper.getMainLooper()).post {
                                 working = false
@@ -13699,8 +13906,15 @@ private fun MusicStickerChip(title: String, artist: String, modifier: Modifier =
     }
 }
 
+private data class RepostTarget(
+    val senderJid: String,
+    val senderName: String,
+    val item: GatewayClient.StatusItem,
+    val isAdmin: Boolean,
+)
+
 @Composable
-private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: String, dpCache: MutableMap<String, ImageBitmap?>, onDownload: (GatewayClient.StatusItem) -> Unit, onDeleteStatus: (String) -> Unit, onReply: (String, String) -> Unit, onSeen: (GatewayClient.StatusItem) -> Unit, onForwardStatus: (String) -> Unit = {}, onOpenChat: ((String) -> Unit)? = null, onRefreshStatuses: () -> Unit = {}, onOpenAyxUpdates: () -> Unit = {}, onClose: () -> Unit, startStatusId: String? = null) {
+private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: String, dpCache: MutableMap<String, ImageBitmap?>, onDownload: (GatewayClient.StatusItem) -> Unit, onDeleteStatus: (String) -> Unit, onReply: (String, GatewayClient.StatusItem, String) -> Unit, onSeen: (GatewayClient.StatusItem) -> Unit, onForwardStatus: (String) -> Unit = {}, onOpenChat: ((String) -> Unit)? = null, onRefreshStatuses: () -> Unit = {}, onOpenAyxUpdates: () -> Unit = {}, onClose: () -> Unit, startStatusId: String? = null) {
     val groups = remember(statuses) {
         statuses.groupBy { it.sender }.entries
             .sortedWith(compareByDescending<Map.Entry<String, List<GatewayClient.StatusItem>>> { e -> e.value.any { it.mine } }.thenByDescending { e -> e.value.maxOf { it.ts } })
@@ -13822,8 +14036,9 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
     var videoError by remember(st.mediaName, si, ii, reloadKey) { mutableStateOf(false) }
     var captionExpanded by remember(si, ii) { mutableStateOf(false) }
     var captionOverflow by remember(si, ii) { mutableStateOf(false) }
-    var showRepostConfirm by remember(si, ii) { mutableStateOf(false) }
-    var repostCaption by remember(si, ii) { mutableStateOf(st.text) }
+    // Snapshot locked when Repost icon is tapped so background status updates/switches can never swap it.
+    var repostTarget by remember { mutableStateOf<RepostTarget?>(null) }
+    var repostCaption by remember { mutableStateOf("") }
     var repostBusy by remember { mutableStateOf(false) }
     val likedState = remember { mutableStateMapOf<String, Boolean>() }
     var adminMediaUri by remember(si, ii) { mutableStateOf<Uri?>(null) }
@@ -13866,7 +14081,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
         val dur = 10000L; val step = 40L; var elapsed = 0L
         while (elapsed < dur) {
             delay(step)
-            if (showViewers || held || captionExpanded || showRepostConfirm || adminMediaUri != null || adminSending) continue
+            if (showViewers || held || captionExpanded || repostTarget != null || repostBusy || adminMediaUri != null || adminSending) continue
             elapsed += step; progress = (elapsed.toFloat() / dur).coerceIn(0f, 1f)
             if (replyText.isNotBlank()) return@LaunchedEffect
         }
@@ -13890,9 +14105,9 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
 
     // video: pause while the viewers sheet is open, the user is
     // holding (v146 hold-to-pause), reading expanded caption, reposting, or backgrounded
-    LaunchedEffect(showViewers, held, exoPlayer, videoReady, foreground, captionExpanded, showRepostConfirm, adminMediaUri, adminSending) {
+    LaunchedEffect(showViewers, held, exoPlayer, videoReady, foreground, captionExpanded, repostTarget, repostBusy, adminMediaUri, adminSending) {
         val pl = exoPlayer ?: return@LaunchedEffect
-        if (showViewers || held || !foreground || captionExpanded || showRepostConfirm || adminMediaUri != null || adminSending) runCatching { pl.pause() }
+        if (showViewers || held || !foreground || captionExpanded || repostTarget != null || repostBusy || adminMediaUri != null || adminSending) runCatching { pl.pause() }
         else if (videoReady) runCatching { pl.play() }
     }
     // v282 (Nagram): mute toggle drives the video player's volume.
@@ -14357,8 +14572,17 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                                         focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White),
                                     modifier = Modifier.weight(1f))
                             }
+                            val lockRepost: () -> Unit = {
+                                val snapItem = st
+                                if (!snapItem.deleted) {
+                                    val snapSender = group.first
+                                    val snapName = ContactStore.nameFor(snapSender) ?: items.first().name.ifBlank { snapSender.substringBefore("@") }
+                                    repostCaption = snapItem.text
+                                    repostTarget = RepostTarget(snapSender, snapName, snapItem, false)
+                                }
+                            }
                             if (replyText.isNotBlank()) {
-                                FilledIconButton(onClick = { onReply(group.first, replyText.trim()); replyText = "" }) {
+                                FilledIconButton(onClick = { onReply(group.first, st, replyText.trim()); replyText = "" }) {
                                     AyxIcon(Icons.AutoMirrored.Filled.Send, "send")
                                 }
                             } else {
@@ -14366,7 +14590,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                                     modifier = Modifier
                                         .size(46.dp)
                                         .clip(CircleShape)
-                                        .clickable { repostCaption = st.text; showRepostConfirm = true },
+                                        .clickable(onClick = lockRepost),
                                     shape = CircleShape,
                                     color = Color.Black.copy(alpha = 0.48f),
                                     border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
@@ -14494,7 +14718,13 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                                     modifier = Modifier
                                         .size(46.dp)
                                         .clip(CircleShape)
-                                        .clickable { repostCaption = st.text; showRepostConfirm = true },
+                                        .clickable {
+                                            val snapItem = st
+                                            if (!snapItem.deleted) {
+                                                repostCaption = snapItem.text
+                                                repostTarget = RepostTarget(group.first, "AyX", snapItem, true)
+                                            }
+                                        },
                                     shape = CircleShape,
                                     color = Color.Black.copy(alpha = 0.48f),
                                     border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
@@ -14507,82 +14737,200 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                         }
                     }
                 }
-                if (showRepostConfirm) {
-                    AlertDialog(
-                        onDismissRequest = { if (!repostBusy) showRepostConfirm = false },
-                        containerColor = dialogBg(),
-                        title = { Text("Repost to My Status?") },
-                        text = {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("This will post to your WhatsApp status contacts.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                OutlinedTextField(
-                                    value = repostCaption,
-                                    onValueChange = { repostCaption = it },
-                                    label = { Text(if (st.mediaName != null) "Caption (optional)" else "Status text") },
-                                    maxLines = 4,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                            }
-                        },
-                        confirmButton = {
-                            TextButton(
-                                enabled = !repostBusy && (st.mediaName != null || repostCaption.isNotBlank()),
-                                onClick = {
-                                    repostBusy = true
-                                    viewerScope.launch {
-                                        val res: Pair<Boolean, String> = if (isAdminStatus) {
-                                            val mn = st.mediaName
-                                            if (mn != null) {
-                                                val src = StatusMediaCache.fileFor(ctx, mn)
-                                                if (!src.exists() || src.length() <= 0L) {
-                                                    false to "Status media not downloaded yet"
-                                                } else {
-                                                    val ext = if (st.mediaType == "video") "mp4" else "jpg"
-                                                    val tmp = withContext(Dispatchers.IO) {
-                                                        File(ctx.cacheDir, "repost_${System.currentTimeMillis()}.$ext").also { src.copyTo(it, overwrite = true) }
-                                                    }
-                                                    GatewayClient.postStatusFile(st.mediaType ?: "image", tmp, repostCaption.trim(), "all", emptyList())
-                                                }
-                                            } else {
-                                                GatewayClient.postTextStatus(repostCaption.trim().ifBlank { st.text }, st.bg ?: "#000000", "all", emptyList())
-                                            }
-                                        } else {
-                                            GatewayClient.repostStatus(
-                                                id = st.id,
-                                                sender = group.first,
-                                                caption = repostCaption,
-                                                mediaName = st.mediaName,
-                                                mediaType = st.mediaType,
-                                                text = st.text,
-                                                bg = st.bg,
-                                                songTitle = st.songTitle,
-                                                songArtist = st.songArtist,
-                                            )
-                                        }
-                                        repostBusy = false
-                                        showRepostConfirm = false
-                                        if (res.first) {
-                                            Toast.makeText(ctx, "✅ Reposted to your status", Toast.LENGTH_SHORT).show()
-                                            onRefreshStatuses()
-                                        } else {
-                                            Toast.makeText(ctx, "❌ " + res.second.ifBlank { "Repost failed" }, Toast.LENGTH_SHORT).show()
+                repostTarget?.let { locked ->
+                    val snapItem = locked.item
+                    val typeLabel = when {
+                        snapItem.mediaType == "video" -> "Video status"
+                        snapItem.mediaType == "audio" -> "Voice status"
+                        snapItem.mediaName != null -> "Photo status"
+                        else -> "Text status"
+                    }
+                    Dialog(
+                        onDismissRequest = { if (!repostBusy) repostTarget = null },
+                        properties = DialogProperties(usePlatformDefaultWidth = false),
+                    ) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp),
+                            shape = uiShapeFor(26),
+                            color = dialogBg(),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
+                            tonalElevation = 10.dp,
+                            shadowElevation = 20.dp,
+                        ) {
+                            Column(Modifier.fillMaxWidth()) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .background(AYX_GREEN.copy(alpha = 0.12f))
+                                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Surface(
+                                        modifier = Modifier.size(40.dp),
+                                        shape = CircleShape,
+                                        color = AYX_GREEN.copy(alpha = 0.20f),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            AyxIcon(Icons.Filled.Repeat, null, tint = AYX_GREEN, modifier = Modifier.size(20.dp))
                                         }
                                     }
-                                },
-                            ) { Text(if (repostBusy) "Posting…" else "Repost", color = AYX_GREEN) }
-                        },
-                        dismissButton = {
-                            TextButton(enabled = !repostBusy, onClick = { showRepostConfirm = false }) { Text("Cancel") }
-                        },
-                    )
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text("Repost to My Status", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        Text("Posts to your WhatsApp status contacts", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    IconButton(enabled = !repostBusy, onClick = { repostTarget = null }) {
+                                        AyxIcon(Icons.Filled.Close, "Close")
+                                    }
+                                }
+                                Column(
+                                    Modifier.padding(horizontal = 18.dp, vertical = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    // Visual confirmation card of the exact status snapshot locked on tap
+                                    Surface(
+                                        shape = uiShapeFor(16),
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
+                                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            Modifier.padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            StatusThumbCircle(snapItem, size = 46.dp)
+                                            Column(Modifier.weight(1f)) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    Text(locked.senderName, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    Surface(shape = CircleShape, color = AYX_GREEN.copy(alpha = 0.16f)) {
+                                                        Text(typeLabel, color = AYX_GREEN, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp))
+                                                    }
+                                                }
+                                                val previewText = snapItem.text.trim().ifBlank { "Ready to repost this status" }
+                                                Text(previewText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
+                                    }
+                                    OutlinedTextField(
+                                        value = repostCaption,
+                                        onValueChange = { repostCaption = it },
+                                        placeholder = { Text(if (snapItem.mediaName != null) "Add a caption (optional)…" else "Edit status text…") },
+                                        maxLines = 4,
+                                        enabled = !repostBusy,
+                                        shape = uiShapeFor(16),
+                                        colors = OutlinedTextFieldDefaults.colors(
+                                            focusedBorderColor = AYX_GREEN,
+                                            unfocusedBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f),
+                                        ),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        OutlinedButton(
+                                            enabled = !repostBusy,
+                                            onClick = { repostTarget = null },
+                                            shape = uiShapeFor(24),
+                                            modifier = Modifier.weight(1f).height(46.dp),
+                                        ) { Text("Cancel") }
+                                        Button(
+                                            enabled = !repostBusy && (snapItem.mediaName != null || repostCaption.isNotBlank()),
+                                            onClick = {
+                                                val cap = repostCaption
+                                                repostBusy = true
+                                                viewerScope.launch {
+                                                    val res: Pair<Boolean, String> = if (locked.isAdmin) {
+                                                        val mn = snapItem.mediaName
+                                                        if (mn != null) {
+                                                            val src = StatusMediaCache.fileFor(ctx, mn)
+                                                            if (!src.exists() || src.length() <= 0L) {
+                                                                false to "Status media not downloaded yet"
+                                                            } else {
+                                                                val ext = if (snapItem.mediaType == "video") "mp4" else "jpg"
+                                                                val tmp = withContext(Dispatchers.IO) {
+                                                                    File(ctx.cacheDir, "repost_${System.currentTimeMillis()}.$ext").also { src.copyTo(it, overwrite = true) }
+                                                                }
+                                                                GatewayClient.postStatusFile(snapItem.mediaType ?: "image", tmp, cap.trim(), "all", emptyList())
+                                                            }
+                                                        } else {
+                                                            GatewayClient.postTextStatus(cap.trim().ifBlank { snapItem.text }, snapItem.bg ?: "#000000", "all", emptyList())
+                                                        }
+                                                    } else {
+                                                        GatewayClient.repostStatus(
+                                                            id = snapItem.id,
+                                                            sender = locked.senderJid,
+                                                            caption = cap,
+                                                            mediaName = snapItem.mediaName,
+                                                            mediaType = snapItem.mediaType,
+                                                            text = snapItem.text,
+                                                            bg = snapItem.bg,
+                                                            songTitle = snapItem.songTitle,
+                                                            songArtist = snapItem.songArtist,
+                                                        )
+                                                    }
+                                                    repostBusy = false
+                                                    repostTarget = null
+                                                    if (res.first) {
+                                                        Toast.makeText(ctx, "✅ Reposted to your status", Toast.LENGTH_SHORT).show()
+                                                        onRefreshStatuses()
+                                                    } else {
+                                                        Toast.makeText(ctx, "❌ " + res.second.ifBlank { "Repost failed" }, Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            },
+                                            shape = uiShapeFor(24),
+                                            colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN, contentColor = Color.White),
+                                            modifier = Modifier.weight(1f).height(46.dp),
+                                        ) {
+                                            if (repostBusy) {
+                                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                                                Spacer(Modifier.width(8.dp))
+                                            }
+                                            Text(if (repostBusy) "Posting…" else "Repost", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 confirmDelete?.let { id ->
-                    AlertDialog(onDismissRequest = { confirmDelete = null },
-                        containerColor = dialogBg(),
-                        title = { Text("Delete status?") },
-                        text = { Text("This will delete it from your WhatsApp and from this app.") },
-                        confirmButton = { TextButton(onClick = { confirmDelete = null; onDeleteStatus(id); onClose() }) { Text("Delete", color = Color(0xFFFF3B30)) } },
-                        dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel") } })
+                    Dialog(onDismissRequest = { confirmDelete = null }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+                            shape = uiShapeFor(24),
+                            color = dialogBg(),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
+                            tonalElevation = 10.dp,
+                            shadowElevation = 20.dp,
+                        ) {
+                            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Surface(Modifier.size(40.dp), shape = CircleShape, color = Color(0xFFFF3B30).copy(alpha = 0.15f)) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            AyxIcon(Icons.Filled.Delete, null, tint = Color(0xFFFF3B30), modifier = Modifier.size(20.dp))
+                                        }
+                                    }
+                                    Column {
+                                        Text("Delete status?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                        Text("This deletes it from WhatsApp and WhatsAyX.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    OutlinedButton(onClick = { confirmDelete = null }, shape = uiShapeFor(24), modifier = Modifier.weight(1f).height(44.dp)) {
+                                        Text("Cancel")
+                                    }
+                                    Button(
+                                        onClick = { confirmDelete = null; onDeleteStatus(id); onClose() },
+                                        shape = uiShapeFor(24),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3B30), contentColor = Color.White),
+                                        modifier = Modifier.weight(1f).height(44.dp),
+                                    ) { Text("Delete", fontWeight = FontWeight.Bold) }
+                                }
+                            }
+                        }
+                    }
                 }
                 if (showViewers) StatusViewersSheet(listOfNotNull(st.id).ifEmpty { items.filter { it.mine }.mapNotNull { it.id } }, dpCache, onClose = { showViewers = false })
             }
@@ -14592,27 +14940,119 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
 
 
 @Composable
-private fun ProfileScreen(myJid: String?, dpCache: MutableMap<String, ImageBitmap?>, onPickPhoto: () -> Unit, onSaveName: (String) -> Unit) {
-    var name by remember { mutableStateOf("") }
+private fun ProfileScreen(
+    myJid: String?,
+    savedName: String,
+    savedNote: String,
+    dpUploading: Boolean,
+    dpVersion: Int,
+    dpCache: MutableMap<String, ImageBitmap?>,
+    onPickPhoto: () -> Unit,
+    onSaveName: (String) -> Unit,
+    onSaveNote: (String) -> Unit,
+) {
+    var name by remember { mutableStateOf(savedName) }
+    var noteDraft by remember { mutableStateOf(savedNote) }
+    var showNoteDlg by remember { mutableStateOf(false) }
+    LaunchedEffect(savedName) {
+        if (name.isBlank() && savedName.isNotBlank()) name = savedName
+    }
+    LaunchedEffect(savedNote) { noteDraft = savedNote }
     val number = myJid?.substringBefore("@")?.let { if (it.isNotEmpty() && it.all(Char::isDigit)) "+$it" else it } ?: ""
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val noteBubbleBg = if (isDark) Color(0xFF2B2D31) else MaterialTheme.colorScheme.surfaceVariant
+    val noteBubbleBorder = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.height(18.dp))
-        Box(contentAlignment = Alignment.BottomEnd) {
-            Box(Modifier.size(128.dp).clip(CircleShape).clickable { onPickPhoto() }) {
-                if (myJid != null) Avatar(myJid, "Me", dpCache, 128.dp, retry = true)
-                else Image(painterResource(R.drawable.ic_default_dp), "no dp", Modifier.size(128.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+        Spacer(Modifier.height(10.dp))
+        // Instagram Notes style floating bubble with two trailing thought circles over the DP avatar
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(contentAlignment = Alignment.TopCenter) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = noteBubbleBg,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, noteBubbleBorder),
+                    shadowElevation = 6.dp,
+                    modifier = Modifier
+                        .widthIn(min = 96.dp, max = 230.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .clickable { noteDraft = savedNote; showNoteDlg = true },
+                ) {
+                    Text(
+                        text = savedNote.ifBlank { "Note…" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = if (savedNote.isNotBlank()) FontWeight.Medium else FontWeight.Normal,
+                        color = if (savedNote.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                    )
+                }
             }
-            Box(Modifier.size(38.dp).clip(CircleShape).background(AYX_GREEN).border(3.dp, MaterialTheme.colorScheme.surface, CircleShape).clickable { onPickPhoto() }, contentAlignment = Alignment.Center) {
-                AyxIcon(Icons.Filled.PhotoCamera, "change photo", tint = Color.White, modifier = Modifier.size(19.dp))
+            // Thought dots overlapping the top-left of the avatar
+            Box(Modifier.width(126.dp).height(12.dp)) {
+                Box(
+                    Modifier
+                        .offset(x = 24.dp, y = (-3).dp)
+                        .size(13.dp)
+                        .clip(CircleShape)
+                        .background(noteBubbleBg)
+                        .border(0.75.dp, noteBubbleBorder, CircleShape),
+                )
+                Box(
+                    Modifier
+                        .offset(x = 34.dp, y = 7.dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(noteBubbleBg)
+                        .border(0.75.dp, noteBubbleBorder, CircleShape),
+                )
+            }
+            Box(contentAlignment = Alignment.BottomEnd) {
+                Box(Modifier.size(126.dp).clip(CircleShape).clickable(enabled = !dpUploading) { onPickPhoto() }) {
+                    key(myJid, dpVersion) {
+                        if (myJid != null) Avatar(myJid, savedName.ifBlank { "Me" }, dpCache, 126.dp, retry = true)
+                        else Image(painterResource(R.drawable.ic_default_dp), "no dp", Modifier.size(126.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+                    }
+                    if (dpUploading) {
+                        Box(
+                            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(color = AYX_GREEN, strokeWidth = 3.dp, modifier = Modifier.size(34.dp))
+                        }
+                    }
+                }
+                Box(
+                    Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(AYX_GREEN)
+                        .border(3.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                        .clickable(enabled = !dpUploading) { onPickPhoto() },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AyxIcon(Icons.Filled.PhotoCamera, "change photo", tint = Color.White, modifier = Modifier.size(19.dp))
+                }
             }
         }
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = savedName.ifBlank { "Your name" },
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = if (savedName.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(6.dp))
         if (number.isNotBlank()) {
             Surface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f)) {
                 Text(number, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Spacer(Modifier.height(26.dp))
+        Spacer(Modifier.height(22.dp))
         StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp)) {
                 Text("DISPLAY NAME", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
@@ -14622,9 +15062,70 @@ private fun ProfileScreen(myJid: String?, dpCache: MutableMap<String, ImageBitma
                 Text("Shows on your WhatsApp profile.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
             }
         }
-        Spacer(Modifier.height(18.dp))
-        Button(onClick = { if (name.isNotBlank()) onSaveName(name.trim()) }, enabled = name.isNotBlank(), modifier = Modifier.fillMaxWidth().height(50.dp), shape = uiShapeFor(14)) {
+        Spacer(Modifier.height(16.dp))
+        val nameChanged = name.trim().isNotBlank() && name.trim() != savedName.trim()
+        Button(onClick = { if (name.isNotBlank()) onSaveName(name.trim()) }, enabled = nameChanged, modifier = Modifier.fillMaxWidth().height(50.dp), shape = uiShapeFor(14)) {
             AyxIcon(Icons.Filled.CheckCircle, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Save name")
+        }
+        Spacer(Modifier.height(12.dp))
+        TextButton(onClick = { noteDraft = savedNote; showNoteDlg = true }) {
+            AyxIcon(Icons.Filled.Edit, null, modifier = Modifier.size(16.dp), tint = AYX_GREEN)
+            Spacer(Modifier.width(6.dp))
+            Text(if (savedNote.isBlank()) "Add a note / About" else "Edit note / About", color = AYX_GREEN)
+        }
+    }
+
+    if (showNoteDlg) {
+        Dialog(onDismissRequest = { showNoteDlg = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                shape = uiShapeFor(24),
+                color = dialogBg(),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
+                tonalElevation = 10.dp,
+                shadowElevation = 18.dp,
+            ) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Surface(Modifier.size(38.dp), shape = CircleShape, color = AYX_GREEN.copy(alpha = 0.16f)) {
+                            Box(contentAlignment = Alignment.Center) {
+                                AyxIcon(Icons.Filled.Edit, null, tint = AYX_GREEN, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("Your Note", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text("Syncs to your WhatsApp About", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text("${noteDraft.length}/139", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    OutlinedTextField(
+                        value = noteDraft,
+                        onValueChange = { if (it.length <= 139) noteDraft = it },
+                        placeholder = { Text("Share a quick note…") },
+                        maxLines = 3,
+                        shape = uiShapeFor(16),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = AYX_GREEN,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (savedNote.isNotBlank()) {
+                            TextButton(onClick = { showNoteDlg = false; onSaveNote("") }) {
+                                Text("Clear", color = AYX_RED)
+                            }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { showNoteDlg = false }) { Text("Cancel") }
+                        Button(
+                            onClick = { showNoteDlg = false; onSaveNote(noteDraft.trim()) },
+                            shape = uiShapeFor(20),
+                            colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN, contentColor = Color.White),
+                        ) { Text("Save", fontWeight = FontWeight.Bold) }
+                    }
+                }
+            }
         }
     }
 }
