@@ -48,6 +48,15 @@ const AIMEM_FILE = path.join(DATA_DIR, 'aimemory.json')
 // because POST /pair wipes AUTH_DIR on every fresh pairing.
 const DEVICE_NAME_FILE = path.join(DATA_DIR, 'device_name')
 
+// v316: QR-again fix — creds.json backup. A SIGKILL mid-write used to leave
+// creds.json truncated, and the next boot saw an empty session (QR again).
+// The backup lives INSIDE AUTH_DIR so /logout and /pair (which wipe the dir)
+// still behave as a full logout. SessionBackup collects it too (harmless:
+// it is just one more file in the encrypted backup).
+const CREDS_FILE = path.join(AUTH_DIR, 'creds.json')
+const CREDS_BAK_FILE = path.join(AUTH_DIR, 'creds.json.bak')
+const CREDS_TMP_FILE = path.join(AUTH_DIR, 'creds.json.tmp')
+
 // v204: website pairing — reads the custom device name at socket-creation
 // time (no process restart needed). Sanitized; falls back to 'imayx'.
 function readDeviceName() {
@@ -911,10 +920,59 @@ function loadMessages() {
   } catch (_) {}
 }
 
+// v316: a creds file is only trusted when it parses AND carries a paired
+// identity (creds.me.id — the same signal isPaired() uses). A truncated
+// write parses to nothing, so it never counts as a session.
+function credsFileValid(file) {
+  try {
+    const j = JSON.parse(fs.readFileSync(file, 'utf8'))
+    return !!(j && j.me && j.me.id)
+  } catch (_) { return false }
+}
+
+// v316: repair BEFORE useMultiFileAuthState reads the dir. If creds.json is
+// missing or corrupt but the backup is good, restore it atomically (tmp +
+// rename, so a kill mid-restore can't re-corrupt the live file).
+// Returns 'ok' | 'restored' | 'unrecoverable'.
+function repairCredsIfNeeded() {
+  try {
+    if (credsFileValid(CREDS_FILE)) return 'ok'
+    if (!credsFileValid(CREDS_BAK_FILE)) {
+      if (fs.existsSync(CREDS_FILE)) log('creds.json corrupt and no valid backup — fresh pairing needed')
+      return 'unrecoverable'
+    }
+    fs.writeFileSync(CREDS_TMP_FILE, fs.readFileSync(CREDS_BAK_FILE))
+    fs.renameSync(CREDS_TMP_FILE, CREDS_FILE)
+    log('creds.json corrupt/missing — restored from backup')
+    return 'restored'
+  } catch (e) {
+    log('creds repair failed:', e?.message)
+    return 'unrecoverable'
+  }
+}
+
+// v316: after every successful creds write, refresh the backup from the
+// known-good file (tmp + rename, so the backup itself is never half-written).
+function refreshCredsBackup() {
+  try {
+    if (!credsFileValid(CREDS_FILE)) return
+    fs.writeFileSync(CREDS_TMP_FILE, fs.readFileSync(CREDS_FILE))
+    fs.renameSync(CREDS_TMP_FILE, CREDS_BAK_FILE)
+  } catch (_) {}
+}
+
 async function loadAuth() {
+  repairCredsIfNeeded()
   const auth = await useMultiFileAuthState(AUTH_DIR)
   state = auth.state
-  saveCreds = auth.saveCreds
+  // v316: wrap Baileys' saveCreds so every good write refreshes the backup.
+  // Installed here (before startSocket binds 'creds.update') and re-installed
+  // on every loadAuth (logout / pair / reconnect paths all funnel through here).
+  const rawSaveCreds = auth.saveCreds
+  saveCreds = async () => {
+    await rawSaveCreds()
+    refreshCredsBackup()
+  }
   status.registered = isPaired()
   if (status.registered) status.me = state.creds.me.id
   log('auth loaded from', AUTH_DIR, 'paired=', status.registered, 'me=', status.me)
