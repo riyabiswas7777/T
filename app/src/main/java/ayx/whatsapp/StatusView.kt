@@ -17,13 +17,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -327,108 +331,87 @@ fun MyStatusSheet(
                 }
             }
         }
+        val statusTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val floatingHdr = AyxHeaderSettings.floating.value
+        val headerHeight = statusTopPad + if (floatingHdr) 72.dp else 64.dp
+        val blurEnabled = floatingHdr && AyxHeaderSettings.scrollBlur.value
+        val accentGreen = Color(0xFF25D366)
+        val dividerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+        val subtitleText = "${sorted.size} uploaded · $totalViews ${if (totalViews == 1) "view" else "views"}"
+
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = Color(0xFF0E1418),
+            color = MaterialTheme.colorScheme.background,
         ) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                // Top bar
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = onClose) {
-                        AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = Color.White)
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "My status",
-                            color = Color.White,
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            "${sorted.size} uploaded · $totalViews ${if (totalViews == 1) "view" else "views"}",
-                            color = Color.White.copy(alpha = 0.65f),
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                    }
-                    Surface(
-                        shape = CircleShape,
-                        color = Color(0xFF25D366).copy(alpha = 0.18f),
-                        border = BorderStroke(1.dp, Color(0xFF25D366).copy(alpha = 0.55f)),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { onClose(); onAddStatus() },
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            AyxIcon(Icons.Filled.Add, null, tint = Color(0xFF25D366), modifier = Modifier.size(16.dp))
-                            Text("Add", color = Color(0xFF25D366), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                    Spacer(Modifier.width(6.dp))
-                }
-                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
-
+            Box(Modifier.fillMaxSize()) {
                 LazyColumn(
-                    Modifier.fillMaxWidth().weight(1f),
-                    contentPadding = PaddingValues(vertical = 8.dp),
+                    Modifier
+                        .fillMaxSize()
+                        .ayxTopBlur(headerHeight, blurEnabled, AyxHeaderSettings.radiusDp()),
+                    contentPadding = PaddingValues(
+                        top = headerHeight + 8.dp,
+                        bottom = navBottomPad + 24.dp,
+                    ),
                 ) {
                     if (activeUploads.isNotEmpty()) {
-                        items(activeUploads, key = { "up:" + it.uploadId }) { up ->
-                            val isErr = up.state == "error"
-                            Surface(
-                                modifier = Modifier
+                        item(key = "active_uploads_card") {
+                            Column(
+                                Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 5.dp),
-                                shape = RoundedCornerShape(16.dp),
-                                color = if (isErr) Color(0xFF2B1414) else Color(0xFF15251E),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isErr) Color(0xFFFF5252).copy(alpha = 0.45f) else Color(0xFF25D366).copy(alpha = 0.4f),
-                                ),
+                                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Row(
-                                    Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    if (isErr) {
-                                        AyxIcon(Icons.Filled.ErrorOutline, null, tint = Color(0xFFFF6B6B), modifier = Modifier.size(26.dp))
-                                    } else {
-                                        CircularProgressIndicator(
-                                            color = Color(0xFF25D366),
-                                            strokeWidth = 2.5.dp,
-                                            modifier = Modifier.size(26.dp),
-                                        )
-                                    }
-                                    Column(Modifier.weight(1f)) {
-                                        val sizeStr = formatUploadBytes(up.bytes)
-                                        val titleStr = when {
-                                            isErr -> "Failed to upload ${up.type}"
-                                            up.stage == "sending" -> "Delivering ${up.type} to ${if (up.recipients > 0) "${up.recipients} contacts" else "contacts"}…"
-                                            else -> "Uploading ${up.type}…"
-                                        }
-                                        Text(titleStr, color = Color.White, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-                                        val detail = listOfNotNull(
-                                            sizeStr.takeIf { it.isNotBlank() },
-                                            up.caption.takeIf { it.isNotBlank() },
-                                            if (isErr) up.error.take(90).takeIf { it.isNotBlank() } else null,
-                                        ).joinToString(" · ")
-                                        if (detail.isNotBlank()) {
-                                            Text(
-                                                detail,
-                                                color = if (isErr) Color(0xFFFF9E9E) else Color.White.copy(alpha = 0.65f),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
+                                activeUploads.forEach { up ->
+                                    val isErr = up.state == "error"
+                                    StyledSurface(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = uiShapeFor(22),
+                                        color = if (isErr) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
+                                        else accentGreen.copy(alpha = 0.12f),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (isErr) MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
+                                            else accentGreen.copy(alpha = 0.38f),
+                                        ),
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            if (isErr) {
+                                                AyxIcon(Icons.Filled.ErrorOutline, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(26.dp))
+                                            } else {
+                                                CircularProgressIndicator(
+                                                    color = accentGreen,
+                                                    strokeWidth = 2.5.dp,
+                                                    modifier = Modifier.size(26.dp),
+                                                )
+                                            }
+                                            Column(Modifier.weight(1f)) {
+                                                val sizeStr = formatUploadBytes(up.bytes)
+                                                val titleStr = when {
+                                                    isErr -> "Failed to upload ${up.type}"
+                                                    up.stage == "sending" -> "Delivering ${up.type} to ${if (up.recipients > 0) "${up.recipients} contacts" else "contacts"}…"
+                                                    else -> "Uploading ${up.type}…"
+                                                }
+                                                Text(titleStr, color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                                val detail = listOfNotNull(
+                                                    sizeStr.takeIf { it.isNotBlank() },
+                                                    up.caption.takeIf { it.isNotBlank() },
+                                                    if (isErr) up.error.take(90).takeIf { it.isNotBlank() } else null,
+                                                ).joinToString(" · ")
+                                                if (detail.isNotBlank()) {
+                                                    Text(
+                                                        detail,
+                                                        color = if (isErr) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -437,132 +420,223 @@ fun MyStatusSheet(
                     }
 
                     if (sorted.isEmpty() && activeUploads.isEmpty()) {
-                        item {
-                            Column(
-                                Modifier
+                        item(key = "empty_card") {
+                            StyledSurface(
+                                shape = uiShapeFor(28),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 28.dp, vertical = 64.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    .padding(horizontal = 16.dp, vertical = 18.dp),
                             ) {
-                                Surface(
-                                    modifier = Modifier.size(64.dp),
-                                    shape = CircleShape,
-                                    color = Color(0xFF25D366).copy(alpha = 0.14f),
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 24.dp, vertical = 40.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        AyxIcon(Icons.Filled.CloudUpload, null, tint = Color(0xFF25D366), modifier = Modifier.size(30.dp))
+                                    Surface(
+                                        modifier = Modifier.size(64.dp),
+                                        shape = CircleShape,
+                                        color = accentGreen.copy(alpha = 0.14f),
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            AyxIcon(Icons.Filled.CloudUpload, null, tint = accentGreen, modifier = Modifier.size(30.dp))
+                                        }
                                     }
-                                }
-                                Text("No status updates yet", color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    "Your uploaded photo, video, voice, and text statuses will appear here with view counts.",
-                                    color = Color.White.copy(alpha = 0.6f),
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                                Button(
-                                    onClick = { onClose(); onAddStatus() },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366), contentColor = Color.Black),
-                                    shape = RoundedCornerShape(24.dp),
-                                ) {
-                                    Text("Upload status", fontWeight = FontWeight.Bold)
+                                    Text("No status updates yet", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "Your uploaded photo, video, voice, and text statuses will appear here with view counts.",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                    Button(
+                                        onClick = { onClose(); onAddStatus() },
+                                        colors = ButtonDefaults.buttonColors(containerColor = accentGreen, contentColor = Color.White),
+                                        shape = uiShapeFor(24),
+                                    ) {
+                                        Text("Upload status", fontWeight = FontWeight.Bold)
+                                    }
                                 }
                             }
                         }
-                    } else {
-                        items(sorted, key = { it.id ?: (it.ts.toString() + it.text.hashCode()) }) { st ->
-                            var rowMenu by remember { mutableStateOf(false) }
-                            val typeBadge = when {
-                                st.mediaType == "video" -> "Video"
-                                st.mediaType == "audio" -> "Voice"
-                                st.mediaName != null -> "Photo"
-                                else -> "Text"
-                            }
-                            Row(
-                                Modifier
+                    } else if (sorted.isNotEmpty()) {
+                        item(key = "status_summary_label") {
+                            Text(
+                                "MY UPDATES",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp),
+                            )
+                        }
+                        item(key = "status_list_card") {
+                            StyledSurface(
+                                shape = uiShapeFor(28),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
-                                        onClose()
-                                        onOpenStatus(st)
-                                    }
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
                             ) {
-                                StatusThumbCircle(st, size = 50.dp)
-                                Spacer(Modifier.width(14.dp))
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text(
-                                            when {
-                                                st.deleted -> "Deleted"
-                                                st.viewCount == 1 -> "1 view"
-                                                else -> "${st.viewCount} views"
-                                            },
-                                            color = if (st.deleted) Color(0xFFFF7B7B) else Color.White,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                        )
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = Color.White.copy(alpha = 0.08f),
+                                Column(Modifier.padding(vertical = 4.dp)) {
+                                    sorted.forEachIndexed { idx, st ->
+                                        var rowMenu by remember(st.id ?: st.ts) { mutableStateOf(false) }
+                                        val typeBadge = when {
+                                            st.mediaType == "video" -> "Video"
+                                            st.mediaType == "audio" -> "Voice"
+                                            st.mediaName != null -> "Photo"
+                                            else -> "Text"
+                                        }
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    onClose()
+                                                    onOpenStatus(st)
+                                                }
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
                                         ) {
-                                            Text(
-                                                typeBadge,
-                                                color = Color.White.copy(alpha = 0.72f),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                            )
+                                            StatusThumbCircle(st, size = 50.dp)
+                                            Spacer(Modifier.width(14.dp))
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Text(
+                                                        when {
+                                                            st.deleted -> "Deleted"
+                                                            st.viewCount == 1 -> "1 view"
+                                                            else -> "${st.viewCount} views"
+                                                        },
+                                                        color = if (st.deleted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                                        style = MaterialTheme.typography.titleMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                    )
+                                                    Surface(
+                                                        shape = uiShapeFor(8),
+                                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                                                    ) {
+                                                        Text(
+                                                            typeBadge,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                                        )
+                                                    }
+                                                }
+                                                val timeStr = viewTime(st.ts).ifBlank { "Just now" }
+                                                val sub = if (st.text.isNotBlank()) "$timeStr · ${st.text}" else timeStr
+                                                Text(
+                                                    sub,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            if (st.viewCount > 0 && !st.deleted) {
+                                                IconButton(onClick = { if (st.id != null) viewersForId = st.id }) {
+                                                    AyxIcon(Icons.Filled.Visibility, "Viewers", tint = accentGreen, modifier = Modifier.size(19.dp))
+                                                }
+                                            }
+                                            Box {
+                                                IconButton(onClick = { rowMenu = true }) {
+                                                    AyxIcon(Icons.Filled.MoreVert, "More", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                                DropdownMenu(expanded = rowMenu, onDismissRequest = { rowMenu = false }) {
+                                                    if (st.id != null) {
+                                                        DropdownMenuItem(
+                                                            text = { Text("Viewed by (${st.viewCount})") },
+                                                            onClick = { rowMenu = false; viewersForId = st.id },
+                                                        )
+                                                    }
+                                                    if (st.id != null && !st.deleted) {
+                                                        DropdownMenuItem(
+                                                            text = { Text("Forward") },
+                                                            onClick = { rowMenu = false; onClose(); onForwardStatus(st.id!!) },
+                                                        )
+                                                    }
+                                                    if (st.mediaName != null) {
+                                                        DropdownMenuItem(
+                                                            text = { Text("Save") },
+                                                            onClick = { rowMenu = false; onDownloadStatus(st) },
+                                                        )
+                                                    }
+                                                    if (st.id != null && !st.deleted) {
+                                                        DropdownMenuItem(
+                                                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                                                            onClick = { rowMenu = false; confirmDeleteId = st.id },
+                                                        )
+                                                    }
+                                                }
+                                            }
                                         }
-                                    }
-                                    val timeStr = viewTime(st.ts).ifBlank { "Just now" }
-                                    val sub = if (st.text.isNotBlank() && st.mediaName != null) "$timeStr · ${st.text}" else if (st.text.isNotBlank()) "$timeStr · ${st.text}" else timeStr
-                                    Text(
-                                        sub,
-                                        color = Color.White.copy(alpha = 0.58f),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                                if (st.viewCount > 0 && !st.deleted) {
-                                    IconButton(onClick = { if (st.id != null) viewersForId = st.id }) {
-                                        AyxIcon(Icons.Filled.Visibility, "Viewers", tint = Color(0xFF25D366), modifier = Modifier.size(19.dp))
-                                    }
-                                }
-                                Box {
-                                    IconButton(onClick = { rowMenu = true }) {
-                                        AyxIcon(Icons.Filled.MoreVert, "More", tint = Color.White.copy(alpha = 0.75f))
-                                    }
-                                    DropdownMenu(expanded = rowMenu, onDismissRequest = { rowMenu = false }) {
-                                        if (st.id != null) {
-                                            DropdownMenuItem(
-                                                text = { Text("Viewed by (${st.viewCount})") },
-                                                onClick = { rowMenu = false; viewersForId = st.id },
-                                            )
-                                        }
-                                        if (st.id != null && !st.deleted) {
-                                            DropdownMenuItem(
-                                                text = { Text("Forward") },
-                                                onClick = { rowMenu = false; onClose(); onForwardStatus(st.id!!) },
-                                            )
-                                        }
-                                        if (st.mediaName != null) {
-                                            DropdownMenuItem(
-                                                text = { Text("Save") },
-                                                onClick = { rowMenu = false; onDownloadStatus(st) },
-                                            )
-                                        }
-                                        if (st.id != null && !st.deleted) {
-                                            DropdownMenuItem(
-                                                text = { Text("Delete", color = Color(0xFFFF5252)) },
-                                                onClick = { rowMenu = false; confirmDeleteId = st.id },
-                                            )
+                                        if (idx < sorted.lastIndex) {
+                                            HorizontalDivider(color = dividerColor, modifier = Modifier.padding(horizontal = 16.dp))
                                         }
                                     }
                                 }
                             }
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.05f), modifier = Modifier.padding(start = 80.dp))
+                        }
+                    }
+                }
+
+                // Floating glass header matching MainActivity's app header style
+                if (floatingHdr) {
+                    AyxFloatingHeader(
+                        leading = {
+                            AyxGlassCircle(onClick = onClose) {
+                                AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                            }
+                        },
+                        center = {
+                            Column(
+                                Modifier.padding(horizontal = 14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    "My status",
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    subtitleText,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        },
+                        trailing = {
+                            AyxGlassCircle(onClick = { onClose(); onAddStatus() }) {
+                                AyxIcon(Icons.Filled.Add, "Add status", tint = accentGreen)
+                            }
+                        },
+                    )
+                } else {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = onClose) {
+                                AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onSurface)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text("My status", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(subtitleText, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                            }
+                            IconButton(onClick = { onClose(); onAddStatus() }) {
+                                AyxIcon(Icons.Filled.Add, "Add status", tint = accentGreen)
+                            }
                         }
                     }
                 }
@@ -575,17 +649,18 @@ fun MyStatusSheet(
         confirmDeleteId?.let { did ->
             AlertDialog(
                 onDismissRequest = { confirmDeleteId = null },
-                containerColor = Color(0xFF161D22),
-                title = { Text("Delete status?", color = Color.White) },
-                text = { Text("This status will be deleted from WhatsApp and WhatsAyX.", color = Color.White.copy(alpha = 0.75f)) },
+                containerColor = dialogBg(),
+                shape = uiShapeFor(24),
+                title = { Text("Delete status?") },
+                text = { Text("This status will be deleted from WhatsApp and WhatsAyX.", color = MaterialTheme.colorScheme.onSurfaceVariant) },
                 confirmButton = {
                     TextButton(onClick = { confirmDeleteId = null; onDeleteStatus(did) }) {
-                        Text("Delete", color = Color(0xFFFF5252), fontWeight = FontWeight.Bold)
+                        Text("Delete", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { confirmDeleteId = null }) {
-                        Text("Cancel", color = Color.White.copy(alpha = 0.8f))
+                        Text("Cancel")
                     }
                 },
             )

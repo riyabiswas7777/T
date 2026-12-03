@@ -339,13 +339,18 @@ function loadStatusRawDisk() {
     log('status-raw.json loaded: ' + n + ' status keys restored')
   } catch (_) {}
 }
-let savedProfile = { name: '', bio: '' }
+let savedProfile = { name: '', bio: '', bioSetAt: 0, lastRemoteBio: '' }
 function loadProfileFile() {
   try {
     if (!fs.existsSync(PROFILE_FILE)) return
     const o = JSON.parse(fs.readFileSync(PROFILE_FILE, 'utf8'))
     if (o && typeof o === 'object') {
-      savedProfile = { name: String(o.name || ''), bio: String(o.bio || '') }
+      savedProfile = {
+        name: String(o.name || ''),
+        bio: String(o.bio || ''),
+        bioSetAt: Number(o.bioSetAt || 0),
+        lastRemoteBio: String(o.lastRemoteBio || ''),
+      }
     }
   } catch (_) {}
 }
@@ -675,6 +680,7 @@ function tombstoneStatus(entry) {
       ...(entry.songTitle ? { songTitle: entry.songTitle, songArtist: entry.songArtist || '' } : {}),
       ...(mn ? { mediaName: mn, mediaType: mt, ...(th ? { thumb: th } : {}) } : {}) })
     if (statusDeleted.length > 120) statusDeleted.length = 120
+    _dataRev++
   }
   saveStatusDeletedDebounced()
 }
@@ -2378,6 +2384,7 @@ function upsertStatusEntry(sEntry) {
   else statuses.unshift(sEntry)
   statuses.sort((a, b) => (b.ts || 0) - (a.ts || 0))
   if (statuses.length > 120) statuses.length = 120
+  _dataRev++
   saveStatusesDebounced()
 }
 
@@ -2451,7 +2458,7 @@ async function ingestStatusMessage(msg) {
   upsertStatusEntry(sEntry)
   if (kind) {
     enrichMedia(msg, sEntry)
-      .then(() => saveStatusesDebounced())
+      .then(() => { _dataRev++; saveStatusesDebounced() })
       .catch(() => {})
   }
 }
@@ -3289,6 +3296,7 @@ app.post('/status/post_raw', (req, res) => {
             statuses = statuses.filter(x => !(x.mine && x.id === id))
             statuses.unshift({ sender: meJid, name: 'My Status', mine: true, id, text: caption, ts: Date.now(), mediaName, mediaType: type === 'video' ? 'video' : 'image', songTitle, songArtist })
             if (statuses.length > 120) statuses.length = 120
+            _dataRev++
             saveStatusesDebounced()
           } catch (_) {}
           log('status post_raw ' + diag.join(' '))
@@ -3738,15 +3746,24 @@ app.post('/profile/name', async (req, res) => {
 app.post('/profile/bio', async (req, res) => {
   try {
     const bio = String(req.body?.bio || '').trim().slice(0, 139)
-    if (!sock) return res.status(409).json({ error: 'not connected' })
-    try {
-      await sock.updateProfileStatus(bio || ' ')
-    } catch (e) {
-      if (bio) throw e
+    let synced = false
+    let waErr = ''
+    if (sock) {
+      try { await ensureLive() } catch (_) {}
+      if (status.connection === 'open') {
+        try {
+          await withTimeout(sock.updateProfileStatus(bio || ' '), 8000, 'updateProfileStatus')
+          synced = true
+        } catch (e) {
+          waErr = (e && e.message) || 'update failed'
+        }
+      }
     }
     savedProfile.bio = bio
+    savedProfile.bioSetAt = Date.now()
+    if (synced) savedProfile.lastRemoteBio = bio
     saveProfileFile()
-    res.json({ ok: true, bio })
+    res.json({ ok: true, bio, synced, ...(waErr ? { error: waErr } : {}) })
   } catch (e) { res.status(500).json({ error: e?.message }) }
 })
 
@@ -4447,6 +4464,7 @@ app.post('/status/post', async (req, res) => {
           statuses = statuses.filter(x => !(x.mine && x.id === id))
           statuses.unshift({ sender: meJid, name: 'My Status', mine: true, id, text: caption, ts: Date.now(), mediaName, mediaType: type === 'video' ? 'video' : 'image', songTitle, songArtist })
           if (statuses.length > 120) statuses.length = 120
+          _dataRev++
           saveStatusesDebounced()
         } catch (_) {}
         log('status post ' + diag.join(' '))
@@ -4490,6 +4508,7 @@ app.post('/status/text', async (req, res) => {
     statuses = statuses.filter(x => !(x.mine && x.id === id))
     statuses.unshift({ sender: meJid, name: 'My Status', mine: true, id, text, ts: Date.now(), bg })
     if (statuses.length > 120) statuses.length = 120
+    _dataRev++
     saveStatusesDebounced()
     res.json({ ok: !!id, id, recipients: jids.length })
   } catch (e) { res.status(500).json({ ok: false, error: (e && e.message) || 'failed' }) }
@@ -4710,7 +4729,7 @@ app.post('/cleardata', async (req, res) => {
     for (const k of Object.keys(statusLikes)) delete statusLikes[k]
     wipeDirContents(MEDIA_DIR)
     for (const F of [MESSAGES_FILE, STATUS_FILE, NAMES_FILE, SETTINGS_FILE, GROUP_SUBJECTS_FILE, CHATS_FILE, RAWSTORE_FILE, STATUS_RAW_FILE, PROFILE_FILE, STATUS_VIEWERS_FILE, STATUS_LIKES_FILE, STATUS_DELETED_FILE, INITIAL_SYNC_FILE]) { try { fs.rmSync(F, { force: true }) } catch (_) {} }
-    savedProfile = { name: '', bio: '' }
+    savedProfile = { name: '', bio: '', bioSetAt: 0, lastRemoteBio: '' }
     _statusRawOrder.length = 0
     wipeDirContents(AUTH_DIR)
     status.registered = false
@@ -5087,6 +5106,7 @@ app.post('/status/voice', async (req, res) => {
       statuses = statuses.filter(x => !(x.mine && x.id === id))
       statuses.unshift({ sender: meJid, name: 'My Status', mine: true, id, text: '', ts: Date.now(), mediaName, mediaType: 'audio' })
       if (statuses.length > 120) statuses.length = 120
+      _dataRev++
       saveStatusesDebounced()
     } catch (_) {}
     res.json({ ok: !!id, id, recipients: jids.length })
@@ -5189,7 +5209,7 @@ app.post('/status/delete', async (req, res) => {
     // so a failed delete looked successful everywhere except WhatsApp itself.
     if (ok) {
       const gone = statuses.find(x => x.id === id)
-      statuses = statuses.filter(x => x.id !== id); saveStatusesDebounced()
+      statuses = statuses.filter(x => x.id !== id); _dataRev++; saveStatusesDebounced()
       if (gone) tombstoneStatus(gone)
       try { rawStore.delete(id) } catch (_) {}
     }
@@ -5325,6 +5345,7 @@ app.post('/status/repost', async (req, res) => {
         ...(songTitle ? { songTitle, songArtist } : {}),
       })
       if (statuses.length > 120) statuses.length = 120
+      _dataRev++
       saveStatusesDebounced()
     } catch (_) {}
     res.json({ ok: true, id: newId })
@@ -5424,8 +5445,12 @@ app.get('/me', async (req, res) => {
           ? first.status
           : (first?.status?.status || '')
         const cleanAbout = String(rawAbout || '').trim()
-        if (cleanAbout && cleanAbout !== savedProfile.bio) {
-          savedProfile.bio = cleanAbout
+        if (cleanAbout && cleanAbout !== savedProfile.lastRemoteBio) {
+          const hadPrevRemote = !!savedProfile.lastRemoteBio
+          savedProfile.lastRemoteBio = cleanAbout
+          if (!savedProfile.bioSetAt || hadPrevRemote) {
+            savedProfile.bio = cleanAbout
+          }
           saveProfileFile()
         }
       } catch (_) {}
@@ -5629,7 +5654,7 @@ app.post('/logout', async (req, res) => {
     try { fs.rmSync(RAWSTORE_FILE, { force: true }) } catch (_) {}  // A+: auth wiped → persisted outgoing msgs are stale
     try { fs.rmSync(STATUS_RAW_FILE, { force: true }) } catch (_) {}
     try { fs.rmSync(PROFILE_FILE, { force: true }) } catch (_) {}
-    savedProfile = { name: '', bio: '' }
+    savedProfile = { name: '', bio: '', bioSetAt: 0, lastRemoteBio: '' }
     _statusRawOrder.length = 0
     status = { connection: 'close', registered: false, me: null, lastError: null }
     await loadAuth(); await startSocket()

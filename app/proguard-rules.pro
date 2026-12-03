@@ -16,6 +16,7 @@
 -keep class ayx.whatsapp.MainActivity { *; }
 -keep class ayx.whatsapp.NodeService { *; }
 -keep class ayx.whatsapp.ReplyReceiver { *; }
+-keep class ayx.whatsapp.AyxBgSyncReceiver { *; }
 
 # --- WorkManager (instantiated by name from the scheduler) ---
 -keep class * extends androidx.work.Worker {

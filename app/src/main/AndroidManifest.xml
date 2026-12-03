@@ -215,6 +215,7 @@
                 android:resource="@xml/file_paths" />
         </provider>
         <receiver android:name=".ReplyReceiver" android:exported="false" />
+        <receiver android:name=".AyxBgSyncReceiver" android:exported="false" />
         <!-- Gateway restart: reboot / app update / swipe-away alarm.
              exported=true is REQUIRED for the system BOOT_COMPLETED
              broadcast to reach it. It only starts the service when

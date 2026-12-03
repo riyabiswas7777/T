@@ -400,6 +400,8 @@ class NodeService : Service() {
         @Volatile
         private var runningInstance: NodeService? = null
 
+        fun isRunning(): Boolean = runningInstance != null
+
         /**
          * False only when the user explicitly turned "Run in background"
          * OFF (stop()). Guards onTaskRemoved/onDestroy restarts so the

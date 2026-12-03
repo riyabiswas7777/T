@@ -49,7 +49,10 @@ router.post(
     const cleanupTmp = () =>
       req.file ? fs.unlink(req.file.path).catch(() => {}) : Promise.resolve();
     try {
-      const parsed = messageSchema.safeParse(req.body ?? {});
+      const rawBody = { ...(req.body ?? {}) };
+      if (rawBody.status_id === '') delete rawBody.status_id;
+      if (rawBody.status_text === '') delete rawBody.status_text;
+      const parsed = messageSchema.safeParse(rawBody);
       if (!parsed.success) {
         await cleanupTmp();
         return res.status(422).json({

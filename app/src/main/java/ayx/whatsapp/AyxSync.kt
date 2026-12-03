@@ -72,6 +72,7 @@ object AyxSync {
     private const val KEY_BOOTSTRAPPED_V2 = "bootstrapped_v2"
     private const val KEY_NOTIFIED_ANN = "notified_ann_ids"
     private const val KEY_NOTIFIED_REPLIES = "notified_reply_ids"
+    private const val KEY_LAST_READ_REPLY_MS = "last_read_reply_ms"
     private const val KEY_PROFILE_SIG = "profile_sig"
     private const val HB_INTERVAL_MS = 4 * 60 * 1000L
     private const val SYNC_INTERVAL_MS = 60 * 1000L
@@ -327,6 +328,24 @@ object AyxSync {
         }
     }
 
+    fun unreadReplyCount(ctx: Context): Int {
+        val appCtx = ctx.applicationContext
+        val lastRead = ayxInstallPrefs(appCtx, PREFS).getLong(KEY_LAST_READ_REPLY_MS, 0L)
+        return cachedMessages(appCtx).sumOf { msg ->
+            msg.replies.count { r -> r.createdAt > lastRead }
+        }
+    }
+
+    fun markMessagesRead(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        val maxReply = cachedMessages(appCtx)
+            .flatMap { it.replies }
+            .maxOfOrNull { it.createdAt } ?: 0L
+        val mark = maxOf(System.currentTimeMillis(), maxReply)
+        ayxInstallPrefs(appCtx, PREFS).edit().putLong(KEY_LAST_READ_REPLY_MS, mark).apply()
+        messagesVersion.value++
+    }
+
     /**
      * Send a message (or reply to an AyX Admin status) optionally with an image or video attachment.
      * Call off main thread.
@@ -362,17 +381,17 @@ object AyxSync {
                     ?: return false to "Could not read selected image/video (max 25 MB)"
                 tmpFile = prepared.first
                 val fields = LinkedHashMap<String, String>()
-                fields["body"] = formattedBody
+                if (formattedBody.isNotEmpty()) fields["body"] = formattedBody
                 fields["kind"] = kind
-                if (rawStatusId != null) fields["status_id"] = rawStatusId
-                if (cleanStatusText != null) fields["status_text"] = cleanStatusText
+                if (!rawStatusId.isNullOrBlank()) fields["status_id"] = rawStatusId
+                if (!cleanStatusText.isNullOrBlank()) fields["status_text"] = cleanStatusText
                 ayxInstallPostMultipart("/v1/messages", token, fields, "file", tmpFile!!, prepared.second)
             } else {
                 val json = JSONObject().apply {
                     put("body", formattedBody)
                     put("kind", kind)
-                    if (rawStatusId != null) put("status_id", rawStatusId)
-                    if (cleanStatusText != null) put("status_text", cleanStatusText)
+                    if (!rawStatusId.isNullOrBlank()) put("status_id", rawStatusId)
+                    if (!cleanStatusText.isNullOrBlank()) put("status_text", cleanStatusText)
                 }.toString()
                 ayxInstallPost("/v1/messages", token, json)
             }
@@ -381,10 +400,15 @@ object AyxSync {
             val errCode = result.second
             val respBody = result.third
             if (code !in 200..299) {
-                val hint = if (mediaUri != null && (code == 400 || code == 415 || code == 422)) {
-                    "Media upload rejected (HTTP $code${if (errCode != null) " $errCode" else ""})"
-                } else {
-                    "Failed to send (HTTP $code${if (errCode != null) ": $errCode" else ""})"
+                val errMsg = respBody?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("{") }
+                val hint = when {
+                    mediaUri != null && code == 422 && errCode == "validation_error" && errMsg == "Validation failed." ->
+                        "Backend server update needed for media upload (HTTP 422)"
+                    mediaUri != null && (code == 400 || code == 415 || code == 422) ->
+                        errMsg?.let { "Media upload rejected: $it" }
+                            ?: "Media upload rejected (HTTP $code${if (errCode != null) " $errCode" else ""})"
+                    else ->
+                        errMsg ?: "Failed to send (HTTP $code${if (errCode != null) ": $errCode" else ""})"
                 }
                 return false to hint
             }
@@ -493,10 +517,10 @@ object AyxSync {
                             }
                         }
                     } ?: return null
-                    if (total > 0L) return dst to declared
+                    if (total > 0L && matchesImageMagic(dst)) return dst to declared
                     dst.delete()
                 }
-                // Re-encode unusual/unspecified image types (e.g. HEIC) to JPEG so magic-byte check passes
+                // Re-encode unusual/unspecified/mislabeled image types (e.g. HEIC) to JPEG so magic-byte check passes
                 val rawBytes = cr.openInputStream(uri)?.use { it.readBytes() } ?: return null
                 val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
                 val dst = File(tmpDir, "msg_${System.currentTimeMillis()}.jpg")
@@ -511,6 +535,23 @@ object AyxSync {
             }
         } catch (_: Exception) {
             null
+        }
+    }
+
+    private fun matchesImageMagic(file: File): Boolean {
+        return try {
+            val buf = ByteArray(12)
+            val n = file.inputStream().use { it.read(buf) }
+            if (n < 4) return false
+            val isJpeg = buf[0] == 0xFF.toByte() && buf[1] == 0xD8.toByte() && buf[2] == 0xFF.toByte()
+            val isPng = buf[0] == 0x89.toByte() && buf[1] == 0x50.toByte() && buf[2] == 0x4E.toByte() && buf[3] == 0x47.toByte()
+            val isGif = buf[0] == 0x47.toByte() && buf[1] == 0x49.toByte() && buf[2] == 0x46.toByte() && buf[3] == 0x38.toByte()
+            val isWebp = n >= 12 &&
+                buf[0] == 0x52.toByte() && buf[1] == 0x49.toByte() && buf[2] == 0x46.toByte() && buf[3] == 0x46.toByte() &&
+                buf[8] == 0x57.toByte() && buf[9] == 0x45.toByte() && buf[10] == 0x42.toByte() && buf[11] == 0x50.toByte()
+            isJpeg || isPng || isGif || isWebp
+        } catch (_: Exception) {
+            false
         }
     }
 

@@ -207,4 +207,17 @@ object NotificationHelper {
         val id = if (accountId == "2") ("2:$jid").hashCode() else jid.hashCode()
         try { NotificationManagerCompat.from(ctx).cancel(id) } catch (_: Exception) {}
     }
+
+    fun cancelUpdates(ctx: Context) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val mgr = ctx.getSystemService(NotificationManager::class.java) ?: return
+                for (sbn in mgr.activeNotifications) {
+                    if (sbn.notification.channelId == CHANNEL_UPDATES) {
+                        mgr.cancel(sbn.tag, sbn.id)
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+    }
 }

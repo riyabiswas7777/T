@@ -193,6 +193,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -642,6 +643,9 @@ class MainActivity : ComponentActivity() {
         // v308: force-flush the chat cache when leaving, so a quick kill
         // never leaves a stale cache (restart shows the latest data).
         ChatCache.forceNextSave()
+        if (AyxIntegrity.ok(this)) {
+            runCatching { AyxUpdatesWorker.enqueue(applicationContext) }
+        }
         CoroutineScope(Dispatchers.IO).launch {
             runCatching { GatewayClient.setForeground(false, NodeRuntime.PORT) }
             if (AccountStore.accounts().size >= 2) runCatching { GatewayClient.setForeground(false, NodeRuntime.PORT2) }
@@ -1141,7 +1145,7 @@ private fun AyxDownloadGlyph(glyphSize: androidx.compose.ui.unit.Dp, color: Colo
 }
 
 private val timeFmt = SimpleDateFormat("h:mm a", Locale.getDefault())
-private fun fmt(ts: Long) = if (ts > 0) timeFmt.format(Date(ts)).lowercase(Locale.getDefault()) else ""
+internal fun fmt(ts: Long) = if (ts > 0) timeFmt.format(Date(ts)).lowercase(Locale.getDefault()) else ""
 
 object ChatFlags {
     val hidden = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
@@ -1292,6 +1296,7 @@ private fun chatTitle(msgs: List<GatewayClient.Msg>, infoName: String? = null, i
  * and chatTitleOfRow themselves are untouched.
  */
 private fun chatHeaderTitle(jid: String, feedMsgs: List<GatewayClient.Msg>, chats: List<GatewayClient.ChatInfo>): String {
+    if (jid == AyxSync.AYX_ADMIN_SENDER) return "AyX"
     if (jid.endsWith("@g.us")) {
         GroupNameStore.nameFor(jid)?.let { if (it.isNotBlank()) return it }
         chats.firstOrNull { it.jid == jid }?.let { info ->
@@ -1723,6 +1728,11 @@ fun GatewayApp(updateBlur: Boolean = false) {
     var clearedUnread by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     fun markChatRead(jid: String) {
         clearedUnread = clearedUnread + (jid to System.currentTimeMillis())
+        if (jid == AyxSync.AYX_ADMIN_SENDER) {
+            AyxSync.markMessagesRead(ctx)
+            NotificationHelper.cancelUpdates(ctx)
+            return
+        }
         // Groups: persist the read marker too — the group badge is counted
         // locally from messages newer than it (see GroupReadStore).
         if (jid.endsWith("@g.us")) GroupReadStore.markRead(jid, System.currentTimeMillis())
@@ -2097,9 +2107,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
     val ayxMsgVer = AyxSync.messagesVersion.value
     val adminStatuses = remember(ayxStatusesVer) { AyxSync.cachedStatusItems(ctx) }
     val allStatuses = remember(adminStatuses, statuses) { adminStatuses + statuses }
-    var showAdminAnnDlg by remember { mutableStateOf(false) }
-    var adminDlgTab by remember { mutableStateOf(0) }
-    val ayxSnippet: String = "" // Announcements go to notifications only, never WhatsApp chat list
+    val ayxSnippet: String = "" // AyX messages now appear in ChatList directly as normal chat rows
 
     val wallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) scope.launch {
@@ -2196,7 +2204,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
     LaunchedEffect(openChat) {
         chatPresence = null
         val c = openChat
-        if (c != null && !c.endsWith("@g.us") && c != "status@broadcast") {
+        if (c != null && !c.endsWith("@g.us") && c != "status@broadcast" && c != AyxSync.AYX_ADMIN_SENDER) {
             while (openChat == c) { chatPresence = GatewayClient.getPresence(c); delay(2000) }
         }
     }
@@ -2301,13 +2309,20 @@ fun GatewayApp(updateBlur: Boolean = false) {
             AppNav.pendingOpenChat.value?.let { openChat = it; screen = "chats"; AppNav.pendingOpenChat.value = null }
         }
     }
-    // AyX announcement notification tap -> open lightweight announcement viewer dialog (no WhatsApp chat row).
+    // AyX notification tap -> open full-screen AyX chat directly (or announcements screen for update broadcasts).
     val pendingUpdatesTap = AppNav.pendingOpenAyxUpdates.value
     LaunchedEffect(pendingUpdatesTap) {
         if (pendingUpdatesTap) {
+            val tab = AppNav.pendingOpenAyxUpdatesTab.value
             AppNav.pendingOpenAyxUpdates.value = false
-            adminDlgTab = AppNav.pendingOpenAyxUpdatesTab.value
-            showAdminAnnDlg = true
+            storyView = null; storyStatusId = null; showMyStatusSheet = false
+            if (tab == 1) {
+                openChat = AyxSync.AYX_ADMIN_SENDER
+                screen = "chats"
+            } else {
+                openChat = null
+                screen = "ayxupdates"
+            }
             AyxSync.foregroundSync(ctx, force = true)
         }
     }
@@ -2332,6 +2347,17 @@ fun GatewayApp(updateBlur: Boolean = false) {
         if (status.registered) {
             val wa = runCatching { GatewayClient.getContacts() }.getOrDefault(emptyList())
             wa.forEach { c -> if (isUsableWaName(c.name)) { ContactStore.put(c.jid, c.name.trim()); if (c.number.isNotBlank()) ContactStore.put(c.number, c.name.trim()) } }
+        }
+    }
+    val statusUploadDoneCount = GatewayClient.statusUploads.collectAsState().value.count { it.state == "done" }
+    LaunchedEffect(statusUploadDoneCount) {
+        if (statusUploadDoneCount > 0 && status.registered) {
+            val fresh = runCatching { GatewayClient.getStatuses() }.getOrDefault(emptyList())
+            val merged = if (fresh.isNotEmpty()) StatusData.merge(fresh) else StatusData.load()
+            if (merged != statuses) {
+                statuses = merged
+                StatusMediaCache.prefetch(ctx, statuses)
+            }
         }
     }
     LaunchedEffect(Unit) {
@@ -2391,7 +2417,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 // content — must NOT close the chat the user is reading.
                 // (Uses isSessionActiveNow(), the live value: the plain
                 // isSessionActive val would be a stale closure here.)
-                if (status.needRelogin || (!isSessionActiveNow() && status.reachable)) openChat = null
+                if (openChat != AyxSync.AYX_ADMIN_SENDER && (status.needRelogin || (!isSessionActiveNow() && status.reachable))) openChat = null
                 // v149: is a paired session saved in the private auth dir?
                 // (creds.me present — the only trustworthy pairing signal;
                 // creds.registered stays false on real paired logins.) While
@@ -2448,6 +2474,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 if (status.dataRev == 0 || status.dataRev != lastFetchedDataRev || chats.isEmpty() || messages.isEmpty()) {
                     val msgDeferred = async(Dispatchers.IO) { GatewayClient.getMessagesOrNull() }
                     val chatsDeferred = async(Dispatchers.IO) { GatewayClient.getChatsOrNull() }
+                    val statusesDeferred = if (status.registered) async(Dispatchers.IO) { runCatching { GatewayClient.getStatuses() }.getOrNull() } else null
                     // v302: assign ONLY when the fetched data actually changed.
                     // The poll runs every second; the old code replaced both
                     // lists with brand-new instances on every cycle even when
@@ -2465,8 +2492,16 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     // is also empty (genuinely no data).
                     val freshMsgs = msgDeferred.await()
                     val freshChats = chatsDeferred.await()
+                    val freshStatuses = statusesDeferred?.await()
                     if (freshMsgs != null && (freshMsgs.isNotEmpty() || messages.isEmpty()) && freshMsgs != messages) messages = freshMsgs
                     if (freshChats != null && (freshChats.isNotEmpty() || chats.isEmpty()) && freshChats != chats) chats = freshChats
+                    if (freshStatuses != null) {
+                        val mergedStatuses = if (freshStatuses.isNotEmpty()) StatusData.merge(freshStatuses) else StatusData.load()
+                        if (mergedStatuses != statuses) {
+                            statuses = mergedStatuses
+                            StatusMediaCache.prefetch(ctx, statuses)
+                        }
+                    }
                     syncPushNamesIntoStore(freshMsgs ?: emptyList(), freshChats ?: emptyList())
                     val nowMs = System.currentTimeMillis()
                     if (status.registered && (nowMs - lastContactsSyncAt >= 20_000L)) {
@@ -2531,7 +2566,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
     }
     LaunchedEffect(toast) { if (toast != null) { delay(2500); toast = null } }
 
-    BackHandler(enabled = mediaViewer != null || infoChat != null || openChat != null || storyView != null || screen == "settings" || screen == "newchat" || screen == "profile") {
+    BackHandler(enabled = mediaViewer != null || infoChat != null || openChat != null || storyView != null || screen == "settings" || screen == "newchat" || screen == "profile" || screen == "ayxupdates") {
         when {
             mediaViewer != null -> mediaViewer = null
             infoChat != null -> infoChat = null
@@ -2796,19 +2831,6 @@ fun GatewayApp(updateBlur: Boolean = false) {
         )
     }
 
-    if (showAdminAnnDlg) {
-        AyxUpdatesDialog(
-            ctx = ctx,
-            annVersion = ayxAnnVer,
-            msgVersion = ayxMsgVer,
-            initialTab = adminDlgTab,
-            onTabChange = { adminDlgTab = it },
-            onPhoneClick = { jid -> showAdminAnnDlg = false; openChat = jid; screen = "chats" },
-            onNotify = { notify(it) },
-            onClose = { showAdminAnnDlg = false },
-        )
-    }
-
 
     // v163: chat/group info page (header name tap / menu → Info). Rendered
     // below the media viewers in z-order so a gallery tap can open the
@@ -2913,7 +2935,8 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 // v282 (Nagram): tap the viewer header opens that person's chat.
                 onOpenChat = { jid -> storyView = null; storyStatusId = null; openChat = jid; screen = "chats" },
                 onRefreshStatuses = { scope.launch { statuses = StatusData.merge(GatewayClient.getStatuses()) } },
-                onOpenAyxUpdates = { storyView = null; storyStatusId = null; adminDlgTab = 1; showAdminAnnDlg = true },
+                onOpenAyxChat = { storyView = null; storyStatusId = null; openChat = AyxSync.AYX_ADMIN_SENDER; screen = "chats" },
+                onOpenAyxUpdates = { storyView = null; storyStatusId = null; openChat = null; screen = "ayxupdates" },
                 onClose = { storyView = null; storyStatusId = null },
                 startStatusId = storyStatusId
             )
@@ -2982,6 +3005,8 @@ fun GatewayApp(updateBlur: Boolean = false) {
         }
     }
     val title = when {
+        openChat == AyxSync.AYX_ADMIN_SENDER -> "AyX"
+        screen == "ayxupdates" -> "AyX Announcements"
         !isSessionActive && localPaired && !status.needRelogin && !restoreTimedOut -> "Connecting…"
         !isSessionActive -> "Link device"
         openChat != null -> chatName ?: "Chat"
@@ -3109,7 +3134,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 // v310: floating glass header — avatar | title pill | search + settings.
                 AyxFloatingHeader(
                     leading = {
-                        if (screen == "settings" || screen == "newchat" || screen == "profile")
+                        if (screen == "settings" || screen == "newchat" || screen == "profile" || screen == "ayxupdates")
                             AyxGlassCircle(onClick = { if (screen == "settings" && settingsPage != "home") settingsPage = settingsParent(settingsPage) else screen = "chats" }) {
                                 AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
                             }
@@ -3262,7 +3287,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                         onLongClick = {}))
                 },
                 navigationIcon = {
-                    if (openChat != null || screen == "settings" || screen == "newchat" || screen == "profile")
+                    if (openChat != null || screen == "settings" || screen == "newchat" || screen == "profile" || screen == "ayxupdates")
                         IconButton(onClick = { if (openChat != null) openChat = null else if (screen == "settings" && settingsPage != "home") settingsPage = settingsParent(settingsPage) else screen = "chats" },
                             modifier = Modifier.padding(start = 6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))) {
                             AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
@@ -3316,7 +3341,20 @@ fun GatewayApp(updateBlur: Boolean = false) {
         // .blur(0.dp) still routes the home content through the blur
         // render path on every remount (same class as the v268 fixes).
         Box(Modifier.fillMaxSize().then(if (homeBlur > 0.dp) Modifier.blur(homeBlur) else Modifier)) {
-        if (openChat != null && isSessionActive) {
+        if (openChat == AyxSync.AYX_ADMIN_SENDER) {
+            AyxAnimatedScreen<String>(targetState = "chat|${AyxSync.AYX_ADMIN_SENDER}", isChat = true) { _ ->
+                AyxSupportChatScreen(
+                    dpCache = dpCache,
+                    wallpaper = chatWp,
+                    msgVersion = ayxMsgVer,
+                    onBack = { markChatRead(AyxSync.AYX_ADMIN_SENDER); openChat = null },
+                    onPhoneClick = { num -> openChat = num + "@s.whatsapp.net"; screen = "chats" },
+                    onOpenAnnouncements = { openChat = null; screen = "ayxupdates" },
+                    onOpenFeedback = { openChat = null; settingsPage = "feedback"; screen = "settings" },
+                    onNotify = { notify(it) },
+                )
+            }
+        } else if (openChat != null && isSessionActive) {
             val ocChat = openChat!!
             // ===== Edge-to-edge chat: wallpaper + messages full-bleed, floating glass header on top =====
             // isChat = fade-only: a scale transition here lays old + new
@@ -3597,6 +3635,14 @@ fun GatewayApp(updateBlur: Boolean = false) {
             val slotPage = slotParts.getOrNull(1) ?: "home"
             val slotLink = slotParts.getOrNull(2) ?: "main"
             when {
+                // AyX announcements view — independent of WhatsApp link state.
+                slotScreen == "ayxupdates" -> Box(Modifier.padding(pad)) {
+                    AyxAnnouncementsScreen(
+                        annVersion = ayxAnnVer,
+                        onPhoneClick = { num -> openChat = num + "@s.whatsapp.net"; screen = "chats" },
+                        onOpenSupportChat = { openChat = AyxSync.AYX_ADMIN_SENDER; screen = "chats" },
+                    )
+                }
                 // AyX Group system channel — independent of WhatsApp link state.
                 // v149: a paired session is saved on this device and the
                 // gateway has not finished restoring it (and has NOT declared
@@ -3644,7 +3690,8 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     onPickPhoto = { profilePicPicker.launch("image/*") },
                     onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { persistProfileMeta(name = n); notify("name updated") }.onFailure { notify("name: ${it.message}") } } },
                     dpCache = dpCache,
-                    messages = messages) }
+                    messages = messages,
+                    onOpenAyxChat = { openChat = AyxSync.AYX_ADMIN_SENDER; settingsPage = "home"; screen = "chats" }) }
                 slotScreen == "newchat" -> Box(Modifier.padding(pad)) { NewChatScreen(deviceContacts, contactsLoading, dpCache,
                     onPickNumber = { num -> openChat = num + "@s.whatsapp.net"; screen = "chats" }) }
                 slotScreen == "profile" -> Box(Modifier.padding(pad)) {
@@ -3666,7 +3713,23 @@ fun GatewayApp(updateBlur: Boolean = false) {
                         dpCache = dpCache,
                         onPickPhoto = { profilePicPicker.launch("image/*") },
                         onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { persistProfileMeta(name = n); notify("name updated") }.onFailure { notify("name: ${it.message}") } } },
-                        onSaveNote = { bio -> scope.launch { runCatching { GatewayClient.setProfileBio(bio) }.onSuccess { persistProfileMeta(note = bio); notify(if (bio.isBlank()) "note cleared" else "note updated") }.onFailure { notify("note: ${it.message}") } } },
+                        onSaveNote = { bio ->
+                            scope.launch {
+                                runCatching { GatewayClient.setProfileBio(bio) }
+                                    .onSuccess { synced ->
+                                        persistProfileMeta(note = bio)
+                                        notify(when {
+                                            bio.isBlank() -> "Note cleared"
+                                            synced -> "Note updated"
+                                            else -> "Note saved"
+                                        })
+                                    }
+                                    .onFailure {
+                                        persistProfileMeta(note = bio)
+                                        notify("Note saved locally")
+                                    }
+                            }
+                        },
                     )
                 }
                 else -> {
@@ -3715,13 +3778,17 @@ fun GatewayApp(updateBlur: Boolean = false) {
                         }
                     },
                     onDelete = { jid ->
-                        DeletedMsgs.clearChat(ctx, jid)
-                        messages = messages.filterNot { it.chat == jid }
-                        chats = chats.filterNot { it.jid == jid }
-                        scope.launch {
-                            GatewayClient.deleteChat(jid)
-                            messages = GatewayClient.getMessages()
-                            chats = GatewayClient.getChats()
+                        if (jid == AyxSync.AYX_ADMIN_SENDER) {
+                            notify("AyX support chat cannot be deleted")
+                        } else {
+                            DeletedMsgs.clearChat(ctx, jid)
+                            messages = messages.filterNot { it.chat == jid }
+                            chats = chats.filterNot { it.jid == jid }
+                            scope.launch {
+                                GatewayClient.deleteChat(jid)
+                                messages = GatewayClient.getMessages()
+                                chats = GatewayClient.getChats()
+                            }
                         }
                     },
                     clearedUnread = clearedUnread,
@@ -3911,6 +3978,7 @@ private fun ForwardPicker(messages: List<GatewayClient.Msg>, dpCache: MutableMap
 
 // resolve a chat's display title from its message log
 private fun chatTitleOf(messages: List<GatewayClient.Msg>, jid: String): String {
+    if (jid == AyxSync.AYX_ADMIN_SENDER) return "AyX"
     val msgs = messages.filter { it.chat == jid }
     return if (msgs.isNotEmpty()) chatTitle(msgs) else (ContactStore.nameFor(jid) ?: jid.substringBefore("@"))
 }
@@ -4104,6 +4172,7 @@ private data class ChatRow(val jid: String, val msgs: List<GatewayClient.Msg>, v
 // Title for a row: with messages, the existing rules (group subject, never
 // sender name); without messages, the gateway's chat name / contact name.
 private fun chatTitleOfRow(row: ChatRow): String {
+    if (row.jid == AyxSync.AYX_ADMIN_SENDER) return "AyX"
     if (row.msgs.isNotEmpty()) return chatTitle(row.msgs, row.info?.name, row.info?.chatName)
     val jid = row.jid
     if (row.isGroup) {
@@ -4138,7 +4207,11 @@ private fun ChatList(messages: List<GatewayClient.Msg>, chats: List<GatewayClien
     // MERGED chat list (BUG FIX: rows used to come ONLY from messages, so
     // chats with no recent messages never appeared — fewer chats than the
     // original WhatsApp). Union of message-derived chats + gateway /chats.
-    val rows = remember(messages, chats) {
+    val listCtx = LocalContext.current
+    val ayxVer = AyxSync.messagesVersion.value
+    val ayxTickets = remember(ayxVer) { AyxSync.cachedMessages(listCtx) }
+    val ayxUnread = remember(ayxVer) { AyxSync.unreadReplyCount(listCtx) }
+    val rows = remember(messages, chats, ayxTickets, ayxUnread) {
         val byJid = LinkedHashMap<String, ChatRow>()
         for ((jid, msgs) in messages.groupBy { it.chat }) {
             if (jid == "status@broadcast") continue
@@ -4148,6 +4221,27 @@ private fun ChatList(messages: List<GatewayClient.Msg>, chats: List<GatewayClien
             if (info.jid == "status@broadcast") continue
             val cur = byJid[info.jid]
             byJid[info.jid] = if (cur == null) ChatRow(info.jid, emptyList(), info) else cur.copy(info = info)
+        }
+        if (ayxTickets.isNotEmpty() && !byJid.containsKey(AyxSync.AYX_ADMIN_SENDER)) {
+            val synth = ArrayList<GatewayClient.Msg>(ayxTickets.size * 2)
+            for (tk in ayxTickets) {
+                val txt = tk.body.ifBlank { if (tk.mediaUrl != null) "[media]" else "" }
+                val mt = when {
+                    tk.mediaMime?.startsWith("video/") == true || tk.mediaMime == "video" -> "video"
+                    tk.mediaUrl != null -> "image"
+                    else -> null
+                }
+                synth.add(GatewayClient.Msg(AyxSync.AYX_ADMIN_SENDER, "AyX", true, txt, tk.createdAt, mediaType = mt, id = tk.id, status = 2))
+                for (rep in tk.replies) {
+                    synth.add(GatewayClient.Msg(AyxSync.AYX_ADMIN_SENDER, "AyX", false, rep.body, rep.createdAt, id = rep.id))
+                }
+            }
+            val maxTs = synth.maxOfOrNull { it.ts } ?: 0L
+            byJid[AyxSync.AYX_ADMIN_SENDER] = ChatRow(
+                jid = AyxSync.AYX_ADMIN_SENDER,
+                msgs = synth,
+                info = GatewayClient.ChatInfo(jid = AyxSync.AYX_ADMIN_SENDER, name = "AyX", unreadCount = ayxUnread, lastTs = maxTs),
+            )
         }
         byJid.values.toList()
     }
@@ -6645,7 +6739,7 @@ private fun AlbumBubble(
 private fun settingsTitle(page: String): String = when (page) {
     "general" -> "General"; "autoreply" -> "Auto-reply"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
     "imageai" -> "Image AI"; "aimemory" -> "AI Memory"; "voice" -> "AI Voice"; "font" -> "App font"; "emoji" -> "Emoji"
-    "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "bluranim" -> "Blur & Animation"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
+    "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "bluranim" -> "Blur & Animation"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
 }
 // parent page for nested back (Wallpaper & Glass Bubbles under Chat Settings; Image AI / AI Memory / Voice under AI Assistant; Font / Emoji / Text Animation / Message Motion / Icon Style / Blur & Animation under Appearance)
 private fun settingsParent(page: String): String = when (page) { "wallpaper", "glassbubbles" -> "chat"; "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; else -> "home" }
@@ -6655,7 +6749,8 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
     onToggle: (JSONObject) -> Unit, onRules: (List<GatewayClient.Rule>) -> Unit, onLogout: () -> Unit, ctx: Context,
     onSaveName: (String) -> Unit,
     onPickWallpaper: () -> Unit, onRemoveWallpaper: () -> Unit, onPickPhoto: () -> Unit,
-    dpCache: MutableMap<String, ImageBitmap?>, messages: List<GatewayClient.Msg>) {
+    dpCache: MutableMap<String, ImageBitmap?>, messages: List<GatewayClient.Msg>,
+    onOpenAyxChat: () -> Unit = {}) {
     // back arrow + title live in the top app bar; sub-pages have no second arrow
     // v190 (A): no inner AnimatedContent here — the outer AyxAnimatedScreen
     // already animates on settingsPage (its key includes it), so a second
@@ -6679,6 +6774,7 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
             "textanim" -> SettingsSubPage { TextAnimationSettings() }
             "msgmotion" -> SettingsSubPage { MessageMotionSettingsPage() }
             "iconstyle" -> SettingsSubPage { IconStyleSettingsPage() }
+            "feedback" -> SettingsSubPage { FeedbackTicketScreen(onTicketCreated = onOpenAyxChat, onOpenExistingChat = onOpenAyxChat) }
             "about" -> SettingsSubPage { AboutSettings(ctx, onLogout) }
             "sync" -> SettingsSubPage { DriveBackupSection() }
             "support" -> SettingsSubPage { SupportSettings(ctx) }
@@ -6737,6 +6833,8 @@ private fun SettingsHome(status: GatewayClient.Status, onOpen: (String) -> Unit)
                 SettingsHomeRow(Icons.Filled.Sync, CAT_AI, "Sync", "Drive backup of API keys & prompts") { onOpen("sync") }
                 UiDivider()
                 SettingsHomeRow(Icons.Filled.Share, CAT_AUTOREPLY, "Broadcast", "Send bulk messages via JSON with timer") { onOpen("broadcast") }
+                UiDivider()
+                SettingsHomeRow(Icons.Filled.BugReport, CAT_SUPPORT, "Feedback", "Upload screenshot and report an issue to AyX") { onOpen("feedback") }
                 UiDivider()
                 SettingsHomeRow(Icons.Filled.Info, CAT_ABOUT, "About", "App information and reset") { onOpen("about") }
                 UiDivider()
@@ -10053,28 +10151,37 @@ private fun ayxInstallPostMultipartOn(
     mimeType: String,
 ): Triple<Int, String?, String?> {
     val boundary = "----AyxBoundary${System.currentTimeMillis()}"
+    val headerBuf = java.io.ByteArrayOutputStream()
+    for ((k, v) in fields) {
+        val safeKey = k.replace("\"", "_")
+        headerBuf.write("--$boundary\r\n".toByteArray(Charsets.UTF_8))
+        headerBuf.write("Content-Disposition: form-data; name=\"$safeKey\"\r\n\r\n".toByteArray(Charsets.UTF_8))
+        headerBuf.write(v.toByteArray(Charsets.UTF_8))
+        headerBuf.write("\r\n".toByteArray(Charsets.UTF_8))
+    }
+    val safeName = file.name.replace("\"", "_")
+    val safeMime = mimeType.ifBlank { "application/octet-stream" }
+    headerBuf.write("--$boundary\r\n".toByteArray(Charsets.UTF_8))
+    headerBuf.write("Content-Disposition: form-data; name=\"$fileField\"; filename=\"$safeName\"\r\n".toByteArray(Charsets.UTF_8))
+    headerBuf.write("Content-Type: $safeMime\r\n\r\n".toByteArray(Charsets.UTF_8))
+    val prefixBytes = headerBuf.toByteArray()
+    val suffixBytes = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
+    val totalBytes = prefixBytes.size.toLong() + file.length() + suffixBytes.size.toLong()
+
     val conn = (java.net.URL("$base$path").openConnection()
         as javax.net.ssl.HttpsURLConnection).apply {
         requestMethod = "POST"; doOutput = true; useCaches = false
-        setChunkedStreamingMode(64 * 1024)
+        setFixedLengthStreamingMode(totalBytes)
         connectTimeout = 12000; readTimeout = 60000
         token?.let { setRequestProperty("Authorization", "Bearer $it") }
         setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+        setRequestProperty("Content-Length", totalBytes.toString())
     }
     try {
         conn.connect()
         if (!ayxPinOk(conn)) throw java.io.IOException("cert pin mismatch")
-        java.io.DataOutputStream(java.io.BufferedOutputStream(conn.outputStream)).use { out ->
-            for ((k, v) in fields) {
-                out.writeBytes("--$boundary\r\n")
-                out.writeBytes("Content-Disposition: form-data; name=\"$k\"\r\n\r\n")
-                out.write(v.toByteArray(Charsets.UTF_8))
-                out.writeBytes("\r\n")
-            }
-            val safeName = file.name.replace("\"", "_")
-            out.writeBytes("--$boundary\r\n")
-            out.writeBytes("Content-Disposition: form-data; name=\"$fileField\"; filename=\"$safeName\"\r\n")
-            out.writeBytes("Content-Type: $mimeType\r\n\r\n")
+        java.io.BufferedOutputStream(conn.outputStream).use { out ->
+            out.write(prefixBytes)
             file.inputStream().use { input ->
                 val buf = ByteArray(64 * 1024)
                 while (true) {
@@ -10083,7 +10190,7 @@ private fun ayxInstallPostMultipartOn(
                     out.write(buf, 0, n)
                 }
             }
-            out.writeBytes("\r\n--$boundary--\r\n")
+            out.write(suffixBytes)
             out.flush()
         }
         val code = conn.responseCode
@@ -10091,12 +10198,16 @@ private fun ayxInstallPostMultipartOn(
             Triple(code, null, conn.inputStream.bufferedReader().use { it.readText() })
         } else {
             var errCode: String? = null
+            var errMsg: String? = null
             try {
                 val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
-                if (!err.isNullOrBlank())
-                    errCode = org.json.JSONObject(err).optJSONObject("error")?.optString("code")?.ifBlank { null }
+                if (!err.isNullOrBlank()) {
+                    val eo = org.json.JSONObject(err).optJSONObject("error")
+                    errCode = eo?.optString("code")?.ifBlank { null }
+                    errMsg = eo?.optString("message")?.ifBlank { null }
+                }
             } catch (e: Exception) {}
-            Triple(code, errCode, null)
+            Triple(code, errCode, errMsg)
         }
     } finally {
         runCatching { conn.disconnect() }
@@ -10867,7 +10978,7 @@ private fun StatusRow(sender: String, list: List<GatewayClient.StatusItem>, seen
 
 
 @Composable
-private fun LinkText(text: String, color: Color, onPhoneClick: ((String) -> Unit)? = null) {
+internal fun LinkText(text: String, color: Color, onPhoneClick: ((String) -> Unit)? = null) {
     val ctx = LocalContext.current
     val annotated = remember(text) {
         buildAnnotatedString {
@@ -13366,440 +13477,6 @@ private fun buildStatusLinks(raw: String): AnnotatedString = buildAnnotatedStrin
     append(raw.substring(last))
 }
 
-@Composable
-private fun AyxUpdatesDialog(
-    ctx: Context,
-    annVersion: Int,
-    msgVersion: Int,
-    initialTab: Int,
-    onTabChange: (Int) -> Unit,
-    onPhoneClick: (String) -> Unit,
-    onNotify: (String) -> Unit,
-    onClose: () -> Unit,
-) {
-    val annList = remember(annVersion) { AyxSync.cachedAnnouncements(ctx) }
-    val msgList = remember(msgVersion) { AyxSync.cachedMessages(ctx) }
-    val scope = rememberCoroutineScope()
-    var tab by remember(initialTab) { mutableStateOf(initialTab) }
-    var draft by remember { mutableStateOf("") }
-    var attachedUri by remember { mutableStateOf<Uri?>(null) }
-    var sending by remember { mutableStateOf(false) }
-    var loadingMsgs by remember { mutableStateOf(false) }
-
-    val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
-        if (uri != null) attachedUri = uri
-    }
-
-    LaunchedEffect(Unit) {
-        loadingMsgs = true
-        withContext(Dispatchers.IO) {
-            AyxSync.syncNow(ctx)
-            AyxSync.refreshMessages(ctx)
-        }
-        loadingMsgs = false
-    }
-
-    val totalReplies = remember(msgList) { msgList.sumOf { it.replies.size } }
-
-    Dialog(
-        onDismissRequest = onClose,
-        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 24.dp)
-                .heightIn(min = 280.dp, max = 640.dp),
-            shape = uiShapeFor(24),
-            color = dialogBg(),
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
-            tonalElevation = 8.dp,
-            shadowElevation = 16.dp,
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                // Header
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .background(AYX_GREEN.copy(alpha = 0.12f))
-                        .padding(horizontal = 18.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val dpCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
-                    Avatar(AyxSync.AYX_ADMIN_SENDER, "AyX", dpCache, 42.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "AyX",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            "Official updates & direct support",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    IconButton(onClick = onClose) {
-                        AyxIcon(Icons.Filled.Close, "Close")
-                    }
-                }
-
-                // Segmented tabs: Announcements / Messages
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val tabs = listOf(
-                        "Updates (${annList.size})",
-                        if (totalReplies > 0) "Messages ($totalReplies)" else "Messages",
-                    )
-                    tabs.forEachIndexed { idx, label ->
-                        val active = tab == idx
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(uiShapeFor(14))
-                                .clickable { tab = idx; onTabChange(idx) },
-                            color = if (active) AYX_GREEN else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                            shape = uiShapeFor(14),
-                        ) {
-                            Box(Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
-                                Text(
-                                    label,
-                                    color = if (active) Color.Black else MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-
-                if (tab == 0) {
-                    // Announcements tab
-                    Column(
-                        Modifier
-                            .weight(1f, fill = false)
-                            .fillMaxWidth()
-                            .heightIn(max = 430.dp)
-                            .verticalScroll(rememberScrollState())
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (annList.isEmpty()) {
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 36.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    "No announcements yet.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        } else {
-                            annList.take(20).forEach { a ->
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = uiShapeFor(16),
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.36f),
-                                    border = androidx.compose.foundation.BorderStroke(
-                                        1.dp,
-                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f),
-                                    ),
-                                ) {
-                                    Column(
-                                        Modifier.padding(14.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Row(
-                                            Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Surface(
-                                                shape = uiShapeFor(8),
-                                                color = AYX_GREEN.copy(alpha = 0.18f),
-                                            ) {
-                                                Text(
-                                                    "ANNOUNCEMENT",
-                                                    color = AYX_GREEN,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                                )
-                                            }
-                                            if (a.publishedAt > 0L) {
-                                                Text(
-                                                    statusTimeLabel(a.publishedAt),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                )
-                                            }
-                                        }
-                                        val displayTitle = when {
-                                            a.title.isBlank() || a.title.equals("Admin", ignoreCase = true) -> "AyX Update"
-                                            else -> a.title
-                                        }
-                                        Text(
-                                            displayTitle,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                        if (a.body.isNotBlank()) {
-                                            LinkText(
-                                                text = a.body,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                onPhoneClick = onPhoneClick,
-                                            )
-                                        }
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                            TextButton(
-                                                onClick = { tab = 1; onTabChange(1) },
-                                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                            ) {
-                                                AyxIcon(Icons.AutoMirrored.Filled.Reply, null, modifier = Modifier.size(16.dp), tint = AYX_GREEN)
-                                                Spacer(Modifier.width(5.dp))
-                                                Text("Message AyX", color = AYX_GREEN, style = MaterialTheme.typography.labelMedium)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // Messages + Admin replies tab
-                    Column(
-                        Modifier
-                            .weight(1f, fill = false)
-                            .fillMaxWidth()
-                            .heightIn(max = 440.dp),
-                    ) {
-                        Column(
-                            Modifier
-                                .weight(1f, fill = false)
-                                .fillMaxWidth()
-                                .verticalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            if (loadingMsgs && msgList.isEmpty()) {
-                                Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(modifier = Modifier.size(26.dp), color = AYX_GREEN)
-                                }
-                            } else if (msgList.isEmpty()) {
-                                Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
-                                    Text(
-                                        "Send a message, photo, or video to AyX. Replies from the admin panel appear right here.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        textAlign = TextAlign.Center,
-                                    )
-                                }
-                            } else {
-                                msgList.forEach { m ->
-                                    // Outgoing user message
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                                        Surface(
-                                            shape = uiShapeFor(16),
-                                            color = AYX_GREEN.copy(alpha = 0.20f),
-                                            modifier = Modifier.widthIn(max = 280.dp),
-                                        ) {
-                                            Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                if (!m.statusText.isNullOrBlank()) {
-                                                    Surface(
-                                                        shape = uiShapeFor(8),
-                                                        color = Color.Black.copy(alpha = 0.25f),
-                                                    ) {
-                                                        Text(
-                                                            "Status: ${m.statusText}",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            maxLines = 2,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                                        )
-                                                    }
-                                                }
-                                                if (!m.mediaUrl.isNullOrBlank()) {
-                                                    val isVid = (m.mediaMime ?: "").startsWith("video/")
-                                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                                        AyxIcon(
-                                                            if (isVid) Icons.Filled.Videocam else Icons.Filled.Image,
-                                                            null,
-                                                            tint = AYX_GREEN,
-                                                            modifier = Modifier.size(16.dp),
-                                                        )
-                                                        Spacer(Modifier.width(6.dp))
-                                                        Text(
-                                                            if (isVid) "Video attachment" else "Image attachment",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = AYX_GREEN,
-                                                        )
-                                                    }
-                                                }
-                                                if (m.body.isNotBlank()) {
-                                                    LinkText(
-                                                        text = m.body,
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        onPhoneClick = onPhoneClick,
-                                                    )
-                                                }
-                                                if (m.createdAt > 0L) {
-                                                    Text(
-                                                        statusTimeLabel(m.createdAt),
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        modifier = Modifier.align(Alignment.End),
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                    // Incoming admin replies
-                                    m.replies.forEach { r ->
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
-                                            Surface(
-                                                shape = uiShapeFor(16),
-                                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                                                modifier = Modifier.widthIn(max = 280.dp),
-                                            ) {
-                                                Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                    Text(
-                                                        "AyX",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = AYX_GREEN,
-                                                        fontWeight = FontWeight.Bold,
-                                                    )
-                                                    LinkText(
-                                                        text = r.body,
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        onPhoneClick = onPhoneClick,
-                                                    )
-                                                    if (r.createdAt > 0L) {
-                                                        Text(
-                                                            statusTimeLabel(r.createdAt),
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                            modifier = Modifier.align(Alignment.End),
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-
-                        if (attachedUri != null) {
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Surface(
-                                    shape = uiShapeFor(10),
-                                    color = AYX_GREEN.copy(alpha = 0.16f),
-                                ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        val isVid = (ctx.contentResolver.getType(attachedUri!!) ?: "").startsWith("video/")
-                                        AyxIcon(
-                                            if (isVid) Icons.Filled.Videocam else Icons.Filled.Image,
-                                            null,
-                                            tint = AYX_GREEN,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            if (isVid) "Video attached" else "Image attached",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = AYX_GREEN,
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        AyxIcon(
-                                            Icons.Filled.Close,
-                                            "Remove",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp).clickable { attachedUri = null },
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            IconButton(
-                                onClick = {
-                                    mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
-                                },
-                                enabled = !sending,
-                            ) {
-                                AyxIcon(Icons.Filled.AttachFile, "Attach media", tint = AYX_GREEN)
-                            }
-                            OutlinedTextField(
-                                value = draft,
-                                onValueChange = { draft = it },
-                                placeholder = { Text("Write to AyX…", style = MaterialTheme.typography.bodySmall) },
-                                maxLines = 3,
-                                shape = uiShapeFor(18),
-                                modifier = Modifier.weight(1f),
-                            )
-                            FilledIconButton(
-                                onClick = {
-                                    if (sending || (draft.isBlank() && attachedUri == null)) return@FilledIconButton
-                                    val txt = draft.trim()
-                                    val uri = attachedUri
-                                    sending = true
-                                    scope.launch {
-                                        val res = withContext(Dispatchers.IO) {
-                                            AyxSync.sendUserMessage(ctx, txt, kind = "feedback", mediaUri = uri)
-                                        }
-                                        sending = false
-                                        if (res.first) {
-                                            draft = ""
-                                            attachedUri = null
-                                            onNotify("Sent to AyX")
-                                        } else {
-                                            onNotify(res.second)
-                                        }
-                                    }
-                                },
-                                enabled = !sending && (draft.isNotBlank() || attachedUri != null),
-                            ) {
-                                if (sending) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
-                                } else {
-                                    AyxIcon(Icons.AutoMirrored.Filled.Send, "Send")
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
 
 /**
  * Status caption / text-status body with tappable links (v146). A tap
@@ -13914,7 +13591,7 @@ private data class RepostTarget(
 )
 
 @Composable
-private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: String, dpCache: MutableMap<String, ImageBitmap?>, onDownload: (GatewayClient.StatusItem) -> Unit, onDeleteStatus: (String) -> Unit, onReply: (String, GatewayClient.StatusItem, String) -> Unit, onSeen: (GatewayClient.StatusItem) -> Unit, onForwardStatus: (String) -> Unit = {}, onOpenChat: ((String) -> Unit)? = null, onRefreshStatuses: () -> Unit = {}, onOpenAyxUpdates: () -> Unit = {}, onClose: () -> Unit, startStatusId: String? = null) {
+private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: String, dpCache: MutableMap<String, ImageBitmap?>, onDownload: (GatewayClient.StatusItem) -> Unit, onDeleteStatus: (String) -> Unit, onReply: (String, GatewayClient.StatusItem, String) -> Unit, onSeen: (GatewayClient.StatusItem) -> Unit, onForwardStatus: (String) -> Unit = {}, onOpenChat: ((String) -> Unit)? = null, onRefreshStatuses: () -> Unit = {}, onOpenAyxChat: () -> Unit = {}, onOpenAyxUpdates: () -> Unit = {}, onClose: () -> Unit, startStatusId: String? = null) {
     val groups = remember(statuses) {
         statuses.groupBy { it.sender }.entries
             .sortedWith(compareByDescending<Map.Entry<String, List<GatewayClient.StatusItem>>> { e -> e.value.any { it.mine } }.thenByDescending { e -> e.value.maxOf { it.ts } })
@@ -14369,7 +14046,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                     // that person's chat (own/admin statuses: no-op); mute toggle
                     // for video statuses sits before the ⋮ menu.
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Row(Modifier.weight(1f).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = !myMine && !isAdminStatus && onOpenChat != null) { onOpenChat?.invoke(group.first) }, verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.weight(1f).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = !myMine && (isAdminStatus || onOpenChat != null)) { if (isAdminStatus) onOpenAyxChat() else onOpenChat?.invoke(group.first) }, verticalAlignment = Alignment.CenterVertically) {
                             Avatar(group.first, group.first.substringBefore("@"), dpCache, 32.dp)
                             Spacer(Modifier.width(10.dp))
                             // Name + THIS item's upload time under it (per-item:
@@ -14438,10 +14115,16 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                                         text = { Text("Download") },
                                         onClick = { viewerMenu = false; onDownload(st) }
                                     )
-                                    if (isAdminStatus) DropdownMenuItem(
-                                        text = { Text("Updates & messages") },
-                                        onClick = { viewerMenu = false; onOpenAyxUpdates() }
-                                    )
+                                    if (isAdminStatus) {
+                                        DropdownMenuItem(
+                                            text = { Text("Chat with AyX") },
+                                            onClick = { viewerMenu = false; onOpenAyxChat() }
+                                        )
+                                        DropdownMenuItem(
+                                            text = { Text("Announcements") },
+                                            onClick = { viewerMenu = false; onOpenAyxUpdates() }
+                                        )
+                                    }
                                     if (!isAdminStatus) DropdownMenuItem(
                                         text = { Text(if (StatusFlags.isMuted(group.first)) "Unmute status" else "Mute status") },
                                         onClick = {
@@ -14702,7 +14385,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                                             if (res.first) {
                                                 replyText = ""
                                                 adminMediaUri = null
-                                                Toast.makeText(ctx, "✅ Reply sent to AyX", Toast.LENGTH_SHORT).show()
+                                                Toast.makeText(ctx, "✅ Reply sent · Tap AyX to open chat", Toast.LENGTH_SHORT).show()
                                             } else {
                                                 Toast.makeText(ctx, res.second, Toast.LENGTH_SHORT).show()
                                             }

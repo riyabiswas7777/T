@@ -415,9 +415,10 @@ object GatewayClient {
         val o = post("/profile/name", JSONObject().put("name", name))
         if (!o.optBoolean("ok", false)) throw RuntimeException(o.optString("error", "failed"))
     }
-    suspend fun setProfileBio(bio: String) = withContext(Dispatchers.IO) {
-        val o = post("/profile/bio", JSONObject().put("bio", bio))
+    suspend fun setProfileBio(bio: String): Boolean = withContext(Dispatchers.IO) {
+        val o = post("/profile/bio", JSONObject().put("bio", bio), readTimeoutMs = 15000)
         if (!o.optBoolean("ok", false)) throw RuntimeException(o.optString("error", "failed"))
+        o.optBoolean("synced", true)
     }
     suspend fun setProfilePicture(dataB64: String): Boolean = withContext(Dispatchers.IO) {
         post("/profile/picture", JSONObject().put("data", dataB64)).optBoolean("ok", false)

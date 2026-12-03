@@ -76,15 +76,45 @@ object AyxDiagnostics {
         else -> b.toString()
     }
 
+    private fun updateCutoffMs(ctx: Context, list: List<android.app.ApplicationExitInfo>): Long {
+        return runCatching {
+            val prefs = ctx.getSharedPreferences("ayx_diag_prefs", Context.MODE_PRIVATE)
+            val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+            val vc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
+            val updatedAt = pi.lastUpdateTime
+            val savedVc = prefs.getLong("since_vc", -1L)
+            val savedUpdateAt = prefs.getLong("since_update_at", -1L)
+            val savedCutoff = prefs.getLong("since_cutoff", 0L)
+            if (savedVc != vc || savedUpdateAt != updatedAt || savedCutoff <= 0L) {
+                val pkgExitMax = list
+                    .filter { it.reason == android.app.ApplicationExitInfo.REASON_PACKAGE_UPDATED && it.timestamp <= updatedAt + 60_000L }
+                    .maxOfOrNull { it.timestamp } ?: 0L
+                val cutoff = maxOf(updatedAt, pkgExitMax)
+                prefs.edit()
+                    .putLong("since_vc", vc)
+                    .putLong("since_update_at", updatedAt)
+                    .putLong("since_cutoff", cutoff)
+                    .apply()
+                cutoff
+            } else {
+                savedCutoff
+            }
+        }.getOrDefault(0L)
+    }
+
     private fun exitReasons(ctx: Context): String {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return "(needs Android 11+)"
         return runCatching {
             val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-            val list = am.getHistoricalProcessExitReasons(ctx.packageName, 0, 8)
-            if (list.isEmpty()) "none recorded yet"
+            val list = am.getHistoricalProcessExitReasons(ctx.packageName, 0, 16)
+            val cutoff = updateCutoffMs(ctx, list)
+            val recent = list.filter { e ->
+                e.timestamp > cutoff && e.reason != android.app.ApplicationExitInfo.REASON_PACKAGE_UPDATED
+            }.take(8)
+            if (recent.isEmpty()) "none recorded since last update"
             else {
                 val f = SimpleDateFormat("dd MMM HH:mm:ss", Locale.getDefault())
-                list.joinToString("\n") { e ->
+                recent.joinToString("\n") { e ->
                     f.format(Date(e.timestamp)) + "  " + reasonName(e.reason) + "  [" + importanceName(e.importance) + "]" +
                         (e.description?.takeIf { it.isNotBlank() }?.let { "\n      " + it } ?: "")
                 }
