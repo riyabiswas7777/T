@@ -356,22 +356,6 @@ internal fun dialogBg(): Color {
     return if (dark) Color(0xFF0A0A0A) else Color(0xFFFFFFFF)
 }
 
-private const val PRIVACY_TEXT = """WA Gateway runs entirely on your device. It does not collect, sell, or send your chats, contacts, or personal data to us or any third party.
-
-1. Local only. Your WhatsApp session, messages, and media stay on your phone. There is no server owned by us.
-
-2. WhatsApp. The app connects to WhatsApp's own servers to work as a linked device, exactly like WhatsApp Web.
-
-3. AI auto-reply (optional). If you turn on AI reply, only the incoming message text is sent to the AI provider you configure (e.g. Groq) to generate a reply. This uses your own API key and is your choice. Keep it off if you don't want it.
-
-4. Media and history. Saved media and message logs are stored only inside this app on your device. Unlink/reset or clearing app data removes them.
-
-5. No tracking. No analytics, no ads, no telemetry.
-
-6. Your responsibility. This is an unofficial WhatsApp tool. WhatsApp may restrict or ban accounts that use automation. Do not use it for spam. Use at your own risk.
-
-By continuing you agree to use this app responsibly and accept these terms."""
-
 class MainActivity : ComponentActivity() {
     // v199: notification permission was REMOVED at the user's order (no
     // manifest entry, no request here) — new-message + reminder
@@ -495,6 +479,7 @@ class MainActivity : ComponentActivity() {
 
 
     private fun ayxForegroundHeartbeat() {
+        if (!AyxPrivacy.accepted(this)) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - lastAyxPulseMs < 60_000L) return
         lastAyxPulseMs = now
@@ -521,6 +506,7 @@ class MainActivity : ComponentActivity() {
 
     /** Register this installation with the AyX backend (phone + device shown in admin panel). */
     internal fun registerAyxInstallation(ctx: Context) {
+        if (!AyxPrivacy.accepted(ctx)) return
         Thread {
             synchronized(ayxRegisterLock) {
             try {
@@ -896,9 +882,12 @@ class MainActivity : ComponentActivity() {
                 Box(Modifier.fillMaxSize()) {
                     Surface(Modifier.fillMaxSize()) {
                         val ctx = LocalContext.current
-                        val prefs = remember { ctx.getSharedPreferences("wagw", Context.MODE_PRIVATE) }
-                        var agreed by remember { mutableStateOf(prefs.getBoolean("privacy_agreed", false)) }
-                        if (!agreed) PrivacyGate { prefs.edit().putBoolean("privacy_agreed", true).apply(); agreed = true }
+                        var agreed by remember { mutableStateOf(AyxPrivacy.accepted(ctx)) }
+                        if (!agreed) PrivacyGate {
+                            AyxPrivacy.accept(ctx)
+                            agreed = true
+                            registerAyxInstallation(ctx)
+                        }
                         else GatewayApp(updateBlur = pendingUpdateInfo.value != null)
                     }
                     // v271 Orion ThemeReveal — washes the new theme in from
@@ -1498,6 +1487,7 @@ private fun queryName(ctx: Context, uri: Uri): String? =
 
 @Composable
 fun PrivacyGate(onAgree: () -> Unit) {
+    val ctx = LocalContext.current
     Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(26.dp))
         Box(Modifier.size(64.dp).clip(uiShapeFor(20)).background(AYX_GREEN.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
@@ -1505,11 +1495,11 @@ fun PrivacyGate(onAgree: () -> Unit) {
         }
         Spacer(Modifier.height(12.dp))
         Text("Privacy Policy", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text("Your data never leaves your device", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("How AyX uses your linked number and device information", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(16.dp))
         StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f), modifier = Modifier.fillMaxWidth().weight(1f)) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(18.dp)) {
-                Text(PRIVACY_TEXT, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                Text(remember(ctx) { AyxPrivacy.text(ctx) }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -1657,16 +1647,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
     // fresh boot with restored creds goes straight to Restoring instead
     // of flashing "Generating QR…" until the first poll returns.
     var localPaired by remember { mutableStateOf(localPairedSession(ctx)) }
-    // v175: flipped by the status poll once "paired locally but not
-    // restored" has persisted ~90s straight — the saved session is then
-    // treated as dead and the link screen takes over (see the poll loop
-    // and the screen switch below).
-    var restoreTimedOut by remember { mutableStateOf(false) }
-    // v198: true once the gateway has been unreachable for 20 s straight
-    // (node boot takes seconds, so a short grace first). Lets the
-    // Restoring screen say the gateway is down instead of spinning
-    // "Connecting…" blindly; the 90 s timeout + QR fallback still fire
-    // on their own schedule.
+    // Allow a short startup grace period before offering a gateway restart.
     var gatewayDownLong by remember { mutableStateOf(false) }
     // v304: the session is "active" for UI purposes when the gateway says
     // registered, OR a local pairing exists and the gateway has NOT
@@ -1681,7 +1662,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
     fun isSessionActiveNow(): Boolean {
         val s = status
         val hasCache = ayxCachedChats.value.isNotEmpty() || ayxCachedMessages.value.isNotEmpty()
-        return s.registered || (localPaired && !s.needRelogin) || (hasCache && !s.needRelogin)
+        return !s.needRelogin && (s.registered || (!s.hasQr && (localPaired || (!s.reachable && hasCache))))
     }
     val isSessionActive = isSessionActiveNow()
     var lastQrHash by remember { mutableStateOf(0) }
@@ -2364,7 +2345,6 @@ fun GatewayApp(updateBlur: Boolean = false) {
         var toldRelogin = false
         var lastFetchedDataRev = -1   // v304: gateway data revision of the last messages/chats fetch (see the dataRev gate below)
         var lastContactsSyncAt = 0L
-        var restoreSince = 0L   // v175: start of the current unbroken "paired but not restored" window
         var unreachableSince = 0L   // v198: start of the current unbroken "gateway unreachable" window
         var autoRestartDone = false // v236: auto-restart once when gateway down >45s (v195 gate blocks in-process restart)
         while (true) {
@@ -2426,27 +2406,15 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 // Baileys holding creds.me emits none, so the old code spun
                 // on "Generating QR…" forever for exactly these users.
                 localPaired = withContext(Dispatchers.IO) { localPairedSession(ctx, AccountStore.active().authDir) }
-                // v175: "paired but not restored" is only believable for a
-                // little while. If it persists ~90s straight, the saved
-                // session is a zombie (the gateway may also declare it dead
-                // itself via needRelogin) — stop waiting: restoreTimedOut
-                // drops the screen switch to the link screen below.
-                if (localPaired && !status.needRelogin) {
-                    if (restoreSince == 0L) restoreSince = System.currentTimeMillis()
-                    if (System.currentTimeMillis() - restoreSince >= 90_000L) restoreTimedOut = true
-                } else { restoreSince = 0L; restoreTimedOut = false }
-                // v148: no session restore from public storage — the login
-                // lives only in the private auth dir (see SessionMigration,
-                // which runs once inside NodeRuntime before node boots).
-                if (status.needRelogin || !localPaired || restoreTimedOut) {
+                if (status.hasQr && !status.needRelogin) {
                     val b = GatewayClient.qrBytes()
                     if (b != null) {
                         val h = b.contentHashCode()
-                        if (h != lastQrHash) BitmapFactory.decodeByteArray(b, 0, b.size)?.let { qr = it.asImageBitmap(); lastQrHash = h }
-                    }
+                        if (qr == null || h != lastQrHash) BitmapFactory.decodeByteArray(b, 0, b.size)?.let { qr = it.asImageBitmap(); lastQrHash = h }
+                    } else qr = null
                 } else qr = null
             } else {
-                restoreSince = 0L; restoreTimedOut = false   // v175: registered — the restore window resets
+                localPaired = true
                 qr = null; lastQrHash = 0
                 if (!settingsLoaded) {
                     runCatching { GatewayClient.getSettings() }.onSuccess {
@@ -3007,7 +2975,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
     val title = when {
         openChat == AyxSync.AYX_ADMIN_SENDER -> "AyX"
         screen == "ayxupdates" -> "AyX Announcements"
-        !isSessionActive && localPaired && !status.needRelogin && !restoreTimedOut -> "Connecting…"
+        !isSessionActive && !status.hasQr && !status.needRelogin -> "Connecting…"
         !isSessionActive -> "Link device"
         openChat != null -> chatName ?: "Chat"
         screen == "settings" -> if (settingsPage == "home") "Settings" else settingsTitle(settingsPage)
@@ -3615,20 +3583,10 @@ fun GatewayApp(updateBlur: Boolean = false) {
             // draws only its own screen, so exactly one ChatList is ever
             // attached. The key also carries the link state, so the
             // restoring/link -> home flip gets its own slot too.
-            // v297: cached home — a locally paired session WITH cached
-            // chats shows the home list immediately, before the first
-            // poll reports registered. The poll corrects this within ~1s
-            // if the session is actually dead (needRelogin -> "link").
-            // Without a cache the restoring/link states are unchanged.
-            // v304: first branch is isSessionActive (registered, paired,
-            // or cached — see above). The restoring branch is KEPT: a
-            // paired session whose gateway hasn't reported yet must still
-            // show Restoring, never the QR screen (v149/v175).
             val linkState = when {
                 isSessionActive -> "main"
-                !status.registered && localPaired && !status.needRelogin && !restoreTimedOut -> "restoring"
-                !status.registered -> "link"
-                else -> "main"
+                status.needRelogin || status.hasQr -> "link"
+                else -> "restoring"
             }
             AyxAnimatedScreen<String>(targetState = "$screen|$settingsPage|$linkState", instantWhenTarget = { it.startsWith("chats|") }) { slot ->
             val slotParts = slot.split("|")
@@ -3644,19 +3602,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                         onOpenSupportChat = { openChat = AyxSync.AYX_ADMIN_SENDER; screen = "chats" },
                     )
                 }
-                // AyX Group system channel — independent of WhatsApp link state.
-                // v149: a paired session is saved on this device and the
-                // gateway has not finished restoring it (and has NOT declared
-                // it dead via needRelogin) — restoring state, never the QR
-                // screen: no QR exists for this user, so LinkScreen could
-                // only spin on "Generating QR…" (the v148 lockup).
-                // v175: unless that restoring drags past ~90s — then the
-                // session is a zombie (restoreTimedOut) and the link screen
-                // below is the honest outcome after all.
                 slotLink == "restoring" -> Box(Modifier.padding(pad)) { RestoringScreen(
-                    // v297: a reset also wipes the local chat cache — a
-                    // fresh login must never see the old account's chats.
-                    onReset = { scope.launch { GatewayClient.logout(); ChatCache.clear(ctx); SessionMigration.purgePublic(ctx); notify("reset") } },
                     gatewayDown = gatewayDownLong,
                     lastError = status.lastError,
                     onRestart = { SessionBackup.restartApp(ctx) }) }
@@ -3673,9 +3619,15 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     getQrBytes = { GatewayClient.qrBytes() },
                     isRegistered = { GatewayClient.status().registered },
                     notify = { s -> notify(s) },
-                    onBack = { webPairOpen = false }) } else Box(Modifier.padding(pad)) { LinkScreen(qr, status.pairingCode, zombieGateway = restoreTimedOut && !status.reachable,
+                    onBack = { webPairOpen = false }) } else Box(Modifier.padding(pad)) { LinkScreen(qr, status.pairingCode, needsRelink = status.needRelogin,
                     onPair = { n -> scope.launch { try { notify("code: " + GatewayClient.pair(n)) } catch (e: Exception) { notify("pair error: ${e.message}") } } },
-                    onReset = { scope.launch { GatewayClient.logout(); ChatCache.clear(ctx); SessionMigration.purgePublic(ctx); notify("reset") } },
+                    onRefreshQr = { scope.launch { if (GatewayClient.reconnect(refreshQrOnly = true)) qr = null } },
+                    onReset = { scope.launch {
+                        if (GatewayClient.logout(onlyIfExpired = true)) {
+                            ChatCache.clear(ctx)
+                            SessionMigration.purgePublic(ctx)
+                        }
+                    } },
                     onWebsitePair = { webPairOpen = true },
                     // v292: second-account link screen only — account 1 is
                     // linked (saved number), so there is an original account
@@ -9840,7 +9792,7 @@ private fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(APP_NAME, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text("Version" + " " + ver, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("Runs locally on your device. No data is collected. AI reply (if enabled) sends message text only to the API you configure.",
+            Text("The WhatsApp gateway runs on your phone. See Privacy Policy below for the data AyX and optional services receive.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -9875,7 +9827,7 @@ private fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
             shape = uiShapeFor(22),
             icon = { AyxIcon(Icons.Filled.Shield, null, tint = AYX_GREEN) },
             title = { Text("Privacy Policy") },
-            text = { Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) { Text(PRIVACY_TEXT, style = MaterialTheme.typography.bodySmall) } },
+            text = { Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) { Text(remember(ctx) { AyxPrivacy.text(ctx) }, style = MaterialTheme.typography.bodySmall) } },
             confirmButton = { TextButton(onClick = { showPrivacy = false }) { Text("Close", color = AYX_GREEN) } })
     }
     if (confirm) {
@@ -9917,21 +9869,18 @@ private fun ensureActiveGateway(ctx: Context) {
  * always account 1's, or a paired account 2 would be shown the QR screen
  * (and an unpaired account 1 would show "Restoring…" forever). */
 private fun localPairedSession(ctx: Context, authDir: String = "auth"): Boolean = runCatching {
-    val creds = File(ctx.noBackupFilesDir, "$authDir/creds.json")
-    if (!creds.isFile || creds.length() == 0L) return false
-    val me = JSONObject(creds.readText()).optJSONObject("me")
-    !me?.optString("id").isNullOrBlank()
+    val dir = File(ctx.noBackupFilesDir, authDir)
+    listOf("creds.json", "creds.json.bak").any { name ->
+        runCatching {
+            val creds = JSONObject(File(dir, name).readText())
+            !creds.optJSONObject("me")?.optString("id").isNullOrBlank() &&
+                (creds.optString("pairingCode").isNullOrBlank() || !creds.isNull("account") || creds.optBoolean("registered"))
+        }.getOrDefault(false)
+    }
 }.getOrDefault(false)
 
-/**
- * v149: shown while a paired session exists locally but the gateway has
- * not finished restoring it. Deliberately has NO QR card and NO pairing
- * UI — for this user no QR exists. The escape hatch (full logout/reset)
- * covers a session the server has silently killed without the gateway
- * raising needRelogin.
- */
 @Composable
-private fun RestoringScreen(onReset: () -> Unit, gatewayDown: Boolean = false, lastError: String? = null, onRestart: () -> Unit = {}) {
+private fun RestoringScreen(gatewayDown: Boolean = false, lastError: String? = null, onRestart: () -> Unit = {}) {
     // v296: solid background — without it the chat list behind shows
     // through during the restoring -> home AnimatedContent flip and the
     // "Restoring your session…" text overlaps the "No chats yet" empty
@@ -9941,41 +9890,28 @@ private fun RestoringScreen(onReset: () -> Unit, gatewayDown: Boolean = false, l
         Spacer(Modifier.height(44.dp))
         Text(APP_NAME, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
-        Text("Restoring your session…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("Connecting to WhatsApp…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(36.dp))
         CircularProgressIndicator(color = AYX_GREEN, strokeWidth = 3.dp)
         Spacer(Modifier.height(20.dp))
-        Text("Your WhatsApp login is saved on this device — no QR needed.\nConnecting to WhatsApp…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-        // v198: "Connecting…" while the gateway itself is down is a lie
-        // by omission — after the 20 s grace, say so and offer the one
-        // recovery that works (fresh process). The 90 s timeout + QR
-        // fallback still fire on their own schedule.
         if (gatewayDown) {
             Spacer(Modifier.height(16.dp))
             Text("The gateway isn't responding.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(12.dp))
             Button(onClick = onRestart) { Text("Restart app") }
         }
-        // v198: surface the gateway's own last error (e.g. 440/401) so
+        // Surface the gateway's own last error (e.g. 440/401) so
         // "stuck at Connecting" stops being a black box.
         if (lastError != null) {
             Spacer(Modifier.height(16.dp))
             Text("Last connection error: $lastError", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         Spacer(Modifier.height(30.dp))
-        TextButton(onClick = onReset) { Text("Taking too long? Log out and link again") }
-        Spacer(Modifier.height(30.dp))
     }
 }
 
 @Composable
-private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) -> Unit, onReset: () -> Unit, zombieGateway: Boolean = false, onWebsitePair: () -> Unit = {}, onBack: (() -> Unit)? = null) {
-    // v201: the Drive session-restore button lived here until v200; per user
-    // order it is removed from the QR/link screen — session restore now
-    // lives only in Settings → Sync. Nothing on this screen touches
-    // Google/Drive anymore.
-    val ctx = LocalContext.current
-
+private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) -> Unit, onReset: () -> Unit, onRefreshQr: () -> Unit, needsRelink: Boolean = false, onWebsitePair: () -> Unit = {}, onBack: (() -> Unit)? = null) {
     // v292: second-account link screen only (onBack != null) — a visible
     // back button AND the system back press both return to the original
     // account (account 1's chats). Never exits the app from here. On
@@ -10001,17 +9937,10 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
         StyledSurface(shape = uiShapeFor(26), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f), modifier = Modifier.fillMaxWidth()) {
             Box(Modifier.padding(18.dp), contentAlignment = Alignment.Center) {
                 Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(uiShapeFor(18)).background(MaterialTheme.colorScheme.surface), contentAlignment = Alignment.Center) {
-                    if (qr != null) Image(qr, "QR", Modifier.fillMaxSize().padding(16.dp), contentScale = ContentScale.Fit)
+                    if (qr != null && !needsRelink) Image(qr, "QR", Modifier.fillMaxSize().padding(16.dp), contentScale = ContentScale.Fit)
                     else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (zombieGateway) {
-                            // v196: the 90 s restore timeout fired but the gateway
-                            // is still down, so no QR can ever load — spinning on
-                            // "Generating QR…" here is a dead end. Offer the one
-                            // recovery that works: a fresh process, where the
-                            // v195 node gate is fresh and node can start again.
-                            Text("The gateway is not responding, so no QR can load.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                            Spacer(Modifier.height(12.dp))
-                            Button(onClick = { SessionBackup.restartApp(ctx) }) { Text("Restart app") }
+                        if (needsRelink) {
+                            Text("WhatsApp requires this device to be linked again.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         } else {
                             CircularProgressIndicator(color = AYX_GREEN, strokeWidth = 3.dp)
                             Spacer(Modifier.height(12.dp)); Text("Generating QR…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -10029,7 +9958,11 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
             }
         }
         Spacer(Modifier.height(16.dp))
-        TextButton(onClick = onReset) { Text("QR not working? Get a fresh one") }
+        if (needsRelink) {
+            Button(onClick = onReset) { Text("Link this device again") }
+        } else {
+            TextButton(onClick = onRefreshQr) { Text("Get a fresh QR code") }
+        }
         Spacer(Modifier.height(30.dp))
     }
 

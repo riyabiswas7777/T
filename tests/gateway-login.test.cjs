@@ -1,0 +1,172 @@
+// Run after installing nodejs-project's dependencies: node --test tests/gateway-login.test.cjs
+const { test } = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const vm = require('node:vm')
+const { EventEmitter } = require('node:events')
+const { createRequire } = require('node:module')
+
+const entry = path.resolve(__dirname, '../nodejs-project/main.js')
+const fromGateway = createRequire(entry)
+const baileys = fromGateway('@whiskeysockets/baileys')
+const source = fs.readFileSync(entry, 'utf8')
+
+async function boot(dir) {
+  let bootGateway
+  let now = Date.now()
+  const routes = new Map()
+  const sockets = []
+  const timeouts = new Set()
+  const intervals = new Map()
+  const app = {
+    use() {},
+    get(route, handler) { routes.set(route, handler) },
+    post(route, handler) { routes.set(route, handler) },
+    listen(port, host, fn) { bootGateway = fn; return {} },
+  }
+  const express = Object.assign(() => app, { json: () => () => {} })
+  const authDir = path.join(dir, 'auth')
+  fs.writeFileSync(path.join(dir, 'wa_version.json'), JSON.stringify({ version: [2, 3000, 1056554060], at: now }))
+  function socket({ auth }) {
+    const ev = new EventEmitter()
+    const ws = Object.assign(new EventEmitter(), { isOpen: true })
+    const sock = {
+      ev, ws, auth, logoutCalls: 0, queryCalls: 0,
+      async query() { this.queryCalls++ },
+      async sendPresenceUpdate() {},
+      async end() { ws.isOpen = false },
+      async logout() { this.logoutCalls++ },
+      async requestPairingCode(number) {
+        const code = 'TESTCODE'
+        ev.emit('creds.update', { pairingCode: code, me: { id: number + '@s.whatsapp.net' } })
+        return code
+      },
+    }
+    sockets.push(sock)
+    return sock
+  }
+  const ctx = vm.createContext({
+    require(name) {
+      if (name === '@whiskeysockets/baileys') return { ...baileys, default: socket }
+      if (name === 'express') return express
+      if (name === 'https') return { get() { throw Error('network disabled in test') } }
+      return fromGateway(name)
+    },
+    process: { env: { WAGW_AUTH_DIR: authDir, WAGW_DATA_DIR: dir }, on() {} },
+    console: { log() {}, warn() {}, error() {} }, Buffer,
+    Date: class extends Date { static now() { return now } },
+    setTimeout(fn, ms) {
+      const timer = { fn, ms, unref() {} }
+      timeouts.add(timer)
+      return timer
+    },
+    clearTimeout(timer) { timeouts.delete(timer) },
+    setInterval(fn, ms) { intervals.set(ms, fn); return { unref() {} } },
+    clearInterval() {},
+  })
+  vm.runInContext(source, ctx, { filename: entry })
+  await bootGateway()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(sockets.length, 1)
+  async function request(route, body = {}) {
+    let result
+    const res = { status() { return res }, json(value) { result = value } }
+    await routes.get(route)({ body }, res)
+    return result
+  }
+  return {
+    sockets, request,
+    async tickWatchdog(ms) { now += ms; intervals.get(10000)(); await new Promise(resolve => setImmediate(resolve)) },
+    async reconnectAfterClose(code) {
+      const before = sockets.length
+      const pending = new Set(timeouts)
+      sockets.at(-1).ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: { output: { statusCode: code } } } })
+      const timer = [...timeouts].find(t => !pending.has(t))
+      assert.ok(timer, 'disconnect should schedule a reconnect')
+      timeouts.delete(timer)
+      timer.fn()
+      await new Promise(resolve => setImmediate(resolve))
+      assert.equal(sockets.length, before + 1)
+    },
+  }
+}
+
+function tempDir(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ayx-login-test-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+test('QR survives resume and watchdog, pairing survives 515, offline reconnects and cold boot', async t => {
+  const dir = tempDir(t)
+  const app = await boot(dir)
+  const first = app.sockets[0]
+  first.ev.emit('connection.update', { connection: 'connecting', qr: 'test-qr' })
+  await app.tickWatchdog(65000)
+  await app.request('/ensure-live')
+  assert.equal(app.sockets.length, 1)
+  assert.equal((await app.request('/status')).hasQr, true)
+
+  first.ev.emit('creds.update', { me: { id: 'test@s.whatsapp.net' }, account: { details: Buffer.from('test') } })
+  const paired = await app.request('/status')
+  assert.equal(paired.registered, true)
+  assert.equal(paired.hasQr, false)
+  assert.equal((await app.request('/reconnect', { refreshQrOnly: true })).ok, false)
+  assert.equal((await app.request('/logout', { onlyIfExpired: true })).ok, false)
+  assert.equal(first.logoutCalls, 0)
+  await app.reconnectAfterClose(baileys.DisconnectReason.restartRequired)
+  assert.equal(app.sockets[1].auth.creds.me.id, 'test@s.whatsapp.net')
+  app.sockets[1].ev.emit('connection.update', { connection: 'open' })
+  await app.tickWatchdog(65000)
+  assert.equal(app.sockets.length, 2, 'Baileys exposes ws.isOpen')
+  for (let n = 0; n < 6; n++) await app.reconnectAfterClose(503)
+  assert.equal((await app.request('/status')).needRelogin, false)
+
+  for (const recoverBackup of [false, true]) {
+    if (recoverBackup) fs.writeFileSync(path.join(dir, 'auth', 'creds.json'), '{')
+    const resumed = await boot(dir)
+    assert.equal((await resumed.request('/status')).registered, true)
+    assert.deepEqual(Buffer.from(resumed.sockets[0].auth.creds.account.details), Buffer.from('test'))
+    assert.equal((await resumed.request('/status')).hasQr, false)
+  }
+})
+
+test('interrupted phone pairing remains unlinked; only an explicit reset removes a revoked login', async t => {
+  const dir = tempDir(t)
+  let app = await boot(dir)
+  app.sockets[0].ev.emit('connection.update', { qr: 'test-qr' })
+  assert.equal((await app.request('/pair', { number: '1234567890' })).code, 'TESTCODE')
+  assert.equal((await app.request('/status')).registered, false)
+  app = await boot(dir)
+  const active = app.sockets[0]
+  assert.equal(active.auth.creds.me, undefined)
+  active.ev.emit('creds.update', { me: { id: 'test@s.whatsapp.net' }, account: {} })
+  active.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: { output: { statusCode: 401 } } } })
+  assert.equal((await app.request('/status')).needRelogin, true)
+  assert.ok(fs.existsSync(path.join(dir, 'auth', 'creds.json')))
+  assert.equal((await app.request('/logout', { onlyIfExpired: true })).ok, true)
+  active.ev.emit('creds.update', { me: { id: 'stale@s.whatsapp.net' } })
+  assert.equal((await app.request('/status')).needRelogin, false)
+  assert.equal((await app.request('/status')).registered, false)
+  assert.equal(fs.existsSync(path.join(dir, 'auth', 'creds.json.bak')), false)
+  assert.equal((await (await boot(dir)).request('/status')).registered, false)
+})
+
+test('refreshing a QR starts a fresh handshake without logging out or deleting session files', async t => {
+  const dir = tempDir(t)
+  const app = await boot(dir)
+  const first = app.sockets[0]
+  first.ev.emit('connection.update', { connection: 'connecting', qr: 'first-qr' })
+  const marker = path.join(dir, 'auth', 'test-marker')
+  fs.writeFileSync(marker, 'keep')
+  assert.equal((await app.request('/reconnect', { refreshQrOnly: true })).ok, true)
+  assert.equal(first.logoutCalls, 0)
+  assert.equal(fs.readFileSync(marker, 'utf8'), 'keep')
+  first.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: { output: { statusCode: 401 } } } })
+  const fresh = app.sockets.at(-1)
+  fresh.ev.emit('connection.update', { qr: 'second-qr' })
+  assert.equal((await app.request('/status')).hasQr, true)
+  assert.equal((await app.request('/status')).needRelogin, false)
+})

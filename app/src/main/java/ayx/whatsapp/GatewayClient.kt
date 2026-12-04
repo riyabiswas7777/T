@@ -112,16 +112,9 @@ object GatewayClient {
         return t.any { it.isLowerCase() } && t.any { it.isUpperCase() } && t.any { it.isDigit() }
     }
 
-    // v223: Force gateway reconnection
-    suspend fun reconnect(): Boolean = withContext(Dispatchers.IO) {
+    suspend fun reconnect(refreshQrOnly: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         try {
-            val c = (java.net.URL(base + "/reconnect").openConnection() as java.net.HttpURLConnection).apply {
-                requestMethod = "POST"; connectTimeout = 5000; readTimeout = 10000
-                GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
-            }
-            val code = c.responseCode
-            c.disconnect()
-            code in 200..299
+            post("/reconnect", JSONObject().put("refreshQrOnly", refreshQrOnly)).optBoolean("ok", false)
         } catch (_: Exception) { false }
     }
 
@@ -139,7 +132,7 @@ object GatewayClient {
                 connection = o.optString("connection", "?"),
                 registered = o.optBoolean("registered", false),
                 me = o.optString("me").ifEmpty { null },
-                lastError = o.optString("lastError").ifEmpty { null },
+                lastError = if (o.isNull("lastError")) null else o.optString("lastError").ifEmpty { null },
                 hasQr = o.optBoolean("hasQr", false),
                 pairingCode = o.optString("pairingCode").ifEmpty { null },
                 reachable = true,
@@ -948,7 +941,7 @@ object GatewayClient {
         if (!o.optBoolean("ok", false)) throw RuntimeException(o.optString("error", "failed"))
     }
 
-    suspend fun logout(): Boolean = withContext(Dispatchers.IO) {
+    suspend fun logout(onlyIfExpired: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         // v197: logout() used to throw (post() connect-timeout) when the
         // gateway was down — exactly the Restoring-screen situation — and
         // all three callers launch it bare (Restoring/Link onReset, Settings
@@ -957,7 +950,7 @@ object GatewayClient {
         // tombstones: POST -> getOutputStream, 3000 ms timeout). Logout
         // must never throw: false on any failure, callers already ignore
         // the result and the gateway-side wipe simply does not happen.
-        try { post("/logout", JSONObject()).optBoolean("ok", false) } catch (e: Exception) { false }
+        try { post("/logout", JSONObject().put("onlyIfExpired", onlyIfExpired)).optBoolean("ok", false) } catch (e: Exception) { false }
     }
 
     /**

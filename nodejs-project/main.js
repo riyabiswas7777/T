@@ -18,7 +18,7 @@ const {
   useMultiFileAuthState,
   fetchLatestBaileysVersion,
   DisconnectReason,
-  Browsers,
+  BufferJSON,
   generateWAMessage,
   generateMessageIDV2,
   downloadMediaMessage,
@@ -26,6 +26,7 @@ const {
 } = require('@whiskeysockets/baileys')
 
 const PORT = parseInt(process.env.WAGW_PORT || '8765', 10)
+const CONNECT_TIMEOUT_MS = 20000
 const AUTH_DIR = process.env.WAGW_AUTH_DIR || './auth'
 // v290: multi-account data dir. Account 1 leaves WAGW_DATA_DIR unset, so
 // DATA_DIR is the historic dirname(AUTH_DIR) and every file stays exactly
@@ -45,7 +46,7 @@ const STATUS_RAW_FILE = path.join(DATA_DIR, 'status-raw.json')
 const PROFILE_FILE = path.join(DATA_DIR, 'profile.json')
 const AIMEM_FILE = path.join(DATA_DIR, 'aimemory.json')
 // v204: website pairing — custom linked-device name. Stored OUTSIDE AUTH_DIR
-// because POST /pair wipes AUTH_DIR on every fresh pairing.
+// so the name can be reused across pairing attempts.
 const DEVICE_NAME_FILE = path.join(DATA_DIR, 'device_name')
 
 // v316: QR-again fix — creds.json backup. A SIGKILL mid-write used to leave
@@ -110,7 +111,7 @@ for (const _lvl of ['warn', 'error']) {
 
 let sock = null
 let state = null
-let saveCreds = null
+let resettingAuth = false
 let currentQr = null
 let pairingCode = null
 let pairingNumber = null
@@ -129,12 +130,16 @@ let _connStateSince = Date.now()
 // v223: Track chats that received the template (to avoid resending)
 const templateSentChats = new Set()
 
-// v149: the paired identity in modern Baileys is creds.me — creds.registered
-// stays false even for a fully paired, working login (proven against a real
-// creds.json: registered:false with me/account present). NEVER use
-// creds.registered as the paired signal: that single misread made the
-// gateway report every real user as unlinked (v148 Link-screen lockup).
-const isPaired = () => { try { return !!(state && state.creds && state.creds.me && state.creds.me.id) } catch (_) { return false } }
+// A phone-code request can populate me.id before the companion is actually linked.
+function hasLinkedIdentity(creds) {
+  return !!creds?.me?.id && (!creds.pairingCode || !!creds.account || creds.registered === true)
+}
+const isPaired = () => hasLinkedIdentity(state?.creds)
+
+function transportOpen(socket) {
+  const ws = socket?.ws
+  return ws?.isOpen ?? (ws?.readyState === 1)
+}
 
 let settings = {
   alwaysOnline: false,
@@ -704,7 +709,6 @@ function tombstoneStatus(entry) {
 // holds those same messages, so sending them here would duplicate them.
 const OUTBOX_FILE = path.join(DATA_DIR, 'outbox.json')
 try { if (fs.existsSync(OUTBOX_FILE)) { fs.unlinkSync(OUTBOX_FILE); log('legacy outbox.json dropped (SendQueue owns queue now)') } } catch (_) {}
-function isLoggedOutError(e) { const m = String(e?.message || e || '').toLowerCase(); return m.includes('logged out') || m.includes('logged_out') || m.includes('401') || m.includes('session expired') }
 // Send dedupe: one clientMsgId per LOGICAL send, reused across the app's
 // retry attempts + flush attempts. If attempt 1 actually sent but its HTTP
 // reply was lost (timeout), attempt 2 returns ok:true WITHOUT re-sending.
@@ -926,7 +930,7 @@ function loadMessages() {
 function credsFileValid(file) {
   try {
     const j = JSON.parse(fs.readFileSync(file, 'utf8'))
-    return !!(j && j.me && j.me.id)
+    return hasLinkedIdentity(j)
   } catch (_) { return false }
 }
 
@@ -951,31 +955,32 @@ function repairCredsIfNeeded() {
   }
 }
 
-// v316: after every successful creds write, refresh the backup from the
-// known-good file (tmp + rename, so the backup itself is never half-written).
-function refreshCredsBackup() {
-  try {
-    if (!credsFileValid(CREDS_FILE)) return
-    fs.writeFileSync(CREDS_TMP_FILE, fs.readFileSync(CREDS_FILE))
+// Keep the Baileys BufferJSON format used by useMultiFileAuthState. A restart
+// must see either the previous complete snapshot or the entire pairing update.
+function persistCreds(update) {
+  Object.assign(state.creds, update)
+  const linked = isPaired()
+  if (linked) {
+    if (!status.registered) _connStateSince = Date.now()
+    status.registered = true
+    status.me = state.creds.me.id
+    currentQr = null
+  }
+  const json = JSON.stringify(state.creds, BufferJSON.replacer)
+  fs.writeFileSync(CREDS_TMP_FILE, json, { mode: 0o600 })
+  fs.renameSync(CREDS_TMP_FILE, CREDS_FILE)
+  if (linked) {
+    fs.writeFileSync(CREDS_TMP_FILE, json, { mode: 0o600 })
     fs.renameSync(CREDS_TMP_FILE, CREDS_BAK_FILE)
-  } catch (_) {}
+  }
 }
 
 async function loadAuth() {
   repairCredsIfNeeded()
   const auth = await useMultiFileAuthState(AUTH_DIR)
   state = auth.state
-  // v316: wrap Baileys' saveCreds so every good write refreshes the backup.
-  // Installed here (before startSocket binds 'creds.update') and re-installed
-  // on every loadAuth (logout / pair / reconnect paths all funnel through here).
-  const rawSaveCreds = auth.saveCreds
-  saveCreds = async () => {
-    await rawSaveCreds()
-    refreshCredsBackup()
-  }
   status.registered = isPaired()
-  if (status.registered) status.me = state.creds.me.id
-  log('auth loaded from', AUTH_DIR, 'paired=', status.registered, 'me=', status.me)
+  status.me = status.registered ? state.creds.me.id : null
 }
 
 // v306: an opaque encoded token is NOT message text. Some incoming message
@@ -2069,7 +2074,7 @@ async function presenceAfter(jid) {
 function handleConnUpdate(u) {
   const { connection, lastDisconnect, qr } = u
   if (connection === 'close') { _diagLastClose = { code: lastDisconnect?.error?.output?.statusCode || null, msg: String(lastDisconnect?.error?.message || '').slice(0, 120), at: Date.now() }; _diagCloses++ }
-  if (qr) { currentQr = qr; log('qr updated') }
+  if (qr && !isPaired()) { currentQr = qr; log('qr updated') }
   if (connection) {
     if (connection !== status.connection) _connStateSince = Date.now()
     status.connection = connection
@@ -2084,7 +2089,6 @@ function handleConnUpdate(u) {
     currentQr = null; pairingCode = null; pairingNumber = null
     log('CONNECTED as', status.me)
     _retry = 0
-    _closeStreak = 0   // v175: a live open breaks any dead-session close streak
     presenceSubscribed.clear()   // re-subscribe presence on the fresh socket
     presences.clear()            // clear stale 'available' states across reconnects
     // No gateway-side outbox flush: the app's SendQueue owns the queue
@@ -2099,110 +2103,35 @@ function handleConnUpdate(u) {
     const alreadyLinked = isPaired()
     log('closed. code=', code, 'alreadyLinked=', alreadyLinked)
 
-    // v175 dead-session detection: a paired session (creds.me on disk)
-    // whose socket closes again and again WITHOUT an 'open' in between is
-    // a zombie — WhatsApp no longer honours the creds, yet Baileys never
-    // emits loggedOut for it, so nothing ever declared it dead and the app
-    // restored forever. Five closes in a row earn the same verdict the
-    // loggedOut path gives: needRelogin, and the app's existing escape.
-    // Reconnect/backoff behaviour is untouched.
-    if (alreadyLinked) {
-      // v304: the streak counts ONLY closes that look like a dead
-      // session — auth rejections (401/403/411/428) or an unknown
-      // non-network code. A network blip / timeout (408/500/515/440,
-      // no code, ENOTFOUND/ETIMEDOUT/ECONNRESET/EAI_AGAIN, or a
-      // timeout message) must NEVER earn needRelogin: five network
-      // blips in a row used to declare a healthy session dead and kick
-      // the user to the QR screen. Network closes reset the streak.
-      // (badSession / loggedOut / handlePermanentDisconnect do not
-      // exist in this file — the classification is applied to the
-      // actual _closeStreak block, which is the only dead-session
-      // verdict here.)
-      const msg = (lastDisconnect?.error?.message || '').toString()
-      const isNetwork = code === 408 || code === 500 || code === 515 || code === 440 || code === 428 || code === 405 || code == null ||
-        /ENOTFOUND|ETIMEDOUT|ECONNRESET|EAI_AGAIN|ECONNABORTED|EPIPE|timeout|timed out|Connection Terminated|Connection Closed|Connection Failure/i.test(msg)
-      if (code === 405) {
-        _baileysVersionCache = null
-        _baileysVersionCacheAt = 0
-        try { fs.unlinkSync(WA_VER_FILE) } catch (_) {}
-      }
-      const isAuth = code === 401 || code === 403 || code === 411
-      if (isNetwork) {
-        _closeStreak = 0
-      } else if (isAuth || code != null) {
-        // Auth rejection, or an unknown (non-network) code: count it
-        // toward the dead-session verdict.
-        _closeStreak++
-        if (_closeStreak >= 5 && !status.needRelogin) {
-          status.needRelogin = true
-          log('close streak', _closeStreak, 'with no open -> needRelogin (dead session)')
-        }
-      }
-      // code == null and the message is not a network error: an unknown
-      // close with no code — not counted (a missing code is a transport
-      // failure far more often than a dead session), and the streak is
-      // left as-is.
+    currentQr = null
+    pairingCode = null
+    pairingNumber = null
+    if (code != null && (code === DisconnectReason.loggedOut || code === DisconnectReason.multideviceMismatch)) {
+      status.registered = false
+      status.needRelogin = true
+      if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
+      return
     }
-
-    if (code === DisconnectReason.loggedOut) {
-      currentQr = null; pairingCode = null; pairingNumber = null
-      if (alreadyLinked) {
-        status.registered = false
-        // Session expired — surface "scan QR again" instead of silently
-        // queueing forever. Outbox is NOT retried for a dead session.
-        status.needRelogin = true
-      } else {
-        // v317: alreadyLinked reads in-memory state only — it can be false
-        // while valid creds sit on disk (boot race / state cleared). The
-        // phone still shows this device as linked, so verify against disk
-        // (loadAuth repairs from .bak) before wiping anything: only wipe
-        // when disk truly has no session. A genuine logout re-401s on the
-        // next connect and the close-streak logic then declares
-        // needRelogin — no infinite loop.
-        log('401 while unlinked -> verifying against disk before wiping')
-        setTimeout(async () => {
-          try { await loadAuth() } catch (_) {}
-          if (isPaired()) {
-            log('401: session recovered from disk — reconnecting, NOT wiping')
-            status.needRelogin = false
-            sock = null
-            startSocket().catch(e => log('recovered start err', e?.message))
-          } else {
-            log('401 while unlinked (disk empty) -> wiping auth, restarting clean')
-            try { fs.rmSync(AUTH_DIR, { recursive: true, force: true }) } catch (_) {}
-            state = null; sock = null
-            await loadAuth(); startSocket().catch(e => log('fresh start err', e?.message))
-          }
-        }, 5000)
-      }
-    } else {
-      // v298: dead session — stop retrying. If needRelogin is set (close
-      // streak >= 5 or loggedOut), scheduleReconnect would retry a dead
-      // session forever and keep the app stuck on "Reconnecting…".
-      if (status.needRelogin) {
-        log('close with needRelogin — NOT scheduling reconnect (session needs re-login)')
-      } else {
-        // backoff: fast first retries, then up to 30s; 515 (restartRequired) retries immediately.
-        // 440 (connectionReplaced) = another session took over -> wait longer so we don't fight it in a tight loop.
-        _retry = Math.min(_retry + 1, 8)
-        let wait = Math.min(2000 * Math.pow(1.6, _retry - 1), 30000)
-        if (code === DisconnectReason.restartRequired || code === 405) wait = 300
-        else if (code === 428) wait = _retry <= 2 ? 300 : 1500
-        else if (code === DisconnectReason.connectionReplaced) wait = 20000
-        else if (!alreadyLinked) wait = Math.max(wait, 8000)
-        scheduleReconnect(wait)
-      }
+    if (code === 405) {
+      _baileysVersionCache = null
+      _baileysVersionCacheAt = 0
+      try { fs.unlinkSync(WA_VER_FILE) } catch (_) {}
     }
+    _retry = Math.min(_retry + 1, 8)
+    let wait = Math.min(2000 * Math.pow(1.6, _retry - 1), 30000)
+    if (code === DisconnectReason.restartRequired) wait = 0
+    else if (code === DisconnectReason.connectionReplaced) wait = 20000
+    else if (code === 428) wait = _retry <= 2 ? 300 : 1500
+    scheduleReconnect(wait)
   }
 }
 
 let _retry = 0
-let _closeStreak = 0   // v175: consecutive 'close' events with no 'open' between (paired sessions only)
 let _reconnTimer = null
 // v298: manual /reconnect in flight until this timestamp — the watchdog stays out while it runs.
 let _manualReconnectUntil = 0
 function scheduleReconnect(wait) {
-  if (_reconnTimer) return                      // one pending reconnect at a time (no parallel sockets)
+  if (_reconnTimer || status.needRelogin || resettingAuth) return
   _reconnTimer = setTimeout(() => {
     _reconnTimer = null
     startSocket().catch(e => { log('reconnect err', e?.message); scheduleReconnect(5000) })
@@ -3037,22 +2966,34 @@ async function startSocket() {
   _startSocketFlight = _startSocketInner()
   try { return await _startSocketFlight } finally { _startSocketFlight = null }
 }
-async function _startSocketInner() {
-  // tear down any previous socket first so old listeners / zombie websockets can't fire duplicate closes
-  if (sock) {
-    const old = sock
-    sock = null
-    try { old.ev.removeAllListeners('connection.update') } catch (_) {}
-    try { old.ev.removeAllListeners('messages.upsert') } catch (_) {}
-    try { old.ev.removeAllListeners('messages.update') } catch (_) {}
-    try { old.end(undefined) } catch (_) {}
-    try { old.ws && old.ws.close() } catch (_) {}
+function detachSocket() {
+  const old = sock
+  sock = null
+  currentQr = null
+  pairingCode = null
+  pairingNumber = null
+  if (old) {
+    for (const event of ['connection.update', 'creds.update', 'messages.upsert', 'messages.update']) {
+      try { old.ev.removeAllListeners(event) } catch (_) {}
+    }
   }
-  // v304: fast cached version fetch (2.5s race, 6h cache) — a slow
-  // version endpoint no longer stalls the socket start. undefined =
-  // makeWASocket's bundled default.
-  const version = await getBaileysVersionFast()
+  return old
+}
 
+async function _startSocketInner() {
+  if (!state || status.needRelogin || resettingAuth) return
+  const old = detachSocket()
+  try { await old?.end(undefined) } catch (_) {}
+  const version = await getBaileysVersionFast()
+  if (resettingAuth || status.needRelogin) return
+  // An interrupted phone-code request leaves a provisional me. Baileys uses
+  // the presence of me to choose login vs. pairing for the next socket.
+  if (state.creds.pairingCode && !isPaired()) {
+    delete state.creds.me
+    delete state.creds.pairingCode
+  }
+  status.connection = 'connecting'
+  _connStateSince = Date.now()
   sock = makeWASocket({
     version,
     auth: state,
@@ -3066,14 +3007,20 @@ async function _startSocketInner() {
     markOnlineOnConnect: settings.alwaysOnline && !settings.stayOffline,
     syncFullHistory: false,
     keepAliveIntervalMs: 15000,   // 15s websocket keepalive so mobile 5G/NAT doesn't idle-drop with 428
-    connectTimeoutMs: 20000,
+    connectTimeoutMs: CONNECT_TIMEOUT_MS,
     defaultQueryTimeoutMs: 60000,
     retryRequestDelayMs: 500,
     getMessage: baileysGetMessage,   // F1: answer decrypt-retry requests from rawStore
     msgRetryCounterCache,            // F1: retry backoff counter
   })
-  sock.ev.on('creds.update', saveCreds)
-  sock.ev.on('connection.update', handleConnUpdate)
+  const activeSocket = sock
+  sock.ev.on('creds.update', update => {
+    if (activeSocket !== sock || resettingAuth || status.needRelogin) return
+    try { persistCreds(update) } catch (e) { log('session save failed:', e?.code || 'write error') }
+  })
+  sock.ev.on('connection.update', update => {
+    if (activeSocket === sock && !resettingAuth) handleConnUpdate(update)
+  })
   sock.ev.on('messages.upsert', handleMessages)
   sock.ev.on('messages.update', handleUpdates)
   sock.ev.on('messaging-history.set', handleHistory)
@@ -3418,29 +3365,13 @@ app.get('/status', (req, res) => res.json({
 // v223: Force reconnection (for "Reconnecting..." stuck state)
 app.post('/reconnect', async (req, res) => {
   try {
+    if (status.needRelogin || resettingAuth || !state) return res.status(409).json({ ok: false })
+    // A refresh tap can arrive just after the QR was accepted.
+    if (req.body?.refreshQrOnly && (isPaired() || !currentQr)) return res.json({ ok: false })
     log('manual reconnect requested')
     _manualReconnectUntil = Date.now() + 20000  // v298: watchdog stays out while this runs
     if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
-    // v298: NEVER logout() on a reconnect path — Baileys logout() is the
-    // destructive unlink (ends the session / wipes creds), NOT a reconnect.
-    // Use the same non-destructive teardown startSocket() uses: drop
-    // listeners, end the socket, close the ws. Creds on disk are untouched.
-    try {
-      if (sock) {
-        const old = sock
-        try { old.ev.removeAllListeners('connection.update') } catch (_) {}
-        try { old.ev.removeAllListeners('messages.upsert') } catch (_) {}
-        try { old.ev.removeAllListeners('messages.update') } catch (_) {}
-        try { old.end(undefined) } catch (_) {}
-        try { old.ws && old.ws.close() } catch (_) {}
-      }
-    } catch (_) {}
-    sock = null
-    status.connection = 'close'
-    // Start fresh connection
-    setTimeout(async () => {
-      try { await startSocket() } catch (e) { log('manual reconnect err', e?.message) }
-    }, 1000)
+    await startSocket()
     res.json({ ok: true, message: 'reconnecting' })
   } catch (e) {
     res.json({ ok: false, error: e?.message })
@@ -3458,37 +3389,28 @@ app.get('/qr.png', async (req, res) => {
 app.post('/pair', async (req, res) => {
   try {
     const number = String(req.body?.number || '').replace(/\D/g, '')
+    if (resettingAuth || !state || !sock) return res.status(503).json({ error: 'gateway starting' })
+    if (status.needRelogin) return res.status(409).json({ error: 'link this device again first' })
     if (isPaired()) return res.json({ registered: true })
-    // v317: isPaired() reads in-memory state only — it can be false while
-    // valid creds sit on disk (fresh boot, or a restart before loadAuth).
-    // Reload + repair from disk before deciding this is a fresh pairing:
-    // wiping here would destroy a live session and force a QR re-login,
-    // even though the phone still shows this device as linked.
-    try { await loadAuth() } catch (_) {}
-    if (isPaired()) {
-      try { await sock?.ws?.close() } catch (_) {}
-      sock = null
-      await startSocket()
-      return res.json({ registered: true })
-    }
     if (!number) return res.status(400).json({ error: 'number required' })
-    // v204: website pairing — custom device name. Sanitized with the same
-    // rule as readDeviceName(); written BEFORE the wipe/reconnect flow so
-    // startSocket() picks it up. Invalid/absent -> keep any previously set
-    // name (never delete here).
-    try {
-      const dn = String(req.body?.deviceName || '').trim().replace(/\s+/g, ' ')
-      if (/^[A-Za-z0-9 ._-]{1,24}$/.test(dn)) fs.writeFileSync(DEVICE_NAME_FILE, dn)
-    } catch (_) {}
-    if (pairingCode && pairingNumber === number && sock) return res.json({ code: pairingCode })
-    try { await sock?.ws?.close() } catch (_) {}
-    try { fs.rmSync(AUTH_DIR, { recursive: true, force: true }) } catch (_) {}
-    state = null; sock = null; currentQr = null; pairingCode = null; pairingNumber = null
-    await loadAuth(); await startSocket(); await delay(3000)
-    pairingCode = await sock.requestPairingCode(number)
+    const dn = String(req.body?.deviceName || '').trim().replace(/\s+/g, ' ')
+    if (/^[A-Za-z0-9 ._-]{1,24}$/.test(dn) && dn !== readDeviceName()) {
+      fs.writeFileSync(DEVICE_NAME_FILE, dn)
+      await startSocket()
+    }
+    const activeSocket = sock
+    if (!activeSocket) return res.status(503).json({ error: 'gateway reconnecting' })
+    if (pairingCode && pairingNumber === number) return res.json({ code: pairingCode })
+    if (!currentQr) {
+      await activeSocket.waitForConnectionUpdate(update => !!update.qr || !!update.isNewLogin, 10000)
+    }
+    if (activeSocket !== sock || resettingAuth || status.needRelogin) return res.status(409).json({ error: 'connection changed' })
+    if (isPaired()) return res.json({ registered: true })
+    const code = await activeSocket.requestPairingCode(number)
+    if (activeSocket !== sock || resettingAuth || status.needRelogin) return res.status(409).json({ error: 'connection changed' })
+    pairingCode = code
     pairingNumber = number
-    log('pairing code', pairingCode)
-    res.json({ code: pairingCode })
+    res.json({ code })
   } catch (e) { log('pair error', e?.message); res.status(500).json({ error: e?.message || 'pair failed' }) }
 })
 
@@ -3522,7 +3444,7 @@ app.post('/send', async (req, res) => {
     res.json({ ok: true, id: sentId })
   } catch (e) {
     log('send error', e?.message)
-    if (isLoggedOutError(e)) { status.needRelogin = true; return res.json({ ok: false, needRelogin: true, error: 'session expired — scan QR again' }) }
+    if (status.needRelogin) return res.json({ ok: false, needRelogin: true, error: 'session expired — scan QR again' })
     // Do NOT enqueue on failure either — the app retries with the SAME
     // clientMsgId, and the dedupe above drops it if it already sent.
     res.json({ ok: false, queued: false, error: e?.message || 'send failed' })
@@ -4236,20 +4158,22 @@ async function probeWithRetry() {
 }
 let _ensureLiveFlight = null
 async function ensureLive(force) {
-  if (!sock) return false
+  if (!sock || !isPaired()) return false
   if (status.needRelogin) return false   // session dead — the route surfaces "scan QR again"
   // Fast path for sends: when the WebSocket is OPEN, don't block sending on an iq ping probe.
-  if (!force && status.connection === 'open' && sock.ws && sock.ws.readyState === 1) return true
+  if (!force && status.connection === 'open' && transportOpen(sock)) return true
   // v311: already (re)connecting — wait for it, never pile a second reconnect on top
   if (status.connection === 'connecting' || _reconnTimer || _startSocketFlight) return waitForOpen(15000)
   // one probe/reconnect at a time — concurrent sends share the same flight
   if (_ensureLiveFlight) return _ensureLiveFlight
+  const inspectedSocket = sock
   _ensureLiveFlight = (async () => {
     try {
       await probeWithRetry()
       markSocketActive()  // an answered probe proves the socket is alive
       return status.connection === 'open'
     } catch (e) {
+      if (inspectedSocket !== sock || status.needRelogin || resettingAuth) return false
       log('B+: probe failed (' + (e?.message || e) + ') — forcing reconnect')
       try { status.connection = 'close' } catch (_) {}
       try { scheduleReconnect(0) } catch (_) {}
@@ -4265,7 +4189,7 @@ async function ensureLive(force) {
 // reconnect timer may be backed off to 30s, and a send attempt is the strongest signal
 // that the user needs the connection.
 async function waitForOpen(ms = 15000) {
-  if (status.connection !== 'open' && !_reconnTimer && !status.needRelogin) {
+  if (isPaired() && status.connection === 'close' && !_reconnTimer && !_startSocketFlight && !status.needRelogin) {
     try { scheduleReconnect(0) } catch (_) {}
   }
   const start = Date.now()
@@ -4407,11 +4331,11 @@ async function sendStatusWithUploadRetry(content, opts, onDiag, onProgress) {
     }
     for (let rAttempt = 0; rAttempt < 3; rAttempt++) {
       try {
-        if (!sock || status.connection !== 'open' || !sock.ws || sock.ws.readyState !== 1) {
+        if (!sock || status.connection !== 'open' || !transportOpen(sock)) {
           diagFn('wait-ws=' + rAttempt)
           await ensureLive(true)
           const waitEnd = Date.now() + 20000
-          while (Date.now() < waitEnd && (!sock || status.connection !== 'open' || sock.ws?.readyState !== 1)) {
+          while (Date.now() < waitEnd && (!sock || status.connection !== 'open' || !transportOpen(sock))) {
             await new Promise(r => setTimeout(r, 350))
           }
         }
@@ -4430,7 +4354,7 @@ async function sendStatusWithUploadRetry(content, opts, onDiag, onProgress) {
         diagFn('relay-retry=' + (rAttempt + 1))
         try { await ensureLive(true) } catch (_) {}
         const waitEnd = Date.now() + 20000
-        while (Date.now() < waitEnd && (!sock || status.connection !== 'open' || sock.ws?.readyState !== 1)) {
+        while (Date.now() < waitEnd && (!sock || status.connection !== 'open' || !transportOpen(sock))) {
           await new Promise(r => setTimeout(r, 350))
         }
       }
@@ -4456,10 +4380,12 @@ const _zombieTimer = setInterval(() => {
   if (_reconnTimer || _ensureLiveFlight) return   // reconnect already pending/in flight — don't pile on
   if (status.connection !== 'open') return
   if ((Date.now() - _lastSocketActivity) <= PROBE_IDLE_MS) return
+  const inspectedSocket = sock
   _zombieCheckRunning = true
   ;(async () => {
     try { await probeWithRetry(); markSocketActive() }
     catch (e) {
+      if (inspectedSocket !== sock || status.needRelogin || resettingAuth) return
       log('B+: bg zombie check — probe failed, forcing reconnect')
       try { status.connection = 'close' } catch (_) {}
       try { scheduleReconnect(0) } catch (_) {}
@@ -4490,7 +4416,9 @@ const WATCHDOG_STUCK_MS = 15 * 1000
 const _watchdogTimer = setInterval(() => {
   if (_watchdogRunning) return
   if (_activeMediaUploads > 0) return
-  if (!sock) return                              // no socket (boot / logout) — startSocket owns that
+  if (!sock) return
+  // The socket is deliberately 'connecting' while a QR/code is waiting for the user.
+  if (!isPaired() && (currentQr || pairingCode || state?.creds?.pairingCode)) return
   if (status.needRelogin) return                 // dead session — retrying is pointless
   if (_reconnTimer || _ensureLiveFlight) return  // a reconnect is already pending/in flight
   if (_zombieCheckRunning) return                // B+ probe in flight — don't pile on
@@ -4498,11 +4426,12 @@ const _watchdogTimer = setInterval(() => {
   if (_startSocketFlight) return                 // a startSocket is already running
   const now = Date.now()
   const conn = status.connection
-  const wsOpen = !!sock.ws && sock.ws.readyState === 1
+  const wsOpen = transportOpen(sock)
   const idleMs = now - _lastSocketActivity
   // (a) stuck non-open state with no reconnect pending — but only once it
   // has persisted a full interval, so a slow handshake is never killed.
-  const stuckClosed = (conn === 'close' || conn === 'connecting') && (now - _connStateSince >= WATCHDOG_STUCK_MS)
+  const grace = isPaired() ? WATCHDOG_STUCK_MS : 2 * CONNECT_TIMEOUT_MS
+  const stuckClosed = (conn === 'close' || conn === 'connecting') && (now - _connStateSince >= grace)
   // (b) claims 'open' but the ws is not OPEN, or no activity for longer
   // than the probe idle window (zombie socket). v304: the idle threshold
   // is 4x the probe window — a quiet-but-alive socket (no messages for
@@ -4749,7 +4678,7 @@ async function handleSendReplyRoute(req, res) {
     }
     res.json({ ok: true, id: sentId })
   } catch (e) {
-    if (isLoggedOutError(e)) { status.needRelogin = true; return res.json({ ok: false, needRelogin: true, error: 'session expired — scan QR again' }) }
+    if (status.needRelogin) return res.json({ ok: false, needRelogin: true, error: 'session expired — scan QR again' })
     res.json({ ok: false, queued: false, error: e?.message || 'send failed' })
   }
 }
@@ -4851,6 +4780,26 @@ function messageToForwardableContent(message) {
   return null
 }
 
+async function resetLogin(clearLocalData) {
+  if (resettingAuth || !state) throw new Error('gateway busy')
+  resettingAuth = true
+  try {
+    if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
+    if (_startSocketFlight) await _startSocketFlight.catch(() => {})
+    const old = detachSocket()
+    try { await old?.logout() } catch (_) {}
+    try { await old?.end(undefined) } catch (_) {}
+    fs.rmSync(AUTH_DIR, { recursive: true, force: true })
+    clearLocalData()
+    status = { connection: 'close', registered: false, me: null, lastError: null, needRelogin: false }
+    await loadAuth()
+    _retry = 0
+  } finally {
+    resettingAuth = false
+  }
+  await startSocket()
+}
+
 function wipeDirContents(dir) {
   let n = 0
   try { for (const f of fs.readdirSync(dir)) { try { fs.rmSync(path.join(dir, f), { recursive: true, force: true }); n++ } catch (_) {} } } catch (_) {}
@@ -4868,18 +4817,17 @@ app.post('/clearcache', (req, res) => {
 // Clear Data: destructive — logs out and wipes local node state (auth, chats, statuses, media, settings).
 app.post('/cleardata', async (req, res) => {
   try {
-    try { if (sock) await sock.logout() } catch (_) {}
-    msgLog = []; msgStore.clear(); rawStore.clear(); statuses = []; deletedList = []
-    chatMap.clear()
-    groupSubjects = {}
-    for (const k of Object.keys(statusViewers)) delete statusViewers[k]
-    for (const k of Object.keys(statusLikes)) delete statusLikes[k]
-    wipeDirContents(MEDIA_DIR)
-    for (const F of [MESSAGES_FILE, STATUS_FILE, NAMES_FILE, SETTINGS_FILE, GROUP_SUBJECTS_FILE, CHATS_FILE, RAWSTORE_FILE, STATUS_RAW_FILE, PROFILE_FILE, STATUS_VIEWERS_FILE, STATUS_LIKES_FILE, STATUS_DELETED_FILE, INITIAL_SYNC_FILE]) { try { fs.rmSync(F, { force: true }) } catch (_) {} }
-    savedProfile = { name: '', bio: '', bioSetAt: 0, lastRemoteBio: '' }
-    _statusRawOrder.length = 0
-    wipeDirContents(AUTH_DIR)
-    status.registered = false
+    await resetLogin(() => {
+      msgLog = []; msgStore.clear(); rawStore.clear(); statuses = []; deletedList = []
+      chatMap.clear()
+      groupSubjects = {}
+      for (const k of Object.keys(statusViewers)) delete statusViewers[k]
+      for (const k of Object.keys(statusLikes)) delete statusLikes[k]
+      wipeDirContents(MEDIA_DIR)
+      for (const F of [MESSAGES_FILE, STATUS_FILE, NAMES_FILE, SETTINGS_FILE, GROUP_SUBJECTS_FILE, CHATS_FILE, RAWSTORE_FILE, STATUS_RAW_FILE, PROFILE_FILE, STATUS_VIEWERS_FILE, STATUS_LIKES_FILE, STATUS_DELETED_FILE, INITIAL_SYNC_FILE]) { try { fs.rmSync(F, { force: true }) } catch (_) {} }
+      savedProfile = { name: '', bio: '', bioSetAt: 0, lastRemoteBio: '' }
+      _statusRawOrder.length = 0
+    })
     res.json({ ok: true })
   } catch (e) { res.json({ ok: false, error: e?.message }) }
 })
@@ -4911,7 +4859,7 @@ app.post('/sendraw', async (req, res) => {
     res.json({ ok: true, id: sentId })
   } catch (e) {
     log('sendraw error', e?.message)
-    if (isLoggedOutError(e)) { status.needRelogin = true; return res.json({ ok: false, needRelogin: true, error: 'session expired — scan QR again' }) }
+    if (status.needRelogin) return res.json({ ok: false, needRelogin: true, error: 'session expired — scan QR again' })
     res.json({ ok: false, queued: false, error: e?.message || 'send failed' })
   }
 })
@@ -5682,7 +5630,7 @@ app.get('/diag', (req, res) => {
   const now = Date.now()
   res.json({
     connection: status.connection, registered: !!status.registered, needRelogin: !!status.needRelogin,
-    wsReadyState: sock && sock.ws ? sock.ws.readyState : null,
+    wsReadyState: sock?.ws ? (transportOpen(sock) ? 1 : sock.ws.isConnecting ? 0 : sock.ws.isClosing ? 2 : 3) : null,
     idleSec: Math.round((now - _lastSocketActivity) / 1000),
     lastUpsert: _diagLastUpsert ? { agoSec: Math.round((now - _diagLastUpsert.at) / 1000), type: _diagLastUpsert.type, n: _diagLastUpsert.n } : null,
     lastClose: _diagLastClose ? { code: _diagLastClose.code, msg: _diagLastClose.msg, agoSec: Math.round((now - _diagLastClose.at) / 1000) } : null,
@@ -5691,20 +5639,8 @@ app.get('/diag', (req, res) => {
 })
 app.post('/ensure-live', async (req, res) => {
   try {
-    if (!sock) return res.json({ ok: false, open: false })
+    if (!sock || !isPaired()) return res.json({ ok: false, open: false })
     if (status.needRelogin) return res.json({ ok: false, open: false, needRelogin: true })
-    // If a background handshake/backoff has been stuck in 'connecting'/'close' when the user opens the app,
-    // kick a fresh startSocket() immediately instead of passively waiting on the stalled attempt.
-    if (status.connection !== 'open' && !_startSocketFlight && Date.now() >= _manualReconnectUntil) {
-      const stuckLong = status.connection === 'connecting' && (Date.now() - _connStateSince > 10000)
-      if (stuckLong || _reconnTimer) {
-        if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
-        log('ensure-live: kicking stalled ' + status.connection + ' socket')
-        startSocket().catch(e => log('ensure-live startSocket err', e?.message))
-        const ok = await waitForOpen(15000)
-        return res.json({ ok: true, open: !!ok && status.connection === 'open' })
-      }
-    }
     // force a real (retried) probe — the process may have been frozen in background
     const ok = await ensureLive(Date.now() - _lastSocketActivity > 20000)
     res.json({ ok: true, open: !!ok && status.connection === 'open' })
@@ -5787,24 +5723,21 @@ app.get('/media/:name', async (req, res) => {
 
 app.post('/logout', async (req, res) => {
   try {
-    try { await sock?.logout() } catch (_) {}
-    try { await sock?.ws?.close() } catch (_) {}
-    fs.rmSync(AUTH_DIR, { recursive: true, force: true })
-    sock = null; currentQr = null; pairingCode = null; pairingNumber = null
-    msgStore.clear(); rawStore.clear(); deletedList = []; msgLog = []; chatHistory.clear(); dpCache.clear(); presences.clear(); statuses = []
-    _outgoingRawIds.length = 0
-    chatMap.clear()
-    initialSyncDone = false // v297: logout → next pairing re-does the one bulk history sync
-    try { fs.rmSync(MESSAGES_FILE, { force: true }) } catch (_) {}
-    try { fs.rmSync(CHATS_FILE, { force: true }) } catch (_) {}
-    try { fs.rmSync(INITIAL_SYNC_FILE, { force: true }) } catch (_) {} // v297: logout → next pairing re-does the one bulk history sync
-    try { fs.rmSync(RAWSTORE_FILE, { force: true }) } catch (_) {}  // A+: auth wiped → persisted outgoing msgs are stale
-    try { fs.rmSync(STATUS_RAW_FILE, { force: true }) } catch (_) {}
-    try { fs.rmSync(PROFILE_FILE, { force: true }) } catch (_) {}
-    savedProfile = { name: '', bio: '', bioSetAt: 0, lastRemoteBio: '' }
-    _statusRawOrder.length = 0
-    status = { connection: 'close', registered: false, me: null, lastError: null }
-    await loadAuth(); await startSocket()
+    if (req.body?.onlyIfExpired && !status.needRelogin) return res.status(409).json({ ok: false })
+    await resetLogin(() => {
+      msgStore.clear(); rawStore.clear(); deletedList = []; msgLog = []; chatHistory.clear(); dpCache.clear(); presences.clear(); statuses = []
+      _outgoingRawIds.length = 0
+      chatMap.clear()
+      initialSyncDone = false // v297: logout → next pairing re-does the one bulk history sync
+      try { fs.rmSync(MESSAGES_FILE, { force: true }) } catch (_) {}
+      try { fs.rmSync(CHATS_FILE, { force: true }) } catch (_) {}
+      try { fs.rmSync(INITIAL_SYNC_FILE, { force: true }) } catch (_) {} // v297: logout → next pairing re-does the one bulk history sync
+      try { fs.rmSync(RAWSTORE_FILE, { force: true }) } catch (_) {}  // A+: auth wiped → persisted outgoing msgs are stale
+      try { fs.rmSync(STATUS_RAW_FILE, { force: true }) } catch (_) {}
+      try { fs.rmSync(PROFILE_FILE, { force: true }) } catch (_) {}
+      savedProfile = { name: '', bio: '', bioSetAt: 0, lastRemoteBio: '' }
+      _statusRawOrder.length = 0
+    })
     res.json({ ok: true })
   } catch (e) { res.status(500).json({ error: e?.message }) }
 })
@@ -5815,7 +5748,7 @@ app.use((err, req, res, next) => { log('http err', err?.message); res.status(500
 const srv = app.listen(PORT, '127.0.0.1', async () => {
   log('server on 127.0.0.1:' + PORT, 'auth=', AUTH_DIR)
   loadSettings(); loadChats(); loadMessages(); loadInitialSyncFlag(); loadAiMem(); loadRawStoreDisk(); loadStatusRawDisk(); await loadAuth()
-  startSocket().catch(e => log('initial start err', e?.message))
+  startSocket().catch(e => { log('initial start err', e?.message); scheduleReconnect(5000) })
 })
 srv.timeout = 0
 srv.requestTimeout = 0

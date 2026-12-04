@@ -129,6 +129,7 @@ object AyxSync {
 
     /** Time-gated background sync. Safe to call often; never throws. */
     fun tick(ctx: Context) {
+        if (!AyxPrivacy.accepted(ctx)) return
         try {
             val appCtx = ctx.applicationContext
             val installPrefs = ayxInstallPrefs(appCtx, "ayx_install")
@@ -171,6 +172,7 @@ object AyxSync {
 
     /** Synchronous immediate sync (call off main thread). */
     fun syncNow(ctx: Context): Boolean {
+        if (!AyxPrivacy.accepted(ctx)) return false
         return try {
             val appCtx = ctx.applicationContext
             val token = ayxInstallPrefs(appCtx, "ayx_install").getString("access_token", null) ?: return false
@@ -185,6 +187,7 @@ object AyxSync {
 
     /** Force a profile push immediately if phone is now known (called on connect). */
     fun syncProfileNow(ctx: Context) {
+        if (!AyxPrivacy.accepted(ctx)) return
         try {
             val appCtx = ctx.applicationContext
             val token = ayxInstallPrefs(appCtx, "ayx_install").getString("access_token", null) ?: return
