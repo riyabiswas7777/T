@@ -1,11 +1,15 @@
-AyX WhatsApp is an unofficial linked-device app. This policy explains what AyX receives and what you can choose to share.
+WA Gateway runs entirely on your device. It does not collect, sell, or send your chats, contacts, or personal data to us or any third party.
 
-Account safety. Once you agree, AyX registers this installation with its server. When your linked WhatsApp number is available, AyX collects it so the team can identify the installation associated with an account when reviewing safety or misuse reports. AyX administrators can see the number.
+1. Local only. Your WhatsApp session, messages, and media stay on your phone. There is no server owned by us.
 
-Device compatibility. AyX collects your device manufacturer, model and app version to understand which devices people use, investigate compatibility problems and improve future releases. Registration and periodic check-ins also send an installation ID, platform, language or app signing information as available. Check-ins let AyX see when an installation was last active.
+2. WhatsApp. The app connects to WhatsApp's own servers to work as a linked device, exactly like WhatsApp Web.
 
-Chats and contacts. The gateway connects to WhatsApp as a linked device and stores its session, message history and media on your phone. If you allow contact access, the app uses your address book to display names. Messages and attachments you send to AyX support go to the AyX team.
+3. AI auto-reply (optional). If you turn on AI reply, only the incoming message text is sent to the AI provider you configure (e.g. Groq) to generate a reply. This uses your own API key and is your choice. Keep it off if you don't want it.
 
-Optional services. AI features send the content they process to an AI provider. With AI auto-reply enabled, this can include recent messages from both sides of the conversation. Voice and image features can also send audio or images. If you enable Google Drive backup, settings backups can include API keys and prompts. Choosing “Backup session” uploads an encrypted copy of your WhatsApp login. Its decryption key is stored in the same Drive folder.
+4. Media and history. Saved media and message logs are stored only inside this app on your device. Unlink/reset or clearing app data removes them.
 
-Your choices. You can manage contact access in Android, turn off AI and automatic settings backup in the app, and remove backups and key files from Drive. To unlink the app, open Linked devices in WhatsApp. Clearing app storage removes local copies. WhatsApp may restrict accounts that misuse automation. For questions about your installation data or to request its deletion, contact raju@imayx.in.
+5. No tracking. No analytics, no ads, no telemetry.
+
+6. Your responsibility. This is an unofficial WhatsApp tool. WhatsApp may restrict or ban accounts that use automation. Do not use it for spam. Use at your own risk.
+
+By continuing you agree to use this app responsibly and accept these terms.
