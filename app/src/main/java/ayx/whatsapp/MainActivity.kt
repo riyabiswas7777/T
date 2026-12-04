@@ -1485,31 +1485,6 @@ private fun queryName(ctx: Context, uri: Uri): String? =
         }
     }.getOrNull()
 
-@Composable
-fun PrivacyGate(onAgree: () -> Unit) {
-    val ctx = LocalContext.current
-    Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(horizontal = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.height(26.dp))
-        Box(Modifier.size(64.dp).clip(uiShapeFor(20)).background(AYX_GREEN.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
-            AyxIcon(Icons.Filled.Shield, null, tint = AYX_GREEN, modifier = Modifier.size(34.dp))
-        }
-        Spacer(Modifier.height(12.dp))
-        Text("Privacy Policy", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text("Your data never leaves your device", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(16.dp))
-        StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f), modifier = Modifier.fillMaxWidth().weight(1f)) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(18.dp)) {
-                Text(remember(ctx) { AyxPrivacy.text(ctx) }, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        Button(onClick = onAgree, modifier = Modifier.fillMaxWidth().height(52.dp), shape = uiShapeFor(14)) {
-            AyxIcon(Icons.Filled.CheckCircle, null, modifier = Modifier.size(19.dp)); Spacer(Modifier.width(8.dp)); Text("I Agree & Continue", fontWeight = FontWeight.SemiBold)
-        }
-        Spacer(Modifier.height(18.dp))
-    }
-}
-
 /** v271 Orion ThemeReveal (original code): tapping a theme card or a
  *  palette swatch grows a circle of the NEW theme's background from the
  *  tap point, washing the new theme over the old one. The theme change
@@ -9827,7 +9802,9 @@ private fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
             shape = uiShapeFor(22),
             icon = { AyxIcon(Icons.Filled.Shield, null, tint = AYX_GREEN) },
             title = { Text("Privacy Policy") },
-            text = { Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) { Text(remember(ctx) { AyxPrivacy.text(ctx) }, style = MaterialTheme.typography.bodySmall) } },
+            text = {
+                PrivacyPolicyBody(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()))
+            },
             confirmButton = { TextButton(onClick = { showPrivacy = false }) { Text("Close", color = AYX_GREEN) } })
     }
     if (confirm) {
