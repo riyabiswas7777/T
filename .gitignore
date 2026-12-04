@@ -23,6 +23,7 @@ ayx.keystore
 b64.txt
 
 # v308 secrets (never commit)
+.env
 .env.local
 *.jks
 *.keystore
