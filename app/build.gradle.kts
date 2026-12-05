@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("com.google.gms.google-services")
 }
 
 android {
@@ -11,8 +12,8 @@ android {
         applicationId = "ayx.whatsapp"
         minSdk = 24
         targetSdk = 34
-        versionCode = 318
-        versionName = "8.53"
+        versionCode = 319
+        versionName = "8.54"
 
         ndk {
             // Ship arm64 only for the spike (covers essentially all modern phones).
@@ -123,7 +124,11 @@ dependencies {
     // v209: CameraX removed — back to system default camera per user order.
     implementation("androidx.security:security-crypto:1.0.0")       // EncryptedSharedPreferences for the AyX Group token
     implementation("com.google.android.gms:play-services-auth:21.3.0")   // Google sign-in + Drive token for Drive Backup (v171; no web client ID needed — resolves the Android OAuth client by package + SHA-1)
-    implementation("androidx.work:work-runtime-ktx:2.9.0")          // periodic AyX updates sync (no Firebase in this app)
+    implementation("androidx.work:work-runtime-ktx:2.9.0")          // periodic AyX updates sync
+    // FCM push (v8.54): admin support replies, new statuses and announcements
+    // arrive instantly instead of waiting for the next sync poll.
+    implementation(platform("com.google.firebase:firebase-bom:33.5.1"))
+    implementation("com.google.firebase:firebase-messaging")
     // Media3 ExoPlayer — replaces the laggy VideoView/MediaPlayer for all video playback
     // (chat viewer, composer preview, status editor, status viewer).
     implementation("androidx.media3:media3-exoplayer:1.4.1")

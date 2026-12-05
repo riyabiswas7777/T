@@ -383,6 +383,12 @@ class MainActivity : ComponentActivity() {
             AppNav.pendingOpenAyxUpdatesTab.value = intent.getIntExtra(NotificationHelper.EXTRA_OPEN_AYX_TAB, 0)
             AppNav.pendingOpenAyxUpdates.value = true
         }
+        // v8.54: an FCM notification tapped while the app was backgrounded
+        // lands here with the push data fields as extras (deep_link).
+        intent?.getStringExtra("deep_link")?.let { link ->
+            AppNav.pendingOpenAyxUpdatesTab.value = if (link.contains("support")) 1 else 0
+            AppNav.pendingOpenAyxUpdates.value = true
+        }
         intent?.data?.let { uri ->
             val fromPath = uri.pathSegments.firstOrNull()?.filter { it.isDigit() }
             val fromQuery = uri.getQueryParameter("phone")?.filter { it.isDigit() }
@@ -538,7 +544,7 @@ class MainActivity : ComponentActivity() {
                         hbCode = r.first; hbErr = r.second
                     } catch (e: Exception) {}
                     when {
-                        hbCode == 200 -> { ayxSyncInstallProfile(ctx, savedToken, device); AyxSync.foregroundSync(ctx); return@synchronized }
+                        hbCode == 200 -> { ayxSyncInstallProfile(ctx, savedToken, device); AyxFcm.registerCurrent(ctx); AyxSync.foregroundSync(ctx); return@synchronized }
                         hbCode == 401 && (hbErr == null || hbErr == "invalid_token" || hbErr == "unauthorized") ->
                             prefs.edit().clear().apply()
                         else -> return@synchronized
@@ -568,6 +574,7 @@ class MainActivity : ComponentActivity() {
                             .putString("access_token", newToken).apply()
                         try { ayxInstallPost("/v1/installations/heartbeat", newToken, ayxHeartbeatJson(ctx)) } catch (e: Exception) {}
                         ayxSyncInstallProfile(ctx, newToken, device)
+                        AyxFcm.registerCurrent(ctx)
                         AyxSync.foregroundSync(ctx, force = true)
                         return@synchronized
                     }
@@ -10047,6 +10054,48 @@ internal fun ayxInstallPost(path: String, token: String?, body: String): Triple<
         }
     }
     throw lastErr ?: java.io.IOException("no AyX backend reachable")
+}
+
+/** Pinned PUT twin of ayxInstallPost (FCM token registration, v8.54). */
+internal fun ayxInstallPut(path: String, token: String?, body: String): Triple<Int, String?, String?> {
+    var lastErr: java.io.IOException? = null
+    for (base in ayxGroupBases()) {
+        try {
+            return ayxInstallPutOn(base, path, token, body)
+        } catch (e: java.io.IOException) {
+            lastErr = e
+        }
+    }
+    throw lastErr ?: java.io.IOException("no AyX backend reachable")
+}
+
+private fun ayxInstallPutOn(base: String, path: String, token: String?, body: String): Triple<Int, String?, String?> {
+    val conn = (java.net.URL("$base$path").openConnection()
+        as javax.net.ssl.HttpsURLConnection).apply {
+        requestMethod = "PUT"; doOutput = true
+        connectTimeout = 8000; readTimeout = 10000
+        token?.let { setRequestProperty("Authorization", "Bearer $it") }
+        setRequestProperty("Content-Type", "application/json")
+    }
+    try {
+        conn.connect()
+        if (!ayxPinOk(conn)) throw java.io.IOException("cert pin mismatch")
+        java.io.OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
+        val code = conn.responseCode
+        return if (code == 200 || code == 201) {
+            Triple(code, null, conn.inputStream.bufferedReader().use { it.readText() })
+        } else {
+            var errCode: String? = null
+            try {
+                val err = conn.errorStream?.bufferedReader()?.use { it.readText() }
+                if (!err.isNullOrBlank())
+                    errCode = org.json.JSONObject(err).optJSONObject("error")?.optString("code")?.ifBlank { null }
+            } catch (e: Exception) {}
+            Triple(code, errCode, null)
+        }
+    } finally {
+        runCatching { conn.disconnect() }
+    }
 }
 
 private fun ayxInstallPostOn(base: String, path: String, token: String?, body: String): Triple<Int, String?, String?> {
