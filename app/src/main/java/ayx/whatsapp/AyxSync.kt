@@ -331,10 +331,10 @@ object AyxSync {
         }
     }
 
-    fun unreadReplyCount(ctx: Context): Int {
+    fun unreadReplyCount(ctx: Context, messages: List<UserMessageItem> = cachedMessages(ctx)): Int {
         val appCtx = ctx.applicationContext
         val lastRead = ayxInstallPrefs(appCtx, PREFS).getLong(KEY_LAST_READ_REPLY_MS, 0L)
-        return cachedMessages(appCtx).sumOf { msg ->
+        return messages.sumOf { msg ->
             msg.replies.count { r -> r.createdAt > lastRead }
         }
     }

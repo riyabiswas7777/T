@@ -1,8 +1,6 @@
 package ayx.whatsapp
 
-import android.graphics.BitmapFactory
 import android.os.Build
-import android.util.Base64
 import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
@@ -72,7 +70,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -230,24 +227,9 @@ fun StatusThumbCircle(
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
-    val thumbKey = st.id ?: st.mediaName ?: st.thumb ?: st.text
-    var bmp by remember(thumbKey) {
-        mutableStateOf(
-            st.thumb?.let { b64 ->
-                runCatching {
-                    val raw = Base64.decode(b64, Base64.DEFAULT)
-                    BitmapFactory.decodeByteArray(raw, 0, raw.size)?.asImageBitmap()
-                }.getOrNull()
-            }
-        )
-    }
-    LaunchedEffect(st.mediaName, st.mediaType) {
-        val mn = st.mediaName
-        if (bmp == null && !mn.isNullOrBlank()) {
-            bmp = withContext(Dispatchers.IO) {
-                StatusMediaCache.localBitmap(ctx, mn)?.asImageBitmap()
-            }
-        }
+    var bmp by remember(st.id, st.mediaName, st.mediaType, st.thumb) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(st.id, st.mediaName, st.mediaType, st.thumb) {
+        bmp = loadStatusCover(ctx, st)
     }
     val bgColor = st.bg?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() }
         ?: Color(0xFF075E54)

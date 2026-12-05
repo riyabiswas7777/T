@@ -170,3 +170,34 @@ test('refreshing a QR starts a fresh handshake without logging out or deleting s
   assert.equal((await app.request('/status')).hasQr, true)
   assert.equal((await app.request('/status')).needRelogin, false)
 })
+
+test('verified business names repair cached phone labels and follow the sender across WhatsApp IDs', async t => {
+  const dir = tempDir(t)
+  const pn = '15550001000@s.whatsapp.net'
+  const lid = '73000000001@lid'
+  const unrelated = '15550002000@s.whatsapp.net'
+  fs.writeFileSync(path.join(dir, 'chats.json'), JSON.stringify([
+    { jid: pn, name: '+1 (555) 000-1000' },
+    { jid: unrelated, name: '' },
+  ]))
+  const app = await boot(dir)
+  const ev = app.sockets[0].ev
+  const name = async jid => (await app.request('/chats')).items.find(c => c.jid === jid).name
+  ev.emit('messaging-history.set', { messages: [{
+    key: { remoteJid: lid, remoteJidAlt: pn, fromMe: false, id: 'biz-in' },
+    pushName: '+1 (555) 000-1000', verifiedBizName: 'Example Shop',
+    message: { conversation: 'Order confirmed' }, messageTimestamp: 100,
+  }] })
+  assert.equal(await name(pn), 'Example Shop')
+  ev.emit('contacts.update', [{ id: lid, notify: 'Order updates' }])
+  assert.equal(await name(pn), 'Example Shop')
+  assert.equal((await app.request('/contacts')).items.find(c => c.jid === pn).name, 'Example Shop')
+  ev.emit('contacts.update', [{ id: pn, name: 'My shop contact' }])
+  assert.equal(await name(pn), 'My shop contact')
+  ev.emit('messaging-history.set', { messages: [{
+    key: { remoteJid: unrelated, fromMe: true, id: 'biz-out' },
+    pushName: 'My own name', verifiedBizName: 'My own company',
+    message: { conversation: 'Hello' }, messageTimestamp: 101,
+  }] })
+  assert.equal(await name(unrelated), '')
+})

@@ -143,7 +143,24 @@ fun AyxAnimatedScreen(
     AyxAnimatedScreen(targetState = screenKey, isChat = isChat, instantWhenTarget = instantWhenTarget) { content() }
 }
 
-private fun ayxTransitionFor(style: AnimationStyle): ContentTransform {
+/** Only the incoming status animates. The outgoing player is disposed immediately. */
+@Composable
+internal fun StatusPageTransition(itemKey: Any, direction: Int, content: @Composable () -> Unit) {
+    val style = UiAnimationSettings.animationStyle.value
+    androidx.compose.runtime.key(itemKey) {
+        val visible = remember {
+            androidx.compose.animation.core.MutableTransitionState(direction == 0 || style == AnimationStyle.NONE)
+                .apply { targetState = true }
+        }
+        androidx.compose.animation.AnimatedVisibility(
+            visibleState = visible,
+            enter = ayxTransitionFor(style, backwards = direction < 0).targetContentEnter,
+            exit = ExitTransition.None,
+        ) { content() }
+    }
+}
+
+private fun ayxTransitionFor(style: AnimationStyle, backwards: Boolean = false): ContentTransform {
     // v309: every style is now one of the COMPLETE_ANIMATION_A2Z.md transitions
     // (200ms standard; fragment transitions 200ms alpha + 250ms translate).
     val d = AyxAnim.DUR
@@ -153,7 +170,7 @@ private fun ayxTransitionFor(style: AnimationStyle): ContentTransform {
         // md fade_in / fade_out
         AnimationStyle.FADE -> fadeIn(tween(d)) togetherWith fadeOut(tween(d))
         // md slide_in_end / slide_out_start (translate + alpha)
-        AnimationStyle.SLIDE -> (slideInHorizontally(tween(d)) { it } + fadeIn(tween(d))) togetherWith
+        AnimationStyle.SLIDE -> (slideInHorizontally(tween(d)) { if (backwards) -it else it } + fadeIn(tween(d))) togetherWith
             (slideOutHorizontally(tween(d)) { -it } + fadeOut(tween(d)))
         // md slide_in_bottom / slide_out_bottom (50%p + alpha)
         AnimationStyle.SLIDE_UP -> AyxAnim.slideBottomEnter togetherWith AyxAnim.slideBottomExit
@@ -165,7 +182,7 @@ private fun ayxTransitionFor(style: AnimationStyle): ContentTransform {
             (fadeOut(tween(d)) + slideOutVertically(tween(250)) { (it * 0.6f).toInt() })
         AnimationStyle.MD_FADE_SCALE -> AyxAnim.fadeScaleEnter togetherWith AyxAnim.fadeScaleExit
         AnimationStyle.MD_SLIDE_BOTTOM -> AyxAnim.slideBottomEnter togetherWith AyxAnim.slideBottomExit
-        AnimationStyle.MD_SLIDE_END -> (slideInHorizontally(tween(d)) { it / 2 } + fadeIn(tween(d))) togetherWith
+        AnimationStyle.MD_SLIDE_END -> (slideInHorizontally(tween(d)) { (if (backwards) -it else it) / 2 } + fadeIn(tween(d))) togetherWith
             (slideOutHorizontally(tween(d)) { -it / 2 } + fadeOut(tween(d)))
         AnimationStyle.MD_FRAGMENT -> (slideInVertically(tween(250)) { (it * 0.4f).toInt() } + fadeIn(tween(d))) togetherWith
             (fadeOut(tween(d)) + slideOutVertically(tween(250)) { (it * 0.6f).toInt() })

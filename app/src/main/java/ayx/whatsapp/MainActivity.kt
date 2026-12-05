@@ -1375,40 +1375,57 @@ private suspend fun loadPreview(ctx: Context, m: GatewayClient.Msg): ImageBitmap
     }
 }
 
-/**
- * v291 (FIX 3): load a STATUS's real cover photo for a status-reply
- * quote — the same way the viewer gets it. Local cache first (the copy
- * the viewer plays), then the gateway's media bytes (a few retries — the
- * gateway may still be fetching it). Video statuses use the first frame
- * via MediaMetadataRetriever (decoding video bytes as a bitmap fails).
- * Returns null when the media truly cannot be loaded — the caller then
- * shows a neutral placeholder, NEVER the sender's Avatar/DP.
- */
-private suspend fun loadStatusCover(ctx: Context, s: GatewayClient.StatusItem): ImageBitmap? {
-    val name = s.mediaName ?: return null
-    return withContext(Dispatchers.IO) {
-        try {
-            StatusMediaCache.localBitmap(ctx, name)?.asImageBitmap()?.let { return@withContext it }
-            if (s.mediaType == "video") {
-                val r = MediaMetadataRetriever()
-                val headers = HashMap<String, String>()
-                GatewayAuth.token()?.let { headers["X-Api-Token"] = it }
-                r.setDataSource(GatewayClient.mediaUrl(name), headers)
-                val bmp = r.getFrameAtTime(1_000_000L)
-                r.release()
-                bmp?.asImageBitmap()
-            } else {
-                var bytes: ByteArray? = null
-                for (attempt in 0 until 3) {
-                    bytes = GatewayClient.mediaBytes(name)
-                    if (bytes != null && bytes.isNotEmpty()) break
-                    if (attempt < 2) delay(1000L)
+/** Small covers for both the status list and quoted replies. */
+internal suspend fun loadStatusCover(ctx: Context, s: GatewayClient.StatusItem): ImageBitmap? =
+    withContext(Dispatchers.IO) {
+        decodeThumb(s.thumb)?.let { return@withContext it }
+        val name = s.mediaName ?: return@withContext null
+        if (s.mediaType != "image" && s.mediaType != "video") return@withContext null
+        val file = StatusMediaCache.fileFor(ctx, name)
+        repeat(3) { attempt ->
+            val cover = if (s.mediaType == "video") {
+                // A prefetch may finish between attempts. Prefer the on-device file.
+                val local = if (file.isFile) statusVideoFrame { setDataSource(file.absolutePath) } else null
+                local ?: statusVideoFrame {
+                    val headers = mutableMapOf<String, String>()
+                    GatewayAuth.token()?.let { headers["X-Api-Token"] = it }
+                    setDataSource(GatewayClient.mediaUrl(name), headers)
                 }
-                val b = bytes ?: return@withContext null
-                val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                BitmapFactory.decodeByteArray(b, 0, b.size, opts)?.asImageBitmap()
+            } else {
+                val local = if (file.isFile) decodeScaled(file.absolutePath, 256) else null
+                local ?: GatewayClient.mediaBytes(name)?.let { bytes ->
+                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    opts.inJustDecodeBounds = false
+                    opts.inSampleSize = 1
+                    while (maxOf(opts.outWidth, opts.outHeight) / opts.inSampleSize > 512) opts.inSampleSize *= 2
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                }
             }
-        } catch (e: Exception) { null }
+            if (cover != null) return@withContext cover.asImageBitmap()
+            if (attempt < 2) delay(1000L)
+        }
+        null
+    }
+
+private fun statusVideoFrame(source: MediaMetadataRetriever.() -> Unit): android.graphics.Bitmap? {
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.source()
+        if (android.os.Build.VERSION.SDK_INT >= 27) {
+            retriever.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 256, 256)
+        } else {
+            val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return null
+            val scale = minOf(1f, 256f / maxOf(frame.width, frame.height))
+            val scaled = android.graphics.Bitmap.createScaledBitmap(frame,
+                (frame.width * scale).toInt().coerceAtLeast(1), (frame.height * scale).toInt().coerceAtLeast(1), true)
+            if (frame !== scaled) frame.recycle()
+            scaled
+        }
+    } catch (_: Exception) {
+        null
+    } finally {
+        runCatching { retriever.release() }
     }
 }
 
@@ -1797,6 +1814,8 @@ fun GatewayApp(updateBlur: Boolean = false) {
     // remembered inside ChatList reset the scroll to the top on every
     // back-press. Hoisted, the exact position survives chat open/back.
     val homeChatListState = remember { LazyListState() }
+    val homeRows = rememberHomeRows(messages, chats)
+    val settingsPageState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var storyView by remember { mutableStateOf<String?>(null) }
     // v290: opening a status from a status-reply preview (Feature 2) jumps
     // to THAT status id, not the sender's first unseen. Cleared on close.
@@ -2851,16 +2870,18 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 dpCache = dpCache,
                 onDownload = downloadStatusItem,
                 onDeleteStatus = deleteStatusItem,
-                onReply = { senderJid, statusItem, text ->
+                onReply = { senderJid, statusItem, text, complete ->
                     scope.launch {
-                        when (GatewayClient.sendStatusReply(senderJid, statusItem.id, text, senderJid, statusItem.text, statusItem.mediaType)) {
-                            is GatewayClient.SendOutcome.Sent -> notify("Reply sent")
+                        val accepted = when (GatewayClient.sendStatusReply(senderJid, statusItem.id, text, senderJid, statusItem.text, statusItem.mediaType)) {
+                            is GatewayClient.SendOutcome.Sent -> { notify("Reply sent"); true }
                             is GatewayClient.SendOutcome.Queued -> {
                                 statusItem.id?.let { qid -> SendQueue.enqueue(ctx, senderJid, text, qid) }
                                 notify("Reply queued — will send when reconnected")
+                                true
                             }
-                            is GatewayClient.SendOutcome.NeedRelogin -> notify("Session expired — scan QR again")
+                            is GatewayClient.SendOutcome.NeedRelogin -> { notify("Session expired — scan QR again"); false }
                         }
+                        complete(accepted)
                     }
                 },
                 onSeen = { st ->
@@ -3609,7 +3630,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     // to go back to. First-time setup (active == "1", no
                     // saved number) gets no back button; back exits as before.
                     onBack = if (AccountStore.activeId() == "2" && AccountStore.numberFor("1") != null) ({ switchAccount("1") }) else null) }
-                slotScreen == "settings" -> Box(Modifier.padding(pad)) { SettingsScreen(status, settings, page = slotPage, onPage = { settingsPage = it }, wallpaperVersion = wallpaperVersion,
+                slotScreen == "settings" -> settingsPageState.SaveableStateProvider(slotPage) { Box(Modifier.padding(pad)) { SettingsScreen(status, settings, page = slotPage, onPage = { settingsPage = it }, wallpaperVersion = wallpaperVersion,
                     onToggle = { patch -> scope.launch { runCatching { GatewayClient.patchSettings(patch) }.onSuccess { settings = it }.onFailure { notify("save failed: " + (it.message ?: "gateway busy")) } } },
                     onRules = { r -> scope.launch { runCatching { GatewayClient.setRules(r) }.onSuccess { settings = it }.onFailure { notify("save failed: " + (it.message ?: "gateway busy")) } } },
                     onLogout = { scope.launch { GatewayClient.logout(); ChatCache.clear(ctx); SessionMigration.purgePublic(ctx); notify("logged out") } }, ctx = ctx,
@@ -3619,7 +3640,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { persistProfileMeta(name = n); notify("name updated") }.onFailure { notify("name: ${it.message}") } } },
                     dpCache = dpCache,
                     messages = messages,
-                    onOpenAyxChat = { openChat = AyxSync.AYX_ADMIN_SENDER; settingsPage = "home"; screen = "chats" }) }
+                    onOpenAyxChat = { openChat = AyxSync.AYX_ADMIN_SENDER; settingsPage = "home"; screen = "chats" }) } }
                 slotScreen == "newchat" -> Box(Modifier.padding(pad)) { NewChatScreen(deviceContacts, contactsLoading, dpCache,
                     onPickNumber = { num -> openChat = num + "@s.whatsapp.net"; screen = "chats" }) }
                 slotScreen == "profile" -> Box(Modifier.padding(pad)) {
@@ -3663,7 +3684,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 else -> {
                     val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp
                     Box(Modifier.fillMaxSize().ayxTopBlur(homeTopBlurH, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp())) {
-                    ChatsWithStatus(messages, chats, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
+                    ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
                     ayxSnippet = ayxSnippet,
                     listPresence = listPresence,
                     searchMode = searchMode,
@@ -4092,8 +4113,8 @@ private fun HiddenReveal(label: String, revealed: Boolean, onClick: () -> Unit) 
 // preview come from them); gateway-only chats (no messages yet) carry
 // just their ChatInfo. Neither source may drop a chat the other knows.
 private data class ChatRow(val jid: String, val msgs: List<GatewayClient.Msg>, val info: GatewayClient.ChatInfo?) {
-    val lastTs: Long get() = maxOf(msgs.maxOfOrNull { it.ts } ?: 0L, info?.lastTs ?: 0L)
-    val lastMsg: GatewayClient.Msg? get() = msgs.maxByOrNull { it.ts }
+    val lastMsg = msgs.maxByOrNull { it.ts }
+    val lastTs = maxOf(lastMsg?.ts ?: 0L, info?.lastTs ?: 0L)
     val isGroup: Boolean get() = jid.endsWith("@g.us")
 }
 
@@ -4129,17 +4150,21 @@ private fun chatTitleOfRow(row: ChatRow): String {
  * are unseen). Poll refreshes and scroll-back were already safe. */
 private object HomeCascadeKey { val key: Long = System.nanoTime(); val at: Long = System.currentTimeMillis() }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatList(messages: List<GatewayClient.Msg>, chats: List<GatewayClient.ChatInfo> = emptyList(), dpCache: MutableMap<String, ImageBitmap?>, query: String, contentPad: androidx.compose.foundation.layout.PaddingValues, ayxSnippet: String, onToggleReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, listState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), listPresence: Map<String, GatewayClient.Presence> = emptyMap()) {
+private fun rememberHomeRows(messages: List<GatewayClient.Msg>, chats: List<GatewayClient.ChatInfo>): List<ChatRow> {
     // MERGED chat list (BUG FIX: rows used to come ONLY from messages, so
     // chats with no recent messages never appeared — fewer chats than the
     // original WhatsApp). Union of message-derived chats + gateway /chats.
     val listCtx = LocalContext.current
     val ayxVer = AyxSync.messagesVersion.value
-    val ayxTickets = remember(ayxVer) { AyxSync.cachedMessages(listCtx) }
-    val ayxUnread = remember(ayxVer) { AyxSync.unreadReplyCount(listCtx) }
-    val rows = remember(messages, chats, ayxTickets, ayxUnread) {
+    val supportData by produceState(emptyList<AyxSync.UserMessageItem>() to 0, listCtx, ayxVer) {
+        value = withContext(Dispatchers.IO) {
+            val tickets = AyxSync.cachedMessages(listCtx)
+            tickets to AyxSync.unreadReplyCount(listCtx, tickets)
+        }
+    }
+    val (ayxTickets, ayxUnread) = supportData
+    return remember(messages, chats, ayxTickets, ayxUnread) {
         val byJid = LinkedHashMap<String, ChatRow>()
         for ((jid, msgs) in messages.groupBy { it.chat }) {
             if (jid == "status@broadcast") continue
@@ -4182,14 +4207,22 @@ private fun ChatList(messages: List<GatewayClient.Msg>, chats: List<GatewayClien
                 ),
             )
         }
-        byJid.values.toList()
+        byJid.values.sortedByDescending { it.lastTs }
     }
-    val allKeys = rows.map { it.jid }.toSet()
-    val hiddenCount = allKeys.count { ChatFlags.hidden[it] == true }
-    val groups = rows
-        .filter { ChatFlags.reveal || ChatFlags.hidden[it.jid] != true }
-        .filter { query.isBlank() || chatTitleOfRow(it).contains(query, true) || it.jid.contains(query) }
-        .sortedByDescending { it.lastTs }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitmap?>, query: String, contentPad: androidx.compose.foundation.layout.PaddingValues, ayxSnippet: String, onToggleReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, listState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), listPresence: Map<String, GatewayClient.Presence> = emptyMap()) {
+    val hasHidden by remember(rows) { derivedStateOf { rows.any { ChatFlags.hidden[it.jid] == true } } }
+    val groups by remember(rows, query) {
+        derivedStateOf {
+            rows.filter { row ->
+                (ChatFlags.reveal || ChatFlags.hidden[row.jid] != true) &&
+                    (query.isBlank() || row.jid.contains(query) || chatTitleOfRow(row).contains(query, true))
+            }
+        }
+    }
     // v265: NO entrance stagger on the home list. The index*35ms cascade
     // (v178) left rows invisible for up to 350ms + 250ms fade while the
     // user scrolled on open — the list read as locked/stuck on down/up
@@ -4199,10 +4232,10 @@ private fun ChatList(messages: List<GatewayClient.Msg>, chats: List<GatewayClien
     // first-appearance fade (graphicsLayer-only, layout never moves).
     val homeMountKey = HomeCascadeKey.key
     // Fetch Baileys group subjects for groups that have none yet. Re-runs
-    // when the poll brings new messages (messages.size in the key), but
+    // when the visible rows change, but
     // getGroupName throttles to 1 attempt / 60s per group.
     val homeScope = rememberCoroutineScope()
-    LaunchedEffect(groups.map { it.jid }, messages.size) {
+    LaunchedEffect(groups) {
         for (e in groups) {
             val jid = e.jid
             if (jid.endsWith("@g.us") && e.msgs.none { !it.chatName.isNullOrBlank() } && GroupNameStore.nameFor(jid) == null) {
@@ -4226,7 +4259,7 @@ private fun ChatList(messages: List<GatewayClient.Msg>, chats: List<GatewayClien
         // would flash over the loading state (screenshot 2: an account
         // WITH chats showing the empty screen). While loading this slot
         // stays blank; once chats load, the list shows them.
-        if (groups.isEmpty() && hiddenCount == 0 && ayxChatsFirstLoadDone.value) {
+        if (groups.isEmpty() && !hasHidden && ayxChatsFirstLoadDone.value) {
             item {
                 Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
                     Text("No chats yet.\nIncoming messages will appear here.", style = MaterialTheme.typography.bodyMedium)
@@ -6049,6 +6082,7 @@ private fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false, au
     // v146: the status viewer's hold-to-pause drives [holdPause] — pause
     // while held, resume on release only if it was playing when the
     // hold began.
+    val holdPauseNow by rememberUpdatedState(holdPause)
     var resumeAfterHold by remember(url) { mutableStateOf(false) }
     LaunchedEffect(holdPause) {
         if (holdPause) {
@@ -6072,7 +6106,8 @@ private fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false, au
             player.setOnPreparedListener {
                 ready = true
                 runCatching { durMs = player.duration.coerceAtLeast(0) }
-                if (wantPlay && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                if (wantPlay && holdPauseNow) resumeAfterHold = true
+                else if (wantPlay && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                     runCatching { player.start(); playing = true }
                 }
             }
@@ -6366,10 +6401,9 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                             // same way the viewer loads it (local cache,
                             // then gateway with retries). If it truly cannot
                             // load, a neutral image icon — never the Avatar.
-                            val coverKey = quotedStatus.id ?: quotedStatus.mediaName ?: quotedStatus.thumb
-                            var stCover by remember(coverKey) { mutableStateOf(decodeThumb(quotedStatus.thumb)) }
-                            LaunchedEffect(coverKey) {
-                                if (stCover == null) stCover = loadStatusCover(ctx, quotedStatus)
+                            var stCover by remember(quotedStatus.id, quotedStatus.mediaName, quotedStatus.thumb) { mutableStateOf<ImageBitmap?>(null) }
+                            LaunchedEffect(quotedStatus.id, quotedStatus.mediaName, quotedStatus.thumb) {
+                                stCover = loadStatusCover(ctx, quotedStatus)
                             }
                             val cover = stCover
                             if (cover != null) {
@@ -9784,7 +9818,7 @@ private fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
     LinkRowSlot({ InstagramGlyph(21.dp) }, AyxHere.igLabel, "Instagram") { openUrl(ctx, AyxHere.igUrl) }
     LinkRowSlot({ TelegramGlyph(21.dp) }, AyxHere.tgLabel, "Telegram") { openUrl(ctx, AyxHere.tgUrl) }
 
-    LinkRow(Icons.Filled.Email, IOS_BLUE, "suppy@imayx.in", "Email") { openMail(ctx, "suppy@imayx.in") }
+    LinkRow(Icons.Filled.Email, IOS_BLUE, "support@imayx.in", "Email") { openMail(ctx, "support@imayx.in") }
     LinkRow(Icons.Filled.Language, CAT_WALLPAPER, "Website", "Personal site") { openUrl(ctx, AyxHere.webUrl) }
 
     Text("LEGAL", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
@@ -10543,7 +10577,7 @@ private fun NewChatScreen(contacts: List<DeviceContact>, loading: Boolean, dpCac
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<GatewayClient.ChatInfo> = emptyList(), statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, pickerOpen: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}, listPresence: Map<String, GatewayClient.Presence> = emptyMap(), onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}) {
+private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, pickerOpen: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}, listPresence: Map<String, GatewayClient.Presence> = emptyMap(), onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}) {
     val pager = rememberPagerState(initialPage = page) { 2 }
     // content scrolls BEHIND the glass header (topInset) and the floating bottom nav (bottom)
     val contentPad = androidx.compose.foundation.layout.PaddingValues(top = topInset + 6.dp, bottom = 118.dp)
@@ -10649,10 +10683,10 @@ private fun ChatsWithStatus(messages: List<GatewayClient.Msg>, chats: List<Gatew
                             }
                         }
                         Box(Modifier.weight(1f)) {
-                            ChatList(messages, chats, dpCache, query, androidx.compose.foundation.layout.PaddingValues(top = if (AyxHeaderSettings.floating.value && !siteHit) topInset + 6.dp else 6.dp, bottom = 118.dp), ayxSnippet, onToggleChatReveal, onDelete, onOpen, chatListState, clearedUnread, listPresence)
+                            ChatList(rows, dpCache, query, androidx.compose.foundation.layout.PaddingValues(top = if (AyxHeaderSettings.floating.value && !siteHit) topInset + 6.dp else 6.dp, bottom = 118.dp), ayxSnippet, onToggleChatReveal, onDelete, onOpen, chatListState, clearedUnread, listPresence)
                         }
                     }
-                } else ChatList(messages, chats, dpCache, query, contentPad, ayxSnippet, onToggleChatReveal, onDelete, onOpen, chatListState, clearedUnread, listPresence)
+                } else ChatList(rows, dpCache, query, contentPad, ayxSnippet, onToggleChatReveal, onDelete, onOpen, chatListState, clearedUnread, listPresence)
             }
             else {
                 // v286 (user order 2026-11-15 23:59 IST): while the New Story
@@ -13521,7 +13555,7 @@ private data class RepostTarget(
 )
 
 @Composable
-private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: String, dpCache: MutableMap<String, ImageBitmap?>, onDownload: (GatewayClient.StatusItem) -> Unit, onDeleteStatus: (String) -> Unit, onReply: (String, GatewayClient.StatusItem, String) -> Unit, onSeen: (GatewayClient.StatusItem) -> Unit, onForwardStatus: (String) -> Unit = {}, onOpenChat: ((String) -> Unit)? = null, onRefreshStatuses: () -> Unit = {}, onOpenAyxChat: () -> Unit = {}, onOpenAyxUpdates: () -> Unit = {}, onClose: () -> Unit, startStatusId: String? = null) {
+private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: String, dpCache: MutableMap<String, ImageBitmap?>, onDownload: (GatewayClient.StatusItem) -> Unit, onDeleteStatus: (String) -> Unit, onReply: (String, GatewayClient.StatusItem, String, (Boolean) -> Unit) -> Unit, onSeen: (GatewayClient.StatusItem) -> Unit, onForwardStatus: (String) -> Unit = {}, onOpenChat: ((String) -> Unit)? = null, onRefreshStatuses: () -> Unit = {}, onOpenAyxChat: () -> Unit = {}, onOpenAyxUpdates: () -> Unit = {}, onClose: () -> Unit, startStatusId: String? = null) {
     val groups = remember(statuses) {
         statuses.groupBy { it.sender }.entries
             .sortedWith(compareByDescending<Map.Entry<String, List<GatewayClient.StatusItem>>> { e -> e.value.any { it.mine } }.thenByDescending { e -> e.value.maxOf { it.ts } })
@@ -13531,55 +13565,54 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
     val target = startSender.substringBefore("@").substringBefore(":").filter { it.isDigit() }
     val startGroup = (groups.indexOfFirst { it.first == startSender }.takeIf { it >= 0 }
         ?: if (target.isNotEmpty()) groups.indexOfFirst { g -> g.first.substringBefore("@").substringBefore(":").filter { it.isDigit() } == target } else -1).coerceAtLeast(0)
-    var si by remember { mutableStateOf(startGroup) }
-    // BUG3 fix: reopening a contact starts at their first UNSEEN status, not
-    // always at the first one. Uses StatusData's persistent seen-set — the
-    // same one that buckets the list into "Viewed updates". Null-id items
-    // count as seen here (same rule as StatusData.groupSeen, since they can
-    // never be marked); if everything is viewed, fall back to 0 (replay).
-    var ii by remember(startGroup, startStatusId) {
-        val startItems = groups.getOrNull(startGroup)?.second ?: emptyList()
-        // v290: opening from a status-reply preview jumps to THAT status,
-        // not the first unseen one. Falls back to first-unseen when the id
-        // is not in this sender's group (e.g. it expired).
-        val targetIdx = startStatusId?.let { id -> startItems.indexOfFirst { it.id == id } } ?: -1
-        val firstUnseen = startItems.indexOfFirst { it.id != null && !StatusData.isSeen(it.id) }
-        mutableStateOf(if (targetIdx >= 0) targetIdx else if (firstUnseen >= 0) firstUnseen else 0)
+    fun itemKey(item: GatewayClient.StatusItem) = item.sender to (item.id ?: item.ts.toString())
+    var selected by remember(startSender, startStatusId) {
+        val first = groups[startGroup].second
+        val initial = first.firstOrNull { startStatusId != null && it.id == startStatusId }
+            ?: first.firstOrNull { it.id != null && !StatusData.isSeen(it.id) } ?: first.first()
+        mutableStateOf(itemKey(initial))
     }
-    val group = groups.getOrNull(si) ?: run { LaunchedEffect(Unit) { onClose() }; return }
+    // A poll can reorder senders while the keyboard is open. Keep the reply attached to its item.
+    val si = remember(groups, selected.first) { groups.indexOfFirst { it.first == selected.first } }
+    val group = groups.getOrNull(si) ?: run { LaunchedEffect(selected) { onClose() }; return }
     val items = group.second
-    val st = items.getOrNull(ii) ?: run { LaunchedEffect(Unit) { onClose() }; return }
-    fun goNext() { if (ii < items.size - 1) ii++ else if (si < groups.size - 1) { si++; ii = 0 } else onClose() }
-    fun goPrev() { if (ii > 0) ii-- else if (si > 0) { si--; ii = 0 } }
-    // v158 SKIP FIX: several advance triggers live in LONG-LIVED
-    // callbacks that capture the goNext of the composition that created
-    // them — the tap zones' pointerInput(Unit) gesture detectors (never
-    // re-keyed), StatusLinkText's pointerInput(annotated) when two
-    // items share a text, and the video player's remember{} listener.
-    // A frozen capture freezes the OPENING group's `items`, so `ii` was
-    // compared against the opening group's size: opened on a 1-item
-    // contact, EVERY tap/auto-advance after the first status jumped
-    // straight to the next person (and on a group shorter than the
-    // opener, ii ran off the end and closed the viewer). All triggers
-    // below route through this rememberUpdatedState handle, which
-    // always invokes the CURRENT composition's goNext.
-    val goNextLive by rememberUpdatedState { goNext() }
-    // send a "seen" receipt for each status actually viewed (gated by the Hide-status-view setting upstream)
-    LaunchedEffect(st.id, si, ii) { if (!st.mine && !st.id.isNullOrBlank()) onSeen(st) }
-    var replyText by remember { mutableStateOf("") }
-    // v282 (Nagram): mute toggle for video statuses — ExoPlayer volume 0/1.
-    var muted by remember { mutableStateOf(false) }
+    val ii = remember(items, selected) { items.indexOfFirst { itemKey(it) == selected } }
+    val st = items.getOrNull(ii) ?: run { LaunchedEffect(selected) { onClose() }; return }
+    val currentKey = itemKey(st)
+    var swipeDirection by remember { mutableStateOf(0) }
+    fun navigate(forward: Boolean, swipe: Boolean = false) {
+        if (selected != currentKey) return
+        val next = if (forward) items.getOrNull(ii + 1) ?: groups.getOrNull(si + 1)?.second?.first()
+                   else items.getOrNull(ii - 1) ?: groups.getOrNull(si - 1)?.second?.last()
+        if (next == null) { if (forward) onClose(); return }
+        swipeDirection = if (!swipe) 0 else if (forward) 1 else -1
+        selected = itemKey(next)
+    }
+    LaunchedEffect(currentKey) { if (!st.mine && !st.id.isNullOrBlank()) onSeen(st) }
+    var replyText by remember(currentKey) { mutableStateOf("") }
+    var replyFocused by remember(currentKey) { mutableStateOf(false) }
+    var replySending by remember(currentKey) { mutableStateOf(false) }
+    var replyAccepted by remember(currentKey) { mutableStateOf(false) }
+    var muted by remember(currentKey) { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
     val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    // BUG2a: moving to another status/person (tap, auto-advance, video end)
-    // must drop the reply keyboard — it used to stay open over the next
-    // status. The draft text itself is kept; only the keyboard/focus goes.
-    // v282: mute also resets per item.
-    LaunchedEffect(si, ii) { keyboard?.hide(); focusManager.clearFocus(); muted = false }
-    var progress by remember(si, ii) { mutableStateOf(0f) }
-    var videoReady by remember(st.mediaName, si, ii) { mutableStateOf(false) }   // video prepared → drive bar from real position
-    var exoPlayer by remember(st.mediaName, si, ii) { mutableStateOf<androidx.media3.exoplayer.ExoPlayer?>(null) }
+    var keyboardWasShown by remember(currentKey) { mutableStateOf(false) }
+    fun dismissReply() { keyboard?.hide(); focusManager.clearFocus() }
+    LaunchedEffect(imeVisible) {
+        if (keyboardWasShown && !imeVisible) focusManager.clearFocus()
+        keyboardWasShown = imeVisible
+    }
+    LaunchedEffect(replyAccepted) {
+        if (replyAccepted) {
+            replyText = ""
+            dismissReply()
+            replyAccepted = false
+        }
+    }
+    var progress by remember(currentKey) { mutableStateOf(0f) }
+    var videoReady by remember(st.mediaName, currentKey) { mutableStateOf(false) }   // video prepared → drive bar from real position
+    var exoPlayer by remember(st.mediaName, currentKey) { mutableStateOf<androidx.media3.exoplayer.ExoPlayer?>(null) }
     // v146: hold-to-pause — true while the user's finger is held down
     // anywhere on the viewer (long press in the tap zones / link text).
     // Pauses playback + the progress countdown and hides all chrome.
@@ -13635,28 +13668,28 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
     // viewers sheet open → blur the status behind it (like the rest of the UI) and freeze playback
     val statusBlur by animateDpAsState(if (showViewers && st.mediaType != "video") 18.dp else 0.dp, label = "statusblur")
 
-    var bmp by remember(st.mediaName, si, ii) { mutableStateOf<ImageBitmap?>(null) }
-    var imgLoading by remember(st.mediaName, si, ii) { mutableStateOf(st.mediaName != null && st.mediaType != "video") }
-    var reloadKey by remember(st.mediaName, si, ii) { mutableStateOf(0) }
-    var fullLoaded by remember(st.mediaName, si, ii) { mutableStateOf(false) }
+    var bmp by remember(st.mediaName, currentKey) { mutableStateOf<ImageBitmap?>(null) }
+    var imgLoading by remember(st.mediaName, currentKey) { mutableStateOf(st.mediaName != null && st.mediaType != "video") }
+    var reloadKey by remember(st.mediaName, currentKey) { mutableStateOf(0) }
+    var fullLoaded by remember(st.mediaName, currentKey) { mutableStateOf(false) }
     val viewerScope = rememberCoroutineScope()
-    var videoError by remember(st.mediaName, si, ii, reloadKey) { mutableStateOf(false) }
-    var captionExpanded by remember(si, ii) { mutableStateOf(false) }
-    var captionOverflow by remember(si, ii) { mutableStateOf(false) }
+    var videoError by remember(st.mediaName, currentKey, reloadKey) { mutableStateOf(false) }
+    var captionExpanded by remember(currentKey) { mutableStateOf(false) }
+    var captionOverflow by remember(currentKey) { mutableStateOf(false) }
     // Snapshot locked when Repost icon is tapped so background status updates/switches can never swap it.
     var repostTarget by remember { mutableStateOf<RepostTarget?>(null) }
     var repostCaption by remember { mutableStateOf("") }
     var repostBusy by remember { mutableStateOf(false) }
     val likedState = remember { mutableStateMapOf<String, Boolean>() }
-    var adminMediaUri by remember(si, ii) { mutableStateOf<Uri?>(null) }
+    var adminMediaUri by remember(currentKey) { mutableStateOf<Uri?>(null) }
     var adminSending by remember { mutableStateOf(false) }
     val adminMediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
         if (uri != null) adminMediaUri = uri
     }
     // v144: pinch-zoom for this status's image/video (fresh per item).
     // The tap zones below consult it so zooming never navigates.
-    val zoom = remember(si, ii) { ViewerZoom() }
-    LaunchedEffect(st.mediaName, si, ii, reloadKey) {
+    val zoom = remember(currentKey) { ViewerZoom() }
+    LaunchedEffect(st.mediaName, currentKey, reloadKey) {
         val name = st.mediaName
         if (name != null && st.mediaType != "video") {
             // show thumbnail instantly so the viewer is never blank/"…"
@@ -13679,29 +13712,30 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
             imgLoading = false
         } else { bmp = null; imgLoading = false }
     }
-    LaunchedEffect(si, ii, replyText.isBlank(), imgLoading) {
-        if (replyText.isNotBlank()) return@LaunchedEffect
-        if (st.mediaType == "video" || st.mediaType == "audio") return@LaunchedEffect   // voice/video: let it play, don't auto-advance
-        if (imgLoading && bmp == null) return@LaunchedEffect   // wait for media before counting down
-        progress = 0f
-        // v282 (Nagram): a photo stays 10s, not 5s (IMAGE_LIVE_TIME).
-        val dur = 10000L; val step = 40L; var elapsed = 0L
-        while (elapsed < dur) {
-            delay(step)
-            if (showViewers || held || captionExpanded || repostTarget != null || repostBusy || adminMediaUri != null || adminSending) continue
-            elapsed += step; progress = (elapsed.toFloat() / dur).coerceIn(0f, 1f)
-            if (replyText.isNotBlank()) return@LaunchedEffect
+    var swiping by remember(currentKey) { mutableStateOf(false) }
+    val editing = replyFocused || imeVisible || replySending || replyText.isNotBlank()
+    val paused = editing || !foreground || showViewers || held || swiping || captionExpanded ||
+        repostTarget != null || repostBusy || confirmDelete != null || adminMediaUri != null || adminSending
+    val pausedNow by rememberUpdatedState(paused)
+    LaunchedEffect(currentKey, imgLoading && bmp == null) {
+        if (st.mediaType == "video" || st.mediaType == "audio" || (imgLoading && bmp == null)) return@LaunchedEffect
+        var elapsed = (progress * 10_000L).toLong()
+        while (elapsed < 10_000L) {
+            delay(40L)
+            if (pausedNow) continue
+            elapsed += 40L
+            progress = (elapsed / 10_000f).coerceAtMost(1f)
         }
-        goNextLive()
+        navigate(true)
     }
-    LaunchedEffect(st.mediaName, si, ii, reloadKey, videoReady) {
+    LaunchedEffect(st.mediaName, currentKey, reloadKey, videoReady) {
         if (st.mediaType == "video" && st.mediaName != null && !videoReady) {
             delay(12_000L)
             if (!videoReady) videoError = true
         }
     }
     // video: drive the top bar from REAL playback position so it never looks stuck
-    LaunchedEffect(exoPlayer, videoReady, si, ii) {
+    LaunchedEffect(exoPlayer, videoReady, currentKey) {
         val pl = exoPlayer ?: return@LaunchedEffect
         while (true) {
             val d = runCatching { pl.duration }.getOrDefault(0L)
@@ -13712,26 +13746,56 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
 
     // video: pause while the viewers sheet is open, the user is
     // holding (v146 hold-to-pause), reading expanded caption, reposting, or backgrounded
-    LaunchedEffect(showViewers, held, exoPlayer, videoReady, foreground, captionExpanded, repostTarget, repostBusy, adminMediaUri, adminSending) {
+    var videoEnded by remember(currentKey, reloadKey) { mutableStateOf(false) }
+    LaunchedEffect(paused, videoEnded, exoPlayer, videoReady) {
         val pl = exoPlayer ?: return@LaunchedEffect
-        if (showViewers || held || !foreground || captionExpanded || repostTarget != null || repostBusy || adminMediaUri != null || adminSending) runCatching { pl.pause() }
-        else if (videoReady) runCatching { pl.play() }
+        if (paused) pl.pause()
+        else if (videoEnded) navigate(true)
+        else if (videoReady) pl.play()
     }
     // v282 (Nagram): mute toggle drives the video player's volume.
     LaunchedEffect(muted, exoPlayer) { exoPlayer?.let { runCatching { it.volume = if (muted) 0f else 1f } } }
 
     // K: overlay inside the activity window (not a Dialog) so it truly covers the status bar + nav bar zones.
-    BackHandler(onBack = onClose)
+    BackHandler { if (replyFocused || imeVisible) dismissReply() else onClose() }
     ForceLightSystemBarIcons()
     // v282 (Nagram): swipe down closes the viewer; swipe up on my own
     // status opens the viewers sheet. Both gated on !zoomed so a zoomed
     // pan never closes anything.
     val onCloseLive by rememberUpdatedState { onClose() }
+    val swipeLive by rememberUpdatedState { forward: Boolean -> navigate(forward, swipe = true) }
+    val canSwipe by rememberUpdatedState(!editing && !held && !showViewers && !captionExpanded &&
+        repostTarget == null && !adminSending && adminMediaUri == null)
     Box(Modifier.fullscreenOverlay()) {
+        ayx.whatsapp.ui.StatusPageTransition(currentKey, swipeDirection) {
         Surface(Modifier.fillMaxSize(), color = Color.Black) {
-            Box(Modifier.fillMaxSize().blur(statusBlur).pointerInput(myMine) {
+            Box(Modifier.fillMaxSize().blur(statusBlur).pointerInput(currentKey) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!canSwipe || zoom.blocksNav()) return@awaitEachGesture
+                    val threshold = 48.dp.toPx()
+                    try {
+                        do {
+                            val event = awaitPointerEvent()
+                            val pointer = event.changes.singleOrNull() ?: break
+                            val delta = pointer.position - down.position
+                            if (!swiping && kotlin.math.abs(delta.y) > viewConfiguration.touchSlop &&
+                                kotlin.math.abs(delta.y) > kotlin.math.abs(delta.x)) break
+                            if (!swiping && pointer.pressed && !pointer.isConsumed &&
+                                kotlin.math.abs(delta.x) > viewConfiguration.touchSlop) swiping = true
+                            if (swiping) {
+                                pointer.consume()
+                                if (!pointer.pressed && canSwipe && !zoom.blocksNav() && kotlin.math.abs(delta.x) >= threshold) swipeLive(delta.x < 0f)
+                            }
+                        } while (pointer.pressed)
+                    } finally {
+                        swiping = false
+                    }
+                }
+            }.pointerInput(myMine, zoom, editing) {
+                if (editing) return@pointerInput
                 var dyAcc = 0f
-                detectVerticalDragGestures(onDragEnd = {
+                detectVerticalDragGestures(onDragStart = { dyAcc = 0f }, onDragEnd = {
                     if (dyAcc < -80f && myMine && !zoom.zoomed) showViewers = true
                     else if (dyAcc > 100f && !zoom.zoomed) onCloseLive()
                     dyAcc = 0f
@@ -13763,13 +13827,13 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                                 ),
                             ) {
                                 Box(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                                    AudioPlayer(StatusMediaCache.localUri(ctx, st.mediaName) ?: GatewayClient.mediaUrl(st.mediaName!!), if (stGlass) Color.White else stSpec.second, holdPause = held, autoPlay = true)
+                                    AudioPlayer(StatusMediaCache.localUri(ctx, st.mediaName) ?: GatewayClient.mediaUrl(st.mediaName!!), if (stGlass) Color.White else stSpec.second, holdPause = paused, autoPlay = true)
                                 }
                             }
                         }
                     }
                 } else if (st.mediaType == "video" && st.mediaName != null) {
-                    key(si, ii, st.mediaName, reloadKey) {
+                    key(currentKey, st.mediaName, reloadKey) {
                         val vThumb = remember(st.thumb) { decodeThumb(st.thumb) }
                         if (!videoError) {
                             Box(Modifier.fillMaxSize().viewerGestures(zoom, doubleTap = false)) {
@@ -13777,10 +13841,10 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                                     uri = Uri.parse(StatusMediaCache.localUri(ctx, st.mediaName) ?: GatewayClient.mediaUrl(st.mediaName!!)),
                                     headers = buildMap { GatewayAuth.token()?.let { put("X-Api-Token", it) } },
                                     modifier = Modifier.fillMaxSize(),
-                                    autoPlay = true,
+                                    autoPlay = false,
                                     onPlayer = { exoPlayer = it },
                                     onReady = { videoReady = true; videoError = false },
-                                    onCompletion = { goNextLive() },
+                                    onCompletion = { videoEnded = true },
                                     onError = { videoError = true },
                                 )
                             }
@@ -13835,13 +13899,13 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                 // ends it; a hold never also fires the tap (navigation), and
                 // taps keep the exact old behaviour via zoneTap.
                 fun zoneTap(right: Boolean) {
-                    if (imeVisible) { keyboard?.hide(); focusManager.clearFocus() }
-                    else if (!zoom.blocksNav()) { if (right) goNext() else goPrev() }
+                    if (replyFocused || imeVisible) dismissReply()
+                    else if (!editing && !swiping && !zoom.blocksNav()) navigate(right)
                 }
                 // v158: the zones below keep ONE gesture detector for the
                 // viewer's whole life (pointerInput(Unit)) — it must call
                 // the CURRENT zoneTap, never its first-composition
-                // capture (see the skip fix at goNextLive). The link
+                // capture. The link
                 // texts route through the same live handle.
                 // v282 (Nagram): tap zones split 1/3 left (prev) / 2/3 right
                 // (next) — was 1 : 1.6 (boundary 0.385).
@@ -13905,7 +13969,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                                     TextButton(onClick = { videoReady = false; videoError = false; reloadKey++ }) {
                                         Text("Retry", color = Color(0xFF25D366), fontWeight = FontWeight.Bold)
                                     }
-                                    TextButton(onClick = { goNextLive() }) {
+                                    TextButton(enabled = !editing, onClick = { navigate(true) }) {
                                         Text("Next", color = Color.White.copy(alpha = 0.85f))
                                     }
                                 }
@@ -14173,17 +14237,18 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                         val isLiked = st.id?.let { likedState[it] } ?: st.likedByMe
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (TextAnimSettings.enabled.value) {
-                                AnimatedOutlinedField(replyText, { replyText = it }, placeholderText = "Reply to status…", singleLine = true, shape = uiShapeFor(26),
+                                AnimatedOutlinedField(replyText, { if (!replySending && !adminSending) replyText = it }, placeholderText = "Reply to status…", singleLine = true, shape = uiShapeFor(26),
                                     textColor = Color.White, hintColor = Color.White.copy(alpha = 0.6f), accentColor = Color.White,
                                     borderColor = Color.White.copy(alpha = 0.25f), focusedBorderColor = Color.White.copy(alpha = 0.4f),
                                     containerColor = Color.Black.copy(alpha = 0.4f),
+                                    onFocusChanged = { replyFocused = it.isFocused },
                                     modifier = Modifier.weight(1f))
                             } else {
-                                OutlinedTextField(replyText, { replyText = it }, placeholder = { Text("Reply to status…", color = Color.White.copy(alpha = 0.6f)) }, singleLine = true, shape = uiShapeFor(26),
+                                OutlinedTextField(replyText, { if (!replySending && !adminSending) replyText = it }, placeholder = { Text("Reply to status…", color = Color.White.copy(alpha = 0.6f)) }, singleLine = true, shape = uiShapeFor(26),
                                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color.White.copy(alpha = 0.4f), unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
                                         focusedContainerColor = Color.Black.copy(alpha = 0.4f), unfocusedContainerColor = Color.Black.copy(alpha = 0.4f),
                                         focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White),
-                                    modifier = Modifier.weight(1f))
+                                    modifier = Modifier.weight(1f).onFocusChanged { replyFocused = it.isFocused })
                             }
                             val lockRepost: () -> Unit = {
                                 val snapItem = st
@@ -14195,7 +14260,13 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                                 }
                             }
                             if (replyText.isNotBlank()) {
-                                FilledIconButton(onClick = { onReply(group.first, st, replyText.trim()); replyText = "" }) {
+                                FilledIconButton(enabled = !replySending, onClick = {
+                                    replySending = true
+                                    onReply(group.first, st, replyText.trim()) { accepted ->
+                                        replySending = false
+                                        replyAccepted = accepted
+                                    }
+                                }) {
                                     AyxIcon(Icons.AutoMirrored.Filled.Send, "send")
                                 }
                             } else {
@@ -14288,17 +14359,18 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                                 }
                             }
                             if (TextAnimSettings.enabled.value) {
-                                AnimatedOutlinedField(replyText, { replyText = it }, placeholderText = "Reply to AyX…", singleLine = true, shape = uiShapeFor(26),
+                                AnimatedOutlinedField(replyText, { if (!replySending && !adminSending) replyText = it }, placeholderText = "Reply to AyX…", singleLine = true, shape = uiShapeFor(26),
                                     textColor = Color.White, hintColor = Color.White.copy(alpha = 0.6f), accentColor = Color.White,
                                     borderColor = Color.White.copy(alpha = 0.25f), focusedBorderColor = Color.White.copy(alpha = 0.4f),
                                     containerColor = Color.Black.copy(alpha = 0.4f),
+                                    onFocusChanged = { replyFocused = it.isFocused },
                                     modifier = Modifier.weight(1f))
                             } else {
-                                OutlinedTextField(replyText, { replyText = it }, placeholder = { Text("Reply to AyX…", color = Color.White.copy(alpha = 0.6f)) }, singleLine = true, shape = uiShapeFor(26),
+                                OutlinedTextField(replyText, { if (!replySending && !adminSending) replyText = it }, placeholder = { Text("Reply to AyX…", color = Color.White.copy(alpha = 0.6f)) }, singleLine = true, shape = uiShapeFor(26),
                                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color.White.copy(alpha = 0.4f), unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
                                         focusedContainerColor = Color.Black.copy(alpha = 0.4f), unfocusedContainerColor = Color.Black.copy(alpha = 0.4f),
                                         focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White),
-                                    modifier = Modifier.weight(1f))
+                                    modifier = Modifier.weight(1f).onFocusChanged { replyFocused = it.isFocused })
                             }
                             if (replyText.isNotBlank() || adminMediaUri != null) {
                                 FilledIconButton(
@@ -14313,7 +14385,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                                             }
                                             adminSending = false
                                             if (res.first) {
-                                                replyText = ""
+                                                replyAccepted = true
                                                 adminMediaUri = null
                                                 Toast.makeText(ctx, "✅ Reply sent · Tap AyX to open chat", Toast.LENGTH_SHORT).show()
                                             } else {
@@ -14548,6 +14620,7 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                 if (showViewers) StatusViewersSheet(listOfNotNull(st.id).ifEmpty { items.filter { it.mine }.mapNotNull { it.id } }, dpCache, onClose = { showViewers = false })
             }
         }
+        }
     }
 }
 
@@ -14564,6 +14637,7 @@ private fun ProfileScreen(
     onSaveName: (String) -> Unit,
     onSaveNote: (String) -> Unit,
 ) {
+    val nameFocus = remember { FocusRequester() }
     var name by remember { mutableStateOf(savedName) }
     var noteDraft by remember { mutableStateOf(savedNote) }
     var showNoteDlg by remember { mutableStateOf(false) }
@@ -14589,13 +14663,13 @@ private fun ProfileScreen(
                     modifier = Modifier
                         .widthIn(min = 96.dp, max = 230.dp)
                         .clip(RoundedCornerShape(22.dp))
-                        .clickable { noteDraft = savedNote; showNoteDlg = true },
+                        .clickable { nameFocus.requestFocus() },
                 ) {
                     Text(
-                        text = savedNote.ifBlank { "Note…" },
+                        text = savedName.ifBlank { "Your name" },
                         style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (savedNote.isNotBlank()) FontWeight.Medium else FontWeight.Normal,
-                        color = if (savedNote.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        fontWeight = if (savedName.isNotBlank()) FontWeight.Medium else FontWeight.Normal,
+                        color = if (savedName.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                         textAlign = TextAlign.Center,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -14651,15 +14725,18 @@ private fun ProfileScreen(
             }
         }
         Spacer(Modifier.height(14.dp))
-        Text(
-            text = savedName.ifBlank { "Your name" },
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = if (savedName.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(6.dp))
+        TextButton(onClick = { noteDraft = savedNote; showNoteDlg = true }) {
+            Text(
+                savedNote.ifBlank { "Add a note" },
+                style = MaterialTheme.typography.titleMedium,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f, fill = false),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(6.dp))
+            AyxIcon(Icons.Filled.Edit, "Edit note", modifier = Modifier.size(16.dp))
+        }
         if (number.isNotBlank()) {
             Surface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f)) {
                 Text(number, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -14670,7 +14747,7 @@ private fun ProfileScreen(
             Column(Modifier.padding(16.dp)) {
                 Text("DISPLAY NAME", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.height(6.dp))
-                OutlinedTextField(name, { name = it }, placeholder = { Text("Your name") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth(),
+                OutlinedTextField(name, { name = it }, placeholder = { Text("Your name") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth().focusRequester(nameFocus),
                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = AYX_GREEN, unfocusedBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)))
                 Text("Shows on your WhatsApp profile.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
             }
@@ -14680,12 +14757,7 @@ private fun ProfileScreen(
         Button(onClick = { if (name.isNotBlank()) onSaveName(name.trim()) }, enabled = nameChanged, modifier = Modifier.fillMaxWidth().height(50.dp), shape = uiShapeFor(14)) {
             AyxIcon(Icons.Filled.CheckCircle, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Save name")
         }
-        Spacer(Modifier.height(12.dp))
-        TextButton(onClick = { noteDraft = savedNote; showNoteDlg = true }) {
-            AyxIcon(Icons.Filled.Edit, null, modifier = Modifier.size(16.dp), tint = AYX_GREEN)
-            Spacer(Modifier.width(6.dp))
-            Text(if (savedNote.isBlank()) "Add a note / About" else "Edit note / About", color = AYX_GREEN)
-        }
+
     }
 
     if (showNoteDlg) {

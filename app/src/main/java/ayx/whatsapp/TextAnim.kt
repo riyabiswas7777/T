@@ -1091,6 +1091,7 @@ fun AnimatedOutlinedField(
     borderColor: Color = Color.Unspecified,
     focusedBorderColor: Color = Color.Unspecified,
     containerColor: Color = Color.Transparent,
+    onFocusChanged: (FocusState) -> Unit = {},
     leadingIcon: (@Composable () -> Unit)? = null,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -1119,7 +1120,7 @@ fun AnimatedOutlinedField(
                 modifier = Modifier.weight(1f),
                 maxLines = maxLines,
                 singleLine = singleLine,
-                onFocusChanged = { focused = it.isFocused },
+                onFocusChanged = { focused = it.isFocused; onFocusChanged(it) },
                 placeholderText = placeholderText,
                 textStyle = textStyle,
                 textColor = textColor,

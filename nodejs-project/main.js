@@ -627,7 +627,10 @@ function touchChat(jid, f) {
   if (!jid || jid === 'status@broadcast') return
   const prev = chatMap.get(jid) || { jid, name: '', chatName: '', lastTs: 0, lastText: '', lastFromMe: false, lastMediaType: '', archived: false, muted: false, unreadCount: 0 }
   const next = { ...prev, ...f, jid }
-  if (!f || !f.name || !String(f.name).trim()) next.name = prev.name || ''
+  const verifiedName = contacts.get(jid)?.verifiedName
+  if (verifiedName) next.verifiedName = verifiedName
+  if (!jid.endsWith('@g.us')) next.name = displayName(contacts.get(jid)?.name, verifiedName, f?.name, prev.name)
+  else if (!f?.name) next.name = prev.name || ''
   // Never move last-* BACKWARDS: history/older replays must not clobber
   // a newer last message already recorded for this chat.
   if (f && f.lastTs != null && f.lastTs < (prev.lastTs || 0)) {
@@ -639,7 +642,7 @@ function touchChat(jid, f) {
 }
 function chatsList() {
   return [...chatMap.values()].map(c => {
-    if (c && c.jid && !String(c.jid).endsWith('@g.us') && (!c.name || !String(c.name).trim())) {
+    if (c && c.jid && !String(c.jid).endsWith('@g.us') && !displayName(c.name)) {
       const nm = nameOf(c.jid)
       if (nm) return { ...c, name: nm }
     }
@@ -652,8 +655,8 @@ function applyBaileysChat(c) {
   const jid = canon(typeof c.id === 'string' ? c.id : String(c.id))
   if (!jid || jid === 'status@broadcast') return
   const ts = c.conversationTimestamp ? Number(c.conversationTimestamp) * 1000 : (c.timestamp ? Number(c.timestamp) * 1000 : 0)
-  const rawNm = c.name ? String(c.name).trim() : ''
-  const nm = (rawNm && rawNm !== '~') ? rawNm : (!jid.endsWith('@g.us') ? nameOf(jid) : '')
+  const nm = jid.endsWith('@g.us') ? String(c.name || '').trim()
+    : displayName(c.displayName, c.name, c.username, nameOf(jid))
   touchChat(jid, {
     ...(nm ? { name: nm } : {}),
     ...(ts ? { lastTs: ts } : {}),
@@ -831,7 +834,7 @@ function rememberName(jid, name) {
   if (!kj.endsWith('@g.us')) {
     for (const key of new Set([kj, baseJid(jid)].filter(Boolean))) {
       const c = chatMap.get(key)
-      if (c && (!c.name || !String(c.name).trim())) {
+      if (c && c.name !== s) {
         c.name = s
         chatMap.set(key, c)
         saveChatsDebounced()
@@ -1119,35 +1122,27 @@ function extractText(m) {
   return full
 }
 
-function savedContactNameOf(jid) {
-  const b = baseJid(jid)
-  if (!b || b.endsWith('@g.us')) return ''
-  const c0 = canon(b)
-  const alt = b.endsWith('@lid') ? lidToPn.get(b) : pnToLid.get(c0 || b)
-  for (const j of new Set([c0, b, alt].filter(Boolean))) {
-    const c = contacts.get(j)
-    const nm = c && c.name ? String(c.name).trim() : ''
-    if (nm && nm !== '~') return nm
+function displayName(...candidates) {
+  for (const value of candidates) {
+    if (typeof value !== 'string') continue
+    const s = value.trim()
+    if (!s || s === '~' || /^(unknown( contact)?|group)$/i.test(s)) continue
+    if (/^[+\d ().-]+$/.test(s) && s.replace(/\D/g, '').length >= 6) continue
+    if (/^[\d:.-]+@(s\.whatsapp\.net|lid)$/.test(s)) continue
+    return s
   }
   return ''
 }
 
 function resolveName(msg, jid) {
-  if (typeof msg === 'string') { jid = msg; msg = {} }   // (callers sometimes pass only the jid)
-  msg = msg || {}
-  const targetJid = baseJid(jid)
-  if (msg.key && msg.key.fromMe) return nameOf(targetJid) || ''
-  // v223: Better business name capture — check multiple locations
-  const raw = msg.pushName
-    || msg.verifiedBizName
-    || msg.key?.verifiedBizName
-    || msg.message?.verifiedBizName
-    || ''
-  const push = String(raw || '').trim()
-  const cleanPush = (push && push !== '~') ? push : ''
-  const saved = savedContactNameOf(targetJid)
-  if (cleanPush && !saved && targetJid && !targetJid.endsWith('@g.us')) rememberName(targetJid, cleanPush)
-  return saved || cleanPush || nameOf(targetJid) || ''
+  if (typeof msg === 'string') { jid = msg; msg = {} }
+  const target = baseJid(jid)
+  if (target && !target.endsWith('@g.us') && msg && !msg.key?.fromMe) {
+    const verified = displayName(msg.verifiedBizName, msg.key?.verifiedBizName, msg.message?.verifiedBizName)
+    const notify = displayName(msg.pushName)
+    if (verified || notify) upsertGatewayContact({ id: target, verifiedName: verified, notify })
+  }
+  return nameOf(target)
 }
 
 function matchReply(text) {
@@ -1239,7 +1234,7 @@ function migrateLid(lid, pn) {
     const cl = contacts.get(lid)
     if (cl) {
       const cp = contacts.get(pn) || { name: '', notify: '' }
-      contacts.set(pn, { name: cp.name || cl.name || '', notify: cp.notify || cl.notify || '' })
+      contacts.set(pn, { name: displayName(cp.name, cl.name), verifiedName: displayName(cp.verifiedName, cl.verifiedName), notify: displayName(cp.notify, cl.notify) })
     }
     const chLid = chatMap.get(lid)
     if (chLid) {
@@ -1282,9 +1277,8 @@ function nameOf(jid) {
   for (const j of new Set([c0, b, alt].filter(Boolean))) {
     const c = contacts.get(j)
     const ch = (!String(j).endsWith('@g.us') ? chatMap.get(j) : null)
-    const n = (c && (c.name || c.notify)) || nameStore[j] || (ch && ch.name) || ''
-    const s = n ? String(n).trim() : ''
-    if (s && s !== '~') return s
+    const name = displayName(c?.name, c?.verifiedName, ch?.verifiedName, c?.notify, nameStore[j], ch?.name)
+    if (name) return name
   }
   return ''
 }
@@ -1297,16 +1291,19 @@ function upsertGatewayContact(c) {
   const rawId = c.id || c.lid || c.phoneNumber || c.jid
   if (!rawId) return
   const jids = Array.from(new Set([rawId, c.phoneNumber, c.jid, canon(rawId)].filter(Boolean).map(x => baseJid(String(x)))))
-  const freshName = String(c.name || '').trim()
-  const freshNotify = String(c.notify || '').trim()
-  const freshVerified = String(c.verifiedName || c.verifiedBizName || '').trim()
   for (const j of jids) {
     if (!j || j === 'status@broadcast') continue
-    const prev = contacts.get(j) || { name: '', notify: '' }
-    const name = (freshName && freshName !== '~') ? freshName : (prev.name || '')
-    const notifyVal = (freshNotify && freshNotify !== '~') ? freshNotify : ((freshVerified && freshVerified !== '~') ? freshVerified : (prev.notify || ''))
-    contacts.set(j, { name, notify: notifyVal })
-    const best = name || notifyVal
+    const prev = contacts.get(j)
+    const chat = chatMap.get(j)
+    const name = displayName(c.name, prev?.name)
+    const verifiedName = displayName(c.verifiedName, c.verifiedBizName, prev?.verifiedName, chat?.verifiedName)
+    const notify = displayName(c.notify, c.username, prev?.notify)
+    contacts.set(j, { name, verifiedName, notify })
+    if (verifiedName && chat && chat.verifiedName !== verifiedName) {
+      chat.verifiedName = verifiedName
+      saveChatsDebounced()
+    }
+    const best = name || verifiedName || notify
     if (best) rememberName(j, best)
   }
 }
@@ -2855,7 +2852,10 @@ async function handleHistory({ messages, contacts: cts }) {
       const from0 = msg.key.remoteJid
       if (!from0) continue
       const from = from0 === 'status@broadcast' ? from0 : canon(from0)
-      if (msg.key.id && msgStore.has(msg.key.id) && from !== 'status@broadcast') continue   // already have it
+      if (msg.key.id && msgStore.has(msg.key.id) && from !== 'status@broadcast') {
+        if (msg.verifiedBizName && !msg.key.fromMe) resolveName(msg, from.endsWith('@g.us') ? msg.key.participant : from)
+        continue
+      }
       if (from === 'status@broadcast') {
         await ingestStatusMessage(msg)
         continue
@@ -3320,7 +3320,8 @@ app.post('/status/post_raw', (req, res) => {
             fs.copyFileSync(tmpPath, path.join(MEDIA_DIR, mediaName))
             const meJid = (sock && sock.user && sock.user.id) || 'me'
             statuses = statuses.filter(x => !(x.mine && x.id === id))
-            statuses.unshift({ sender: meJid, name: 'My Status', mine: true, id, text: caption, ts: Date.now(), mediaName, mediaType: type === 'video' ? 'video' : 'image', songTitle, songArtist })
+            const preview = r?.message?.videoMessage?.jpegThumbnail || r?.message?.imageMessage?.jpegThumbnail
+            statuses.unshift({ sender: meJid, name: 'My Status', mine: true, id, text: caption, ts: Date.now(), mediaName, thumb: preview ? Buffer.from(preview).toString('base64') : '', mediaType: type === 'video' ? 'video' : 'image', songTitle, songArtist })
             if (statuses.length > 120) statuses.length = 120
             _dataRev++
             saveStatusesDebounced()
@@ -3524,15 +3525,13 @@ app.get('/groupname', async (req, res) => {
 app.get('/contacts', (req, res) => {
   const byJid = new Map()
   const putName = (rawJid, candidate) => {
-    const nm = candidate ? String(candidate).trim() : ''
-    if (!nm || nm === '~') return
+    const nm = displayName(candidate)
+    if (!nm) return
     const jid = canon(rawJid) || baseJid(rawJid)
     if (!jid || !jid.endsWith('@s.whatsapp.net')) return
     if (!byJid.has(jid)) byJid.set(jid, nm)
   }
-  for (const [rawJid, c] of contacts) {
-    putName(rawJid, (c && (c.name || c.notify)) || nameStore[canon(rawJid)] || nameStore[rawJid] || '')
-  }
+  for (const rawJid of contacts.keys()) putName(rawJid, nameOf(rawJid))
   for (const rawJid of Object.keys(nameStore)) {
     putName(rawJid, nameStore[rawJid])
   }
@@ -4538,7 +4537,8 @@ app.post('/status/post', async (req, res) => {
           }
           const meJid = (sock && sock.user && sock.user.id) || 'me'
           statuses = statuses.filter(x => !(x.mine && x.id === id))
-          statuses.unshift({ sender: meJid, name: 'My Status', mine: true, id, text: caption, ts: Date.now(), mediaName, mediaType: type === 'video' ? 'video' : 'image', songTitle, songArtist })
+          const preview = r?.message?.videoMessage?.jpegThumbnail || r?.message?.imageMessage?.jpegThumbnail || jpegThumb
+          statuses.unshift({ sender: meJid, name: 'My Status', mine: true, id, text: caption, ts: Date.now(), mediaName, thumb: preview ? Buffer.from(preview).toString('base64') : '', mediaType: type === 'video' ? 'video' : 'image', songTitle, songArtist })
           if (statuses.length > 120) statuses.length = 120
           _dataRev++
           saveStatusesDebounced()
