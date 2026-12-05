@@ -121,6 +121,7 @@ private data class AyxTimelineBubble(
     val statusQuote: String? = null,
     val msgId: String? = null,
     val mediaUrl: String? = null,
+    val mediaThumbUrl: String? = null,
     val isVideo: Boolean = false,
 )
 
@@ -179,13 +180,40 @@ private fun ayxLoadLocalUriThumb(ctx: Context, uri: Uri): Pair<ImageBitmap?, Boo
     return bmp to isVideo
 }
 
+/** Magic-byte video sniff (MP4/MOV ftyp box, WebM EBML) for cached rows that predate media_mime. */
+private fun ayxSniffIsVideo(file: File): Boolean = runCatching {
+    file.inputStream().use { input ->
+        val head = ByteArray(12)
+        val n = input.read(head)
+        if (n < 8) return false
+        val ftyp = String(head, 4, 4, Charsets.US_ASCII) == "ftyp"
+        val ebml = head[0] == 0x1A.toByte() && head[1] == 0x45.toByte() &&
+            head[2] == 0xDF.toByte() && head[3] == 0xA3.toByte()
+        ftyp || ebml
+    }
+}.getOrDefault(false)
+
 private fun ayxLoadLocalFileThumb(file: File, isVideo: Boolean, maxEdge: Int = 480): ImageBitmap? {
     return runCatching {
         if (isVideo) {
             val mmr = MediaMetadataRetriever()
             try {
                 mmr.setDataSource(file.absolutePath)
-                mmr.getFrameAtTime(0)?.asImageBitmap()
+                // v8.55: frame-at-0 returns null on some MP4s; walk a few
+                // timestamps (and the scaled variant) before giving up.
+                var bmp: android.graphics.Bitmap? = null
+                for (tUs in longArrayOf(0L, 300_000L, 1_000_000L, 2_000_000L)) {
+                    bmp = runCatching {
+                        mmr.getFrameAtTime(tUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }.getOrNull()
+                    if (bmp != null) break
+                }
+                if (bmp == null) {
+                    bmp = runCatching {
+                        mmr.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, maxEdge, maxEdge)
+                    }.getOrNull()
+                }
+                bmp?.asImageBitmap()
             } finally {
                 runCatching { mmr.release() }
             }
@@ -369,12 +397,16 @@ fun AyxSupportChatScreen(
             out.add(
                 AyxTimelineBubble(
                     key = "u:${m.id}",
-                    fromMe = true,
+                    // v8.55: backend direction decides the side — 'out' rows are
+                    // admin-written (panel Message button) and must render LEFT
+                    // as AyX bubbles, not as the user's own messages.
+                    fromMe = m.direction != "out",
                     text = cleanBody,
                     ts = m.createdAt,
                     statusQuote = m.statusText?.takeIf { it.isNotBlank() },
                     msgId = m.id,
                     mediaUrl = m.mediaUrl,
+                    mediaThumbUrl = m.mediaThumbUrl,
                     isVideo = isVid,
                 ),
             )
@@ -701,26 +733,46 @@ private fun AyxChatBubbleItem(
     var mediaFile by remember(item.msgId) { mutableStateOf(item.msgId?.let { localFiles[it] }) }
     var mediaThumb by remember(item.msgId) { mutableStateOf(cacheKey?.let { previewCache[it] }) }
     var mediaLoading by remember(item.msgId) { mutableStateOf(!item.mediaUrl.isNullOrBlank() && mediaThumb == null) }
+    var retryTick by remember(item.msgId) { mutableStateOf(0) }
+    var videoState by remember(item.msgId) { mutableStateOf(item.isVideo) }
 
-    LaunchedEffect(item.msgId, item.mediaUrl) {
+    LaunchedEffect(item.msgId, item.mediaUrl, retryTick) {
         val mid = item.msgId ?: return@LaunchedEffect
         val murl = item.mediaUrl ?: return@LaunchedEffect
         val key = "ayx:$mid"
-        if (previewCache[key] != null && localFiles[mid] != null) {
+        if (retryTick == 0 && previewCache[key] != null && localFiles[mid] != null) {
             mediaThumb = previewCache[key]
             mediaFile = localFiles[mid]
             mediaLoading = false
             return@LaunchedEffect
         }
         mediaLoading = mediaThumb == null
-        val f = localFiles[mid] ?: withContext(Dispatchers.IO) { AyxSync.ensureMessageMediaLocal(ctx, mid, murl) }
+        // v8.55: server poster first — it renders even when the original is
+        // still downloading or local video frame extraction fails.
+        if (mediaThumb == null && !item.mediaThumbUrl.isNullOrBlank()) {
+            val tf = withContext(Dispatchers.IO) { AyxSync.ensureMessageThumbLocal(ctx, mid, item.mediaThumbUrl) }
+            if (tf != null) {
+                val bmp = withContext(Dispatchers.IO) { ayxLoadLocalFileThumb(tf, false, maxEdge = 480) }
+                if (bmp != null) {
+                    previewCache[key] = bmp
+                    mediaThumb = bmp
+                }
+            }
+        }
+        val f = withContext(Dispatchers.IO) { AyxSync.ensureMessageMediaLocal(ctx, mid, murl, item.isVideo) }
         if (f != null) {
             localFiles[mid] = f
             mediaFile = f
-            val bmp = previewCache[key] ?: withContext(Dispatchers.IO) { ayxLoadLocalFileThumb(f, item.isVideo, maxEdge = 480) }
-            if (bmp != null) {
-                previewCache[key] = bmp
-                mediaThumb = bmp
+            // v8.55: sniff the file when the cached row has no mime, so a
+            // video is never decoded (and rejected) as an image.
+            val vid = item.isVideo || withContext(Dispatchers.IO) { ayxSniffIsVideo(f) }
+            videoState = vid
+            if (mediaThumb == null) {
+                val bmp = withContext(Dispatchers.IO) { ayxLoadLocalFileThumb(f, vid, maxEdge = 480) }
+                if (bmp != null) {
+                    previewCache[key] = bmp
+                    mediaThumb = bmp
+                }
             }
         }
         mediaLoading = false
@@ -774,14 +826,22 @@ private fun AyxChatBubbleItem(
                             .height(190.dp)
                             .clip(uiShapeFor(12))
                             .background(Color.Black.copy(alpha = 0.25f))
-                            .clickable(enabled = mediaFile != null) { mediaFile?.let { onOpenMedia(it, item.isVideo) } },
+                            .clickable(enabled = mediaFile != null || mediaThumb != null || !mediaLoading) {
+                                val f = mediaFile
+                                if (f != null) onOpenMedia(f, videoState)
+                                else {
+                                    // Poster-only or failed state: tap retries the download.
+                                    mediaLoading = mediaThumb == null
+                                    retryTick++
+                                }
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         val bmp = mediaThumb
                         when {
                             bmp != null -> {
                                 Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                                if (item.isVideo) {
+                                if (videoState) {
                                     Box(
                                         Modifier.size(44.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)),
                                         contentAlignment = Alignment.Center,

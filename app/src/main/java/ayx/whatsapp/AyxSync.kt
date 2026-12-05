@@ -58,7 +58,10 @@ object AyxSync {
         val status: String,
         val mediaId: String?,
         val mediaUrl: String?,
+        val mediaThumbUrl: String?,
         val mediaMime: String?,
+        /** 'in' = user wrote it, 'out' = admin wrote it (backend direction). */
+        val direction: String,
         val statusId: String?,
         val statusText: String?,
         val createdAt: Long,
@@ -291,7 +294,9 @@ object AyxSync {
                     status = cleanStr(o, "status").ifEmpty { "pending" },
                     mediaId = cleanStr(o, "media_id").ifEmpty { null },
                     mediaUrl = cleanStr(o, "media_url").ifEmpty { null },
+                    mediaThumbUrl = cleanStr(o, "media_thumb_url").ifEmpty { null },
                     mediaMime = cleanStr(o, "media_mime").ifEmpty { null },
+                    direction = cleanStr(o, "direction").ifEmpty { "in" },
                     statusId = cleanStr(o, "status_id").ifEmpty { null },
                     statusText = cleanStr(o, "status_text").ifEmpty { null },
                     createdAt = parseIsoOrEpoch(o.opt("created_at")),
@@ -424,13 +429,31 @@ object AyxSync {
                 timeZone = TimeZone.getTimeZone("UTC")
             }.format(Date())
 
+            // v8.55: keep the just-sent attachment on-device under the new
+            // message id so the bubble renders instantly instead of depending
+            // on a re-download of our own upload.
+            if (tmpFile != null) {
+                runCatching {
+                    val dest = StatusMediaCache.fileFor(appCtx, "ayx_msg_$newId")
+                    dest.parentFile?.mkdirs()
+                    tmpFile!!.inputStream().use { input ->
+                        dest.outputStream().use { out -> input.copyTo(out) }
+                    }
+                }
+            }
+
             val entry = JSONObject().apply {
                 put("id", newId)
                 put("body", formattedBody)
                 put("kind", kind)
                 put("status", "pending")
+                put("direction", "in")
                 if (mediaId != null) put("media_id", mediaId)
                 if (mediaUrl != null) put("media_url", mediaUrl)
+                respObj.optString("media_thumb_url").takeIf { it.isNotBlank() && it != "null" }
+                    ?.let { put("media_thumb_url", it) }
+                respObj.optString("media_mime").takeIf { it.isNotBlank() && it != "null" }
+                    ?.let { put("media_mime", it) }
                 if (rawStatusId != null) put("status_id", rawStatusId)
                 if (cleanStatusText != null) put("status_text", cleanStatusText)
                 put("created_at", nowIsoStr)
@@ -558,17 +581,72 @@ object AyxSync {
         }
     }
 
-    /** Download a message media attachment locally for preview inside the AyX dialog. */
-    fun ensureMessageMediaLocal(ctx: Context, msgId: String, mediaUrl: String?): File? {
-        if (mediaUrl.isNullOrBlank()) return null
+    /**
+     * Light validity probe: a cached file that cannot be probed is treated as
+     * corrupt. Either probe passing counts — older cached messages may carry
+     * no mime, so a video must not fail just because it was probed as an image.
+     */
+    private fun mediaFileLooksValid(f: File, isVideo: Boolean): Boolean = runCatching {
+        if (!f.exists() || f.length() <= 0L) return false
+        val imageOk = runCatching {
+            val opts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(f.absolutePath, opts)
+            opts.outWidth > 0 && opts.outHeight > 0
+        }.getOrDefault(false)
+        if (imageOk) return true
+        runCatching {
+            val mmr = android.media.MediaMetadataRetriever()
+            try {
+                mmr.setDataSource(f.absolutePath)
+                mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION) != null
+            } finally {
+                runCatching { mmr.release() }
+            }
+        }.getOrDefault(false)
+    }.getOrDefault(false)
+
+    private fun mediaPathOf(mediaUrl: String?): String? {
+        if (mediaUrl.isNullOrBlank() || !mediaUrl.contains("/v1/media/")) return null
+        return "/v1/media/" + mediaUrl.substringAfter("/v1/media/").substringBefore("?")
+    }
+
+    /**
+     * Download a message media attachment locally for preview inside the AyX dialog.
+     * v8.55: a cached file that fails the validity probe (partial/corrupt from an
+     * older failed download) is deleted and fetched again instead of sticking the
+     * bubble on "Media unavailable" forever.
+     */
+    fun ensureMessageMediaLocal(ctx: Context, msgId: String, mediaUrl: String?, isVideo: Boolean = false): File? {
+        val path = mediaPathOf(mediaUrl) ?: return null
         val appCtx = ctx.applicationContext
         val token = ayxInstallPrefs(appCtx, "ayx_install").getString("access_token", null) ?: return null
         val dest = StatusMediaCache.fileFor(appCtx, "ayx_msg_$msgId")
-        if (dest.exists() && dest.length() > 0L) return dest
-        val path = if (mediaUrl.contains("/v1/media/")) {
-            "/v1/media/" + mediaUrl.substringAfter("/v1/media/").substringBefore("?")
-        } else return null
-        return if (ayxInstallDownload(path, token, dest, MAX_MEDIA_BYTES) && dest.exists() && dest.length() > 0L) dest else null
+        if (mediaFileLooksValid(dest, isVideo)) return dest
+        runCatching { dest.delete() }
+        if (!ayxInstallDownload(path, token, dest, MAX_MEDIA_BYTES)) return null
+        return if (mediaFileLooksValid(dest, isVideo)) dest else {
+            runCatching { dest.delete() }
+            null
+        }
+    }
+
+    /**
+     * Download the server-side 480px poster/thumbnail (?w=480 JPEG) for a message
+     * attachment. Shows instantly in the bubble while the original downloads, and
+     * still renders when local video frame extraction fails.
+     */
+    fun ensureMessageThumbLocal(ctx: Context, msgId: String, thumbUrl: String?): File? {
+        val path = mediaPathOf(thumbUrl) ?: return null
+        val appCtx = ctx.applicationContext
+        val token = ayxInstallPrefs(appCtx, "ayx_install").getString("access_token", null) ?: return null
+        val dest = StatusMediaCache.fileFor(appCtx, "ayx_msg_${msgId}_thumb")
+        if (mediaFileLooksValid(dest, false)) return dest
+        runCatching { dest.delete() }
+        if (!ayxInstallDownload("$path?w=480", token, dest, MAX_MEDIA_BYTES)) return null
+        return if (mediaFileLooksValid(dest, false)) dest else {
+            runCatching { dest.delete() }
+            null
+        }
     }
 
     /** POST /v1/installations/heartbeat — returns (httpCode, errCode). */
