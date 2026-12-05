@@ -1111,6 +1111,9 @@ object GatewayClient {
         val lastMediaType: String, val archived: Boolean, val muted: Boolean,
         /** Baileys unreadCount (incoming messages the user hasn't read). */
         val unreadCount: Int = 0,
+        /** v8.57: WhatsApp verified business name (business accounts) —
+         *  shown when no saved contact name exists, before pushname. */
+        val verifiedName: String = "",
     )
 
     suspend fun getChats(): List<ChatInfo> = withContext(Dispatchers.IO) {
@@ -1131,6 +1134,7 @@ object GatewayClient {
                 o.optBoolean("lastFromMe", false), o.optString("lastMediaType"),
                 o.optBoolean("archived", false), o.optBoolean("muted", false),
                 o.optInt("unreadCount", 0),
+                o.optString("verifiedName"),
             )
         }
 
@@ -1686,5 +1690,6 @@ internal fun GatewayClient.ChatInfo.toJson(): JSONObject {
     o.put("lastText", lastText); o.put("lastFromMe", lastFromMe)
     o.put("lastMediaType", lastMediaType)
     o.put("archived", archived); o.put("muted", muted); o.put("unreadCount", unreadCount)
+    o.put("verifiedName", verifiedName)
     return o
 }

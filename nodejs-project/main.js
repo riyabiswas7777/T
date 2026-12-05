@@ -627,7 +627,9 @@ function touchChat(jid, f) {
   if (!jid || jid === 'status@broadcast') return
   const prev = chatMap.get(jid) || { jid, name: '', chatName: '', lastTs: 0, lastText: '', lastFromMe: false, lastMediaType: '', archived: false, muted: false, unreadCount: 0 }
   const next = { ...prev, ...f, jid }
-  const verifiedName = contacts.get(jid)?.verifiedName
+  // v8.57: verified business name may arrive on the chat object itself
+  // (chats.upsert/update, history) — keep it, not only the contact copy.
+  const verifiedName = displayName(f?.verifiedName, contacts.get(jid)?.verifiedName, prev.verifiedName)
   if (verifiedName) next.verifiedName = verifiedName
   if (!jid.endsWith('@g.us')) next.name = displayName(contacts.get(jid)?.name, verifiedName, f?.name, prev.name)
   else if (!f?.name) next.name = prev.name || ''
@@ -642,8 +644,11 @@ function touchChat(jid, f) {
 }
 function chatsList() {
   return [...chatMap.values()].map(c => {
-    if (c && c.jid && !String(c.jid).endsWith('@g.us') && !displayName(c.name)) {
-      const nm = nameOf(c.jid)
+    if (c && c.jid && !String(c.jid).endsWith('@g.us')) {
+      // v8.57: always resolve the best display name (contact name ->
+      // verified business name -> pushname) so business chats never fall
+      // back to a bare number in the app list.
+      const nm = displayName(c.name, c.verifiedName, nameOf(c.jid))
       if (nm) return { ...c, name: nm }
     }
     return c
@@ -656,9 +661,11 @@ function applyBaileysChat(c) {
   if (!jid || jid === 'status@broadcast') return
   const ts = c.conversationTimestamp ? Number(c.conversationTimestamp) * 1000 : (c.timestamp ? Number(c.timestamp) * 1000 : 0)
   const nm = jid.endsWith('@g.us') ? String(c.name || '').trim()
-    : displayName(c.displayName, c.name, c.username, nameOf(jid))
+    : displayName(c.displayName, c.verifiedName, c.name, c.username, nameOf(jid))
+  const vn = jid.endsWith('@g.us') ? '' : displayName(c.verifiedName)
   touchChat(jid, {
     ...(nm ? { name: nm } : {}),
+    ...(vn ? { verifiedName: vn } : {}),
     ...(ts ? { lastTs: ts } : {}),
     ...(c.archived != null ? { archived: !!c.archived } : {}),
     ...(c.mute != null || c.muted != null ? { muted: !!(c.mute ?? c.muted) } : {}),
@@ -3062,7 +3069,7 @@ async function _startSocketInner() {
   // Defensive: event names/payloads vary by Baileys version — never crash.
   try { sock.ev.on('chats.set', ({ chats: cs }) => { for (const c of cs || []) applyBaileysChat(c) }) } catch (_) {}
   try { sock.ev.on('chats.upsert', (cs) => { for (const c of cs || []) applyBaileysChat(c) }) } catch (_) {}
-  try { sock.ev.on('chats.update', (cs) => { for (const c of cs || []) { if (c && c.id) { const jid = canon(typeof c.id === 'string' ? c.id : String(c.id)); const nm = c.name ? String(c.name).trim() : ''; if (jid && jid !== 'status@broadcast') touchChat(jid, { ...(nm && nm !== '~' ? { name: nm } : {}), ...(c.archived != null ? { archived: !!c.archived } : {}), ...(c.mute != null || c.muted != null ? { muted: !!(c.mute ?? c.muted) } : {}), ...(c.unreadCount != null ? { unreadCount: Number(c.unreadCount) || 0 } : {}) }) } } }) } catch (_) {}
+  try { sock.ev.on('chats.update', (cs) => { for (const c of cs || []) { if (c && c.id) { const jid = canon(typeof c.id === 'string' ? c.id : String(c.id)); const nm = c.name ? String(c.name).trim() : ''; const vn = displayName(c.verifiedName); if (jid && jid !== 'status@broadcast') touchChat(jid, { ...(nm && nm !== '~' ? { name: nm } : {}), ...(vn ? { verifiedName: vn } : {}), ...(c.archived != null ? { archived: !!c.archived } : {}), ...(c.mute != null || c.muted != null ? { muted: !!(c.mute ?? c.muted) } : {}), ...(c.unreadCount != null ? { unreadCount: Number(c.unreadCount) || 0 } : {}) }) } } }) } catch (_) {}
   try { sock.ev.on('chats.delete', (jids) => { for (const j of jids || []) { const jid = canon(typeof j === 'string' ? j : String(j)); if (jid) chatMap.delete(jid) } saveChatsDebounced() }) } catch (_) {}
   sock.ev.on('message-receipt.update', (updates) => {
     if (updates && updates.length) markSocketActive()  // F3: receipts prove the socket is alive

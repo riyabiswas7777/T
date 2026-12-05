@@ -1247,8 +1247,15 @@ private fun syncPushNamesIntoStore(msgs: List<GatewayClient.Msg>, chats: List<Ga
         }
     }
     for (c in chats) {
-        if (c.jid.endsWith("@g.us") || !isUsableWaName(c.name)) continue
-        ContactStore.put(c.jid, c.name.trim())
+        if (c.jid.endsWith("@g.us")) continue
+        // v8.57: seed the verified business name too — business chats often
+        // have no contact name/pushname, only the verified name.
+        val seed = when {
+            isUsableWaName(c.name) -> c.name.trim()
+            isUsableWaName(c.verifiedName) -> c.verifiedName.trim()
+            else -> continue
+        }
+        ContactStore.put(c.jid, seed)
     }
 }
 
@@ -1274,6 +1281,8 @@ private fun chatTitle(msgs: List<GatewayClient.Msg>, infoName: String? = null, i
         chat.endsWith("@lid") -> "Unknown contact"   // hidden WhatsApp id, not a phone number
         else -> { val n = chat.substringBefore("@").filter { it.isDigit() }; if (n.isNotBlank()) "+" + n else "Unknown" }
     }
+    // (infoName carries the gateway's best name — verified business name
+    // included via chatTitleOfRow/chatHeaderTitle below.)
 }
 
 /**
@@ -1308,6 +1317,7 @@ private fun chatHeaderTitle(jid: String, feedMsgs: List<GatewayClient.Msg>, chat
     }
     ContactStore.nameFor(jid)?.let { if (it.isNotBlank()) return it }
     chats.firstOrNull { it.jid == jid }?.let { info ->
+        if (isUsableWaName(info.verifiedName)) return info.verifiedName.trim()
         if (isUsableWaName(info.name)) return info.name.trim()
     }
     feedMsgs.firstOrNull { !it.fromMe && isUsableWaName(it.name) }?.let { return it.name.trim() }
@@ -4133,7 +4143,14 @@ private data class ChatRow(val jid: String, val msgs: List<GatewayClient.Msg>, v
 // sender name); without messages, the gateway's chat name / contact name.
 private fun chatTitleOfRow(row: ChatRow): String {
     if (row.jid == AyxSync.AYX_ADMIN_SENDER) return "AyX"
-    if (row.msgs.isNotEmpty()) return chatTitle(row.msgs, row.info?.name, row.info?.chatName)
+    // v8.57: name order — saved contact (inside chatTitle) -> verified
+    // business name -> gateway name -> pushname -> number.
+    val bestInfoName = when {
+        isUsableWaName(row.info?.verifiedName) -> row.info!!.verifiedName.trim()
+        isUsableWaName(row.info?.name) -> row.info!!.name.trim()
+        else -> row.info?.name
+    }
+    if (row.msgs.isNotEmpty()) return chatTitle(row.msgs, bestInfoName, row.info?.chatName)
     val jid = row.jid
     if (row.isGroup) {
         GroupNameStore.nameFor(jid)?.let { if (it.isNotBlank()) return it }
@@ -4142,6 +4159,7 @@ private fun chatTitleOfRow(row: ChatRow): String {
         return "Group"
     }
     ContactStore.nameFor(jid)?.let { if (it.isNotBlank()) return it }
+    if (isUsableWaName(row.info?.verifiedName)) return row.info!!.verifiedName.trim()
     if (isUsableWaName(row.info?.name)) return row.info!!.name.trim()
     return when {
         jid.endsWith("@lid") -> "Unknown contact"
@@ -4195,7 +4213,17 @@ private fun rememberHomeRows(messages: List<GatewayClient.Msg>, chats: List<Gate
                     tk.mediaUrl != null -> "image"
                     else -> null
                 }
-                synth.add(GatewayClient.Msg(AyxSync.AYX_ADMIN_SENDER, "AyX", true, txt, tk.createdAt, mediaType = mt, id = tk.id, status = 2))
+                // v8.57: backend direction decides ownership here too (same
+                // rule as the chat screen, v8.55) — admin-started rows
+                // (direction 'out') are AyX messages, NOT the user's own, so
+                // the list preview must not prefix them with "You: ".
+                // Tick status for own rows: server-synced = delivered (3);
+                // admin read/replied/closed = read (4).
+                val ownStatus = when (tk.status.lowercase()) {
+                    "read", "replied", "closed", "seen" -> 4
+                    else -> 3
+                }
+                synth.add(GatewayClient.Msg(AyxSync.AYX_ADMIN_SENDER, "AyX", tk.direction != "out", txt, tk.createdAt, mediaType = mt, id = tk.id, status = ownStatus))
                 for (rep in tk.replies) {
                     synth.add(GatewayClient.Msg(AyxSync.AYX_ADMIN_SENDER, "AyX", false, rep.body, rep.createdAt, id = rep.id))
                 }
@@ -4317,7 +4345,19 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
                         }
                         // No-message chats have no time yet — show nothing,
                         // never a 1970 epoch date.
-                        if (entry.lastTs > 0) Text(fmt(entry.lastTs), style = MaterialTheme.typography.labelSmall)
+                        // v8.57: delivery ticks for the last OUTGOING message,
+                        // WhatsApp-style, just before the time (same MsgTicks
+                        // rendering as the chat screen: clock / single /
+                        // double / blue double for read).
+                        if (entry.lastTs > 0) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                entry.lastMsg?.takeIf { it.fromMe }?.let { lm ->
+                                    MsgTicks(lm.status, MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Spacer(Modifier.width(3.dp))
+                                }
+                                Text(fmt(entry.lastTs), style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
                     }
                     // Unread badge (WhatsApp-style). 1:1 chats: Baileys
                     // unreadCount is a real server-maintained count — pass

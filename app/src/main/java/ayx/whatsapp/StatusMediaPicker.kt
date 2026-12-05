@@ -29,8 +29,10 @@ import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -78,6 +80,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.input.pointer.pointerInput
@@ -186,6 +189,21 @@ fun AyxStatusPickerSheet(
     // springs back to 0 instead of closing.
     val sheetOffset = remember { Animatable(0f) }
     val dragScope = rememberCoroutineScope()
+    // v8.57 (user: "smoothly niche se upar aayga, directly nhi"): the sheet
+    // used to appear instantly. entryFrac starts at 1 (sheet fully below
+    // its resting spot by its own height) and animates to 0 on open;
+    // close() animates back to 1 before dismissing so it slides down too.
+    val entryFrac = remember { Animatable(1f) }
+    var sheetHeightPx by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        entryFrac.animateTo(0f, tween(durationMillis = 280, easing = FastOutSlowInEasing))
+    }
+    fun close() {
+        dragScope.launch {
+            entryFrac.animateTo(1f, tween(durationMillis = 220, easing = FastOutSlowInEasing))
+            onDismiss()
+        }
+    }
     val dragHandle = Modifier.pointerInput(Unit) {
         detectVerticalDragGestures(
             onDragStart = { },
@@ -196,7 +214,7 @@ fun AyxStatusPickerSheet(
             },
             onDragEnd = {
                 dragScope.launch {
-                    if (sheetOffset.value > 150f) onDismiss()
+                    if (sheetOffset.value > 150f) close()
                     else sheetOffset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
                 }
             },
@@ -206,7 +224,7 @@ fun AyxStatusPickerSheet(
         )
     }
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { close() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         val win = (LocalView.current.parent as? DialogWindowProvider)?.window
@@ -221,12 +239,13 @@ fun AyxStatusPickerSheet(
         }
         Box(
             Modifier.fillMaxSize()
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDismiss() },
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { close() },
             contentAlignment = Alignment.BottomCenter,
         ) {
             Surface(
                 Modifier.fillMaxWidth().fillMaxHeight(0.62f)
-                    .graphicsLayer { translationY = sheetOffset.value }
+                    .onSizeChanged { sheetHeightPx = it.height }
+                    .graphicsLayer { translationY = sheetOffset.value + entryFrac.value * sheetHeightPx }
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { },
                 shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -243,7 +262,7 @@ fun AyxStatusPickerSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text("New Story", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
-                            IconButton(onClick = onDismiss) { AyxIcon(Icons.Filled.Close, "close", tint = MaterialTheme.colorScheme.onSurface) }
+                            IconButton(onClick = { close() }) { AyxIcon(Icons.Filled.Close, "close", tint = MaterialTheme.colorScheme.onSurface) }
                         }
                     }
             // v283 (user order 2026-11-15): the camera button lives at the
