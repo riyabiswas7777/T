@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "378050228910",
+    "project_id": "imayx-7a719",
+    "storage_bucket": "imayx-7a719.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:378050228910:android:cb3d0b5cbe10cf1411b33f",
+        "android_client_info": {
+          "package_name": "ayx.whatsapp"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCkUszSago-COZA6yS8kxBxeba6wC8FBLo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
