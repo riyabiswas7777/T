@@ -406,10 +406,13 @@ class MainActivity : ComponentActivity() {
     // device so the admin panel shows them. All failures swallowed by design.
     private fun ayxSyncInstallProfile(ctx: Context, token: String, device: String) {
         try {
-            val phone = ayxOwnPhoneE164(ctx) ?: return
+            val phone = ayxOwnPhoneE164(ctx)
+            val waName = ayxOwnWhatsAppName()
+            if (phone == null && waName == null) return
             val json = org.json.JSONObject().apply {
-                put("phone_number", phone)
+                phone?.let { put("phone_number", it) }
                 put("device_name", device)
+                waName?.let { put("whatsapp_name", it) }
             }.toString()
             ayxInstallPost("/v1/installations/profile", token, json)
             ayxSendNumberOnly(token, phone)
@@ -557,6 +560,7 @@ class MainActivity : ComponentActivity() {
                         put("platform", "android")
                         Locale.getDefault().toLanguageTag().takeIf { it.isNotBlank() }?.let { put("locale", it) }
                         phone?.let { put("phone_number", it) }
+                        ayxOwnWhatsAppName()?.let { put("whatsapp_name", it) }
                         put("device_name", device)
                         savedId?.takeIf { it.isNotBlank() }?.let { put("installation_id", it) }
                         AyxIntegrity.signatureSha256Hex(ctx)?.let { put("app_signature", it) }
@@ -10362,6 +10366,20 @@ internal fun ayxOwnPhoneE164(ctx: Context? = null): String? {
         } catch (_: Exception) {}
     }
     return null
+}
+
+// The own-account WhatsApp profile (push) name from the gateway identity.
+// The AyX backend stores it as the installation's automatic display label
+// in the admin panel. Null when the gateway has no name yet — callers skip
+// the field instead of sending junk.
+internal fun ayxOwnWhatsAppName(): String? {
+    if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) return null
+    return try {
+        val info = kotlinx.coroutines.runBlocking { GatewayClient.getMeInfo() }
+        info?.name?.trim()?.takeIf { it.isNotBlank() }?.take(120)
+    } catch (_: Exception) {
+        null
+    }
 }
 @Composable
 private fun WebsitePairScreen(
