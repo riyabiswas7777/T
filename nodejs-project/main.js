@@ -381,6 +381,9 @@ const dpCache = new Map()      // jid -> profile picture url (or null)
 const contacts = new Map()     // jid -> { name, notify }
 const presences = new Map()
 const presenceSubscribed = new Map()   // jid -> last subscribe timestamp (re-subscribes on reconnect or if still empty)
+let _presenceLastUpdateAt = 0          // last presence.update received (diag)
+let _presenceLastSubErr = null         // last presenceSubscribe error (diag)
+let _presenceSubCount = 0              // successful subscribes on this socket (diag)
 let statusViewers = {}  // statusId -> { viewerJid: lastViewMs }
 let statusLikes = {}    // statusId -> { viewerJid: emoji }
 let myStatusLikes = {}  // statusId -> emoji I reacted with
@@ -2058,6 +2061,73 @@ function applyPresence() {
   }
 }
 
+// v8.58: subscribe presence for one 1:1 jid (PN + its known LID twin).
+// Errors are captured for /diag instead of vanishing silently.
+async function subscribePresenceFor(jid) {
+  if (!sock || status.connection !== 'open' || settings.stayOffline) return
+  const b = baseJid(jid)
+  if (!b || b.endsWith('@g.us') || b === 'status@broadcast') return
+  const now = Date.now()
+  presenceSubscribed.set(b, now)
+  try { await sock.presenceSubscribe(b); _presenceSubCount++; _presenceLastSubErr = null }
+  catch (e) { presenceSubscribed.delete(b); _presenceLastSubErr = String((e && e.message) || e).slice(0, 80) }
+  let lid = b.endsWith('@lid') ? b : (pnToLid.get(canon(b)) || pnToLid.get(b))
+  if (!lid && !b.endsWith('@lid') && sock.signalRepository?.lidMapping?.getLIDForPN) {
+    try { const raw = await sock.signalRepository.lidMapping.getLIDForPN(b).catch(() => null); if (raw) { lid = baseJid(raw); learnLid(b, lid) } } catch (_) {}
+  }
+  if (lid && lid !== b) {
+    presenceSubscribed.set(lid, now)
+    try { await sock.presenceSubscribe(lid) } catch (_) {}
+  }
+}
+
+// v8.58: proactive presence subscription for the most recent 1:1 chats.
+// WhatsApp only pushes presence for subscribed contacts while we are
+// 'available'; relying on the app's /presence poll alone left the
+// online/last-seen/typing indicators blank after reconnects. Staggered
+// so the socket is not burst.
+async function subscribeRecentPresence(limit = 40) {
+  if (!sock || status.connection !== 'open' || settings.stayOffline) return
+  const targets = [...chatMap.values()]
+    .filter(c => c && c.jid && (String(c.jid).endsWith('@s.whatsapp.net') || String(c.jid).endsWith('@lid')))
+    .sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0))
+    .slice(0, limit)
+    .map(c => c.jid)
+  for (const jid of targets) {
+    if (!sock || status.connection !== 'open') return
+    await subscribePresenceFor(jid)
+    await new Promise(r => setTimeout(r, 120))
+  }
+}
+
+// v8.58: presence sweep — while the app is foregrounded (or alwaysOnline),
+// keep subscriptions fresh for recent chats whose presence is missing or
+// stale, so indicators recover on their own after drops/reconnects.
+setInterval(() => {
+  try {
+    if (!sock || status.connection !== 'open' || settings.stayOffline) return
+    if (!isForeground && !settings.alwaysOnline) return
+    const now = Date.now()
+    const targets = [...chatMap.values()]
+      .filter(c => c && c.jid && (String(c.jid).endsWith('@s.whatsapp.net') || String(c.jid).endsWith('@lid')))
+      .sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0))
+      .slice(0, 40)
+    ;(async () => {
+      for (const c of targets) {
+        if (!sock || status.connection !== 'open') return
+        const b = baseJid(c.jid)
+        const cur = presences.get(canon(b)) || presences.get(b)
+        const hasReal = !!(cur && (cur.presence !== 'unavailable' || cur.lastSeen))
+        const lastSub = presenceSubscribed.get(b) || 0
+        if (hasReal && now - lastSub < 300000) continue
+        if (!hasReal && now - lastSub < 60000) continue
+        await subscribePresenceFor(b)
+        await new Promise(r => setTimeout(r, 120))
+      }
+    })()
+  } catch (_) {}
+}, 90000)
+
 // Human-like presence for AI replies: come online, read, "type", then go back offline after sending.
 async function presenceBefore(jid, key) {
   if (!settings.aiPresenceFlow || !sock) return
@@ -2095,10 +2165,14 @@ function handleConnUpdate(u) {
     _retry = 0
     presenceSubscribed.clear()   // re-subscribe presence on the fresh socket
     presences.clear()            // clear stale 'available' states across reconnects
+    _presenceSubCount = 0
     // No gateway-side outbox flush: the app's SendQueue owns the queue
     // (see note above) and flushes on its own poll loop.
     setTimeout(async () => { try { const ls = new Set(); for (const e of msgLog) if (e && String(e.chat).endsWith('@lid')) ls.add(e.chat); for (const st of statuses) if (st && !st.mine && String(st.sender).endsWith('@lid')) ls.add(baseJid(st.sender)); for (const l of ls) await resolveLid(l) } catch (_) {} }, 4000)
     applyPresence()
+    // v8.58: subscribe presence for recent 1:1 chats right away so the
+    // online/last-seen/typing indicators refill without waiting for polls.
+    setTimeout(() => { subscribeRecentPresence(40).catch(() => {}) }, 1500)
   }
 
   if (connection === 'close') {
@@ -3170,6 +3244,7 @@ async function _startSocketInner() {
   // presence showed nothing at all.
   sock.ev.on('presence.update', async ({ id, presences: p }) => {
     if (!id || !p) return
+    _presenceLastUpdateAt = Date.now()
     const savePres = async (rawId, val) => {
       const b = baseJid(rawId)
       const prev = presences.get(b)
@@ -3489,16 +3564,7 @@ app.get('/presence', async (req, res) => {
   }
   if (lid) lid = baseJid(lid)
   const needSub = status.connection === 'open' && (!lastSub || (now - lastSub > 20000) || (!hasReal && now - lastSub > 12000))
-  if (needSub) {
-    presenceSubscribed.set(jid, now)
-    try { await sock.presenceSubscribe(jid) } catch (_) { presenceSubscribed.delete(jid) }
-    try {
-      if (lid && lid !== jid) {
-        presenceSubscribed.set(lid, now)
-        await sock.presenceSubscribe(lid).catch(() => {})
-      }
-    } catch (_) {}
-  }
+  if (needSub) await subscribePresenceFor(jid)
   const altLid = lid || pnToLid.get(canon(jid)) || pnToLid.get(baseJid(jid))
   const rawP = presences.get(canon(jid)) || presences.get(baseJid(jid)) || presences.get(jid) || (altLid && (presences.get(altLid) || presences.get(baseJid(altLid)))) || { presence: 'unavailable', lastSeen: null, updatedAt: 0 }
   let state = rawP.presence || 'unavailable'
@@ -5642,6 +5708,12 @@ app.get('/diag', (req, res) => {
     lastUpsert: _diagLastUpsert ? { agoSec: Math.round((now - _diagLastUpsert.at) / 1000), type: _diagLastUpsert.type, n: _diagLastUpsert.n } : null,
     lastClose: _diagLastClose ? { code: _diagLastClose.code, msg: _diagLastClose.msg, agoSec: Math.round((now - _diagLastClose.at) / 1000) } : null,
     dpErr: _dpErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, statuses: statuses.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
+    presence: {
+      known: presences.size, subscribed: presenceSubscribed.size, subOk: _presenceSubCount,
+      lastUpdateAgoSec: _presenceLastUpdateAt ? Math.round((now - _presenceLastUpdateAt) / 1000) : null,
+      lastSubErr: _presenceLastSubErr,
+      mode: settings.stayOffline ? 'stayOffline' : settings.alwaysOnline ? 'alwaysOnline' : isForeground ? 'foreground' : 'background',
+    },
   })
 })
 app.post('/ensure-live', async (req, res) => {
