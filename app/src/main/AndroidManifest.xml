@@ -44,8 +44,8 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher_round"
+        android:icon="@mipmap/ic_launcher_ax_aurora"
+        android:roundIcon="@mipmap/ic_launcher_ax_aurora"
         android:label="WhatsAyX"
         android:supportsRtl="true"
         android:theme="@style/Theme.WAGateway"
@@ -57,10 +57,6 @@
             android:exported="true"
             android:theme="@style/Theme.WhatsAyX.Starting"
             android:windowSoftInputMode="adjustResize">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -77,15 +73,11 @@
             </intent-filter>
         </activity>
 
-        <!-- v298: alternate app icons (Settings → Appearance → App Icon).
-             Each alias is a separate launcher entry pointing at MainActivity;
-             only one component (MainActivity or one alias) is enabled at a
-             time — AppIconManager toggles them. All start disabled except
-             MainActivity itself. -->
-        <activity-alias
+        <activity
             android:name=".IconAxAurora"
-            android:targetActivity=".MainActivity"
-            android:enabled="false"
+            android:theme="@style/SplashIconAxAurora"
+            android:windowSoftInputMode="adjustResize"
+            android:enabled="true"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_ax_aurora"
             android:roundIcon="@mipmap/ic_launcher_ax_aurora"
@@ -94,10 +86,11 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity-alias>
-        <activity-alias
+        </activity>
+        <activity
             android:name=".IconAyxAurora"
-            android:targetActivity=".MainActivity"
+            android:theme="@style/SplashIconAyxAurora"
+            android:windowSoftInputMode="adjustResize"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_ayx_aurora"
@@ -107,10 +100,11 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity-alias>
-        <activity-alias
+        </activity>
+        <activity
             android:name=".IconAyxGreen"
-            android:targetActivity=".MainActivity"
+            android:theme="@style/SplashIconAyxGreen"
+            android:windowSoftInputMode="adjustResize"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_ayx_green"
@@ -120,10 +114,11 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity-alias>
-        <activity-alias
+        </activity>
+        <activity
             android:name=".IconAxPeri"
-            android:targetActivity=".MainActivity"
+            android:theme="@style/SplashIconAxPeri"
+            android:windowSoftInputMode="adjustResize"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_ax_peri"
@@ -133,10 +128,11 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity-alias>
-        <activity-alias
+        </activity>
+        <activity
             android:name=".IconAyxPeri"
-            android:targetActivity=".MainActivity"
+            android:theme="@style/SplashIconAyxPeri"
+            android:windowSoftInputMode="adjustResize"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_ayx_peri"
@@ -146,10 +142,11 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity-alias>
-        <activity-alias
+        </activity>
+        <activity
             android:name=".IconAxGreen"
-            android:targetActivity=".MainActivity"
+            android:theme="@style/SplashIconAxGreen"
+            android:windowSoftInputMode="adjustResize"
             android:enabled="false"
             android:exported="true"
             android:icon="@mipmap/ic_launcher_ax_green"
@@ -159,7 +156,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity-alias>
+        </activity>
 
         <!-- v307: PLAIN background service (v292-style lifecycle). v306
              made it a foreground service, but the user ordered BOTH

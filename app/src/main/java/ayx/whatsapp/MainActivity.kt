@@ -356,7 +356,7 @@ internal fun dialogBg(): Color {
     return if (dark) Color(0xFF0A0A0A) else Color(0xFFFFFFFF)
 }
 
-class MainActivity : ComponentActivity() {
+open class MainActivity : ComponentActivity() {
     // v199: notification permission was REMOVED at the user's order (no
     // manifest entry, no request here) — new-message + reminder
     // notifications stopped with it. v234 re-added the manifest entry,
@@ -650,16 +650,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        // v304: Orion-store system splash — installSplashScreen() BEFORE
-        // super.onCreate() so the OS hands over at the first frame. The
-        // system splash now SHOWS the animated icon (teal blob springs
-        // open, AyX X pops in, 900ms, hardware-accelerated on the
-        // RenderThread). Hold only until the local chat cache is ready
-        // (capped at 950ms, min 650ms so the icon animation is visible)
-        // so the first frame after the splash is the chat list, never a
-        // skeleton — and the splash never blocks startup on Node or
-        // network. Exit is the Orion M3 motion: icon scales 1.6x over
-        // 320ms on the M3 emphasized easing, view fades to 0 over 320ms.
+        val launchIcon = AppIconManager.getCurrentIcon(this)
+        setTheme(launchIcon.splashTheme)
+        if (android.os.Build.VERSION.SDK_INT >= 31) splashScreen.setSplashScreenTheme(launchIcon.splashTheme)
         installSplashScreen().apply {
             val t0 = android.os.SystemClock.elapsedRealtime()
             setKeepOnScreenCondition {
@@ -2886,6 +2879,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
     AyxAnimatedScreen(targetState = storyView) { shownSender ->
         shownSender?.let { sender ->
             StatusViewer(
+                onNotify = ::notify,
                 statuses = allStatuses,
                 startSender = sender,
                 dpCache = dpCache,
@@ -2927,6 +2921,14 @@ fun GatewayApp(updateBlur: Boolean = false) {
             )
         }
     }
+    }
+    toast?.let { message ->
+        Box(Modifier.fillMaxSize().zIndex(200f), contentAlignment = Alignment.BottomCenter) {
+            Surface(color = MaterialTheme.colorScheme.inverseSurface, shape = uiShapeFor(8),
+                modifier = Modifier.navigationBarsPadding().padding(bottom = 90.dp)) {
+                Text(message, Modifier.padding(12.dp, 8.dp), color = MaterialTheme.colorScheme.inverseOnSurface)
+            }
+        }
     }
     if (showMyStatusSheet) {
         MyStatusSheet(
@@ -3652,6 +3654,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
                     // saved number) gets no back button; back exits as before.
                     onBack = if (AccountStore.activeId() == "2" && AccountStore.numberFor("1") != null) ({ switchAccount("1") }) else null) }
                 slotScreen == "settings" -> settingsPageState.SaveableStateProvider(slotPage) { Box(Modifier.padding(pad)) { SettingsScreen(status, settings, page = slotPage, onPage = { settingsPage = it }, wallpaperVersion = wallpaperVersion,
+                    onApiSaved = { settings = it },
                     onToggle = { patch -> scope.launch { runCatching { GatewayClient.patchSettings(patch) }.onSuccess { settings = it }.onFailure { notify("save failed: " + (it.message ?: "gateway busy")) } } },
                     onRules = { r -> scope.launch { runCatching { GatewayClient.setRules(r) }.onSuccess { settings = it }.onFailure { notify("save failed: " + (it.message ?: "gateway busy")) } } },
                     onLogout = { scope.launch { GatewayClient.logout(); ChatCache.clear(ctx); SessionMigration.purgePublic(ctx); notify("logged out") } }, ctx = ctx,
@@ -3793,12 +3796,6 @@ fun GatewayApp(updateBlur: Boolean = false) {
                             Spacer(Modifier.height(2.dp)); Text("Status", color = if (chatsPage == 1) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (chatsPage == 1) FontWeight.SemiBold else FontWeight.Normal)
                         }
                     }
-                }
-            }
-            toast?.let {
-                Surface(color = MaterialTheme.colorScheme.inverseSurface, shape = uiShapeFor(8),
-                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 90.dp)) {
-                    Text(it, Modifier.padding(12.dp, 8.dp), color = MaterialTheme.colorScheme.inverseOnSurface)
                 }
             }
             if (showSetName && openChat != null) {
@@ -4712,7 +4709,7 @@ private fun ChatDetail(
             val romanize = TranslateStore.lang.contains("roman", true)
             val t = GatewayClient.translate(m.text, TranslateStore.lang, romanize)
             if (t != null) TranslateStore.cache[id] = t
-            else Toast.makeText(ctx, "Translate failed — check your Groq key", Toast.LENGTH_SHORT).show()
+            else Toast.makeText(ctx, "Translation failed. Check your AI provider and selected models.", Toast.LENGTH_SHORT).show()
         }
     }
     fun onTranslateMsg(m: GatewayClient.Msg) {
@@ -6762,16 +6759,16 @@ private fun AlbumBubble(
 // sub-page title shown in the top app bar (single source of the back arrow)
 private fun settingsTitle(page: String): String = when (page) {
     "general" -> "General"; "autoreply" -> "Auto-reply"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
-    "imageai" -> "Image AI"; "aimemory" -> "AI Memory"; "voice" -> "AI Voice"; "font" -> "App font"; "emoji" -> "Emoji"
+    "apiconfig" -> "API configuration"; "imageai" -> "Image AI"; "aimemory" -> "AI Memory"; "voice" -> "AI Voice"; "font" -> "App font"; "emoji" -> "Emoji"
     "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "bluranim" -> "Blur & Animation"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
 }
 // parent page for nested back (Wallpaper & Glass Bubbles under Chat Settings; Image AI / AI Memory / Voice under AI Assistant; Font / Emoji / Text Animation / Message Motion / Icon Style / Blur & Animation under Appearance)
-private fun settingsParent(page: String): String = when (page) { "wallpaper", "glassbubbles" -> "chat"; "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; else -> "home" }
+private fun settingsParent(page: String): String = when (page) { "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; else -> "home" }
 
 @Composable
 private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient.Settings, page: String, onPage: (String) -> Unit, wallpaperVersion: Int,
     onToggle: (JSONObject) -> Unit, onRules: (List<GatewayClient.Rule>) -> Unit, onLogout: () -> Unit, ctx: Context,
-    onSaveName: (String) -> Unit,
+    onApiSaved: (GatewayClient.Settings) -> Unit, onSaveName: (String) -> Unit,
     onPickWallpaper: () -> Unit, onRemoveWallpaper: () -> Unit, onPickPhoto: () -> Unit,
     dpCache: MutableMap<String, ImageBitmap?>, messages: List<GatewayClient.Msg>,
     onOpenAyxChat: () -> Unit = {}) {
@@ -6785,7 +6782,8 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
             "emoji" -> SettingsSubPage { EmojiSettings(ctx) }
             "autoreply" -> SettingsSubPage { AutoReplySection(settings, onToggle, onRules) }
             "broadcast" -> SettingsSubPage { BroadcastScreen(ctx) }
-            "ai" -> SettingsSubPage { AiSettings(settings, onToggle, messages, dpCache, onOpenImageAi = { onPage("imageai") }, onOpenMemory = { onPage("aimemory") }) }
+            "apiconfig" -> SettingsSubPage { AiApiSettings(settings, onApiSaved, onToggle) }
+            "ai" -> SettingsSubPage { AiSettings(settings, onToggle, messages, dpCache, onOpenApi = { onPage("apiconfig") }, onOpenImageAi = { onPage("imageai") }, onOpenMemory = { onPage("aimemory") }) }
             "imageai" -> SettingsSubPage { ImageAiSettings(settings, onToggle, ctx) }
             "aimemory" -> AiMemoryScreen()   // has its OWN scroll — must NOT be wrapped in SettingsSubPage
             "voice" -> VoicePickerScreen(settings, onToggle, ctx)
@@ -7528,12 +7526,15 @@ private fun AutoReplySection(settings: GatewayClient.Settings, onToggle: (JSONOb
 }
 
 @Composable
-private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit, messages: List<GatewayClient.Msg>, dpCache: MutableMap<String, ImageBitmap?>, onOpenImageAi: () -> Unit, onOpenMemory: () -> Unit) {
+private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit, messages: List<GatewayClient.Msg>, dpCache: MutableMap<String, ImageBitmap?>, onOpenApi: () -> Unit, onOpenImageAi: () -> Unit, onOpenMemory: () -> Unit) {
     val ctx = LocalContext.current
     var showExcludePicker by remember { mutableStateOf(false) }
     fun setExcludes(list: List<String>) { onToggle(JSONObject().put("aiExcludeJids", org.json.JSONArray(list.distinct()))) }
 
-    Text("Powered by Groq AI", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
+    SettingsGroup("Provider") {
+        ActionRow(Icons.Filled.Settings, CAT_AI, "API configuration",
+            if (settings.customAi.active) "Custom · " + settings.customAi.models.joinToString() else "Default", onOpenApi)
+    }
 
     // MAIN box — the three reply types + group
     SettingsGroup("Replies") {
@@ -7728,61 +7729,68 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
             title = "Exclude chats", action = "Exclude")
     }
 
-    var url by remember { mutableStateOf(settings.aiApiUrl) }
-    var key by remember { mutableStateOf(settings.aiApiKey) }
-    var model by remember { mutableStateOf(settings.aiModel) }
-    var sys by remember { mutableStateOf(settings.aiSystemPrompt) }
-    var showKey by remember { mutableStateOf(false) }
-    fun saveApi() {
-        onToggle(JSONObject().put("aiApiUrl", url.trim()).put("aiApiKey", key.trim()).put("aiModel", model.trim())
-            .put("aiSystemPrompt", sys))
-        // v168: keep the app-side encrypted copy (AiKeyStore) in sync for the
-        // features that call the AI directly (Reschedule, lyrics fallback) —
-        // the gateway returns only a mask since v167. save() itself ignores
-        // blanks and masks, so an untouched (masked) field can't corrupt it.
-        AiKeyStore.save(ctx, key)
-        Toast.makeText(ctx, "AI settings saved", Toast.LENGTH_SHORT).show()
-    }
-    StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            // header row: title left, Save button on the right
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("API configuration (text/voice)", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                FilledTonalButton(onClick = { saveApi() }) { Text("Save") }
-            }
-            LinkRow(Icons.Filled.Language, Color(0xFF4DD07A), "Get Groq key", "console.groq.com → tap to create key") { openUrl(ctx, "https://console.groq.com/keys") }
-            OutlinedTextField(url, { url = it }, label = { Text("API URL (text/voice)") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(key, { key = it }, label = { Text("API key") }, singleLine = true, shape = uiShapeFor(14),
-                visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                trailingIcon = { IconButton(onClick = { showKey = !showKey }) { AyxIcon(if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, "toggle key") } },
-                modifier = Modifier.fillMaxWidth())
-            // v168: explicit key removal. Since v167 a blank field on save
-            // means "keep the stored key", so removal needs its own signal:
-            // "aiApiKeyClear": true tells the gateway to wipe the stored key,
-            // and the app-side encrypted copy (AiKeyStore) is wiped with it.
-            if (key.isNotBlank()) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = {
-                        onToggle(JSONObject().put("aiApiKey", "").put("aiApiKeyClear", true))
-                        AiKeyStore.clear(ctx)
-                        key = ""
-                        Toast.makeText(ctx, "API key removed", Toast.LENGTH_SHORT).show()
-                    }) { Text("Remove key", color = AYX_RED) }
-                }
-            }
-            OutlinedTextField(model, { model = it }, label = { Text("Model (text)") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(sys, { sys = it }, label = { Text("System prompt (optional)") }, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
-        }
-    }
-
     // AI Lyrics — multiple API configs with automatic failover (tried IN ORDER).
-    SettingsGroup("AI Lyrics") {
+    if (!settings.customAi.active) SettingsGroup("AI Lyrics") {
         AiLyricsSettings(settings, onToggle)
     }
 
     // AI image edit (OpenRouter) — client-side key used by the status editor's AI Edit.
-    SettingsGroup("AI image edit") {
+    if (!settings.customAi.active) SettingsGroup("AI image edit") {
         AiSettingsFields(ctx, dark = false, onSaved = {})
+    }
+}
+
+@Composable
+private fun AiApiSettings(settings: GatewayClient.Settings, onSaved: (GatewayClient.Settings) -> Unit, onToggle: (JSONObject) -> Unit) {
+    val ctx = LocalContext.current
+    ApiConfiguration(settings.customAi, save = { patch -> onSaved(GatewayClient.patchSettings(patch)) }) {
+        var url by remember { mutableStateOf(settings.aiApiUrl) }
+        var key by remember { mutableStateOf(settings.aiApiKey) }
+        var model by remember { mutableStateOf(settings.aiModel) }
+        var sys by remember { mutableStateOf(settings.aiSystemPrompt) }
+        var showKey by remember { mutableStateOf(false) }
+        fun saveApi() {
+            onToggle(JSONObject().put("aiApiUrl", url.trim()).put("aiApiKey", key.trim()).put("aiModel", model.trim())
+                .put("aiSystemPrompt", sys))
+            // v168: keep the app-side encrypted copy (AiKeyStore) in sync for the
+            // features that call the AI directly (Reschedule, lyrics fallback) —
+            // the gateway returns only a mask since v167. save() itself ignores
+            // blanks and masks, so an untouched (masked) field can't corrupt it.
+            AiKeyStore.save(ctx, key)
+            Toast.makeText(ctx, "AI settings saved", Toast.LENGTH_SHORT).show()
+        }
+        StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // header row: title left, Save button on the right
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Default text and voice provider", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                    FilledTonalButton(onClick = { saveApi() }) { Text("Save") }
+                }
+                LinkRow(Icons.Filled.Language, Color(0xFF4DD07A), "Get Groq key", "console.groq.com → tap to create key") { openUrl(ctx, "https://console.groq.com/keys") }
+                OutlinedTextField(url, { url = it }, label = { Text("API URL (text/voice)") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(key, { key = it }, label = { Text("API key") }, singleLine = true, shape = uiShapeFor(14),
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = { IconButton(onClick = { showKey = !showKey }) { AyxIcon(if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, "toggle key") } },
+                    modifier = Modifier.fillMaxWidth())
+                // v168: explicit key removal. Since v167 a blank field on save
+                // means "keep the stored key", so removal needs its own signal:
+                // "aiApiKeyClear": true tells the gateway to wipe the stored key,
+                // and the app-side encrypted copy (AiKeyStore) is wiped with it.
+                if (key.isNotBlank()) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = {
+                            onToggle(JSONObject().put("aiApiKey", "").put("aiApiKeyClear", true))
+                            AiKeyStore.clear(ctx)
+                            key = ""
+                            Toast.makeText(ctx, "API key removed", Toast.LENGTH_SHORT).show()
+                        }) { Text("Remove key", color = AYX_RED) }
+                    }
+                }
+                OutlinedTextField(model, { model = it }, label = { Text("Model (text)") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(sys, { sys = it }, label = { Text("System prompt (optional)") }, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
+            }
+        }
+
     }
 }
 
@@ -8173,6 +8181,15 @@ private fun ImageAiSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
     var showKey by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<String?>(null) }
+    if (settings.customAi.active) {
+        Text("Image reading uses your custom provider and selected models.")
+        Button(enabled = !testing, onClick = {
+            testing = true
+            scope.launch { testResult = fmtVisionTest(GatewayClient.visionTest()); testing = false }
+        }) { Text(if (testing) "Testing…" else "Test Image AI") }
+        testResult?.let { Text(it) }
+        return
+    }
     fun saveVision() {
         onToggle(JSONObject()
             .put("aiVisionModel", vision.trim()).put("aiVisionApiUrl", visionUrl.trim()).put("aiVisionApiKey", visionKey.trim())
@@ -12449,7 +12466,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
         onApply = { cropped -> editedBytes = cropped; cropOpen = false },
         onCancel = { cropOpen = false })
     if (showAiSettingsDlg) AiSettingsDialog(ctx, onClose = { showAiSettingsDlg = false })
-    if (showGroqDlg) GroqKeyDialog(ctx, onClose = { showGroqDlg = false })
+    if (showGroqDlg) LyricsApiDialog(onClose = { showGroqDlg = false })
     if (translateOpen) AiLyricsTranslateSheet(song?.title ?: "", songLyrics,
         onApply = { translatedLyrics = it; translatedActive = true; translateOpen = false },
         onCancel = { translateOpen = false },
@@ -12682,7 +12699,7 @@ private fun AiLyricsTranslateSheet(songTitle: String, lyrics: List<Pair<Long, St
                 }
                 if (needKey) {
                     Spacer(Modifier.height(6.dp))
-                    Text("Add an API in Settings → AI Assistant → AI Lyrics.", color = Color(0xFFFFB84D), style = MaterialTheme.typography.bodySmall)
+                    Text("Add a provider in Settings → AI Assistant → API configuration.", color = Color(0xFFFFB84D), style = MaterialTheme.typography.bodySmall)
                     TextButton(onClick = onOpenApiSettings) { Text("Open API settings", color = Color.White) }
                 }
                 if (error != null) {
@@ -12715,72 +12732,21 @@ private fun AiLyricsTranslateSheet(songTitle: String, lyrics: List<Pair<Long, St
 
 /** In-context API-key entry for translation (Groq-compatible). Saves via [GatewayClient.patchSettings]; the full page lives in Settings → AI Assistant. */
 @Composable
-private fun GroqKeyDialog(ctx: Context, onClose: () -> Unit) {
+private fun LyricsApiDialog(onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var url by remember { mutableStateOf(Env.GROQ_CHAT_URL) }
-    var key by remember { mutableStateOf("") }
-    var model by remember { mutableStateOf("openai/gpt-oss-20b") }
-    var showKey by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
-    var err by remember { mutableStateOf<String?>(null) }
-    Dialog(onDismissRequest = onClose) {
-        Surface(shape = uiShapeFor(18), color = Color(0xFF161616)) {
-            Column(Modifier.padding(18.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("API settings", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                Text("Translation uses your own AI key (also saved to Settings → AI Assistant → AI Lyrics, where you can add backup APIs for automatic failover). It is stored on this device and sent only to your API URL.",
-                    color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(url, { url = it }, label = { Text("API URL", color = Color.White.copy(alpha = 0.6f)) }, singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White,
-                        focusedBorderColor = Color.White.copy(alpha = 0.4f), unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
-                        focusedLabelColor = Color.White.copy(alpha = 0.7f), unfocusedLabelColor = Color.White.copy(alpha = 0.5f)),
-                    modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(key, { key = it }, label = { Text("API key", color = Color.White.copy(alpha = 0.6f)) }, singleLine = true,
-                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = { TextButton(onClick = { showKey = !showKey }) { Text(if (showKey) "Hide" else "Show", color = IOS_BLUE) } },
-                    colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White,
-                        focusedBorderColor = Color.White.copy(alpha = 0.4f), unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
-                        focusedLabelColor = Color.White.copy(alpha = 0.7f), unfocusedLabelColor = Color.White.copy(alpha = 0.5f)),
-                    modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(model, { model = it }, label = { Text("Model", color = Color.White.copy(alpha = 0.6f)) }, singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White,
-                        focusedBorderColor = Color.White.copy(alpha = 0.4f), unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
-                        focusedLabelColor = Color.White.copy(alpha = 0.7f), unfocusedLabelColor = Color.White.copy(alpha = 0.5f)),
-                    modifier = Modifier.fillMaxWidth())
-                if (err != null) Text(err!!, color = Color(0xFFFF8A80), style = MaterialTheme.typography.bodySmall)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onClose) { Text("Cancel", color = Color.White.copy(alpha = 0.7f)) }
-                    Spacer(Modifier.size(8.dp))
-                    Button(onClick = {
-                        if (key.isBlank()) { err = "Paste your API key first."; return@Button }
-                        err = null; saving = true
-                        scope.launch {
-                            val ok = runCatching {
-                                // Keep the main AI-reply keys as before, AND upsert this key as the
-                                // first "Groq" entry in the AI Lyrics failover list.
-                                val cur = runCatching { GatewayClient.getSettings() }.getOrNull()
-                                val list = (cur?.aiLyricsApis ?: emptyList()).toMutableList()
-                                val entry = GatewayClient.LyricApi("Groq", url.trim(), key.trim(), model.trim())
-                                val idx = list.indexOfFirst { it.name.equals("Groq", ignoreCase = true) }
-                                if (idx >= 0) list[idx] = entry else list.add(0, entry)
-                                val arr = org.json.JSONArray()
-                                list.forEach { arr.put(lyricApiJson(it)) }
-                                GatewayClient.patchSettings(JSONObject().put("aiApiUrl", url.trim()).put("aiApiKey", key.trim()).put("aiModel", model.trim()).put("aiLyricsApis", arr))
-                            }.isSuccess
-                            saving = false
-                            if (ok) {
-                                // v168: this dialog writes a REAL aiApiKey to the
-                                // gateway — mirror it into the app-side encrypted
-                                // copy (AiKeyStore) for direct AI calls.
-                                AiKeyStore.save(ctx, key.trim())
-                                Toast.makeText(ctx, "API settings saved", Toast.LENGTH_SHORT).show(); onClose()
-                            }
-                            else err = "Could not reach the gateway — is AyX connected?"
-                        }
-                    }, enabled = !saving) { Text(if (saving) "Saving…" else "Save") }
+    var settings by remember { mutableStateOf<GatewayClient.Settings?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) { runCatching { GatewayClient.getSettings() }.onSuccess { settings = it }.onFailure { error = it.message } }
+    AlertDialog(onDismissRequest = onClose, title = { Text("API configuration") }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            settings?.let { current ->
+                AiApiSettings(current, onSaved = { settings = it }) { patch ->
+                    scope.launch { runCatching { GatewayClient.patchSettings(patch) }.onSuccess { settings = it }.onFailure { error = it.message } }
                 }
             }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
-    }
+    }, confirmButton = { TextButton(onClick = onClose) { Text("Done") } })
 }
 
 /** Manual lyrics entry (used when the provider has no lyrics for a song). */
@@ -13662,7 +13628,7 @@ private data class RepostTarget(
 )
 
 @Composable
-private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: String, dpCache: MutableMap<String, ImageBitmap?>, onDownload: (GatewayClient.StatusItem) -> Unit, onDeleteStatus: (String) -> Unit, onReply: (String, GatewayClient.StatusItem, String, (Boolean) -> Unit) -> Unit, onSeen: (GatewayClient.StatusItem) -> Unit, onForwardStatus: (String) -> Unit = {}, onOpenChat: ((String) -> Unit)? = null, onRefreshStatuses: () -> Unit = {}, onOpenAyxChat: () -> Unit = {}, onOpenAyxUpdates: () -> Unit = {}, onClose: () -> Unit, startStatusId: String? = null) {
+private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClient.StatusItem>, startSender: String, dpCache: MutableMap<String, ImageBitmap?>, onDownload: (GatewayClient.StatusItem) -> Unit, onDeleteStatus: (String) -> Unit, onReply: (String, GatewayClient.StatusItem, String, (Boolean) -> Unit) -> Unit, onSeen: (GatewayClient.StatusItem) -> Unit, onForwardStatus: (String) -> Unit = {}, onOpenChat: ((String) -> Unit)? = null, onRefreshStatuses: () -> Unit = {}, onOpenAyxChat: () -> Unit = {}, onOpenAyxUpdates: () -> Unit = {}, onClose: () -> Unit, startStatusId: String? = null) {
     val groups = remember(statuses) {
         statuses.groupBy { it.sender }.entries
             .sortedWith(compareByDescending<Map.Entry<String, List<GatewayClient.StatusItem>>> { e -> e.value.any { it.mine } }.thenByDescending { e -> e.value.maxOf { it.ts } })
@@ -14402,12 +14368,12 @@ private fun StatusViewer(statuses: List<GatewayClient.StatusItem>, startSender: 
                                             viewerScope.launch {
                                                 val (ok, err) = GatewayClient.reactStatus(sid, group.first, if (nextLiked) "💚" else "")
                                                 if (ok) {
-                                                    Toast.makeText(ctx, if (nextLiked) "Liked status 💚" else "Like removed", Toast.LENGTH_SHORT).show()
+                                                    onNotify(if (nextLiked) "Liked status 💚" else "Like removed")
                                                     onRefreshStatuses()
                                                 } else {
                                                     likedState[sid] = !nextLiked
                                                     StatusData.setLiked(sid, !nextLiked, if (!nextLiked) "💚" else "")
-                                                    Toast.makeText(ctx, err.ifBlank { "Couldn't send like" }, Toast.LENGTH_SHORT).show()
+                                                    onNotify(err.ifBlank { "Couldn't send like" })
                                                 }
                                             }
                                         },

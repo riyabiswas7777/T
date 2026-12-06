@@ -33,6 +33,7 @@ const AUTH_DIR = process.env.WAGW_AUTH_DIR || './auth'
 // where it has always been. Account 2 sets WAGW_DATA_DIR to its own folder
 // so its messages/chats/lidmap never mix with account 1.
 const DATA_DIR = process.env.WAGW_DATA_DIR || path.dirname(AUTH_DIR)
+const customAI = require('./custom-ai').createCustomAI(DATA_DIR)
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json')
 const MEDIA_DIR = process.env.WAGW_MEDIA_DIR || path.join(DATA_DIR, 'media')
 const MESSAGES_FILE = path.join(DATA_DIR, 'messages.json')
@@ -1370,7 +1371,13 @@ let _aiActive = 0; const _aiWait = []
 async function aiSlot() { if (_aiActive < 2) { _aiActive++; return } await new Promise(r => _aiWait.push(r)); _aiActive++ }
 function aiRelease() { _aiActive--; const n = _aiWait.shift(); if (n) n() }
 
+function hasTextAI() { return customAI.active || !!(settings.aiApiUrl && settings.aiApiKey) }
+
 async function chatComplete(model, messages) {
+  if (customAI.active) {
+    await aiSlot()
+    try { return await customAI.chat(messages) } catch (_) { return null } finally { aiRelease() }
+  }
   await aiSlot()
   try {
     for (let attempt = 1; attempt <= 5; attempt++) {
@@ -1443,7 +1450,7 @@ function contactContext(jid) {
 
 async function aiReply(jid, force, currentText, langHint) {
   // force = called from voice/image path, which has its own enable toggle (don't require the master text toggle)
-  if (!settings.aiReplyEnabled || !settings.aiApiUrl || !settings.aiApiKey) return null   // master toggle OFF = no AI reply anywhere
+  if (!settings.aiReplyEnabled || !hasTextAI()) return null   // master toggle OFF = no AI reply anywhere
   // forward the REAL recent conversation (both sides) so Groq replies in context, not generic
   let history = (settings.aiFullContext === false) ? histMsgs(jid) : fullChatContext(jid, 18)
   // currentText = the actual message to answer NOW (voice transcript). It may not be in msgLog (voice has no
@@ -1475,9 +1482,10 @@ function groupDailyCount(jid) { const e = groupDaily.get(jid); return (!e || e.d
 function incGroupDaily(jid) { const d = _today(); const e = groupDaily.get(jid); if (!e || e.date !== d) groupDaily.set(jid, { date: d, count: 1 }); else e.count++ }
 
 async function groupAiReply(jid, explicit) {
-  if ((!explicit && !settings.aiReplyEnabled) || !settings.aiApiUrl || !settings.aiApiKey) return null
+  if ((!explicit && !settings.aiReplyEnabled) || !hasTextAI()) return null
   const history = (settings.aiFullContext === false) ? histMsgs(jid, 9) : fullChatContext(jid, 12)
   const sys = sysWith('You are a friendly, witty member of a WhatsApp group chat. Reply briefly and naturally like a real person, in 1-2 short lines. Be relevant to what was just said, warm and casual.')
+  if (customAI.active) return chatComplete(null, [{ role: 'system', content: sys }, ...history])
   try {
     const res = await fetch(settings.aiApiUrl, {
       method: 'POST',
@@ -1496,11 +1504,17 @@ function apiBase() { return String(settings.aiApiUrl || '').replace(/\/chat\/com
 
 // Groq Whisper: turn a saved voice note into text. Returns the transcript or null.
 async function transcribeMedia(name) {
-  if (!settings.aiApiKey) return null
+  if (!customAI.active && !settings.aiApiKey) return null
   try {
     const p = path.join(MEDIA_DIR, name)
     if (!fs.existsSync(p)) return null
     const buf = fs.readFileSync(p)
+    if (customAI.active) return await customAI.run('/audio/transcriptions', model => {
+      const form = new FormData()
+      form.append('file', new Blob([buf]), name)
+      form.append('model', model)
+      return form
+    }, async res => (await res.json()).text?.trim())
     const fd = new FormData()
     fd.append('file', new Blob([buf]), name)
     fd.append('model', 'whisper-large-v3')
@@ -1625,6 +1639,10 @@ async function resolveGeminiModels(url, key) {
 
 // shared provider loop over a ready data URL (used by both real replies and the self-test)
 async function visionAskDataUrl(dataUrl, sys, userText) {
+  if (customAI.active) return chatComplete(null, [
+    { role: 'system', content: sys },
+    { role: 'user', content: [{ type: 'text', text: userText }, { type: 'image_url', image_url: { url: dataUrl } }] },
+  ])
   for (const prov of visionProviders()) {
     let models = prov.models
     // for Gemini, ask the key what it actually supports and try those first
@@ -1648,6 +1666,11 @@ const VISION_TEST_B64 = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAYEBQYFBAYGBQYHBwYIChA
 
 // run the current Image-AI setup against the built-in test image and report EXACTLY what each provider said
 async function visionSelfTest() {
+  if (customAI.active) {
+    const text = await visionAskDataUrl('data:image/jpeg;base64,' + VISION_TEST_B64,
+      'Describe the test image briefly.', 'Which shapes and text are visible?')
+    return { ok: !!text, via: 'Custom provider', text, report: [], error: text ? undefined : 'None of the selected models could read this image.' }
+  }
   const provs = visionProviders()
   if (!provs.length) return { ok: false, error: 'No image provider set. Image AI me Gemini/OpenRouter ka URL + key daal ke Save kar.', report: [] }
   const dataUrl = 'data:image/jpeg;base64,' + VISION_TEST_B64
@@ -1724,7 +1747,7 @@ async function visionReply(jid, name, caption) {
   // model reply "ye kya garbled message hai" — so if OCR is junk, send nothing instead of nonsense.
   const ocrText = await ocrImage(name)
   const words = (ocrText.match(/[A-Za-z]{3,}/g) || [])
-  if (words.length >= 3 && settings.aiApiUrl && settings.aiApiKey) {
+  if (words.length >= 3 && hasTextAI()) {
     const r = await chatComplete(settings.aiModel || 'openai/gpt-oss-20b', [
       { role: 'system', content: sysWith() },
       { role: 'user', content: 'Someone sent you an image. The text detected inside it is: "' + ocrText.slice(0, 600) + '". Reply in ONE short casual line as if you just glanced at their picture. Do NOT say it is garbled, confusing, or that you cannot understand it.' },
@@ -1744,6 +1767,7 @@ async function describeAsPrompt(name) {
 // /create command: free, unlimited text-to-image via Pollinations (no API key needed). Returns a JPEG buffer.
 async function generateImage(prompt) {
   try {
+    if (customAI.active) return await customAI.image(prompt)
     const seed = Math.floor(Math.random() * 1e6)
     const url = (process.env.AYX_POLLINATIONS_IMAGE_URL || 'https://image.pollinations.ai/prompt/') + encodeURIComponent(prompt) +
       '?width=1024&height=1024&nologo=true&model=flux&seed=' + seed
@@ -1970,6 +1994,14 @@ function pollyFallback(voice) {
 // a real voice note via the encoder. langOverride ('hi-IN'/'bn-IN') forces the spoken language.
 async function synthVoice(text, voice, langOverride) {
   if (!text) return null
+  if (customAI.active) {
+    try {
+      const data = await customAI.run('/audio/speech',
+        model => ({ model, input: text, voice: 'alloy', response_format: 'wav' }),
+        async res => Buffer.from(await res.arrayBuffer()))
+      return finalizeVoice(data)
+    } catch (_) { return null }
+  }
   const v = voice || 'Arista-PlayAI'
   // target language: explicit override → native script of the text → default Hindi (this user base)
   const lang = langOverride || ttsLangCode(text) || 'hi-IN'
@@ -4897,6 +4929,7 @@ app.post('/cleardata', async (req, res) => {
       for (const k of Object.keys(statusViewers)) delete statusViewers[k]
       for (const k of Object.keys(statusLikes)) delete statusLikes[k]
       wipeDirContents(MEDIA_DIR)
+      customAI.configure({ remove: true })
       for (const F of [MESSAGES_FILE, STATUS_FILE, NAMES_FILE, SETTINGS_FILE, GROUP_SUBJECTS_FILE, CHATS_FILE, RAWSTORE_FILE, STATUS_RAW_FILE, PROFILE_FILE, STATUS_VIEWERS_FILE, STATUS_LIKES_FILE, STATUS_DELETED_FILE, INITIAL_SYNC_FILE]) { try { fs.rmSync(F, { force: true }) } catch (_) {} }
       savedProfile = { name: '', bio: '', bioSetAt: 0, lastRemoteBio: '' }
       _statusRawOrder.length = 0
@@ -4952,12 +4985,26 @@ function maskKey(v) {
   return '••••••••' + (s.length >= 4 ? s.slice(-4) : '')
 }
 function redactedSettings() {
-  const out = { ...settings }
+  const out = { ...settings, customAi: customAI.describe() }
   for (const f of SETTINGS_KEY_FIELDS) out[f] = maskKey(settings[f])
   return out
 }
 function isMaskOrBlank(f, v) { return v === '' || v === maskKey(settings[f]) }
 
+app.post('/ai/models', async (req, res) => {
+  try { res.json(await customAI.discover(req.body.base, req.body.key)) }
+  catch (e) { res.status(400).json({ error: e.message || 'Could not list models.' }) }
+})
+app.post('/ai/custom/chat', async (req, res) => {
+  try { res.json({ text: await customAI.chat(req.body.messages) }) }
+  catch (e) { res.status(400).json({ error: e.message }) }
+})
+app.post('/ai/custom/edit', async (req, res) => {
+  try {
+    const image = await customAI.image(req.body.prompt, Buffer.from(req.body.jpeg, 'base64'))
+    res.json({ image: image.toString('base64') })
+  } catch (e) { res.status(400).json({ error: e.message }) }
+})
 app.get('/settings', (req, res) => res.json(redactedSettings()))
 app.get('/visiontest', async (req, res) => {
   try { res.json(await visionSelfTest()) }
@@ -4973,13 +5020,14 @@ app.get('/voicecheck', async (req, res) => {
     if (v && v.buf) {
       const isVN = v.ptt === true && /ogg/i.test(v.mime || '')
       return res.json({
-        ok: true, provider: voice.startsWith('sarvam:') ? 'sarvam' : 'groq', voice,
+        ok: true, provider: customAI.active ? 'custom' : voice.startsWith('sarvam:') ? 'sarvam' : 'groq', voice,
         opusEncoder: opusEnc, voiceNote: isVN, mime: v.mime, bytes: v.buf.length,
         message: isVN
           ? '✅ A real voice note will be made (OGG/Opus) — it plays directly on the recipient\'s WhatsApp. You can select this voice.'
           : ('⚠️ Audio will be made, but as a normal audio file (not a voice-note recording). ' + (opusEnc ? "The provider didn't return WAV." : "The Opus encoder didn't load.")),
       })
     }
+    if (customAI.active) return res.json({ ok: false, message: 'None of the selected models could produce speech.' })
     // failed → report the provider error
     if (voice.startsWith('sarvam:')) {
       const se = String(_sarvamErr || '')
@@ -5032,7 +5080,7 @@ app.post('/translate', async (req, res) => {
     const lang = String((req.body && req.body.lang) || 'English')
     const romanize = !!(req.body && req.body.romanize)
     if (!text.trim()) return res.json({ ok: false, error: 'no text' })
-    if (!settings.aiApiUrl || !settings.aiApiKey) return res.json({ ok: false, error: 'Add a Groq key in API configuration first.' })
+    if (!hasTextAI()) return res.json({ ok: false, error: 'Set up a provider in AI Assistant → API configuration.' })
     const sys = romanize
       ? 'You are a transliteration engine. Rewrite the user message in English (Latin) letters, keeping the SAME language and words (do not translate the meaning). Keep any word that is already in English/Latin letters EXACTLY as-is. Output ONLY the transliterated text — no notes, keep emojis and @mentions as-is.'
       : ('You are a translation engine. Translate the user message into ' + lang + '. Output ONLY the translation text — no quotes, no notes. Keep emojis and @mentions as-is.')
@@ -5133,6 +5181,10 @@ app.post('/translatelines', async (req, res) => {
     const ovModel = (ov && ov.model && String(ov.model).trim()) ? String(ov.model).trim() : null
     const lyricApi = ovApi || ((settings.aiApiUrl && settings.aiApiKey) ? { url: settings.aiApiUrl, key: settings.aiApiKey } : null)
     const lyricModel = ovModel || (settings.aiModel || 'openai/gpt-oss-20b')
+    async function completeLyrics(messages) {
+      if (customAI.active) return { text: await customAI.chat(messages) }
+      return chatCompleteApi(lyricApi, lyricModel, messages)
+    }
     const NATIVE = /[ऀ-ൿ]/        // any native Indic script
     const DEVA = /[ऀ-ॿ]/ // Devanagari (Hindi/Marathi)
     const GURU = /[\u0A00-\u0A7F]/ // Gurmukhi (Punjabi)
@@ -5144,10 +5196,10 @@ app.post('/translatelines', async (req, res) => {
       // 2) any line still in a native script NEITHER Devanagari NOR Gurmukhi (Bengali/Tamil/Telugu…) → AI if we have a key
       const remain = []
       work.forEach((l, i) => { if (NATIVE.test(l)) remain.push(i) })
-      if (remain.length && lyricApi) {
+      if (remain.length && (customAI.active || lyricApi)) {
         const sys = 'You transliterate song lyrics into English (Latin) letters, keeping the SAME language and words — do NOT translate the meaning. Any word already in English/Latin letters MUST stay EXACTLY as-is. Input is numbered lines "N| text". Return EXACTLY one line per input as "N| <result>" — same numbers, order and count, no commentary.'
         const numbered = remain.map(i => (i + 1) + '| ' + work[i]).join('\n')
-        const rr = await chatCompleteApi(lyricApi, lyricModel, [{ role: 'system', content: sys }, { role: 'user', content: numbered }])
+        const rr = await completeLyrics([{ role: 'system', content: sys }, { role: 'user', content: numbered }])
         let out = rr.text || null
         if (out) {
           out = out.replace(/```[a-z]*\n?/gi, '').trim()
@@ -5160,10 +5212,10 @@ app.post('/translatelines', async (req, res) => {
     }
 
     // translate (meaning) → needs the AI
-    if (!lyricApi) return res.json({ ok: false, error: 'no AI key' })
+    if (!customAI.active && !lyricApi) return res.json({ ok: false, error: 'no AI key' })
     const sys = 'You translate song lyrics into ' + lang + '. Input is numbered lines "N| text". Return EXACTLY one line per input as "N| <translation>" — same numbers, same order, same count, no extra lines, no commentary.'
     const numbered = lines.map((l, i) => (i + 1) + '| ' + l).join('\n')
-    const rr = await chatCompleteApi(lyricApi, lyricModel, [{ role: 'system', content: sys }, { role: 'user', content: numbered }])
+    const rr = await completeLyrics([{ role: 'system', content: sys }, { role: 'user', content: numbered }])
     if (!rr.text) return res.json({ ok: false, error: rr.error || 'failed' })
     let out = rr.text.replace(/```[a-z]*\n?/gi, '').trim()
     const map = {}
@@ -5174,6 +5226,10 @@ app.post('/translatelines', async (req, res) => {
 })
 app.post('/settings', (req, res) => {
   const b = req.body || {}
+  if (b.customAi) {
+    try { customAI.configure(b.customAi) }
+    catch (e) { return res.status(400).json({ error: e.message }) }
+  }
   if (typeof b.alwaysOnline === 'boolean') settings.alwaysOnline = b.alwaysOnline
   if (typeof b.autoRead === 'boolean') settings.autoRead = b.autoRead
   if (typeof b.hideStatusRead === 'boolean') settings.hideStatusRead = b.hideStatusRead

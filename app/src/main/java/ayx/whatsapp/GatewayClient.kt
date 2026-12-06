@@ -49,6 +49,7 @@ object GatewayClient {
     /** One AI Lyrics translate API config (OpenAI-compatible chat-completions endpoint). List order = failover try order. */
     data class LyricApi(val name: String = "", val url: String = "", val key: String = "", val model: String = "")
     data class Settings(
+        val customAi: CustomAiProfile = CustomAiProfile(),
         val alwaysOnline: Boolean = false,
         val autoRead: Boolean = false,
         val autoReplyEnabled: Boolean = false,
@@ -443,8 +444,7 @@ object GatewayClient {
         translateLinesEx(lines, romanize, lang).first
     }
     /** AI Lyrics API configs in failover order. Migrates the old single key (GroqKeyDialog / API configuration) as the first "Groq" entry so nothing is lost. */
-    private suspend fun lyricApis(): List<LyricApi> {
-        val s = runCatching { getSettings() }.getOrNull() ?: return emptyList()
+    private fun lyricApis(s: Settings): List<LyricApi> {
         // v168: never use a v167 mask ("••••••••…") as a key — it would 401.
         // (The gateway list itself is not redacted, but a mask can land in it
         // via the settings-screen migration of the single key.)
@@ -470,8 +470,13 @@ object GatewayClient {
      * romanize=true is deterministic on the Node side for Devanagari/Gurmukhi (no key needed),
      * so it always attempts once without an override first (Node falls back to its own settings). */
     suspend fun translateLinesEx(lines: List<String>, romanize: Boolean, lang: String = "English"): Pair<List<String>, String?> = withContext(Dispatchers.IO) {
-        val apis = lyricApis()
-        val attempts: List<LyricApi?> = if (romanize) listOf(null) + apis else apis
+        val settings = runCatching { getSettings() }.getOrNull()
+        val apis = settings?.let { lyricApis(it) }.orEmpty()
+        val attempts: List<LyricApi?> = when {
+            settings?.customAi?.active == true -> listOf(null)
+            romanize -> listOf(null) + apis
+            else -> apis
+        }
         if (attempts.isEmpty()) return@withContext lines to "no AI key"
         val failures = mutableListOf<String>()
         for (api in attempts) {
@@ -974,7 +979,9 @@ object GatewayClient {
 
     /** Post a partial settings patch; returns the updated settings. */
     suspend fun patchSettings(patch: JSONObject): Settings = withContext(Dispatchers.IO) {
-        val updated = parseSettings(post("/settings", patch))
+        val response = post("/settings", patch)
+        if (response.has("error")) throw IllegalArgumentException(response.optString("error"))
+        val updated = parseSettings(response)
         // v170: THE settings-write choke point — every settings write in
         // the app flows through this one function (the only other
         // /settings POST is setRules, which carries no key/prompt fields).
@@ -984,6 +991,30 @@ object GatewayClient {
         // masks; a change offers DriveBackup an auto-sync.
         if (SettingsMirror.mirrorPatch(patch)) DriveBackup.onMirrorUpdated()
         updated
+    }
+
+    suspend fun discoverModels(baseUrl: String, key: String): Pair<String, List<String>> = withContext(Dispatchers.IO) {
+        val res = post("/ai/models", JSONObject().put("base", baseUrl).put("key", key), 45000)
+        if (res.has("error")) throw IllegalArgumentException(res.optString("error"))
+        val ids = res.getJSONArray("models")
+        res.getString("token") to List(ids.length()) { ids.getString(it) }
+    }
+
+    // Called on the reminder worker's IO thread, using only the local gateway credential.
+    fun customReminderChat(system: String, user: String): String? {
+        val messages = JSONArray().put(JSONObject().put("role", "system").put("content", system))
+            .put(JSONObject().put("role", "user").put("content", user))
+        return post("/ai/custom/chat", JSONObject().put("messages", messages), 70000)
+            .optString("text").takeIf { it.isNotBlank() }
+    }
+
+    suspend fun customImageEdit(jpeg: ByteArray, prompt: String): ImgEditResult = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("prompt", prompt).put("jpeg", android.util.Base64.encodeToString(jpeg, android.util.Base64.NO_WRAP))
+        val res = post("/ai/custom/edit", body, 95000)
+        if (res.has("error")) return@withContext ImgEditResult(null, res.optString("error"))
+        val bytes = android.util.Base64.decode(res.getString("image"), android.util.Base64.DEFAULT)
+        val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        ImgEditResult(bmp, if (bmp == null) "Could not decode the provider image." else null)
     }
 
     /** Run the Image-AI self-test against a built-in test image (may take a while — tries each provider). */
@@ -1508,7 +1539,12 @@ object GatewayClient {
                 rules.add(Rule(r.optString("match"), r.optString("reply"), r.optString("mode", "contains")))
             }
         }
+        val custom = o.optJSONObject("customAi")
+        val selected = custom?.optJSONArray("models")
         return Settings(
+            customAi = CustomAiProfile(custom?.optString("mode") == "custom", custom?.optString("base").orEmpty(),
+                if (selected == null) emptyList() else List(selected.length()) { selected.getString(it) },
+                custom?.optBoolean("configured") == true),
             alwaysOnline = o.optBoolean("alwaysOnline", false),
             autoRead = o.optBoolean("autoRead", false),
             autoReplyEnabled = o.optBoolean("autoReplyEnabled", false),

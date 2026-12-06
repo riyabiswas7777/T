@@ -1,0 +1,20 @@
+<resources>
+    <style name="SplashIconAxAurora" parent="Theme.WhatsAyX.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_preview_ax_aurora</item>
+    </style>
+    <style name="SplashIconAyxAurora" parent="Theme.WhatsAyX.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_preview_ayx_aurora</item>
+    </style>
+    <style name="SplashIconAyxGreen" parent="Theme.WhatsAyX.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_preview_ayx_green</item>
+    </style>
+    <style name="SplashIconAxPeri" parent="Theme.WhatsAyX.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_preview_ax_peri</item>
+    </style>
+    <style name="SplashIconAyxPeri" parent="Theme.WhatsAyX.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_preview_ayx_peri</item>
+    </style>
+    <style name="SplashIconAxGreen" parent="Theme.WhatsAyX.Starting">
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_preview_ax_green</item>
+    </style>
+</resources>

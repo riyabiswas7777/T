@@ -13,7 +13,7 @@ const fromGateway = createRequire(entry)
 const baileys = fromGateway('@whiskeysockets/baileys')
 const source = fs.readFileSync(entry, 'utf8')
 
-async function boot(dir) {
+async function boot(dir, aiTransport) {
   let bootGateway
   let now = Date.now()
   const routes = new Map()
@@ -49,6 +49,9 @@ async function boot(dir) {
   }
   const ctx = vm.createContext({
     require(name) {
+      if (name === './custom-ai' && aiTransport) {
+        return { createCustomAI: dir => fromGateway(name).createCustomAI(dir, aiTransport) }
+      }
       if (name === '@whiskeysockets/baileys') return { ...baileys, default: socket }
       if (name === 'express') return express
       if (name === 'https') return { get() { throw Error('network disabled in test') } }
@@ -200,4 +203,50 @@ test('verified business names repair cached phone labels and follow the sender a
     message: { conversation: 'Hello' }, messageTimestamp: 101,
   }] })
   assert.equal(await name(unrelated), '')
+})
+
+test('custom model discovery, selection and fallback apply to text, vision, lyrics and image edits', async t => {
+  const dir = tempDir(t)
+  const calls = []
+  const api = 'https://provider.example/v1'
+  async function transport(url, opts) {
+    assert.ok(url.startsWith(api + '/'))
+    assert.equal(opts.headers.Authorization, 'Bearer fixture-key')
+    assert.equal(opts.redirect, 'error')
+    calls.push(url)
+    if (url.endsWith('/models')) return Response.json({ data: [{ id: 'unavailable' }], has_more: true, last_id: 'unavailable' })
+    if (url.endsWith('/models?after=unavailable')) return Response.json({ data: [{ id: 'working' }, { id: 'ignored' }] })
+    const model = opts.body instanceof FormData ? opts.body.get('model') : JSON.parse(opts.body).model
+    if (model === 'unavailable') return Response.json({}, { status: 404 })
+    assert.equal(model, 'working')
+    if (url.endsWith('/images/edits')) return Response.json({ data: [{ b64_json: Buffer.from('edited').toString('base64') }] })
+    assert.ok(url.endsWith('/chat/completions'))
+    const msg = JSON.parse(opts.body).messages.at(-1)
+    const content = Array.isArray(msg.content) ? 'red circle' : msg.content.startsWith('1|') ? '1| new line' : 'translated'
+    return Response.json({ choices: [{ message: { content } }] })
+  }
+  const app = await boot(dir, transport)
+  assert.equal((await app.request('/settings')).customAi.mode, 'default')
+  const result = await app.request('/ai/models', { base: api + '/chat/completions', key: 'fixture-key' })
+  assert.deepEqual([...result.models], ['unavailable', 'working', 'ignored'])
+  const save = models => app.request('/settings', { customAi: { mode: 'custom', token: result.token, models } })
+  assert.ok((await save(['invented'])).error)
+  assert.equal((await app.request('/settings')).customAi.mode, 'default')
+  const stored = await save(['unavailable', 'working'])
+  assert.equal(stored.customAi.mode, 'custom')
+  assert.equal(JSON.stringify(stored).includes('fixture-key'), false)
+  const restarted = await boot(dir, transport)
+  assert.equal((await restarted.request('/translate', { text: 'hello' })).text, 'translated')
+  assert.equal((await restarted.request('/visiontest')).text, 'red circle')
+  assert.deepEqual([...(await restarted.request('/translatelines', {
+    lines: ['old line'], api: { url: 'https://old.example/', key: 'old', model: 'ignored' },
+  })).lines], ['new line'])
+  assert.equal((await restarted.request('/ai/custom/edit', { prompt: 'edit', jpeg: 'YQ==' })).image, 'ZWRpdGVk')
+  assert.equal(calls.filter(u => u.endsWith('/chat/completions')).length, 6)
+  assert.ok((await restarted.request('/ai/models', { base: 'https://other.example/v1', key: '' })).error)
+  await restarted.request('/settings', { customAi: { mode: 'default' } })
+  assert.equal((await restarted.request('/translate', { text: 'hello' })).ok, false)
+  assert.equal((await restarted.request('/settings', { customAi: { mode: 'custom' } })).customAi.configured, true)
+  await restarted.request('/settings', { customAi: { remove: true } })
+  assert.equal((await restarted.request('/settings')).customAi.configured, false)
 })

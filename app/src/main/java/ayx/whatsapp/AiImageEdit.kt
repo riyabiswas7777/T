@@ -38,6 +38,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -355,7 +356,13 @@ private fun decodeCapped(ctx: Context, uri: Uri, maxSide: Int = 2048): Bitmap? {
 @Composable
 fun AiImageEditSheet(ctx: Context, sourceUri: Uri, onDone: (ByteArray) -> Unit, onCancel: () -> Unit, onOpenSettings: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val hasKey = remember { AiImgSettings.getKey(ctx).isNotBlank() }
+    var custom by remember { mutableStateOf<Boolean?>(null) }
+    var configError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(Unit) {
+        runCatching { GatewayClient.getSettings().customAi.active }.onSuccess { custom = it }
+            .onFailure { configError = "Could not load the AI configuration." }
+    }
+    val hasKey = custom == true || (custom == false && AiImgSettings.getKey(ctx).isNotBlank())
     // ---- real AI state ----
     var promptText by remember { mutableStateOf("") }
     var promptError by remember { mutableStateOf<String?>(null) }
@@ -384,10 +391,12 @@ fun AiImageEditSheet(ctx: Context, sourceUri: Uri, onDone: (ByteArray) -> Unit, 
         scope.launch {
             val key = AiImgSettings.getKey(ctx)
             val model = AiImgSettings.getModel(ctx)
-            if (key.isBlank()) { generating = false; genError = "No API key — add it in AI Settings first."; return@launch }
+            if (custom != true && key.isBlank()) { generating = false; genError = "No API key — add it in AI Settings first."; return@launch }
             val jpeg = downscaleJpeg(ctx, sourceUri)
             if (jpeg == null) { generating = false; genError = "Could not read the image."; return@launch }
-            val r = openRouterImageEdit(key, model, jpeg, p)
+            val r = if (custom == true) runCatching { GatewayClient.customImageEdit(jpeg, p) }
+                .getOrElse { ImgEditResult(null, it.message ?: "Image edit failed.") }
+            else openRouterImageEdit(key, model, jpeg, p)
             generating = false
             if (r.bitmap != null) genResult = r.bitmap else genError = r.error ?: "Edit failed."
         }
@@ -405,11 +414,12 @@ fun AiImageEditSheet(ctx: Context, sourceUri: Uri, onDone: (ByteArray) -> Unit, 
                     Spacer(Modifier.size(64.dp))
                 }
                 // ---------- SECTION 1: real AI edit ----------
-                Text("AI Edit (OpenRouter)", color = Color.White, style = MaterialTheme.typography.titleSmall)
-                Text("Real image-to-image AI using your own OpenRouter key and credits.",
+                Text(if (custom == true) "AI Edit (Custom)" else "AI Edit", color = Color.White, style = MaterialTheme.typography.titleSmall)
+                Text(if (custom == true) "Uses your selected image model." else "Uses your OpenRouter image model.",
                     color = Color.White.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall)
                 Spacer(Modifier.height(6.dp))
-                if (!hasKey) {
+                if (custom == null) { Text(configError ?: "Loading API configuration…", color = Color.White) }
+                else if (!hasKey) {
                     Text("Add your OpenRouter API key in AI Settings to use AI edit.",
                         color = Color(0xFFFFB84D), style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(6.dp))

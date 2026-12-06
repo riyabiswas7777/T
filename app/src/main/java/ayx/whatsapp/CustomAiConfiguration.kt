@@ -1,0 +1,138 @@
+package ayx.whatsapp
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class CustomAiProfile(
+    val active: Boolean = false,
+    val base: String = "",
+    val models: List<String> = emptyList(),
+    val configured: Boolean = false,
+)
+
+@Composable
+internal fun ApiConfiguration(profile: CustomAiProfile, save: suspend (JSONObject) -> Unit, defaultFields: @Composable () -> Unit) {
+    var custom by remember(profile) { mutableStateOf(profile.active) }
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var revision by remember { mutableIntStateOf(0) }
+    fun apply(change: JSONObject) {
+        if (saving) return
+        saving = true
+        notice = null
+        scope.launch {
+            try {
+                save(JSONObject().put("customAi", change))
+                revision++
+                notice = "API configuration saved."
+            } catch (cancel: CancellationException) { throw cancel }
+            catch (e: Exception) { notice = e.message ?: "Could not save the provider." }
+            finally { saving = false }
+        }
+    }
+    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(!custom, enabled = !saving, onClick = {
+                if (profile.active) apply(JSONObject().put("mode", "default")) else custom = false
+            }, label = { Text("Default") })
+            FilterChip(custom, enabled = !saving, onClick = {
+                if (!profile.active && profile.configured) apply(JSONObject().put("mode", "custom")) else custom = true
+            }, label = { Text("Custom") })
+        }
+        if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (custom) {
+            key(profile, revision) { CustomProviderFields(profile, saving, ::apply) }
+        } else {
+            defaultFields()
+        }
+        notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+@Composable
+private fun CustomProviderFields(profile: CustomAiProfile, saving: Boolean, save: (JSONObject) -> Unit) {
+    val scope = rememberCoroutineScope()
+    var base by remember { mutableStateOf(profile.base) }
+    var keyText by remember { mutableStateOf("") }
+    var token by remember { mutableStateOf("") }
+    var models by remember { mutableStateOf(emptyList<String>()) }
+    var selected by remember { mutableStateOf(emptyList<String>()) }
+    var testing by remember { mutableStateOf(false) }
+    var picker by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    fun invalidate() { token = ""; models = emptyList(); error = null }
+    Text("Use an OpenAI-compatible provider for replies, images, lyrics and voice. Select models that support the features you use.",
+        style = MaterialTheme.typography.bodyMedium)
+    if (profile.active) Text("Active models · " + profile.models.joinToString(), style = MaterialTheme.typography.bodySmall)
+    OutlinedTextField(base, { base = it; invalidate() }, label = { Text("Base URL") },
+        placeholder = { Text("https://provider.example/v1") }, enabled = !saving && !testing,
+        singleLine = true, modifier = Modifier.fillMaxWidth())
+    OutlinedTextField(keyText, { keyText = it; invalidate() }, label = { Text("API key") },
+        placeholder = { if (profile.configured && base.trim() == profile.base) Text("Use saved key") },
+        visualTransformation = PasswordVisualTransformation(), singleLine = true, enabled = !saving && !testing, modifier = Modifier.fillMaxWidth())
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalButton(enabled = !saving && !testing && base.isNotBlank() &&
+            (keyText.isNotBlank() || (profile.configured && base.trim() == profile.base)), onClick = {
+            testing = true
+            invalidate()
+            scope.launch {
+                try {
+                    val result = GatewayClient.discoverModels(base.trim(), keyText.trim())
+                    token = result.first
+                    models = result.second
+                    selected = profile.models.filter { it in models }.ifEmpty { listOf(models.first()) }
+                    picker = true
+                } catch (cancel: CancellationException) { throw cancel }
+                catch (e: Exception) { error = e.message ?: "Could not list models." }
+                finally { testing = false }
+            }
+        }) { Text(if (testing) "Testing…" else "Test") }
+        if (token.isNotBlank()) TextButton(enabled = !saving, onClick = { picker = true }) { Text("Select models") }
+    }
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+    if (profile.configured) TextButton(enabled = !saving, onClick = { save(JSONObject().put("remove", true)) }) { Text("Remove saved provider") }
+    if (picker) {
+        var filter by remember { mutableStateOf("") }
+        val visible = remember(models, filter) { models.filter { it.contains(filter, ignoreCase = true) } }
+        AlertDialog(onDismissRequest = { picker = false }, title = { Text("Available models") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Selected models are tried in order until one supports the request.")
+                    OutlinedTextField(filter, { filter = it }, label = { Text("Search models") }, singleLine = true)
+                    LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp)) {
+                        items(visible, key = { it }) { id ->
+                            val checked = id in selected
+                            Row(Modifier.fillMaxWidth().toggleable(checked, role = Role.Checkbox) { add ->
+                                selected = if (add) selected + id else selected - id
+                            }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked, onCheckedChange = null)
+                                Spacer(Modifier.width(10.dp))
+                                Text(id, style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(enabled = selected.isNotEmpty(), onClick = {
+                    save(JSONObject().put("mode", "custom").put("token", token).put("models", JSONArray(selected)))
+                    picker = false
+                }) { Text("Add selected (" + selected.size + ")") }
+            },
+            dismissButton = { TextButton(onClick = { picker = false }) { Text("Cancel") } })
+    }
+}

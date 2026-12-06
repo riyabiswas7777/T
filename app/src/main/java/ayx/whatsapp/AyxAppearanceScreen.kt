@@ -97,7 +97,7 @@ fun AyxAppearanceScreen(onBack: () -> Unit) {
                     color = activeTheme.colors.onSurface,
                 )
                 Text(
-                    "Changes the launcher icon",
+                    "Used on the home screen and splash screen",
                     style = MaterialTheme.typography.bodySmall,
                     color = activeTheme.colors.textSecondary,
                 )
@@ -393,7 +393,7 @@ fun AppIconPicker() {
     var currentIconId by remember { mutableStateOf(AppIconManager.getCurrentIcon(ctx).id) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            "Changes the launcher icon",
+            "Used on the home screen and splash screen",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

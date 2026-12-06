@@ -4,50 +4,28 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 
-/**
- * App icon picker (Settings → Appearance → App Icon).
- *
- * The launcher icon is one of 7 components: MainActivity itself (the
- * Default icon) or one of the 6 <activity-alias> entries in the manifest.
- * Exactly one component is enabled at a time; the rest are disabled via
- * PackageManager.setComponentEnabledSetting(DONT_KILL_APP), so the icon
- * changes without killing or restarting the app. The choice persists in
- * SharedPreferences ("ayx_prefs", key "app_icon") across restarts.
- */
 data class AppIcon(
     val id: String,
     val name: String,
     val mipmapRes: Int,
     val previewRes: Int,
-    /** Fully-qualified alias class name, or null for the Default icon (MainActivity). */
-    val aliasClassName: String?,
+    val aliasClassName: String,
+    val splashTheme: Int,
 )
 
 object AppIconManager {
     const val PREFS_NAME = "ayx_prefs"
     const val PREF_KEY = "app_icon"
-    const val DEFAULT_ID = "default"
+    const val DEFAULT_ID = "ax_aurora"
 
     val ICONS: List<AppIcon> = listOf(
-        AppIcon(
-            id = DEFAULT_ID,
-            name = "Default",
-            mipmapRes = R.mipmap.ic_launcher,
-            // v300 fix: R.mipmap.ic_launcher is an <adaptive-icon> XML
-            // (mipmap-anydpi-v26), NOT a raster image — Compose
-            // painterResource() throws IllegalArgumentException on it
-            // ("Only VectorDrawables and rasterized asset types are
-            // supported"). The adaptive icon's foreground IS a raster
-            // PNG (ic_launcher_teal), so use that as the preview.
-            previewRes = R.drawable.ic_launcher_teal,
-            aliasClassName = null,
-        ),
         AppIcon(
             id = "ax_aurora",
             name = "AX Aurora",
             mipmapRes = R.mipmap.ic_launcher_ax_aurora,
             previewRes = R.drawable.ic_preview_ax_aurora,
             aliasClassName = "ayx.whatsapp.IconAxAurora",
+            splashTheme = R.style.SplashIconAxAurora,
         ),
         AppIcon(
             id = "ayx_aurora",
@@ -55,6 +33,7 @@ object AppIconManager {
             mipmapRes = R.mipmap.ic_launcher_ayx_aurora,
             previewRes = R.drawable.ic_preview_ayx_aurora,
             aliasClassName = "ayx.whatsapp.IconAyxAurora",
+            splashTheme = R.style.SplashIconAyxAurora,
         ),
         AppIcon(
             id = "ayx_green",
@@ -62,6 +41,7 @@ object AppIconManager {
             mipmapRes = R.mipmap.ic_launcher_ayx_green,
             previewRes = R.drawable.ic_preview_ayx_green,
             aliasClassName = "ayx.whatsapp.IconAyxGreen",
+            splashTheme = R.style.SplashIconAyxGreen,
         ),
         AppIcon(
             id = "ax_peri",
@@ -69,6 +49,7 @@ object AppIconManager {
             mipmapRes = R.mipmap.ic_launcher_ax_peri,
             previewRes = R.drawable.ic_preview_ax_peri,
             aliasClassName = "ayx.whatsapp.IconAxPeri",
+            splashTheme = R.style.SplashIconAxPeri,
         ),
         AppIcon(
             id = "ayx_peri",
@@ -76,6 +57,7 @@ object AppIconManager {
             mipmapRes = R.mipmap.ic_launcher_ayx_peri,
             previewRes = R.drawable.ic_preview_ayx_peri,
             aliasClassName = "ayx.whatsapp.IconAyxPeri",
+            splashTheme = R.style.SplashIconAyxPeri,
         ),
         AppIcon(
             id = "ax_green",
@@ -83,6 +65,7 @@ object AppIconManager {
             mipmapRes = R.mipmap.ic_launcher_ax_green,
             previewRes = R.drawable.ic_preview_ax_green,
             aliasClassName = "ayx.whatsapp.IconAxGreen",
+            splashTheme = R.style.SplashIconAxGreen,
         ),
     )
 
@@ -95,37 +78,31 @@ object AppIconManager {
         return iconById(id)
     }
 
-    /**
-     * Switches the launcher icon. Runs on a background thread and never
-     * kills the app (DONT_KILL_APP) — the launcher picks up the new icon
-     * on its own. The choice is saved before the toggle so a restart
-     * always restores the same icon.
-     */
+    @Synchronized
     fun setIcon(context: Context, id: String) {
-        val icon = iconById(id)
-        val appContext = context.applicationContext
-        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putString(PREF_KEY, icon.id).apply()
-        Thread {
-            try {
-                val pm = appContext.packageManager
-                for (candidate in ICONS) {
-                    val className = candidate.aliasClassName ?: "ayx.whatsapp.MainActivity"
-                    val state = if (candidate.id == icon.id) {
-                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                    } else {
-                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-                    }
-                    pm.setComponentEnabledSetting(
-                        ComponentName(appContext.packageName, className),
-                        state,
-                        PackageManager.DONT_KILL_APP,
-                    )
-                }
-            } catch (_: Exception) {
-                // Icon toggle is best-effort (some launchers/OEMs ignore it);
-                // the saved preference still restores the choice on restart.
-            }
-        }.start()
+        val chosen = iconById(id)
+        val pm = context.packageManager
+        fun setComponent(name: String, state: Int) {
+            val component = ComponentName(context.packageName, name)
+            if (pm.getComponentEnabledSetting(component) != state)
+                pm.setComponentEnabledSetting(component, state, PackageManager.DONT_KILL_APP)
+        }
+        setComponent(chosen.aliasClassName, PackageManager.COMPONENT_ENABLED_STATE_ENABLED)
+        // Older releases disabled the deep-link / notification activity along with the launcher.
+        setComponent(MainActivity::class.java.name, PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+        for (other in ICONS) if (other != chosen)
+            setComponent(other.aliasClassName, PackageManager.COMPONENT_ENABLED_STATE_DISABLED)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putString(PREF_KEY, chosen.id).apply()
+        if (android.os.Build.VERSION.SDK_INT >= 31 && context is android.app.Activity)
+            context.splashScreen.setSplashScreenTheme(chosen.splashTheme)
     }
 }
+
+// Each launcher entry declares its icon and native cold-start theme before app code runs.
+class IconAxAurora : MainActivity()
+class IconAyxAurora : MainActivity()
+class IconAyxGreen : MainActivity()
+class IconAxPeri : MainActivity()
+class IconAyxPeri : MainActivity()
+class IconAxGreen : MainActivity()

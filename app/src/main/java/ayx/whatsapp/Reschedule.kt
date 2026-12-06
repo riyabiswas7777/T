@@ -372,8 +372,10 @@ object Reschedule {
         model: String,
         system: String,
         user: String,
+        custom: Boolean,
         attempts: Int = 3,
     ): String? {
+        if (custom) return GatewayClient.customReminderChat(system, user)
         var lastErr: Exception? = null
         for (attempt in 1..attempts) {
             try {
@@ -422,11 +424,11 @@ object Reschedule {
             "clarification question (Hindi/Hinglish ok) in \"clarification\"."
 
     /** Ask the AI to extract structured reminder data. Null = transport failure (caller retries). */
-    fun aiExtract(apiUrl: String, apiKey: String, model: String, request: String): ExtractionResult? {
+    fun aiExtract(apiUrl: String, apiKey: String, model: String, request: String, custom: Boolean = false): ExtractionResult? {
         val tz = TimeZone.getDefault()
         val nowLocal = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
             .apply { timeZone = tz }.format(System.currentTimeMillis())
-        val raw = chatCompletions(apiUrl, apiKey, model, extractionSystemPrompt(nowLocal, tz.id), request)
+        val raw = chatCompletions(apiUrl, apiKey, model, extractionSystemPrompt(nowLocal, tz.id), request, custom)
             ?: return null
         return parseExtractionJson(raw)
     }
@@ -438,8 +440,8 @@ object Reschedule {
             "Return ONLY the message text — no quotes, no preamble, no explanation."
 
     /** Ask the AI to generate the actual reminder message text. Null = failure. */
-    fun aiGenerate(apiUrl: String, apiKey: String, model: String, request: String, action: String): String? {
-        val out = chatCompletions(apiUrl, apiKey, model, generationSystemPrompt(request, action), "Generate it now.")
+    fun aiGenerate(apiUrl: String, apiKey: String, model: String, request: String, action: String, custom: Boolean = false): String? {
+        val out = chatCompletions(apiUrl, apiKey, model, generationSystemPrompt(request, action), "Generate it now.", custom)
             ?.trim().orEmpty()
         if (out.isEmpty() || out.length > 1000) return null
         return out
@@ -517,10 +519,10 @@ object Reschedule {
         } catch (_: Exception) { return false } // gateway not up: fail open
         val apiUrl = settings.aiApiUrl.trim()
         val apiKey = realApiKey(ctx, settings)
-        if (apiUrl.isEmpty() || apiKey.isEmpty()) return false // no AI configured: send normally
+        if (!settings.customAi.active && (apiUrl.isEmpty() || apiKey.isEmpty())) return false // no AI configured: send normally
         val model = settings.aiModel.trim().ifEmpty { "openai/gpt-oss-20b" }
         val ext = try {
-            aiExtract(apiUrl, apiKey, model, text)
+            aiExtract(apiUrl, apiKey, model, text, settings.customAi.active)
         } catch (_: Exception) { null } ?: return false // AI failure: fail open
         if (!ext.hasReminder || ext.confidence < 0.75) return false // not a reminder: send normally
         val now = System.currentTimeMillis()
@@ -617,13 +619,13 @@ object Reschedule {
             }
             val apiUrl = settings.aiApiUrl.trim()
             val apiKey = realApiKey(ctx, settings)
-            if (apiUrl.isEmpty() || apiKey.isEmpty()) {
+            if (!settings.customAi.active && (apiUrl.isEmpty() || apiKey.isEmpty())) {
                 failTask(ctx, taskId, task, "AI not configured")
                 return Result.failure()
             }
             val model = settings.aiModel.trim().ifEmpty { "openai/gpt-oss-20b" }
             val generated = try {
-                Reschedule.aiGenerate(apiUrl, apiKey, model, task.request, task.action)
+                Reschedule.aiGenerate(apiUrl, apiKey, model, task.request, task.action, settings.customAi.active)
             } catch (_: Exception) { null }
             if (generated.isNullOrBlank()) {
                 return if (runAttemptCount < 5) {

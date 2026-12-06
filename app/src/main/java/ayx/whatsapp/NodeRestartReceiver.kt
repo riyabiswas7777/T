@@ -33,6 +33,8 @@ import android.util.Log
 class NodeRestartReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent?) {
         try {
+            if (intent?.action == Intent.ACTION_MY_PACKAGE_REPLACED)
+                AppIconManager.setIcon(ctx, AppIconManager.getCurrentIcon(ctx).id)
             // Integrity gate: no boot/update/alarm autostart of the gateway
             // on a failed verdict.
             if (!AyxIntegrity.ok(ctx)) {
