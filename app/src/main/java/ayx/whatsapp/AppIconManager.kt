@@ -44,14 +44,6 @@ object AppIconManager {
             splashTheme = R.style.SplashIconAyxGreen,
         ),
         AppIcon(
-            id = "ax_peri",
-            name = "AX Periwinkle",
-            mipmapRes = R.mipmap.ic_launcher_ax_peri,
-            previewRes = R.drawable.ic_preview_ax_peri,
-            aliasClassName = "ayx.whatsapp.IconAxPeri",
-            splashTheme = R.style.SplashIconAxPeri,
-        ),
-        AppIcon(
             id = "ayx_peri",
             name = "AyX Periwinkle",
             mipmapRes = R.mipmap.ic_launcher_ayx_peri,
@@ -103,6 +95,5 @@ object AppIconManager {
 class IconAxAurora : MainActivity()
 class IconAyxAurora : MainActivity()
 class IconAyxGreen : MainActivity()
-class IconAxPeri : MainActivity()
 class IconAyxPeri : MainActivity()
 class IconAxGreen : MainActivity()
