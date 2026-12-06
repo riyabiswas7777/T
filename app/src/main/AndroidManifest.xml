@@ -116,20 +116,6 @@
             </intent-filter>
         </activity>
         <activity
-            android:name=".IconAxPeri"
-            android:theme="@style/SplashIconAxPeri"
-            android:windowSoftInputMode="adjustResize"
-            android:enabled="false"
-            android:exported="true"
-            android:icon="@mipmap/ic_launcher_ax_peri"
-            android:roundIcon="@mipmap/ic_launcher_ax_peri"
-            android:label="WhatsAyX">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
-        <activity
             android:name=".IconAyxPeri"
             android:theme="@style/SplashIconAyxPeri"
             android:windowSoftInputMode="adjustResize"
