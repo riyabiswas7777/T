@@ -28,7 +28,6 @@ import android.provider.Settings
 import android.widget.Toast
 import android.util.Base64
 import android.view.WindowManager
-import android.view.animation.PathInterpolator
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import java.io.FileOutputStream
@@ -650,33 +649,7 @@ open class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        val launchIcon = AppIconManager.getCurrentIcon(this)
-        setTheme(launchIcon.splashTheme)
-        if (android.os.Build.VERSION.SDK_INT >= 31) splashScreen.setSplashScreenTheme(launchIcon.splashTheme)
-        installSplashScreen().apply {
-            val t0 = android.os.SystemClock.elapsedRealtime()
-            setKeepOnScreenCondition {
-                val elapsed = android.os.SystemClock.elapsedRealtime() - t0
-                (!ayxChatsCacheReady.value && elapsed < 850) || elapsed < 550
-            }
-            setOnExitAnimationListener { p ->
-                try {
-                    val interp = PathInterpolator(0.2f, 0f, 0f, 1f)
-                    val icon = p.iconView
-                    if (icon != null) {
-                        icon.animate().scaleX(1.65f).scaleY(1.65f).alpha(0f)
-                            .setDuration(380).setInterpolator(interp).start()
-                    } else {
-                        p.view.animate().scaleX(1.35f).scaleY(1.35f)
-                            .setDuration(380).setInterpolator(interp).start()
-                    }
-                    p.view.animate().withLayer().alpha(0f).setDuration(380).setInterpolator(interp)
-                        .withEndAction { runCatching { p.remove() } }.start()
-                } catch (t: Throwable) {
-                    runCatching { p.remove() }
-                }
-            }
-        }
+        installSplashScreen()
         // v306: NO enableEdgeToEdge() call and NO window-background drop
         // here — both were v304 additions and are reverted together with
         // the rest of the v304 header/inset cluster (see the Scaffold in
@@ -794,25 +767,7 @@ open class MainActivity : ComponentActivity() {
         // (account 1 → 8765 main process, account 2 → 8766 :gateway2).
         // The client is re-pointed again on every in-process switch.
         GatewayClient.setGatewayPort(GatewayClient.portForAccount(AccountStore.activeId()))
-        // v297: load the local chat cache on a background thread DURING the
-        // splash (never the main thread, never the network). The first
-        // frame already shows the cached chats; the poll later replaces
-        // them with live data and re-saves the cache. The splash exits
-        // the moment the cache is ready — the Node/gateway poll NEVER
-        // gates it. Runs here (not in GatewayApp) so it also runs when
-        // the PrivacyGate shows first and GatewayApp never composes.
-        // v302: the forced 700ms minimum hold is gone. It existed so
-        // the old Compose splash animation could play, but the Orion
-        // SYSTEM splash now carries the launch animation (900ms,
-        // hardware-accelerated) — holding the Compose splash another
-        // 700ms after the cache was already ready was pure startup lag.
-        // v304: ContactStore.init + NodeRuntime.ensureStarted run here
-        // too (same background thread, before the cache load) so the
-        // first frame already has contact names and the gateway is
-        // already booting — the splash cap (950ms) still bounds this,
-        // and all three calls are idempotent / safe off the main thread.
-        // GatewayClient.initDpCacheDir points the disk DP cache at the
-        // app cache dir (see GatewayClient.dpBytesOn).
+        // Warm the gateway and chat cache while the launch animation runs.
         Thread {
             ContactStore.init(applicationContext)
             NodeRuntime.ensureStarted(applicationContext)
@@ -822,9 +777,16 @@ open class MainActivity : ComponentActivity() {
             ayxCachedChats.value = ch
             if (msgs.isNotEmpty() || ch.isNotEmpty()) ayxChatsFirstLoadDone.value = true
             ayxChatsCacheReady.value = true
-            ayxSplashReady.value = true
         }.start()
         setContent {
+            var showIntro by remember { mutableStateOf(savedInstanceState == null) }
+            if (showIntro) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { context -> WhatsAyxIntroView(context) { showIntro = false } }
+                )
+                return@setContent
+            }
             val sysDark = isSystemInDarkTheme()
             val mode = ThemeStore.mode.value
             // v270 Look & feel: theme = light | dusk | dark | oled, or
@@ -873,16 +835,6 @@ open class MainActivity : ComponentActivity() {
                         window.attributes = attrs
                     } catch (_: Exception) { }
                 }
-                // v304: the Compose splash overlay is GONE — the Orion
-                // SYSTEM splash (installSplashScreen, 900ms icon + M3
-                // exit) is the only splash now. The old Compose overlay
-                // duplicated it: a second brand screen + a 250ms
-                // crossfade that held the first frame behind an alpha
-                // ramp. GatewayApp renders directly at full alpha, so
-                // the first frame after the system splash is the chat
-                // list itself. (ayxSplashReady is still set by the
-                // onCreate cache thread but no longer read anywhere —
-                // harmless, kept so the thread's contract is unchanged.)
                 Box(Modifier.fillMaxSize()) {
                     Surface(Modifier.fillMaxSize()) {
                         val ctx = LocalContext.current
@@ -1576,10 +1528,6 @@ private fun rememberAyxTapCenter(): Pair<Modifier, () -> Offset> {
     return modifier to { center }
 }
 
-// v304: the Compose SplashScreen composable is DELETED — the Orion
-// SYSTEM splash is the only splash now (see onCreate). It duplicated
-// the system splash (second brand screen + 250ms crossfade holding
-// the first frame) and is no longer called from anywhere.
 class OptMsg(
     val chat: String,
     val text: String,
@@ -1608,26 +1556,11 @@ class UploadingMedia(
 @Volatile
 private var ayxAppOpenSendDone = false
 
-// v296: splash / empty-state readiness — process-level State (NOT
-// remember) so the setContent splash and the home ChatList can both read
-// them while GatewayApp owns the poll that sets them. Fresh process =
-// both false; they flip true once and never go back, except
-// ayxChatsFirstLoadDone which resets on account switch (the new
-// account's chats have not loaded yet).
-// ayxSplashReady: the first status poll has finished (and, when the
-// session is registered, the first messages/chats fetch with it) — the
-// app knows which screen to show, so the splash may exit.
-// ayxChatsFirstLoadDone: the first messages/chats fetch completed —
-// only then may the home list say "No chats yet" (before that the list
-// is genuinely unloaded, not empty).
-private val ayxSplashReady = mutableStateOf(false)
+// The empty state is shown after the first messages/chats fetch completes.
 private val ayxChatsFirstLoadDone = mutableStateOf(false)
 
 // v297: instant chat list from the local disk cache (ChatCache) — the
 // chats NO LONGER reload from the network on every launch.
-// v302: the Compose splash exits the moment the cache is ready (the
-// forced 700ms minimum hold is gone — the Orion system splash now
-// carries the launch animation).
 // ayxChatsCacheReady: the disk-cache read finished (empty or not).
 // ayxCachedMessages / ayxCachedChats: the last good lists from disk;
 // GatewayApp seeds its lists from these so the first frame already
@@ -2531,12 +2464,6 @@ fun GatewayApp(updateBlur: Boolean = false) {
                 throw ce
             } catch (_: Exception) {
             }
-            // v297: the launch splash is NO LONGER gated on this poll —
-            // it exits the moment the disk cache is ready (v302: no more
-            // 700ms minimum hold) from the onCreate thread, so a slow
-            // Node boot or a dead network never holds the splash up.
-            // (The old v296 line `ayxSplashReady = true` lived here and
-            // is deleted on purpose.)
             delay(1000)
         }
     }

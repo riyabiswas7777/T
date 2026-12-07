@@ -10,7 +10,6 @@ data class AppIcon(
     val mipmapRes: Int,
     val previewRes: Int,
     val aliasClassName: String,
-    val splashTheme: Int,
 )
 
 object AppIconManager {
@@ -25,7 +24,6 @@ object AppIconManager {
             mipmapRes = R.mipmap.ic_launcher_ax_aurora,
             previewRes = R.drawable.ic_preview_ax_aurora,
             aliasClassName = "ayx.whatsapp.IconAxAurora",
-            splashTheme = R.style.SplashIconAxAurora,
         ),
         AppIcon(
             id = "ayx_aurora",
@@ -33,7 +31,6 @@ object AppIconManager {
             mipmapRes = R.mipmap.ic_launcher_ayx_aurora,
             previewRes = R.drawable.ic_preview_ayx_aurora,
             aliasClassName = "ayx.whatsapp.IconAyxAurora",
-            splashTheme = R.style.SplashIconAyxAurora,
         ),
         AppIcon(
             id = "ayx_green",
@@ -41,7 +38,6 @@ object AppIconManager {
             mipmapRes = R.mipmap.ic_launcher_ayx_green,
             previewRes = R.drawable.ic_preview_ayx_green,
             aliasClassName = "ayx.whatsapp.IconAyxGreen",
-            splashTheme = R.style.SplashIconAyxGreen,
         ),
         AppIcon(
             id = "ayx_peri",
@@ -49,7 +45,6 @@ object AppIconManager {
             mipmapRes = R.mipmap.ic_launcher_ayx_peri,
             previewRes = R.drawable.ic_preview_ayx_peri,
             aliasClassName = "ayx.whatsapp.IconAyxPeri",
-            splashTheme = R.style.SplashIconAyxPeri,
         ),
         AppIcon(
             id = "ax_green",
@@ -57,7 +52,6 @@ object AppIconManager {
             mipmapRes = R.mipmap.ic_launcher_ax_green,
             previewRes = R.drawable.ic_preview_ax_green,
             aliasClassName = "ayx.whatsapp.IconAxGreen",
-            splashTheme = R.style.SplashIconAxGreen,
         ),
     )
 
@@ -86,12 +80,10 @@ object AppIconManager {
             setComponent(other.aliasClassName, PackageManager.COMPONENT_ENABLED_STATE_DISABLED)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit().putString(PREF_KEY, chosen.id).apply()
-        if (android.os.Build.VERSION.SDK_INT >= 31 && context is android.app.Activity)
-            context.splashScreen.setSplashScreenTheme(chosen.splashTheme)
     }
 }
 
-// Each launcher entry declares its icon and native cold-start theme before app code runs.
+// Each launcher entry declares its own home-screen icon.
 class IconAxAurora : MainActivity()
 class IconAyxAurora : MainActivity()
 class IconAyxGreen : MainActivity()

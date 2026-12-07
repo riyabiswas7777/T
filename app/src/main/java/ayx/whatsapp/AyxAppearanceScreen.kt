@@ -97,7 +97,7 @@ fun AyxAppearanceScreen(onBack: () -> Unit) {
                     color = activeTheme.colors.onSurface,
                 )
                 Text(
-                    "Used on the home screen and splash screen",
+                    "Shown on your home screen",
                     style = MaterialTheme.typography.bodySmall,
                     color = activeTheme.colors.textSecondary,
                 )
@@ -393,7 +393,7 @@ fun AppIconPicker() {
     var currentIconId by remember { mutableStateOf(AppIconManager.getCurrentIcon(ctx).id) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            "Used on the home screen and splash screen",
+            "Shown on your home screen",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

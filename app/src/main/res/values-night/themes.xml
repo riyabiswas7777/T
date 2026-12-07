@@ -1,17 +1,4 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-  <!-- v304: night override of the Starting theme — identical to values/
-       (dark splash background either way). Previously night fell back
-       to values/; an explicit night copy keeps the splash identical
-       when the system is in dark mode. Attrs are the core-splashscreen
-       library's UNPREFIXED ones (1.2.0). -->
-  <style name="Theme.WhatsAyX.Starting" parent="Theme.SplashScreen">
-      <item name="windowSplashScreenBackground">@color/ic_launcher_background</item>
-      <item name="windowSplashScreenAnimatedIcon">@drawable/ic_preview_ax_aurora</item>
-      <item name="windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
-      <item name="windowSplashScreenAnimationDuration">900</item>
-      <item name="postSplashScreenTheme">@style/Theme.WAGateway</item>
-  </style>
-
   <style name="Base.AppTheme" parent="Theme.Material3.DayNight.NoActionBar">
   </style>
 

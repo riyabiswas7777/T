@@ -75,7 +75,7 @@
 
         <activity
             android:name=".IconAxAurora"
-            android:theme="@style/SplashIconAxAurora"
+            android:theme="@style/Theme.WhatsAyX.Starting"
             android:windowSoftInputMode="adjustResize"
             android:enabled="true"
             android:exported="true"
@@ -89,7 +89,7 @@
         </activity>
         <activity
             android:name=".IconAyxAurora"
-            android:theme="@style/SplashIconAyxAurora"
+            android:theme="@style/Theme.WhatsAyX.Starting"
             android:windowSoftInputMode="adjustResize"
             android:enabled="false"
             android:exported="true"
@@ -103,7 +103,7 @@
         </activity>
         <activity
             android:name=".IconAyxGreen"
-            android:theme="@style/SplashIconAyxGreen"
+            android:theme="@style/Theme.WhatsAyX.Starting"
             android:windowSoftInputMode="adjustResize"
             android:enabled="false"
             android:exported="true"
@@ -117,7 +117,7 @@
         </activity>
         <activity
             android:name=".IconAyxPeri"
-            android:theme="@style/SplashIconAyxPeri"
+            android:theme="@style/Theme.WhatsAyX.Starting"
             android:windowSoftInputMode="adjustResize"
             android:enabled="false"
             android:exported="true"
@@ -131,7 +131,7 @@
         </activity>
         <activity
             android:name=".IconAxGreen"
-            android:theme="@style/SplashIconAxGreen"
+            android:theme="@style/Theme.WhatsAyX.Starting"
             android:windowSoftInputMode="adjustResize"
             android:enabled="false"
             android:exported="true"

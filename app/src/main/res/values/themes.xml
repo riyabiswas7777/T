@@ -1,36 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- v304: Orion-store system splash. The Starting theme now SHOWS
-         the animated icon (ic_splash_animated: teal cookie blob springs
-         open while turning, AyX X pops in — 900ms, hardware-accelerated
-         on the RenderThread, no main-thread work) on the plain dark
-         background, and hands over to the main theme
-         (postSplashScreenTheme). installSplashScreen() in MainActivity
-         holds it only until the local chat cache is ready (capped at
-         950ms, min 650ms) and exits with the Orion M3 animation — the
-         splash never blocks startup on Node or network. The attrs are
-         the core-splashscreen library's UNPREFIXED ones (1.2.0): the
-         android:-prefixed platform attrs are ignored by the compat
-         splash below API 31. The old invisible setup (transparent blank
-         icon, 0 duration) is gone. -->
+    <!-- The system hands its plain launch window over to the animated wordmark. -->
     <style name="Theme.WhatsAyX.Starting" parent="Theme.SplashScreen">
         <item name="windowSplashScreenBackground">@color/ic_launcher_background</item>
-        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_preview_ax_aurora</item>
+        <item name="windowSplashScreenAnimatedIcon">@android:color/transparent</item>
         <item name="windowSplashScreenIconBackgroundColor">@android:color/transparent</item>
-        <item name="windowSplashScreenAnimationDuration">900</item>
+        <item name="windowSplashScreenAnimationDuration">0</item>
         <item name="postSplashScreenTheme">@style/Theme.WAGateway</item>
     </style>
 
     <!-- Base theme; Compose drives the actual colors. Flat name + explicit parent
          (dot-notation style names trip AndroidIDE's AAPT2 parent inference). -->
     <style name="Theme.WAGateway" parent="android:Theme.Material.Light.NoActionBar">
-        <!-- v297: windowBackground is the plain dark color (no logo, no
-             white) so there is no flash between the (invisible) system
-             splash and the Compose splash, which has the same dark bg.
-             The old launch_background (black + white AX mark) is no
-             longer used as the window background — the ONLY splash is
-             the Compose one. The system-splash attrs moved to
-             Theme.WhatsAyX.Starting above. -->
         <item name="android:windowBackground">@android:color/black</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
