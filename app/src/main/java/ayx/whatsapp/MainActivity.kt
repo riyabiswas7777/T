@@ -704,7 +704,6 @@ open class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val host = FrameLayout(this)
         val content = ComposeView(this)
         appContent = content
@@ -807,7 +806,8 @@ open class MainActivity : FragmentActivity() {
             for (m in msgs) recent[m.chat] = maxOf(recent[m.chat] ?: 0, m.ts)
             val visible = recent.entries.sortedByDescending { it.value }.take(32).map { it.key }
             val own = AccountStore.active().number?.let { "$it@s.whatsapp.net" }
-            ChatPhotos.warm(GatewayClient.activePort, listOfNotNull(own) + visible)
+            // The nearest rows should be the last ones inserted into the bounded thumbnail cache.
+            ChatPhotos.warm(GatewayClient.activePort, visible.asReversed() + listOfNotNull(own))
             ayxCachedMessages.value = msgs
             ayxCachedChats.value = chats
             if (msgs.isNotEmpty() || chats.isNotEmpty()) ayxChatsFirstLoadDone.value = true

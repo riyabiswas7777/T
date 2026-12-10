@@ -53,8 +53,18 @@ internal object ChatPhotos {
         val oldName = normalize(jid).replace(Regex("[^A-Za-z0-9]"), "_") + ".jpg"
         val old = File(imported, oldName).takeIf { it.isFile } ?: File(legacy, oldName)
         val bytes = runCatching { old.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+        if (!isImage(bytes)) {
+            old.delete()
+            return null
+        }
         if (write(port, jid, bytes, generation)) old.delete()
         return bytes
+    }
+
+    fun isImage(bytes: ByteArray): Boolean {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        return options.outWidth > 0 && options.outHeight > 0
     }
 
     @Synchronized fun write(port: Int, jid: String, bytes: ByteArray, epoch: Long): Boolean {

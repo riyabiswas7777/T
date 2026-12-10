@@ -1461,7 +1461,7 @@ object GatewayClient {
                     when (c.responseCode) {
                         200 -> {
                             val bytes = c.inputStream.use { it.readBytes() }
-                            if (bytes.isNotEmpty() && epoch == ChatPhotos.generation) {
+                            if (epoch == ChatPhotos.generation && ChatPhotos.isImage(bytes)) {
                                 ChatPhotos.write(port, key, bytes, epoch)
                                 return@withLock bytes
                             }
