@@ -34,11 +34,13 @@ import java.io.FileOutputStream
 import java.io.File
 import android.app.KeyguardManager
 import android.app.NotificationManager
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
+import androidx.compose.ui.platform.ComposeView
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -355,7 +357,32 @@ internal fun dialogBg(): Color {
     return if (dark) Color(0xFF0A0A0A) else Color(0xFFFFFFFF)
 }
 
-open class MainActivity : ComponentActivity() {
+open class MainActivity : FragmentActivity() {
+    private var startupReady = false
+    private var locked by mutableStateOf(true)
+    private var lockGeneration by mutableIntStateOf(0)
+    private var contentOpened by mutableStateOf(false)
+    private var protectedWindow = false
+    private var waitingForUnlock = false
+    private lateinit var appContent: ComposeView
+    private val returnUnlock = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (waitingForUnlock && result.resultCode == Activity.RESULT_OK) {
+            locked = false
+            appContent.visibility = android.view.View.VISIBLE
+        } else if (waitingForUnlock) {
+            moveTaskToBack(true)
+        }
+        waitingForUnlock = false
+    }
+
+    internal fun protectionChanged() {
+        val enabled = ProtectionStore.enabled(this)
+        protectedWindow = enabled
+        if (enabled) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if (!enabled) locked = false
+    }
+
     // v199: notification permission was REMOVED at the user's order (no
     // manifest entry, no request here) — new-message + reminder
     // notifications stopped with it. v234 re-added the manifest entry,
@@ -605,13 +632,33 @@ open class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (!startupReady) return
         if (!AyxIntegrity.ok(this)) return
         handleDeepLink(intent)
         registerAyxInstallation(this)
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (startupReady) {
+            if (!protectedWindow && ProtectionStore.enabled(this)) locked = true
+            protectionChanged()
+            if (contentOpened) appContent.visibility = if (locked) android.view.View.INVISIBLE else android.view.View.VISIBLE
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        if (startupReady) {
+            if (locked && contentOpened && !waitingForUnlock) {
+                waitingForUnlock = true
+                returnUnlock.launch(Intent(this, ReturnUnlockActivity::class.java))
+            }
+            resumeGateway()
+        }
+    }
+
+    private fun resumeGateway() {
         // Foreground pulse: keep the panel's last-seen honest during real
         // use, not only at cold start (60s throttle inside the helper).
         if (AyxIntegrity.ok(this)) {
@@ -635,7 +682,13 @@ open class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        if (startupReady && ProtectionStore.enabled(this)) {
+            locked = true
+            lockGeneration++
+            if (contentOpened) appContent.visibility = android.view.View.INVISIBLE
+        }
         super.onStop()
+        if (!startupReady) return
         // v308: force-flush the chat cache when leaving, so a quick kill
         // never leaves a stale cache (restart shows the latest data).
         ChatCache.forceNextSave()
@@ -650,45 +703,52 @@ open class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
-        // v306: NO enableEdgeToEdge() call and NO window-background drop
-        // here — both were v304 additions and are reverted together with
-        // the rest of the v304 header/inset cluster (see the Scaffold in
-        // GatewayApp): that cluster is what broke the home header on cold
-        // restarts (user report 2026-11-19 — correct right after the
-        // update, ruined after restarting the app). Window/startup
-        // behaviour is exactly v303's again.
         super.onCreate(savedInstanceState)
-        // v147: from here on, any crash is saved as a report file and the
-        // user is offered a one-tap email report on the next launch.
-        CrashReporter.install(applicationContext)
-        // v292: "AyX running" foreground notice removed on user order —
-        // delete the leftover channel(s) so the row disappears from
-        // Settings > Notifications. One-time cleanup; harmless if the
-        // channels are already gone.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching {
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.deleteNotificationChannel("wagw_engine")
-                nm.deleteNotificationChannel("wagw_engine_min")
-            }
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        val host = FrameLayout(this)
+        val content = ComposeView(this)
+        appContent = content
+        host.addView(content)
+        var showingIntro by mutableStateOf(savedInstanceState == null)
+        val intro = if (showingIntro) WhatsAyxIntroView(this) {
+            host.removeView(it)
+            content.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            showingIntro = false
+        }.also {
+            it.isClickable = true
+            content.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            host.addView(it)
+        } else null
+        setContentView(host)
+        lifecycleScope.launch {
+            initializeApplication(content, intro) { showingIntro }
         }
-        // v192 anti-mod guard (user spec 2026-10-27, supersedes the old
-        // dead-block-screen branch): a re-signed/modded build closes
-        // immediately and opens imayx.in in the browser — no dialog,
-        // no delay, no block screen. The gateway is never started
-        // (NodeService and NodeRuntime are gated on the same verdict).
-        // Debuggable builds always pass, so AndroidIDE test builds
-        // can never lock.
-        NodeBridge.nativeInit(applicationContext)
-        AyxHere.init(applicationContext)
-        if (!AyxIntegrity.enforceAtStartup(this)) return
+    }
 
+    private suspend fun initializeApplication(content: ComposeView, intro: WhatsAyxIntroView?, showingIntro: () -> Boolean) {
+        withContext(Dispatchers.IO) {
+            CrashReporter.install(applicationContext)
+            NodeBridge.nativeInit(applicationContext)
+            AyxHere.init(applicationContext)
+            AyxIntegrity.ok(applicationContext)
+        }
+        if (!AyxIntegrity.enforceAtStartup(this)) return
+        locked = ProtectionStore.enabled(this)
+        contentOpened = !locked
+        protectionChanged()
         handleDeepLink(intent)
         // Stamp the foreground-heartbeat throttle so this launch's register
         // run and the first onResume don't double-fire a heartbeat.
         lastAyxPulseMs = android.os.SystemClock.elapsedRealtime()
         registerAyxInstallation(this)
-        AyxUpdatesWorker.enqueue(applicationContext)
+        lifecycleScope.launch(Dispatchers.IO) {
+            AyxUpdatesWorker.enqueue(applicationContext)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.deleteNotificationChannel("wagw_engine")
+                nm.deleteNotificationChannel("wagw_engine_min")
+            }
+        }
 
         // v147: pick up any crash report the previous run left behind, and
         // run the light update check off the main thread (fail-open: any
@@ -703,52 +763,21 @@ open class MainActivity : ComponentActivity() {
             }
         }.start()
 
-        // D: Battery optimization exemption — ask once per launch until granted,
-        // so Doze can't silently kill the Node gateway socket. The manual
-        // settings button ("Allow battery (no optimization)") stays as-is.
-        window.decorView.postDelayed({
-            runCatching {
-                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-                // v311: ask ONCE (not every launch) and never over the update dialog — the
-                // system sheet pushed the app through pause/resume each launch (reconnect probe).
-                val askedPrefs = getSharedPreferences("ayx_session_meta", Context.MODE_PRIVATE)
-                if (!pm.isIgnoringBatteryOptimizations(packageName) && !askedPrefs.getBoolean("battery_asked", false) && pendingUpdateInfo.value == null) {
-                    askedPrefs.edit().putBoolean("battery_asked", true).apply()
-                    startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
-                }
-            }
-        }, 1500)
-
-        // v295: launch must be FAST — the first frame is the chat list,
-        // not a splash. Only the stores the first frame actually reads
-        // (theme / look & feel / font / UI style / chat style / emoji /
-        // lyrics style / account / icon style / animation style) init
-        // here on the main thread. The rest used to init here too — ~9
-        // more SharedPreferences files read + parsed on the main thread
-        // before setContent, which is a real chunk of the black freeze
-        // between the system splash and the first frame (video 1: the
-        // ~0.5s black frame after the logo). They now init on a
-        // background thread below: all of them read from in-memory maps
-        // / state with safe defaults, so the first composition is
-        // correct and they fill in within milliseconds. (LyricsStyle,
-        // ChatStyle, EmojiStore and AccountStore stay on the main thread
-        // on purpose — lyrics is LOCKED, chat style drives the LOCKED
-        // header, emoji drives message rendering, and the gateway port
-        // below is picked from the account store.)
-        ThemeStore.init(applicationContext)
-        LookFeelStore.init(applicationContext)
-        FontStore.init(applicationContext)
-        UiStyleStore.init(applicationContext)
-        ChatStyle.init(applicationContext)
-        GlassBubblesStore.init(applicationContext)
-        AyxHeaderSettings.init(applicationContext)
-        EmojiStore.init(applicationContext)
-        LyricsStyleStore.init(applicationContext)
-        IconStyleSettings.init(applicationContext)
-        ayx.whatsapp.ui.UiAnimationSettings.init(applicationContext)
-        // v290 (Feature 4/5): multi-account store — which WhatsApp account
-        // is active (auth dir / data dir) + the saved number per account.
-        AccountStore.init(applicationContext)
+        withContext(Dispatchers.IO) {
+            ThemeStore.init(applicationContext)
+            LookFeelStore.init(applicationContext)
+            FontStore.init(applicationContext)
+            UiStyleStore.init(applicationContext)
+            ChatStyle.init(applicationContext)
+            GlassBubblesStore.init(applicationContext)
+            AyxHeaderSettings.init(applicationContext)
+            EmojiStore.init(applicationContext)
+            LyricsStyleStore.init(applicationContext)
+            IconStyleSettings.init(applicationContext)
+            ayx.whatsapp.ui.UiAnimationSettings.init(applicationContext)
+            AccountStore.init(applicationContext)
+            ChatPhotos.init(applicationContext)
+        }
         // v295: the non-first-frame stores init off the main thread (see
         // above). Order inside the thread is irrelevant — each init is
         // idempotent and none of them is read before it lands.
@@ -767,26 +796,28 @@ open class MainActivity : ComponentActivity() {
         // (account 1 → 8765 main process, account 2 → 8766 :gateway2).
         // The client is re-pointed again on every in-process switch.
         GatewayClient.setGatewayPort(GatewayClient.portForAccount(AccountStore.activeId()))
-        // Warm the gateway and chat cache while the launch animation runs.
-        Thread {
-            ContactStore.init(applicationContext)
+        lifecycleScope.launch(Dispatchers.IO) {
             NodeRuntime.ensureStarted(applicationContext)
-            GatewayClient.initDpCacheDir(applicationContext.cacheDir)
-            val (msgs, ch) = ChatCache.load(applicationContext, AccountStore.activeId())
+        }
+        withContext(Dispatchers.IO) {
+            ContactStore.init(applicationContext)
+            val (msgs, chats) = ChatCache.load(applicationContext, AccountStore.activeId())
+            val recent = HashMap<String, Long>()
+            for (c in chats) recent[c.jid] = c.lastTs
+            for (m in msgs) recent[m.chat] = maxOf(recent[m.chat] ?: 0, m.ts)
+            val visible = recent.entries.sortedByDescending { it.value }.take(32).map { it.key }
+            val own = AccountStore.active().number?.let { "$it@s.whatsapp.net" }
+            ChatPhotos.warm(GatewayClient.activePort, listOfNotNull(own) + visible)
             ayxCachedMessages.value = msgs
-            ayxCachedChats.value = ch
-            if (msgs.isNotEmpty() || ch.isNotEmpty()) ayxChatsFirstLoadDone.value = true
+            ayxCachedChats.value = chats
+            if (msgs.isNotEmpty() || chats.isNotEmpty()) ayxChatsFirstLoadDone.value = true
             ayxChatsCacheReady.value = true
-        }.start()
-        setContent {
-            var showIntro by remember { mutableStateOf(savedInstanceState == null) }
-            if (showIntro) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { context -> WhatsAyxIntroView(context) { showIntro = false } }
-                )
-                return@setContent
-            }
+        }
+        startupReady = true
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) resumeGateway()
+        content.setContent {
+            val introVisible = showingIntro()
+            SideEffect { intro?.contentReady() }
             val sysDark = isSystemInDarkTheme()
             val mode = ThemeStore.mode.value
             // v270 Look & feel: theme = light | dusk | dark | oled, or
@@ -835,7 +866,20 @@ open class MainActivity : ComponentActivity() {
                         window.attributes = attrs
                     } catch (_: Exception) { }
                 }
-                Box(Modifier.fillMaxSize()) {
+                if (!contentOpened && locked) {
+                    val epoch = lockGeneration
+                    key(epoch) {
+                        ProtectionGate(this@MainActivity, !introVisible) {
+                            if (epoch == lockGeneration && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                                locked = false
+                                contentOpened = true
+                            }
+                        }
+                    }
+                } else Box(Modifier.fillMaxSize()) {
+                    LaunchedEffect(introVisible, locked) {
+                        if (!introVisible && !locked) requestBatteryExemptionOnce()
+                    }
                     Surface(Modifier.fillMaxSize()) {
                         val ctx = LocalContext.current
                         var agreed by remember { mutableStateOf(AyxPrivacy.accepted(ctx)) }
@@ -844,7 +888,7 @@ open class MainActivity : ComponentActivity() {
                             agreed = true
                             registerAyxInstallation(ctx)
                         }
-                        else GatewayApp(updateBlur = pendingUpdateInfo.value != null)
+                        else GatewayApp(updateBlur = pendingUpdateInfo.value != null, promptPermissions = !introVisible && !locked)
                     }
                     // v271 Orion ThemeReveal — washes the new theme in from
                     // the tap point on theme / palette changes.
@@ -852,9 +896,9 @@ open class MainActivity : ComponentActivity() {
                     // v147: the update dialog wins over the crash dialog —
                     // a forced update locks the app until it is installed.
                     val upd = pendingUpdateInfo.value
-                    if (upd != null) {
+                    if (upd != null && !introVisible && !locked) {
                         AyxUpdateDialog(info = upd, onLater = { pendingUpdateInfo.value = null })
-                    } else {
+                    } else if (!introVisible && !locked) {
                         pendingCrashReport.value?.let { report ->
                             CrashReportDialog(
                                 report = report,
@@ -870,6 +914,21 @@ open class MainActivity : ComponentActivity() {
             }
         }
     }
+    private suspend fun requestBatteryExemptionOnce() {
+        delay(1500)
+        if (locked || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) return
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            // v311: ask ONCE (not every launch) and never over the update dialog — the
+            // system sheet pushed the app through pause/resume each launch (reconnect probe).
+            val askedPrefs = getSharedPreferences("ayx_session_meta", Context.MODE_PRIVATE)
+            if (!pm.isIgnoringBatteryOptimizations(packageName) && !askedPrefs.getBoolean("battery_asked", false) && pendingUpdateInfo.value == null) {
+                askedPrefs.edit().putBoolean("battery_asked", true).apply()
+                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            }
+        }
+    }
+
 }
 
 /**
@@ -1573,7 +1632,7 @@ private var ayxPollLoaded = false
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun GatewayApp(updateBlur: Boolean = false) {
+fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
 
@@ -1728,7 +1787,7 @@ fun GatewayApp(updateBlur: Boolean = false) {
     // S4: media uploads in progress — shown with progress in the chat.
     val uploading = remember { mutableStateListOf<UploadingMedia>() }
     val vvLocal = remember { mutableStateListOf<GatewayClient.Msg>().apply { addAll(VvLocal.load(ctx)) } }
-    val dpCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
+    val dpCache = remember(ChatPhotos.generation) { mutableStateMapOf<String, ImageBitmap?>() }
     val previewCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
 
     fun notify(s: String) { toast = s }
@@ -2057,21 +2116,21 @@ fun GatewayApp(updateBlur: Boolean = false) {
                         dpCache[normKey] = bmp
                         profileDpVersion++
                     }
-                    withContext(Dispatchers.IO) { GatewayClient.saveDp(me, bytes) }
                 }
                 val ok = GatewayClient.setProfilePicture(Base64.encodeToString(bytes, Base64.NO_WRAP))
                 if (ok) {
+                    if (me != null) withContext(Dispatchers.IO) { GatewayClient.saveDp(me, bytes) }
                     profileDpVersion++
                     notify("profile photo updated")
                 } else {
-                    if (normKey.isNotBlank() && prevBmp != null) {
+                    if (normKey.isNotBlank()) {
                         dpCache[normKey] = prevBmp
                         profileDpVersion++
                     }
                     notify("failed to update profile photo")
                 }
             } catch (e: Exception) {
-                if (normKey.isNotBlank() && prevBmp != null) {
+                if (normKey.isNotBlank()) {
                     dpCache[normKey] = prevBmp
                     profileDpVersion++
                 }
@@ -2256,7 +2315,10 @@ fun GatewayApp(updateBlur: Boolean = false) {
         // process — start/stop it alongside the main one.
         if (ChatStyle.runBackground.value) { NodeService.start(ctx); Gateway2Service.start(ctx) } else { NodeService.stop(ctx); Gateway2Service.stop(ctx) }
     }
-    LaunchedEffect(Unit) {
+    var requestedStartupPermissions by remember { mutableStateOf(false) }
+    LaunchedEffect(promptPermissions) {
+        if (!promptPermissions || requestedStartupPermissions) return@LaunchedEffect
+        requestedStartupPermissions = true
         ContactStore.init(ctx)
         ensureNotificationPermission()   // v252: ask once at startup (was never requested since v199)
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
@@ -3948,54 +4010,33 @@ internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBi
         }
         return
     }
-    // Normalize: strip device suffix (e.g. "123:45@s.whatsapp.net" -> "123@s.whatsapp.net")
-    // which the gateway's /dp endpoint may not handle.
-    val normJid = jid.substringBefore(":").let { base ->
-        val atIdx = jid.indexOf("@")
-        if (atIdx > 0 && jid.contains(":")) base + jid.substring(atIdx) else jid
-    }
-    LaunchedEffect(normJid) {
-        // v216: Don't permanently cache failed loads — if DP fetch failed (rate limit,
-        // network), retry on next composition instead of showing initial forever.
-        // Only cache successful decodes; null means "not yet loaded".
-        // v217: Semaphore limits concurrent DP fetches to 3 — prevents WhatsApp rate-limiting
-        // when many DPs are requested at once (e.g. scrolling lists).
-        if (cache[normJid] == null) {
-            // v220: Small stagger to avoid hammering WhatsApp (no semaphore — was blocking scroll)
-            delay((0..500).random().toLong())
-            var b = GatewayClient.dpBytes(normJid)
-                ?: jid.takeIf { it != normJid }?.let { GatewayClient.dpBytes(it) }
-            // v311: own picture (header / profile) — the gateway may not be open yet when
-            // this first runs; keep asking a few times instead of showing the letter forever.
-            if (b == null && retry) {
+    val normJid = ChatPhotos.normalize(jid)
+    val port = GatewayClient.activePort
+    val dp = cache[normJid] ?: ChatPhotos.peek(port, normJid)
+    LaunchedEffect(port, normJid) {
+        val epoch = ChatPhotos.generation
+        if (dp == null) {
+            suspend fun load(): ImageBitmap? {
+                val bytes = GatewayClient.dpBytesOn(port, normJid) ?: return null
+                return withContext(Dispatchers.Default) { ChatPhotos.decode(port, normJid, bytes, epoch) }
+            }
+            var image = load()
+            if (retry && image == null) {
                 for (wait in longArrayOf(2000, 4000, 8000, 15000)) {
                     delay(wait)
-                    b = GatewayClient.dpBytes(normJid)
-                    if (b != null) break
+                    image = load()
+                    if (image != null) break
                 }
             }
-            // v180: the decode used to run on Main (LaunchedEffect resumes
-            // on Main after the IO await), so a fast fling queued a
-            // full-size decode per newly visible row on the UI thread and
-            // the scroll stalled in bursts. Decode on Default instead;
-            // the cache write below still happens on Main. No downscale:
-            // rows share this cache at different display sizes, so a
-            // 50dp-baked bitmap could blur larger uses.
-            val decoded = b?.let { bytes -> withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() } }
-            if (decoded != null) cache[normJid] = decoded
-            // v216: if decoded is null, leave cache empty so next composition retries
-        }
-        // Own DP (retry=true): refresh from gateway in background so changes made on
-        // original WhatsApp show up in WhatsAyX instead of staying stale for 7 days.
-        if (retry) {
-            val freshBytes = GatewayClient.dpBytes(normJid, fresh = true)
-            if (freshBytes != null) {
-                val decoded = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(freshBytes, 0, freshBytes.size)?.asImageBitmap() }
-                if (decoded != null) cache[normJid] = decoded
+            if (image != null && epoch == ChatPhotos.generation) cache[normJid] = image
+        } else if (withContext(Dispatchers.IO) { ChatPhotos.shouldRefresh(port, normJid) }) {
+            val bytes = GatewayClient.dpBytesOn(port, normJid, fresh = true)
+            if (bytes != null) {
+                val updated = withContext(Dispatchers.Default) { ChatPhotos.decode(port, normJid, bytes, epoch) }
+                if (updated != null && epoch == ChatPhotos.generation) cache[normJid] = updated
             }
         }
     }
-    val dp = cache[normJid]
     Box(Modifier.size(size).clip(shape).background(if (dp != null) MaterialTheme.colorScheme.primaryContainer else Color.Black), contentAlignment = Alignment.Center) {
         if (dp != null) Image(dp, "dp", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else Image(painterResource(R.drawable.ic_default_dp), "no dp", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -6685,12 +6726,12 @@ private fun AlbumBubble(
 
 // sub-page title shown in the top app bar (single source of the back arrow)
 private fun settingsTitle(page: String): String = when (page) {
-    "general" -> "General"; "autoreply" -> "Auto-reply"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
+    "protection" -> "Application protection"; "general" -> "General"; "autoreply" -> "Auto-reply"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
     "apiconfig" -> "API configuration"; "imageai" -> "Image AI"; "aimemory" -> "AI Memory"; "voice" -> "AI Voice"; "font" -> "App font"; "emoji" -> "Emoji"
     "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "bluranim" -> "Blur & Animation"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
 }
 // parent page for nested back (Wallpaper & Glass Bubbles under Chat Settings; Image AI / AI Memory / Voice under AI Assistant; Font / Emoji / Text Animation / Message Motion / Icon Style / Blur & Animation under Appearance)
-private fun settingsParent(page: String): String = when (page) { "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; else -> "home" }
+private fun settingsParent(page: String): String = when (page) { "protection" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; else -> "home" }
 
 @Composable
 private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient.Settings, page: String, onPage: (String) -> Unit, wallpaperVersion: Int,
@@ -6704,7 +6745,8 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
     // already animates on settingsPage (its key includes it), so a second
     // fade stacked on top made every settings open stutter. One transition.
     when (page) {
-            "general" -> SettingsSubPage { GeneralSettings(settings, onToggle) }
+            "general" -> SettingsSubPage { GeneralSettings(settings, onToggle) { onPage("protection") } }
+            "protection" -> SettingsSubPage { ProtectionSettings() }
             "font" -> SettingsSubPage { FontSettings(ctx) }
             "emoji" -> SettingsSubPage { EmojiSettings(ctx) }
             "autoreply" -> SettingsSubPage { AutoReplySection(settings, onToggle, onRules) }
@@ -7076,7 +7118,7 @@ private fun EmojiStyleRow(name: String, sub: String, selectedNow: Boolean, downl
 }
 
 @Composable
-private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit) {
+private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit, openProtection: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var refreshTick by remember { mutableStateOf(0) }
@@ -7085,6 +7127,9 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
     val mediaSize = remember(refreshTick) { AppStorage.mediaSize(ctx) }
     val cacheSize = remember(refreshTick) { AppStorage.cacheSize(ctx) }
 
+    SettingsGroup("Security") {
+        ActionRow(Icons.Filled.Lock, CAT_GENERAL, "Application protection", "App passcode, fingerprint and face unlock", openProtection)
+    }
     SettingsGroup("Online & Privacy") {
         SettingRow(Icons.Filled.Bolt, CAT_GENERAL, "Always online", "Keep showing online", settings.alwaysOnline) { onToggle(JSONObject().put("alwaysOnline", it)) }
         SettingRow(Icons.Filled.CloudOff, Color(0xFFFF7EB6), "Freeze last seen", "Never broadcast online (overrides Always online)", settings.stayOffline) { onToggle(JSONObject().put("stayOffline", it)) }

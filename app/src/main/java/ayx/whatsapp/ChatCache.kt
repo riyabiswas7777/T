@@ -93,6 +93,7 @@ object ChatCache {
     /** Clear the cache (logout / unlink / full reset only — never on a
      *  plain restart). Clears every account's cache. */
     fun clear(ctx: Context) {
+        ChatPhotos.clear(ctx)
         runCatching { File(ctx.filesDir, DIR).deleteRecursively() }
         lastSaveMs = 0L
     }

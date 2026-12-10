@@ -99,6 +99,7 @@ android {
 }
 
 dependencies {
+    implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.core:core-ktx:1.13.1")
     // v297: system splash is made invisible (transparent icon, dark bg) so
     // only the Compose splash shows — core-splashscreen drives it.

@@ -12,6 +12,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- v274: direct Vibrator haptics (lookFeelHaptic) — normal permission, auto-granted -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
@@ -51,6 +52,11 @@
         android:theme="@style/Theme.WAGateway"
         android:networkSecurityConfig="@xml/network_security_config"
         android:usesCleartextTraffic="false">
+
+        <activity android:name=".ReturnUnlockActivity"
+            android:exported="false"
+            android:theme="@style/Theme.WAGateway"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".MainActivity"

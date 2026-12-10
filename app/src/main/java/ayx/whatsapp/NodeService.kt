@@ -62,6 +62,7 @@ class NodeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        ChatPhotos.init(applicationContext)
         runningInstance = this
         NodeBridge.nativeInit(applicationContext)
         AyxHere.init(applicationContext)

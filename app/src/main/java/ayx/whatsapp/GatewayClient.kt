@@ -1,6 +1,7 @@
 package ayx.whatsapp
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -1122,12 +1123,7 @@ object GatewayClient {
      *  BEFORE posting, which alone could gate a notification by seconds.
      *  A stale cached DP is fine for a notification icon; a miss simply
      *  posts without one (the chat list keeps DPs fresh on its own path). */
-    fun dpCachedBytes(jid: String): ByteArray? {
-        val f = dpCacheFile(jid) ?: return null
-        return try {
-            if (f.isFile && f.length() > 0) f.readBytes().takeIf { it.isNotEmpty() } else null
-        } catch (_: Exception) { null }
-    }
+    fun dpCachedBytes(jid: String): ByteArray? = ChatPhotos.read(activePort, jid)
 
     /**
      * FULL CHAT LIST (BUG FIX: the app built the chat list ONLY from
@@ -1437,88 +1433,47 @@ object GatewayClient {
 
     suspend fun dpBytes(jid: String, fresh: Boolean = false): ByteArray? = dpBytesOn(activePort, jid, fresh)
 
-    // v304: disk-backed DP cache — a contact's DP rarely changes, but every
-    // Avatar composition re-fetched it over HTTP (3 retries + backoff on
-    // rate limits). The bytes now persist under
-    // <cacheDir>/dp_cache/<safeJid>.jpg and are read back before any network
-    // call, so restarts render avatars instantly and scrolling never
-    // re-hits the gateway for a DP it already has. Fresh for 7 days; a
-    // stale copy is re-fetched, and is served as a fallback when the
-    // network fails. A 404 deletes the stale copy (DP removed). Set once
-    // from MainActivity.onCreate (initDpCacheDir); a null dir means
-    // "memory only" (the Avatar's in-memory dpCache still applies).
-    // The cache is shared across accounts — a JID's DP is the same person
-    // whichever account fetches it. cacheDir is OS-managed (cleared under
-    // storage pressure), so no manual eviction.
-    private const val DP_CACHE_TTL_MS = 7L * 24 * 60 * 60 * 1000
-
-    @Volatile
-    private var dpCacheDir: java.io.File? = null
-
-    fun initDpCacheDir(cacheDir: java.io.File) {
-        if (dpCacheDir == null) dpCacheDir = java.io.File(cacheDir, "dp_cache").apply { runCatching { mkdirs() } }
-    }
-
-    private fun dpCacheFile(jid: String): java.io.File? {
-        val dir = dpCacheDir ?: return null
-        val safe = jid.replace(Regex("[^A-Za-z0-9]"), "_")
-        if (safe.isBlank()) return null
-        return java.io.File(dir, "$safe.jpg")
-    }
+    private val photoLoads = Array(32) { kotlinx.coroutines.sync.Mutex() }
 
     fun saveDp(jid: String, bytes: ByteArray) {
-        if (bytes.isEmpty()) return
-        runCatching { dpCacheFile(jid)?.writeBytes(bytes) }
-        val at = jid.indexOf('@')
-        if (at > 0 && jid.contains(':')) {
-            val norm = jid.substringBefore(':') + jid.substring(at)
-            runCatching { dpCacheFile(norm)?.writeBytes(bytes) }
-        }
+        val port = activePort
+        val epoch = ChatPhotos.generation
+        ChatPhotos.write(port, jid, bytes, epoch)
+        ChatPhotos.decode(port, jid, bytes, epoch)
     }
 
-    /** v291: profile picture bytes from a specific account's gateway (dual polling). */
     suspend fun dpBytesOn(port: Int, jid: String, fresh: Boolean = false): ByteArray? = withContext(Dispatchers.IO) {
-        val cacheFile = dpCacheFile(jid)
-        // v304: disk cache first — a fresh DP on disk never hits the network.
-        var staleBytes: ByteArray? = null
-        if (!fresh && cacheFile != null && cacheFile.isFile && cacheFile.length() > 0) {
-            val bytes = runCatching { cacheFile.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() }
-            if (bytes != null) {
-                if (System.currentTimeMillis() - cacheFile.lastModified() < DP_CACHE_TTL_MS) return@withContext bytes
-                staleBytes = bytes
-            }
-        }
-        // v216: Retry with exponential backoff — WhatsApp rate-limits profile picture
-        // requests when many are fired at once (e.g. scrolling chat/status lists).
-        // 3 attempts: immediate, +1s, +3s. Longer timeouts for slow networks.
-        var lastError: Exception? = null
-        repeat(3) { attempt ->
-            try {
+        val key = ChatPhotos.normalize(jid)
+        val epoch = ChatPhotos.generation
+        val lock = photoLoads[((31 * port + key.hashCode()) and Int.MAX_VALUE) % photoLoads.size]
+        lock.withLock {
+            val saved = ChatPhotos.read(port, key)
+            if (!fresh && saved != null) return@withLock saved
+            val enc = java.net.URLEncoder.encode(key, "UTF-8")
+            val endpoint = Env.gatewayBase(port) + "/dp?jid=" + enc + if (fresh) "&fresh=1" else ""
+            repeat(3) { attempt ->
                 if (attempt > 0) delay(if (attempt == 1) 1000L else 3000L)
-                val enc = java.net.URLEncoder.encode(jid, "UTF-8")
-                val freshQ = if (fresh) "&fresh=1" else ""
-                val c = (URL(Env.gatewayBase(port) + "/dp?jid=$enc$freshQ").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "GET"; connectTimeout = 8000; readTimeout = 20000
-                    GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
-                }
-                // 429 = rate limited — retry; 404 = no DP — don't retry
-                if (c.responseCode == 200) {
-                    val bytes = c.inputStream.use { it.readBytes() }
-                    // v304: persist to the disk cache for the next launch.
-                    if (bytes.isNotEmpty()) runCatching { cacheFile?.writeBytes(bytes) }
-                    return@withContext bytes
-                }
-                if (c.responseCode == 404) {
-                    // No DP (any more) — drop a stale cached copy on normal fetches,
-                    // but don't wipe a locally saved DP on background fresh=true checks
-                    // if WhatsApp returns a transient item-not-found for own JID.
-                    if (!fresh) runCatching { cacheFile?.delete() }
-                    return@withContext null
-                }
-            } catch (e: Exception) { lastError = e }
+                val c = URL(endpoint).openConnection() as HttpURLConnection
+                try {
+                    c.connectTimeout = 8000
+                    c.readTimeout = 20000
+                    GatewayAuth.token()?.let { c.setRequestProperty("X-Api-Token", it) }
+                    when (c.responseCode) {
+                        200 -> {
+                            val bytes = c.inputStream.use { it.readBytes() }
+                            if (bytes.isNotEmpty() && epoch == ChatPhotos.generation) {
+                                ChatPhotos.write(port, key, bytes, epoch)
+                                return@withLock bytes
+                            }
+                        }
+                        404 -> return@withLock saved
+                    }
+                } catch (_: java.io.IOException) {
+                    // Keep the last good photo across a temporary gateway failure.
+                } finally { c.disconnect() }
+            }
+            saved
         }
-        // Network failed after retries — serve the stale disk copy if there is one.
-        staleBytes
     }
 
     suspend fun mediaBytes(name: String): ByteArray? = withContext(Dispatchers.IO) {

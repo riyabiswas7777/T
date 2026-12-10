@@ -18,7 +18,7 @@ import kotlin.math.sin
 /** Draws the brush lettering, sparkles and final zoom on the native canvas. */
 internal class WhatsAyxIntroView(
     context: Context,
-    private val onFinished: () -> Unit,
+    private val onFinished: (View) -> Unit,
 ) : View(context) {
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
     private val openingStroke = outline(R.string.intro_swoosh)
@@ -55,6 +55,15 @@ internal class WhatsAyxIntroView(
     )
     private var firstDrawMs = -1L
     private var finished = false
+    private var contentIsReady = false
+    private var fadeStart = -1L
+
+    fun contentReady() {
+        if (!contentIsReady) {
+            contentIsReady = true
+            postInvalidateOnAnimation()
+        }
+    }
 
     init {
         setBackgroundColor(resources.getColor(R.color.ic_launcher_background, context.theme))
@@ -68,7 +77,10 @@ internal class WhatsAyxIntroView(
         super.onDraw(canvas)
         val now = drawingTime
         if (firstDrawMs < 0) firstDrawMs = now
-        val elapsed = (now - firstDrawMs).coerceAtMost(2000L).toInt()
+        val age = now - firstDrawMs
+        if (contentIsReady && age >= 1850 && fadeStart < 0) fadeStart = now
+        val elapsed = if (fadeStart >= 0) 1850 + (now - fadeStart).coerceAtMost(150).toInt()
+                      else age.coerceAtMost(1850).toInt()
         val unit = min(width, height) / 1080f
         val zoomTime = progress(elapsed, 850, 1150)
         // Quintic easing starts and lands with zero velocity and acceleration.
@@ -88,7 +100,8 @@ internal class WhatsAyxIntroView(
             drawOpeningStroke(canvas, elapsed)
             for (letter in letters) drawLetter(canvas, letter, elapsed)
         } else {
-            ink.alpha = (255f * (1f - ease(progress(elapsed, 1850, 150)))).toInt()
+            ink.alpha = 255
+            alpha = 1f - ease(progress(elapsed, 1850, 150))
             canvas.drawPath(wordmark, ink)
             val reflection = progress(elapsed, 950, 665)
             if (reflection > 0f && reflection < 1f) {
@@ -102,10 +115,10 @@ internal class WhatsAyxIntroView(
         canvas.restoreToCount(saved)
 
         if (elapsed < 2000) {
-            postInvalidateOnAnimation()
+            if (elapsed < 1850 || contentIsReady) postInvalidateOnAnimation()
         } else if (!finished) {
             finished = true
-            post { onFinished() }
+            post { onFinished(this) }
         }
     }
 
