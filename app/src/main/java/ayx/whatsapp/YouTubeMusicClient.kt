@@ -17,20 +17,24 @@ import java.io.FileOutputStream
 import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLDecoder
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 /**
  * YouTube Music InnerTube client adapted from MetrolistGroup/Metrolist & innertubex patterns:
- * - Track search & Explore trending via WEB_REMIX
- * - Full-track AAC M4A / MP4 download & disk caching via VISIONOS_0_1 -> VISIONOS_1_02 -> IOS_PRODUCER
- * - Multi-tier synced lyrics via YT Music timedLyricsData -> BetterLyrics TTML -> LRCLIB -> KuGou LRC
+ * - Track search (with featured Top Result + Songs filter + fallback + error propagation)
+ * - Fast preview stream resolution + chunked 512KB Range M4A/MP4 download & disk cache
+ * - Optional Google Account cookie + SAPISIDHASH authentication captured via WebView login
+ * - Multi-tier synced lyrics: YT Music native timedLyricsData -> BetterLyrics TTML -> LRCLIB -> KuGou
  */
 object YouTubeMusicClient {
     const val URL_PREFIX = "ytm://video/"
 
+    private const val PREFS_NAME = "ayx_ytm_auth"
     private const val WEB_REMIX_VERSION = "1.20260707.12.00"
     private const val WEB_REMIX_CLIENT_ID = "67"
     private const val USER_AGENT_WEB =
@@ -42,6 +46,14 @@ object YouTubeMusicClient {
     private const val MAX_CACHE_BYTES = 90L * 1024L * 1024L
     private const val TRENDING_TTL_MS = 10L * 60L * 1000L
     private const val VISITOR_TTL_MS = 25L * 60L * 1000L
+    private const val CHUNK_SIZE_BYTES = 512 * 1024
+
+    data class PreviewSource(
+        val url: String,
+        val headers: Map<String, String>,
+        val song: GatewayClient.Song,
+        val isLocal: Boolean,
+    )
 
     private data class PlaybackProfile(
         val id: String,
@@ -54,6 +66,7 @@ object YouTubeMusicClient {
         val deviceMake: String,
         val deviceModel: String,
         val platform: String? = null,
+        val supportsCookies: Boolean = false,
     )
 
     private val playbackProfiles = listOf(
@@ -95,7 +108,27 @@ object YouTubeMusicClient {
             deviceMake = "Apple",
             deviceModel = "iPhone16,2",
         ),
+        PlaybackProfile(
+            id = "WEB_REMIX",
+            clientName = "WEB_REMIX",
+            clientVersion = WEB_REMIX_VERSION,
+            clientId = WEB_REMIX_CLIENT_ID,
+            userAgent = USER_AGENT_WEB,
+            osName = "Windows",
+            osVersion = "10.0",
+            deviceMake = "PC",
+            deviceModel = "Web",
+            supportsCookies = true,
+        ),
     )
+
+    @Volatile private var authInitialized = false
+    @Volatile private var authCookie: String = ""
+    @Volatile private var authVisitorData: String = ""
+    @Volatile private var authDataSyncId: String = ""
+    @Volatile private var authUserIdx: String = "0"
+    @Volatile private var authAccountName: String = ""
+    @Volatile private var authAccountEmail: String = ""
 
     private val visitorMutex = Mutex()
     @Volatile private var cachedVisitorData: String = ""
@@ -110,9 +143,106 @@ object YouTubeMusicClient {
 
     private val durationRegex = Regex("""^(?:(\d{1,2}):)?(\d{1,2}):(\d{2})$""")
     private val playsRegex = Regex("""\b(plays|views|listeners|subscribers)\b""", RegexOption.IGNORE_CASE)
-    private val visitorRegex = Regex("""Cg[A-Za-z0-9_-]{10,}={0,2}""")
+    private val quotedVisitorRegex = Regex("\"(Cg[A-Za-z0-9_%-]{10,}={0,2})\"")
+    private val rawVisitorRegex = Regex("""Cg[A-Za-z0-9_-]{10,}={0,2}""")
     private val thumbSizeRegex = Regex("""=w\d+-h\d+[^/?]*""")
     private val lrcLineRegex = Regex("""\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?]""")
+
+    @Synchronized
+    fun init(ctx: Context) {
+        if (authInitialized) return
+        val prefs = ctx.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        authCookie = prefs.getString("cookie", "") ?: ""
+        authVisitorData = prefs.getString("visitor_data", "") ?: ""
+        authDataSyncId = prefs.getString("data_sync_id", "") ?: ""
+        authUserIdx = prefs.getString("auth_user", "0") ?: "0"
+        authAccountName = prefs.getString("account_name", "") ?: ""
+        authAccountEmail = prefs.getString("account_email", "") ?: ""
+        authInitialized = true
+    }
+
+    fun isLoggedIn(ctx: Context): Boolean {
+        init(ctx)
+        return authCookie.contains("SAPISID=") || authCookie.contains("__Secure-3PAPISID=")
+    }
+
+    fun accountLabel(ctx: Context): String {
+        init(ctx)
+        return when {
+            authAccountName.isNotBlank() -> authAccountName
+            authAccountEmail.isNotBlank() -> authAccountEmail
+            isLoggedIn(ctx) -> "Signed in"
+            else -> ""
+        }
+    }
+
+    fun logout(ctx: Context) {
+        init(ctx)
+        authCookie = ""
+        authVisitorData = ""
+        authDataSyncId = ""
+        authUserIdx = "0"
+        authAccountName = ""
+        authAccountEmail = ""
+        cachedTrending = emptyList()
+        trendingFetchedAt = 0L
+        ctx.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+    }
+
+    /**
+     * Validates and persists Google/YT Music session cookies extracted from the WebView login screen.
+     */
+    suspend fun completeWebViewLogin(
+        ctx: Context,
+        cookie: String,
+        visitorData: String,
+        dataSyncId: String,
+        authUser: String,
+    ): String = withContext(Dispatchers.IO) {
+        init(ctx)
+        authCookie = cookie
+        if (visitorData.isNotBlank()) {
+            authVisitorData = visitorData
+            cachedVisitorData = visitorData
+            visitorFetchedAt = System.currentTimeMillis()
+        }
+        authDataSyncId = dataSyncId
+        authUserIdx = authUser.ifBlank { "0" }
+
+        var acctName = ""
+        var acctEmail = ""
+        runCatching {
+            val res = postJson(
+                url = "https://music.youtube.com/youtubei/v1/account/account_menu?prettyPrint=false",
+                body = JSONObject().put("context", webRemixContextJson(visitorData)),
+                headers = webRemixHeaders(visitorData),
+            )
+            val hdr = findObjectWithKeyRecursive(res, "activeAccountHeaderRenderer")
+            if (hdr != null) {
+                acctName = runsText(hdr.optJSONObject("accountName")?.optJSONArray("runs")).trim()
+                acctEmail = runsText(hdr.optJSONObject("email")?.optJSONArray("runs")).trim()
+                    .ifBlank { runsText(hdr.optJSONObject("channelHandle")?.optJSONArray("runs")).trim() }
+            }
+        }.onFailure {
+            Log.w("YTM", "account_menu probe failed: ${it.message}")
+        }
+
+        authAccountName = acctName
+        authAccountEmail = acctEmail
+        cachedTrending = emptyList()
+        trendingFetchedAt = 0L
+
+        ctx.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            .putString("cookie", authCookie)
+            .putString("visitor_data", authVisitorData)
+            .putString("data_sync_id", authDataSyncId)
+            .putString("auth_user", authUserIdx)
+            .putString("account_name", authAccountName)
+            .putString("account_email", authAccountEmail)
+            .apply()
+
+        acctName.ifBlank { acctEmail }.ifBlank { "Google Account" }
+    }
 
     fun isYtMusicUrl(url: String?): Boolean = !url.isNullOrBlank() && url.startsWith(URL_PREFIX)
 
@@ -124,14 +254,34 @@ object YouTubeMusicClient {
         return null
     }
 
-    private fun currentRegion(): Pair<String, String> {
-        val loc = Locale.getDefault()
-        val hl = loc.language.lowercase(Locale.US).takeIf { it.length == 2 } ?: "en"
-        val gl = loc.country.uppercase(Locale.US).takeIf { it.length == 2 } ?: "IN"
-        return hl to gl
+    private fun currentCountry(): String =
+        Locale.getDefault().country.uppercase(Locale.US).takeIf { it.length == 2 } ?: "IN"
+
+    private fun extractCookieValue(cookieHeader: String, name: String): String? {
+        if (cookieHeader.isBlank()) return null
+        for (part in cookieHeader.split(';')) {
+            val eq = part.indexOf('=')
+            if (eq <= 0) continue
+            if (part.substring(0, eq).trim() == name) {
+                return part.substring(eq + 1).trim().takeIf { it.isNotEmpty() }
+            }
+        }
+        return null
+    }
+
+    private fun buildSapisidAuthHeader(cookieHeader: String, origin: String = "https://music.youtube.com"): String? {
+        val sapisid = extractCookieValue(cookieHeader, "SAPISID")
+            ?: extractCookieValue(cookieHeader, "__Secure-3PAPISID")
+            ?: return null
+        val ts = System.currentTimeMillis() / 1000L
+        val hashInput = "$ts $sapisid $origin"
+        val digest = MessageDigest.getInstance("SHA-1").digest(hashInput.toByteArray(Charsets.UTF_8))
+        val hex = digest.joinToString("") { "%02x".format(it) }
+        return "SAPISIDHASH ${ts}_$hex"
     }
 
     private suspend fun getVisitorData(forceRefresh: Boolean = false): String {
+        if (authCookie.isNotEmpty() && authVisitorData.isNotEmpty()) return authVisitorData
         val now = System.currentTimeMillis()
         if (!forceRefresh && cachedVisitorData.isNotEmpty() && now - visitorFetchedAt < VISITOR_TTL_MS) {
             return cachedVisitorData
@@ -141,22 +291,26 @@ object YouTubeMusicClient {
             if (!forceRefresh && cachedVisitorData.isNotEmpty() && recheckNow - visitorFetchedAt < VISITOR_TTL_MS) {
                 return@withLock cachedVisitorData
             }
-            val fetched = runCatching {
+            val fromSw = runCatching {
                 val raw = httpGetString(
                     url = "https://www.youtube.com/sw.js_data",
                     headers = mapOf("User-Agent" to USER_AGENT_WEB),
                 )
-                visitorRegex.find(raw)?.value ?: ""
+                val quoted = quotedVisitorRegex.find(raw)?.groupValues?.getOrNull(1)
+                    ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+                quoted?.takeIf { it.length in 16..512 } ?: ""
             }.getOrDefault("")
-            val fallback = if (fetched.isNotEmpty()) fetched else runCatching {
+            val resolved = if (fromSw.isNotEmpty()) fromSw else runCatching {
                 val html = httpGetString(
                     url = "https://music.youtube.com/",
                     headers = mapOf("User-Agent" to USER_AGENT_WEB, "Accept-Language" to "en-US,en;q=0.9"),
                 )
-                visitorRegex.find(html)?.value ?: ""
+                val quoted = quotedVisitorRegex.find(html)?.groupValues?.getOrNull(1)
+                    ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+                quoted ?: rawVisitorRegex.find(html)?.value ?: ""
             }.getOrDefault("")
-            if (fallback.isNotEmpty()) {
-                cachedVisitorData = fallback
+            if (resolved.isNotEmpty()) {
+                cachedVisitorData = resolved
                 visitorFetchedAt = System.currentTimeMillis()
             }
             cachedVisitorData
@@ -164,40 +318,54 @@ object YouTubeMusicClient {
     }
 
     /**
-     * Searches YouTube Music songs via WEB_REMIX. Falls back to unfiltered search if the strict Songs filter yields zero hits.
+     * Searches YouTube Music songs and returns `(songs, errorMessage)` so failures are never silent in UI.
      */
-    suspend fun searchSongs(query: String): List<GatewayClient.Song> = withContext(Dispatchers.IO) {
-        val cleanQuery = query.trim()
-        if (cleanQuery.isEmpty()) return@withContext emptyList()
-        val filtered = executeSearch(cleanQuery, SONGS_SEARCH_PARAMS)
-        if (filtered.isNotEmpty()) return@withContext filtered
-        executeSearch(cleanQuery, null)
-    }
-
-    private suspend fun executeSearch(query: String, params: String?): List<GatewayClient.Song> {
-        return runCatching {
-            val visitor = getVisitorData()
-            val body = JSONObject().apply {
-                put("context", JSONObject().put("client", webRemixClientJson(visitor)))
-                put("query", query)
-                if (!params.isNullOrEmpty()) put("params", params)
-            }
-            val res = postJson(
-                url = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
-                body = body,
-                headers = webRemixHeaders(visitor),
-            )
-            parseSearchResults(res)
-        }.getOrElse {
-            Log.w("YTM", "search failed: ${it.message}")
-            emptyList()
+    suspend fun searchSongsResult(ctx: Context, query: String): Pair<List<GatewayClient.Song>, String> =
+        withContext(Dispatchers.IO) {
+            init(ctx)
+            val cleanQuery = query.trim()
+            if (cleanQuery.isEmpty()) return@withContext emptyList<GatewayClient.Song>() to ""
+            val filtered = executeSearch(cleanQuery, SONGS_SEARCH_PARAMS)
+            if (filtered.first.isNotEmpty()) return@withContext filtered
+            val unfiltered = executeSearch(cleanQuery, null)
+            if (unfiltered.first.isNotEmpty()) return@withContext unfiltered
+            val err = filtered.second.ifBlank { unfiltered.second }
+            emptyList<GatewayClient.Song>() to err
         }
+
+    private suspend fun executeSearch(query: String, params: String?): Pair<List<GatewayClient.Song>, String> {
+        var lastErr = ""
+        for (useVisitor in listOf(true, false)) {
+            val res = runCatching {
+                val visitor = if (useVisitor) getVisitorData() else ""
+                val body = JSONObject().apply {
+                    put("context", webRemixContextJson(visitor))
+                    put("query", query)
+                    if (!params.isNullOrEmpty()) put("params", params)
+                }
+                val json = postJson(
+                    url = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
+                    body = body,
+                    headers = webRemixHeaders(visitor),
+                )
+                parseSearchResults(json)
+            }
+            if (res.isSuccess) {
+                return res.getOrDefault(emptyList()) to ""
+            }
+            val msg = res.exceptionOrNull()?.message ?: "connection error"
+            Log.w("YTM", "search failed (visitor=$useVisitor): $msg")
+            lastErr = msg
+            if (useVisitor) cachedVisitorData = ""
+        }
+        return emptyList<GatewayClient.Song>() to lastErr
     }
 
     /**
-     * Loads trending YouTube Music tracks via FEmusic_explore, supplemented by popular hits search when few timed tracks appear.
+     * Loads trending YouTube Music tracks via FEmusic_explore (or popular hits fallback).
      */
-    suspend fun getTrending(): List<GatewayClient.Song> = withContext(Dispatchers.IO) {
+    suspend fun getTrending(ctx: Context? = null): List<GatewayClient.Song> = withContext(Dispatchers.IO) {
+        if (ctx != null) init(ctx)
         val now = System.currentTimeMillis()
         val existing = cachedTrending
         if (existing.isNotEmpty() && now - trendingFetchedAt < TRENDING_TTL_MS) {
@@ -212,7 +380,7 @@ object YouTubeMusicClient {
             runCatching {
                 val visitor = getVisitorData()
                 val body = JSONObject().apply {
-                    put("context", JSONObject().put("client", webRemixClientJson(visitor)))
+                    put("context", webRemixContextJson(visitor))
                     put("browseId", "FEmusic_explore")
                 }
                 val res = postJson(
@@ -233,7 +401,7 @@ object YouTubeMusicClient {
             }
 
             if (collected.size < 12) {
-                val extra = executeSearch("top trending songs", SONGS_SEARCH_PARAMS)
+                val extra = executeSearch("top trending songs", SONGS_SEARCH_PARAMS).first
                 extra.forEach { song ->
                     val id = song.videoId
                     if (id.isNotBlank() && !collected.containsKey(id)) {
@@ -252,10 +420,40 @@ object YouTubeMusicClient {
     }
 
     /**
-     * Ensures a YouTube Music song has a locally cached playable audio file (.m4a or .mp4) and returns an updated Song
-     * whose [GatewayClient.Song.url] points to that local file. Concurrent calls for the same videoId share one download.
+     * Resolves an instant playable preview stream URL (starts in ~0.3s in MediaPlayer without waiting
+     * for full file download) or local disk file path if already cached.
+     */
+    suspend fun resolvePreviewSource(ctx: Context, song: GatewayClient.Song): PreviewSource? {
+        init(ctx)
+        val videoId = extractVideoId(song) ?: return null
+        cachedAudioFile(ctx, videoId)?.let { file ->
+            file.setLastModified(System.currentTimeMillis())
+            val updated = song.copy(url = file.absolutePath, provider = MusicProviders.YTMUSIC, videoId = videoId)
+            return PreviewSource(file.absolutePath, emptyMap(), updated, isLocal = true)
+        }
+        return withContext(Dispatchers.IO) {
+            val resolved = resolvePlayableCandidate(videoId, song) ?: return@withContext null
+            val headers = LinkedHashMap<String, String>().apply {
+                put("User-Agent", resolved.profile.userAgent)
+                if (resolved.profile.supportsCookies && authCookie.isNotEmpty()) {
+                    put("Cookie", authCookie)
+                }
+            }
+            PreviewSource(
+                url = resolved.streamUrl,
+                headers = headers,
+                song = resolved.updatedSong,
+                isLocal = false,
+            )
+        }
+    }
+
+    /**
+     * Ensures a YouTube Music track has a locally cached M4A/MP4 audio file (downloaded via fast
+     * 512KB Range chunks to bypass single-GET throttling) and returns an updated Song pointing to disk.
      */
     suspend fun resolveSongForUse(ctx: Context, song: GatewayClient.Song): GatewayClient.Song? {
+        init(ctx)
         if (!isYtMusicUrl(song.url) && song.provider != MusicProviders.YTMUSIC && song.videoId.isBlank()) {
             return song
         }
@@ -290,6 +488,57 @@ object YouTubeMusicClient {
         }
     }
 
+    private data class CandidateStream(
+        val profile: PlaybackProfile,
+        val streamUrl: String,
+        val expectedLen: Long,
+        val isMuxedMp4: Boolean,
+        val updatedSong: GatewayClient.Song,
+    )
+
+    private suspend fun resolvePlayableCandidate(videoId: String, song: GatewayClient.Song): CandidateStream? {
+        val hosts = listOf(
+            "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+        )
+        var visitor = getVisitorData()
+        var refreshedVisitor = false
+
+        for (endpoint in hosts) {
+            for (profile in playbackProfiles) {
+                if (profile.id == "WEB_REMIX" && authCookie.isEmpty()) continue
+                var player = callPlayer(endpoint, profile, videoId, visitor)
+                var status = player?.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
+                if (status == "LOGIN_REQUIRED" && !refreshedVisitor) {
+                    visitor = getVisitorData(forceRefresh = true)
+                    refreshedVisitor = true
+                    player = callPlayer(endpoint, profile, videoId, visitor)
+                    status = player?.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
+                }
+                if (player == null || status != "OK") continue
+                val bestFmt = pickBestAudioFormat(player) ?: continue
+                val streamUrl = bestFmt.optString("url")
+                if (streamUrl.isBlank()) continue
+                val expectedLen = bestFmt.optString("contentLength").toLongOrNull() ?: 0L
+                val isMuxedMp4 = bestFmt.optInt("itag") == 18 ||
+                    bestFmt.optString("mimeType").startsWith("video/", ignoreCase = true)
+                val exactDurSec = parseDurationFromPlayer(player, bestFmt, song.durationSec)
+                return CandidateStream(
+                    profile = profile,
+                    streamUrl = streamUrl,
+                    expectedLen = expectedLen,
+                    isMuxedMp4 = isMuxedMp4,
+                    updatedSong = song.copy(
+                        durationSec = exactDurSec,
+                        provider = MusicProviders.YTMUSIC,
+                        videoId = videoId,
+                    ),
+                )
+            }
+        }
+        return null
+    }
+
     private suspend fun downloadAndCacheTrack(
         ctx: Context,
         videoId: String,
@@ -306,6 +555,7 @@ object YouTubeMusicClient {
 
         for (endpoint in hosts) {
             for (profile in playbackProfiles) {
+                if (profile.id == "WEB_REMIX" && authCookie.isEmpty()) continue
                 var player = callPlayer(endpoint, profile, videoId, visitor)
                 var status = player?.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
                 if (status == "LOGIN_REQUIRED" && !refreshedVisitor) {
@@ -328,7 +578,23 @@ object YouTubeMusicClient {
                 val tmpFile = File(dir, "$videoId.$ext.tmp")
                 if (tmpFile.exists()) tmpFile.delete()
 
-                val ok = downloadStreamToFile(streamUrl, profile.userAgent, tmpFile, expectedLen)
+                val extraHeaders = if (profile.supportsCookies && authCookie.isNotEmpty()) {
+                    mapOf("User-Agent" to profile.userAgent, "Cookie" to authCookie)
+                } else {
+                    mapOf("User-Agent" to profile.userAgent)
+                }
+
+                // Prefer 512KB chunked Range downloads when contentLength is known (avoids 50KB/s throttling on single GET).
+                val ok = if (expectedLen > 0L) {
+                    downloadChunkedToFile(streamUrl, extraHeaders, tmpFile, expectedLen) ||
+                        run {
+                            tmpFile.delete()
+                            downloadStreamToFile(streamUrl, extraHeaders, tmpFile, expectedLen)
+                        }
+                } else {
+                    downloadStreamToFile(streamUrl, extraHeaders, tmpFile, expectedLen)
+                }
+
                 if (ok && hasValidMp4Header(tmpFile)) {
                     if (outFile.exists()) outFile.delete()
                     if (tmpFile.renameTo(outFile)) {
@@ -354,7 +620,7 @@ object YouTubeMusicClient {
         visitorData: String,
     ): JSONObject? {
         return runCatching {
-            val (hl, gl) = currentRegion()
+            val gl = currentCountry()
             val clientObj = JSONObject().apply {
                 put("clientName", profile.clientName)
                 put("clientVersion", profile.clientVersion)
@@ -364,12 +630,16 @@ object YouTubeMusicClient {
                 put("deviceMake", profile.deviceMake)
                 put("deviceModel", profile.deviceModel)
                 if (profile.platform != null) put("platform", profile.platform)
-                put("hl", hl)
+                put("hl", "en")
                 put("gl", gl)
                 if (visitorData.isNotEmpty()) put("visitorData", visitorData)
             }
+            val contextObj = JSONObject().put("client", clientObj)
+            if (profile.supportsCookies && authDataSyncId.isNotEmpty()) {
+                contextObj.put("user", JSONObject().put("onBehalfOfUser", authDataSyncId))
+            }
             val body = JSONObject().apply {
-                put("context", JSONObject().put("client", clientObj))
+                put("context", contextObj)
                 put("videoId", videoId)
                 put(
                     "playbackContext",
@@ -386,6 +656,13 @@ object YouTubeMusicClient {
                 put("X-YouTube-Client-Name", profile.clientId)
                 put("X-YouTube-Client-Version", profile.clientVersion)
                 if (visitorData.isNotEmpty()) put("X-Goog-Visitor-Id", visitorData)
+                if (profile.supportsCookies && authCookie.isNotEmpty()) {
+                    put("Cookie", authCookie)
+                    put("Origin", "https://music.youtube.com")
+                    put("Referer", "https://music.youtube.com/")
+                    buildSapisidAuthHeader(authCookie)?.let { put("Authorization", it) }
+                    put("X-Goog-AuthUser", authUserIdx)
+                }
             }
             postJson(endpoint, body, headers)
         }.onFailure {
@@ -429,19 +706,64 @@ object YouTubeMusicClient {
         return if (approxSec > 0L) approxSec.toInt() else fallbackSec
     }
 
+    private fun downloadChunkedToFile(
+        streamUrl: String,
+        headers: Map<String, String>,
+        dest: File,
+        expectedLen: Long,
+    ): Boolean {
+        return runCatching {
+            var offset = 0L
+            FileOutputStream(dest).use { out ->
+                val buf = ByteArray(16 * 1024)
+                while (offset < expectedLen) {
+                    val end = minOf(offset + CHUNK_SIZE_BYTES - 1L, expectedLen - 1L)
+                    val conn = (URL(streamUrl).openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = 10_000
+                        readTimeout = 12_000
+                        instanceFollowRedirects = true
+                        headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                        setRequestProperty("Range", "bytes=$offset-$end")
+                    }
+                    var chunkBytes = 0L
+                    try {
+                        val code = conn.responseCode
+                        if (code !in 200..299) return@runCatching false
+                        conn.inputStream.use { inp ->
+                            while (true) {
+                                val n = inp.read(buf)
+                                if (n < 0) break
+                                out.write(buf, 0, n)
+                                chunkBytes += n
+                            }
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+                    if (chunkBytes <= 0L) return@runCatching false
+                    offset += chunkBytes
+                }
+            }
+            offset >= (expectedLen * 95L) / 100L && offset >= 8192L
+        }.onFailure {
+            Log.w("YTM", "chunked download failed: ${it.message}")
+        }.getOrDefault(false)
+    }
+
     private fun downloadStreamToFile(
         streamUrl: String,
-        userAgent: String,
+        headers: Map<String, String>,
         dest: File,
         expectedLen: Long,
     ): Boolean {
         return runCatching {
             val conn = (URL(streamUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 15_000
-                readTimeout = 25_000
+                connectTimeout = 12_000
+                readTimeout = 20_000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", userAgent)
+                headers.forEach { (k, v) -> setRequestProperty(k, v) }
             }
             try {
                 if (conn.responseCode !in 200..299) return@runCatching false
@@ -546,7 +868,7 @@ object YouTubeMusicClient {
         return runCatching {
             val visitor = getVisitorData()
             val nextBody = JSONObject().apply {
-                put("context", JSONObject().put("client", webRemixClientJson(visitor)))
+                put("context", webRemixContextJson(visitor))
                 put("videoId", videoId)
             }
             val nextRes = postJson(
@@ -556,14 +878,14 @@ object YouTubeMusicClient {
             )
             val browseId = findLyricsBrowseId(nextRes) ?: return@runCatching emptyList()
 
-            val (hl, gl) = currentRegion()
+            val gl = currentCountry()
             val androidClient = JSONObject().apply {
                 put("clientName", "ANDROID_MUSIC")
                 put("clientVersion", "8.25.52")
                 put("osName", "Android")
                 put("osVersion", "14")
                 put("androidSdkVersion", "34")
-                put("hl", hl)
+                put("hl", "en")
                 put("gl", gl)
                 if (visitor.isNotEmpty()) put("visitorData", visitor)
             }
@@ -571,11 +893,12 @@ object YouTubeMusicClient {
                 put("context", JSONObject().put("client", androidClient))
                 put("browseId", browseId)
             }
-            val browseHeaders = mapOf(
-                "User-Agent" to "com.google.android.apps.youtube.music/8.25.52 (Linux; U; Android 14) gzip",
-                "X-YouTube-Client-Name" to "21",
-                "X-YouTube-Client-Version" to "8.25.52",
-            )
+            val browseHeaders = LinkedHashMap<String, String>().apply {
+                put("User-Agent", "com.google.android.apps.youtube.music/8.25.52 (Linux; U; Android 14) gzip")
+                put("X-YouTube-Client-Name", "21")
+                put("X-YouTube-Client-Version", "8.25.52")
+                if (authCookie.isNotEmpty()) put("Cookie", authCookie)
+            }
             val browseRes = postJson(
                 url = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
                 body = browseBody,
@@ -778,7 +1101,20 @@ object YouTubeMusicClient {
             ?.optJSONArray("contents")
         if (secList != null) {
             for (i in 0 until secList.length()) {
-                val shelf = secList.optJSONObject(i)?.optJSONObject("musicShelfRenderer") ?: continue
+                val section = secList.optJSONObject(i) ?: continue
+                section.optJSONObject("musicCardShelfRenderer")?.let { card ->
+                    parseCardShelf(card)?.let { song ->
+                        if (seen.add(song.videoId)) out.add(song)
+                    }
+                    card.optJSONArray("contents")?.let { cc ->
+                        for (j in 0 until cc.length()) {
+                            cc.optJSONObject(j)?.optJSONObject("musicResponsiveListItemRenderer")?.let { r ->
+                                parseResponsiveItem(r)?.let { s -> if (seen.add(s.videoId)) out.add(s) }
+                            }
+                        }
+                    }
+                }
+                val shelf = section.optJSONObject("musicShelfRenderer") ?: continue
                 val contents = shelf.optJSONArray("contents") ?: continue
                 for (j in 0 until contents.length()) {
                     val renderer = contents.optJSONObject(j)?.optJSONObject("musicResponsiveListItemRenderer") ?: continue
@@ -795,6 +1131,34 @@ object YouTubeMusicClient {
             }
         }
         return out
+    }
+
+    private fun parseCardShelf(card: JSONObject): GatewayClient.Song? {
+        val titleObj = card.optJSONObject("title") ?: return null
+        val runs = titleObj.optJSONArray("runs") ?: return null
+        val title = runsText(runs).trim()
+        if (title.isBlank()) return null
+        val videoId = runs.optJSONObject(0)
+            ?.optJSONObject("navigationEndpoint")
+            ?.optJSONObject("watchEndpoint")
+            ?.optString("videoId")?.trim()
+            ?.takeIf { it.length == 11 }
+            ?: card.optJSONObject("onTap")?.optJSONObject("watchEndpoint")?.optString("videoId")?.trim()?.takeIf { it.length == 11 }
+            ?: return null
+        val sub = runsText(card.optJSONObject("subtitle")?.optJSONArray("runs"))
+        val artist = sub.split("•", "·").firstOrNull { !playsRegex.containsMatchIn(it) && it.lowercase(Locale.US) != "song" }?.trim().orEmpty()
+            .ifBlank { "YouTube Music" }
+        val dur = sub.split("•", "·").firstNotNullOfOrNull { parseDurationSeconds(it).takeIf { d -> d > 0 } } ?: 0
+        val thumb = extractHighResThumb(card.optJSONObject("thumbnail"))
+        return GatewayClient.Song(
+            title = title,
+            artist = artist,
+            image = thumb,
+            url = "$URL_PREFIX$videoId",
+            durationSec = dur,
+            provider = MusicProviders.YTMUSIC,
+            videoId = videoId,
+        )
     }
 
     private fun collectSongsRecursive(node: Any?, out: MutableList<GatewayClient.Song>) {
@@ -822,8 +1186,8 @@ object YouTubeMusicClient {
     }
 
     private fun parseResponsiveItem(item: JSONObject): GatewayClient.Song? {
-        val videoId = extractRendererVideoId(item) ?: return null
         val flexColumns = item.optJSONArray("flexColumns") ?: return null
+        val videoId = extractRendererVideoId(item, flexColumns) ?: return null
         val title = flexColumnText(flexColumns.optJSONObject(0))
         if (title.isBlank()) return null
 
@@ -841,11 +1205,10 @@ object YouTubeMusicClient {
             val parsedDur = parseDurationSeconds(part)
             if (parsedDur > 0) {
                 durationSec = parsedDur
-            } else if (!playsRegex.containsMatchIn(part)) {
+            } else if (!playsRegex.containsMatchIn(part) && part.lowercase(Locale.US) !in setOf("song", "video", "single")) {
                 cleanMeta.add(part)
             }
         }
-        // Ignore obvious multi-hour podcasts or 1-word items without playable type when unfiltered
         if (durationSec > 1800) return null
 
         val artist = cleanMeta.firstOrNull().orEmpty().ifBlank { "YouTube Music" }
@@ -882,7 +1245,7 @@ object YouTubeMusicClient {
         )
     }
 
-    private fun extractRendererVideoId(item: JSONObject): String? {
+    private fun extractRendererVideoId(item: JSONObject, flexColumns: JSONArray): String? {
         val direct = item.optJSONObject("playlistItemData")?.optString("videoId")?.trim()
         if (!direct.isNullOrEmpty() && direct.length == 11) return direct
         val fromOverlay = item.optJSONObject("overlay")
@@ -893,7 +1256,17 @@ object YouTubeMusicClient {
             ?.optJSONObject("watchEndpoint")
             ?.optString("videoId")
             ?.trim()
-        return fromOverlay?.takeIf { it.length == 11 }
+        if (!fromOverlay.isNullOrEmpty() && fromOverlay.length == 11) return fromOverlay
+        val fromTitleRun = flexColumns.optJSONObject(0)
+            ?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+            ?.optJSONObject("text")
+            ?.optJSONArray("runs")
+            ?.optJSONObject(0)
+            ?.optJSONObject("navigationEndpoint")
+            ?.optJSONObject("watchEndpoint")
+            ?.optString("videoId")
+            ?.trim()
+        return fromTitleRun?.takeIf { it.length == 11 }
     }
 
     private fun flexColumnText(col: JSONObject?): String {
@@ -970,6 +1343,26 @@ object YouTubeMusicClient {
         return null
     }
 
+    private fun findObjectWithKeyRecursive(node: Any?, key: String): JSONObject? {
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject(key)?.let { return it }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val found = findObjectWithKeyRecursive(node.opt(keys.next()), key)
+                    if (found != null) return found
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    val found = findObjectWithKeyRecursive(node.opt(i), key)
+                    if (found != null) return found
+                }
+            }
+        }
+        return null
+    }
+
     private fun cleanTitleForLyrics(title: String): String =
         title
             .replace(Regex("""\s*\((?:feat|ft|with|from|official|lyric|audio|video|remix|version)[^)]*\)""", RegexOption.IGNORE_CASE), "")
@@ -984,14 +1377,19 @@ object YouTubeMusicClient {
             .substringBefore(" x ")
             .trim()
 
-    private fun webRemixClientJson(visitorData: String): JSONObject {
-        val (hl, gl) = currentRegion()
-        return JSONObject().apply {
+    private fun webRemixContextJson(visitorData: String): JSONObject {
+        val client = JSONObject().apply {
             put("clientName", "WEB_REMIX")
             put("clientVersion", WEB_REMIX_VERSION)
-            put("hl", hl)
-            put("gl", gl)
+            put("hl", "en")
+            put("gl", currentCountry())
             if (visitorData.isNotEmpty()) put("visitorData", visitorData)
+        }
+        return JSONObject().apply {
+            put("client", client)
+            if (authCookie.isNotEmpty() && authDataSyncId.isNotEmpty()) {
+                put("user", JSONObject().put("onBehalfOfUser", authDataSyncId))
+            }
         }
     }
 
@@ -1002,6 +1400,11 @@ object YouTubeMusicClient {
         put("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
         put("X-YouTube-Client-Version", WEB_REMIX_VERSION)
         if (visitorData.isNotEmpty()) put("X-Goog-Visitor-Id", visitorData)
+        if (authCookie.isNotEmpty()) {
+            put("Cookie", authCookie)
+            buildSapisidAuthHeader(authCookie)?.let { put("Authorization", it) }
+            put("X-Goog-AuthUser", authUserIdx)
+        }
     }
 
     private fun postJson(url: String, body: JSONObject, headers: Map<String, String>): JSONObject {

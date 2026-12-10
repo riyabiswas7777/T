@@ -31,6 +31,82 @@ import java.nio.FloatBuffer
 
 object MediaTools {
 
+    private const val MAX_CANVAS_BMP_BYTES = 24_000_000L
+
+    private fun computeSafeSampleSize(width: Int, height: Int, maxDim: Int): Int {
+        if (width <= 0 || height <= 0) return 1
+        var sample = 1
+        while (
+            (width / sample > maxDim || height / sample > maxDim) ||
+            ((width.toLong() / sample) * (height.toLong() / sample) * 4L > MAX_CANVAS_BMP_BYTES)
+        ) {
+            sample *= 2
+        }
+        return sample.coerceAtLeast(1)
+    }
+
+    private fun clampBitmapForCanvas(bmp: Bitmap?, maxDim: Int): Bitmap? {
+        if (bmp == null) return null
+        val curW = bmp.width
+        val curH = bmp.height
+        val overDim = maxOf(curW, curH) > maxDim
+        val overBytes = bmp.allocationByteCount.toLong() > MAX_CANVAS_BMP_BYTES
+        if (!overDim && !overBytes) return bmp
+        val dimScale = if (overDim) maxDim.toFloat() / maxOf(curW, curH).toFloat() else 1f
+        val byteScale = kotlin.math.sqrt(MAX_CANVAS_BMP_BYTES.toDouble() / bmp.allocationByteCount.coerceAtLeast(1).toDouble()).toFloat()
+        val scale = minOf(dimScale, byteScale, 1f)
+        val nw = (curW * scale).toInt().coerceAtLeast(1)
+        val nh = (curH * scale).toInt().coerceAtLeast(1)
+        val scaled = runCatching { Bitmap.createScaledBitmap(bmp, nw, nh, true) }.getOrNull()
+        if (scaled != null && scaled !== bmp) {
+            runCatching { bmp.recycle() }
+            return scaled
+        }
+        return bmp
+    }
+
+    /** Safely decodes a ByteArray bitmap downsampled so RecordingCanvas never exceeds memory limits. */
+    fun decodeDisplayBitmap(bytes: ByteArray, maxDim: Int = 2048): Bitmap? {
+        if (bytes.isEmpty()) return null
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = computeSafeSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            clampBitmapForCanvas(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts), maxDim)
+        }.getOrNull()
+    }
+
+    /** Safely decodes a File bitmap downsampled for Compose/Canvas rendering. */
+    fun decodeDisplayBitmap(file: File, maxDim: Int = 2048): Bitmap? {
+        if (!file.exists() || file.length() <= 0L) return null
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = computeSafeSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            clampBitmapForCanvas(BitmapFactory.decodeFile(file.absolutePath, opts), maxDim)
+        }.getOrNull()
+    }
+
+    /** Safely decodes a ContentResolver Uri bitmap downsampled for Compose/Canvas rendering. */
+    fun decodeDisplayBitmap(ctx: Context, uri: Uri, maxDim: Int = 2048): Bitmap? {
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = computeSafeSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val raw = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+            clampBitmapForCanvas(raw, maxDim)
+        }.getOrNull()
+    }
+
     // ---------- public: PHOTO(S) -> silent MP4 ----------
     // animStyle (= LyricsStyleStore ids): 0=Plain, 1=Reveal, 2=Pop, 3=Slide up, 4=Typewriter, 5=Fade, 6=Blur, 7=Rotate, 8=Text Motion (settled), 9=Letters (settled)
     // [font]: the typeface lyrics are baked in — the caller passes the

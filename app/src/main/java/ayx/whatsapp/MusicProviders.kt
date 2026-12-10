@@ -100,7 +100,7 @@ object MusicProviders {
             try {
                 when (provider) {
                     SPOTIFY -> searchSpotifyWithFallback(q) to ""
-                    YTMUSIC -> YouTubeMusicClient.searchSongs(q) to ""
+                    YTMUSIC -> YouTubeMusicClient.searchSongsResult(ctx, q)
                     else -> searchSaavnList(q) to ""   // unknown/persisted ids (e.g. removed providers) land on JioSaavn
                 }
             } catch (e: Exception) {

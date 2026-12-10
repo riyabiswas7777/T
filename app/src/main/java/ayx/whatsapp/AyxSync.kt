@@ -549,7 +549,7 @@ object AyxSync {
                 }
                 // Re-encode unusual/unspecified/mislabeled image types (e.g. HEIC) to JPEG so magic-byte check passes
                 val rawBytes = cr.openInputStream(uri)?.use { it.readBytes() } ?: return null
-                val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return null
+                val bmp = MediaTools.decodeDisplayBitmap(rawBytes, 2048) ?: return null
                 val dst = File(tmpDir, "msg_${System.currentTimeMillis()}.jpg")
                 FileOutputStream(dst).use { out ->
                     bmp.compress(Bitmap.CompressFormat.JPEG, 92, out)

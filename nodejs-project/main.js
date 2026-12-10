@@ -2461,7 +2461,7 @@ const _notifClients = new Set()
 function notifPayload(e) {
   return {
     chat: e.chat || '', name: e.name || '', chatName: e.chatName || '',
-    sender: e.sender || '', text: e.text || '',
+    sender: e.sender || '', alt: e.alt || '', text: e.text || '',
     mediaType: (e.media && e.media.type) || '',
     ts: e.ts || 0, id: e.id || '',
   }
@@ -2657,7 +2657,8 @@ async function handleMessagesBatch({ messages, type }) {
       }
       const ts = msg.messageTimestamp ? Number(msg.messageTimestamp) * 1000 : Date.now()
       const nameTarget = (chatJid && String(chatJid).endsWith('@g.us') && sender) ? sender : chatJid
-      const entry = { chat: chatJid, name: resolveName(msg, nameTarget), sender, fromMe, text: extractText(msg.message), buttons: extractButtons(msg.message), ts, id }
+      const altJid = canon(msg.key.remoteJidAlt || msg.key.senderPn || '') || ''
+      const entry = { chat: chatJid, name: resolveName(msg, nameTarget), sender, alt: (altJid && altJid !== chatJid) ? altJid : '', fromMe, text: extractText(msg.message), buttons: extractButtons(msg.message), ts, id }
       // Group chats: attach the Baileys GROUP SUBJECT as chatName. entry.name
       // is the SENDER's pushName for group messages — the app must use
       // chatName (never name) for group titles, or rows show a person's name.

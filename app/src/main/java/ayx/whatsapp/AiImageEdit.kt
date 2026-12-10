@@ -200,7 +200,7 @@ suspend fun openRouterImageEdit(key: String, model: String, jpegBytes: ByteArray
             val bytes = try { Base64.decode(payload, Base64.DEFAULT) } catch (_: Exception) {
                 return@withContext ImgEditResult(null, "Could not decode the returned image.")
             }
-            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            val bmp = MediaTools.decodeDisplayBitmap(bytes, 2048)
                 ?: return@withContext ImgEditResult(null, "Could not decode the returned image.")
             ImgEditResult(bmp, null)
         } catch (e: java.net.SocketTimeoutException) {

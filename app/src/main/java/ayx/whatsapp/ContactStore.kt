@@ -1,7 +1,11 @@
 package ayx.whatsapp
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.provider.ContactsContract
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.core.content.ContextCompat
 
 /**
  * Local persistent store of number/jid -> display name.
@@ -43,14 +47,16 @@ object ContactStore {
         return s
     }
 
-    /** Save under both the raw key and its digit-number form. */
+    /** Save under both the raw key and its digit-number form (never index @lid or @g.us IDs as phone digits). */
     fun put(key: String, name: String) {
         val clean = usableWa(name) ?: return
         if (key.isBlank()) return
         val e = prefs?.edit()
         if (map[key] != clean) { map[key] = clean; e?.putString(key, clean) }
-        val digits = key.substringBefore("@").substringBefore(":").filter { it.isDigit() }
-        if (digits.isNotBlank() && map[digits] != clean) { map[digits] = clean; e?.putString(digits, clean) }
+        if (!key.endsWith("@lid") && !key.endsWith("@g.us") && !key.endsWith("@broadcast")) {
+            val digits = key.substringBefore("@").substringBefore(":").filter { it.isDigit() }
+            if (digits.isNotBlank() && digits.length <= 13 && map[digits] != clean) { map[digits] = clean; e?.putString(digits, clean) }
+        }
         e?.apply()
     }
 
@@ -60,8 +66,10 @@ object ContactStore {
         if (key.isBlank() || name.isBlank()) return
         val e = devicePrefs?.edit()
         if (deviceMap[key] != name) { deviceMap[key] = name; e?.putString(key, name) }
-        val digits = key.substringBefore("@").substringBefore(":").filter { it.isDigit() }
-        if (digits.isNotBlank() && deviceMap[digits] != name) { deviceMap[digits] = name; e?.putString(digits, name) }
+        if (!key.endsWith("@lid") && !key.endsWith("@g.us") && !key.endsWith("@broadcast")) {
+            val digits = key.substringBefore("@").substringBefore(":").filter { it.isDigit() }
+            if (digits.isNotBlank() && digits.length <= 13 && deviceMap[digits] != name) { deviceMap[digits] = name; e?.putString(digits, name) }
+        }
         e?.apply()
     }
 
@@ -93,9 +101,71 @@ object ContactStore {
         deviceMap[num]?.let { if (it.isNotBlank()) return it }
         if (num.length >= 10) {
             val l10 = num.takeLast(10)
-            deviceMap.entries.firstOrNull { it.key.filter { c -> c.isDigit() }.takeLast(10) == l10 && it.value.isNotBlank() }?.let { return it.value }
+            deviceMap.entries.firstOrNull {
+                !it.key.endsWith("@lid") && !it.key.endsWith("@g.us") &&
+                    (it.key.contains("@") || it.key.length in 10..13) &&
+                    it.key.substringBefore("@").filter { c -> c.isDigit() }.takeLast(10) == l10 &&
+                    it.value.isNotBlank()
+            }?.let { return it.value }
         }
         return null
+    }
+
+    /** Ensures phonebook contacts are populated when running headless (e.g. NodeService before UI opens). */
+    fun ensureDeviceContactsLoaded(ctx: Context) {
+        init(ctx)
+        if (deviceMap.isNotEmpty()) return
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return
+        runCatching {
+            ctx.contentResolver.query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER,
+                ),
+                null,
+                null,
+                null,
+            )?.use { cur ->
+                val nIdx = cur.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+                val pIdx = cur.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                if (nIdx < 0 || pIdx < 0) return@use
+                while (cur.moveToNext()) {
+                    val nm = cur.getString(nIdx)?.trim().orEmpty()
+                    val rawNum = cur.getString(pIdx)?.trim().orEmpty()
+                    var d = rawNum.filter { it.isDigit() }
+                    if (d.length == 11 && d.startsWith("0")) d = "91" + d.substring(1)
+                    else if (d.length == 10) d = "91$d"
+                    if (nm.isNotBlank() && d.length >= 7) putDevice(d, nm)
+                }
+            }
+        }
+    }
+
+    /** Resolves (title, optionalGroupSenderPrefix) for notifications using exact UI/ChatList name rules. */
+    fun resolveNotificationTitle(
+        jid: String,
+        rawName: String? = null,
+        chatName: String? = null,
+        sender: String? = null,
+        altJid: String? = null,
+    ): Pair<String, String?> {
+        if (jid.endsWith("@g.us")) {
+            val groupTitle = GroupNameStore.nameFor(jid)?.takeIf { it.isNotBlank() }
+                ?: chatName?.trim()?.takeIf { it.isNotBlank() }
+                ?: map[jid]?.takeIf { it.isNotBlank() }
+                ?: "Group"
+            val senderPrefix = sender?.takeIf { it.isNotBlank() }?.let { nameFor(it) } ?: usableWa(rawName)
+            return groupTitle to senderPrefix
+        }
+        val personTitle = nameFor(jid)
+            ?: altJid?.takeIf { it.isNotBlank() }?.let { nameFor(it) }
+            ?: usableWa(rawName)
+            ?: if (jid.endsWith("@lid")) "Unknown contact" else {
+                val n = jid.substringBefore("@").filter { it.isDigit() }
+                if (n.isNotBlank()) "+$n" else "Unknown"
+            }
+        return personTitle to null
     }
 
     /** Look up a name for a chat jid: exact jid, then by number, then by last-10 digits. */
@@ -117,7 +187,12 @@ object ContactStore {
         usableWa(map[num])?.let { return it }
         if (num.length >= 10) {
             val l10 = num.takeLast(10)
-            map.entries.firstOrNull { it.key.filter { c -> c.isDigit() }.takeLast(10) == l10 && usableWa(it.value) != null }?.let { return usableWa(it.value) }
+            map.entries.firstOrNull {
+                !it.key.endsWith("@lid") && !it.key.endsWith("@g.us") &&
+                    (it.key.contains("@") || it.key.length in 10..13) &&
+                    it.key.substringBefore("@").filter { c -> c.isDigit() }.takeLast(10) == l10 &&
+                    usableWa(it.value) != null
+            }?.let { return usableWa(it.value) }
         }
         return null
     }

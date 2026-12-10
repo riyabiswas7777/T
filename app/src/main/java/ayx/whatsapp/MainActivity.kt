@@ -709,11 +709,13 @@ open class MainActivity : FragmentActivity() {
         appContent = content
         host.addView(content)
         var showingIntro by mutableStateOf(savedInstanceState == null)
-        val splashStartMs = android.os.SystemClock.uptimeMillis()
+        val splashHoldDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val splashExitDone = kotlinx.coroutines.CompletableDeferred<Unit>()
         if (showingIntro) {
             content.alpha = 0f
-            content.scaleX = 0.96f
-            content.scaleY = 0.96f
+        } else {
+            splashHoldDone.complete(Unit)
+            splashExitDone.complete(Unit)
         }
         val intro = if (showingIntro) WhatsAyxIntroView(
             context = this,
@@ -721,16 +723,17 @@ open class MainActivity : FragmentActivity() {
                 host.removeView(it)
                 content.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                 showingIntro = false
+                splashExitDone.complete(Unit)
             },
             onRevealStart = {
                 content.animate()
                     .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(380L)
+                    .setDuration(240L)
                     .setInterpolator(android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f))
-                    .withLayer()
                     .start()
+            },
+            onHoldReached = {
+                splashHoldDone.complete(Unit)
             },
         ).also {
             it.isClickable = true
@@ -739,26 +742,21 @@ open class MainActivity : FragmentActivity() {
         } else null
         setContentView(host)
         lifecycleScope.launch {
-            initializeApplication(content, intro, splashStartMs) { showingIntro }
+            initializeApplication(content, intro, splashHoldDone, splashExitDone) { showingIntro }
         }
     }
 
-    private suspend fun initializeApplication(content: ComposeView, intro: WhatsAyxIntroView?, splashStartMs: Long, showingIntro: () -> Boolean) {
+    private suspend fun initializeApplication(
+        content: ComposeView,
+        intro: WhatsAyxIntroView?,
+        splashHoldDone: kotlinx.coroutines.CompletableDeferred<Unit>,
+        splashExitDone: kotlinx.coroutines.CompletableDeferred<Unit>,
+        showingIntro: () -> Boolean,
+    ) {
+        // Phase 1 (during splash animation): ONLY tiny fast XML prefs needed for theme, passcode gate & display names.
+        // Zero native .so loading, zero ChatCache JSON parsing, and zero Compose measure until splash completes.
         withContext(Dispatchers.IO) {
             CrashReporter.install(applicationContext)
-            NodeBridge.nativeInit(applicationContext)
-            AyxHere.init(applicationContext)
-            AyxIntegrity.ok(applicationContext)
-        }
-        if (!AyxIntegrity.enforceAtStartup(this)) return
-        locked = ProtectionStore.enabled(this)
-        contentOpened = !locked
-        protectionChanged()
-        handleDeepLink(intent)
-        lastAyxPulseMs = android.os.SystemClock.elapsedRealtime()
-        registerAyxInstallation(this)
-
-        withContext(Dispatchers.IO) {
             ThemeStore.init(applicationContext)
             LookFeelStore.init(applicationContext)
             FontStore.init(applicationContext)
@@ -771,18 +769,8 @@ open class MainActivity : FragmentActivity() {
             IconStyleSettings.init(applicationContext)
             ayx.whatsapp.ui.UiAnimationSettings.init(applicationContext)
             AccountStore.init(applicationContext)
-            ChatPhotos.init(applicationContext)
+            YouTubeMusicClient.init(applicationContext)
             ContactStore.init(applicationContext)
-        }
-        // Defer secondary store inits, cache load, and heavy background warmers until after the
-        // cursive splash stroke phase (~960ms) completes so Compose first-frame measure/layout never
-        // competes with brush lettering on the main thread.
-        GatewayClient.setGatewayPort(GatewayClient.portForAccount(AccountStore.activeId()))
-        if (intro != null) {
-            val remainingBrushMs = 960L - (android.os.SystemClock.uptimeMillis() - splashStartMs)
-            if (remainingBrushMs > 0L) delay(remainingBrushMs)
-        }
-        lifecycleScope.launch(Dispatchers.IO) {
             StatusData.init(applicationContext)
             StatusFlags.init(applicationContext)
             SetName.init(applicationContext)
@@ -792,34 +780,26 @@ open class MainActivity : FragmentActivity() {
             MessageMotionSettings.init(applicationContext)
             IosSelectionSettings.init(applicationContext)
             TranslateStore.init(applicationContext)
-            NodeRuntime.ensureStarted(applicationContext)
-            AyxUpdatesWorker.enqueue(applicationContext)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.deleteNotificationChannel("wagw_engine")
-                nm.deleteNotificationChannel("wagw_engine_min")
-            }
-            pendingCrashReport.value = CrashReporter.pending(applicationContext)
-            runCatching {
-                val info = AyxUpdate.fetch()
-                if (info != null && info.versionCode > AyxUpdate.installedVersionCode(this@MainActivity)) {
-                    pendingUpdateInfo.value = info
-                }
-            }
-            val (msgs, chats) = ChatCache.load(applicationContext, AccountStore.activeId())
-            val recent = HashMap<String, Long>()
-            for (c in chats) recent[c.jid] = c.lastTs
-            for (m in msgs) recent[m.chat] = maxOf(recent[m.chat] ?: 0, m.ts)
-            val visible = recent.entries.sortedByDescending { it.value }.take(32).map { it.key }
-            val own = AccountStore.active().number?.let { "$it@s.whatsapp.net" }
-            ChatPhotos.warm(GatewayClient.activePort, visible.asReversed() + listOfNotNull(own))
-            ayxCachedMessages.value = msgs
-            ayxCachedChats.value = chats
-            if (msgs.isNotEmpty() || chats.isNotEmpty()) ayxChatsFirstLoadDone.value = true
-            ayxChatsCacheReady.value = true
         }
-        startupReady = true
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) resumeGateway()
+        locked = ProtectionStore.enabled(this)
+        contentOpened = !locked
+        protectionChanged()
+        handleDeepLink(intent)
+        lastAyxPulseMs = android.os.SystemClock.elapsedRealtime()
+        GatewayClient.setGatewayPort(GatewayClient.portForAccount(AccountStore.activeId()))
+
+        if (intro != null) {
+            withTimeoutOrNull(1450L) { splashHoldDone.await() }
+        }
+        val (msgs, chats) = withContext(Dispatchers.IO) {
+            ChatPhotos.init(applicationContext)
+            ChatCache.load(applicationContext, AccountStore.activeId())
+        }
+        ayxCachedMessages.value = msgs
+        ayxCachedChats.value = chats
+        if (msgs.isNotEmpty() || chats.isNotEmpty()) ayxChatsFirstLoadDone.value = true
+        ayxChatsCacheReady.value = true
+
         content.setContent {
             val introVisible = showingIntro()
             SideEffect { intro?.contentReady() }
@@ -870,6 +850,41 @@ open class MainActivity : FragmentActivity() {
                 }
             }
         }
+        // Phase 2 (after splash fade completes): load libnode.so, integrity, warm avatars & start node daemon.
+        if (intro != null) {
+            withTimeoutOrNull(500L) { splashExitDone.await() }
+        }
+        withContext(Dispatchers.IO) {
+            NodeBridge.nativeInit(applicationContext)
+            AyxHere.init(applicationContext)
+            AyxIntegrity.ok(applicationContext)
+        }
+        if (!AyxIntegrity.enforceAtStartup(this)) return
+        registerAyxInstallation(this)
+        lifecycleScope.launch(Dispatchers.IO) {
+            NodeRuntime.ensureStarted(applicationContext)
+            AyxUpdatesWorker.enqueue(applicationContext)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.deleteNotificationChannel("wagw_engine")
+                nm.deleteNotificationChannel("wagw_engine_min")
+            }
+            val recent = HashMap<String, Long>()
+            for (c in chats) recent[c.jid] = c.lastTs
+            for (m in msgs) recent[m.chat] = maxOf(recent[m.chat] ?: 0, m.ts)
+            val visible = recent.entries.sortedByDescending { it.value }.take(32).map { it.key }
+            val own = AccountStore.active().number?.let { "$it@s.whatsapp.net" }
+            ChatPhotos.warm(GatewayClient.activePort, visible.asReversed() + listOfNotNull(own))
+            pendingCrashReport.value = CrashReporter.pending(applicationContext)
+            runCatching {
+                val info = AyxUpdate.fetch()
+                if (info != null && info.versionCode > AyxUpdate.installedVersionCode(this@MainActivity)) {
+                    pendingUpdateInfo.value = info
+                }
+            }
+        }
+        startupReady = true
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) resumeGateway()
     }
     private suspend fun requestBatteryExemptionOnce() {
         delay(1500)
@@ -1350,8 +1365,7 @@ private suspend fun loadPreview(ctx: Context, m: GatewayClient.Msg): ImageBitmap
                 bmp?.asImageBitmap()
             } else {
                 val bytes = GatewayClient.mediaBytes(name) ?: return@withContext null
-                val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+                MediaTools.decodeDisplayBitmap(bytes, 1024)?.asImageBitmap()
             }
         } catch (e: Exception) { null }
     }
@@ -2068,7 +2082,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true) {
                     val at = me.indexOf('@')
                     normKey = if (at > 0 && me.contains(':')) me.substringBefore(':') + me.substring(at) else me
                     prevBmp = dpCache[normKey]
-                    val bmp = withContext(Dispatchers.Default) { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }
+                    val bmp = withContext(Dispatchers.Default) { MediaTools.decodeDisplayBitmap(bytes, 512)?.asImageBitmap() }
                     if (bmp != null) {
                         dpCache[normKey] = bmp
                         profileDpVersion++
@@ -3655,6 +3669,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true) {
                     )
                 }
                 else -> {
+                    var ytLoginOpen by remember { mutableStateOf(false) }
+                    val statusTabHaptics = LocalHapticFeedback.current
                     val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp
                     Box(Modifier.fillMaxSize().ayxTopBlur(homeTopBlurH, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp())) {
                     ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
@@ -3740,10 +3756,27 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true) {
                             AyxIcon(Icons.Filled.Home, "Home", tint = if (chatsPage == 0) selC else dimC, modifier = Modifier.size(22.dp))
                             Spacer(Modifier.height(2.dp)); Text("Home", color = if (chatsPage == 0) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (chatsPage == 0) FontWeight.SemiBold else FontWeight.Normal)
                         }
-                        Column(Modifier.width(104.dp).fillMaxHeight().clip(uiShapeFor(24)).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { chatsPage = 1 }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                        Column(Modifier.width(104.dp).fillMaxHeight().clip(uiShapeFor(24)).pointerInput(Unit) {
+                            detectTapGestures(
+                                onTap = { chatsPage = 1 },
+                                onLongPress = {
+                                    statusTabHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    ytLoginOpen = true
+                                }
+                            )
+                        }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
                             AyxIcon(Icons.Filled.DonutLarge, "Status", tint = if (chatsPage == 1) selC else dimC, modifier = Modifier.size(22.dp))
                             Spacer(Modifier.height(2.dp)); Text("Status", color = if (chatsPage == 1) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (chatsPage == 1) FontWeight.SemiBold else FontWeight.Normal)
                         }
+                    }
+                    if (ytLoginOpen) {
+                        YouTubeMusicLoginDialog(
+                            onLoggedIn = { label ->
+                                ytLoginOpen = false
+                                notify("YT Music signed in ($label)")
+                            },
+                            onDismiss = { ytLoginOpen = false }
+                        )
                     }
                 }
             }
@@ -4011,7 +4044,7 @@ private fun ProfilePhotoViewer(jid: String, name: String, onDownload: () -> Unit
     LaunchedEffect(jid) {
         loading = true
         val bytes = GatewayClient.dpBytes(jid)
-        full = bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() }
+        full = bytes?.let { withContext(Dispatchers.Default) { MediaTools.decodeDisplayBitmap(it, 1440)?.asImageBitmap() } }
         loading = false
     }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -8197,7 +8230,7 @@ private fun ImageAiSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
 @Composable
 private fun WallpaperSettings(ctx: Context, version: Int, onPickWallpaper: () -> Unit, onRemoveWallpaper: () -> Unit) {
     // decode keyed on `version` so the preview refreshes instantly after set/remove (no leave & reopen)
-    val wp = remember(version) { runCatching { val f = File(ctx.filesDir, "wallpaper.jpg"); if (f.exists()) BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() else null }.getOrNull() }
+    val wp = remember(version) { val f = File(ctx.filesDir, "wallpaper.jpg"); if (f.exists()) MediaTools.decodeDisplayBitmap(f, 1440)?.asImageBitmap() else null }
     Text("PREVIEW", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
     Box(Modifier.fillMaxWidth().height(200.dp).clip(uiShapeFor(20)).background(if (wp == null) Color(0xFF0E1621) else Color.Black)) {
         if (wp != null) Image(wp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -11766,25 +11799,22 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                             }
                         }
                         else if (mediaType == "image") {
-                            val editedBmp = remember(editedBytes) { editedBytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() } }
-                            val bmp = editedBmp ?: remember(curUri) { runCatching { ctx.contentResolver.openInputStream(curUri)?.use { BitmapFactory.decodeStream(it)?.asImageBitmap() } }.getOrNull() }
+                            val decodedState by produceState<Pair<Boolean, ImageBitmap?>>(false to null, curUri, editedBytes) {
+                                value = withContext(Dispatchers.IO) {
+                                    val eb = editedBytes
+                                    val img = if (eb != null) {
+                                        MediaTools.decodeDisplayBitmap(eb, 2048)?.asImageBitmap()
+                                    } else {
+                                        MediaTools.decodeDisplayBitmap(ctx, curUri, 2048)?.asImageBitmap()
+                                    }
+                                    true to img
+                                }
+                            }
+                            val decodeDone = decodedState.first
+                            val bmp = decodedState.second
                             LaunchedEffect(bmp) {
                                 if (bmp != null) {
                                     mediaRendered = true   // v161: gates the backdrop captures
-                                    // v169: IMAGE backdrops (sheet + header) are
-                                    // derived from the decoded bitmap ITSELF —
-                                    // the same 6× downscale the PixelCopy path
-                                    // used — instead of a snapshot of the panel's
-                                    // screen region. No capture race (the bitmap
-                                    // is already in hand), and no letterbox
-                                    // black: the frost is the photo's own pixels
-                                    // wherever the panel sits. Marked live so
-                                    // nothing upgrades/replaces it; the draw
-                                    // height is the settled panel/header height
-                                    // when already known (the v161 fixed-height,
-                                    // top-anchored draw is unchanged). An edit
-                                    // (crop / AI) swaps bmp → this refires and
-                                    // the frost follows the edited photo.
                                     val ab = bmp.asAndroidBitmap()
                                     val small = runCatching { android.graphics.Bitmap.createScaledBitmap(ab, (ab.width / 6).coerceAtLeast(1), (ab.height / 6).coerceAtLeast(1), true) }.getOrNull()
                                     if (small != null) {
@@ -11795,7 +11825,9 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                     }
                                 }
                             }
-                            if (bmp != null) Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) else Text("Preview unavailable", color = Color.White)
+                            if (bmp != null) Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                            else if (!decodeDone) CircularProgressIndicator(color = Color.White)
+                            else Text("Preview unavailable", color = Color.White)
                             // Compact dark-glass X cleanly below the header bar (top-end) so it never collides with screenshot content.
                             AyxDarkGlassCircle(
                                 onClick = { mediaUri = null; editedBytes = null },
@@ -13232,7 +13264,7 @@ private fun PagerImagePage(msg: GatewayClient.Msg, imgCache: MutableMap<String, 
     LaunchedEffect(key) {
         if (!imgCache.containsKey(key) && msg.mediaName != null) {
             val bytes = GatewayClient.mediaBytes(msg.mediaName)
-            val bmp = bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() }
+            val bmp = bytes?.let { withContext(Dispatchers.Default) { MediaTools.decodeDisplayBitmap(it, 2048)?.asImageBitmap() } }
             imgCache[key] = bmp ?: thumb
             while (imgCache.size > 12) {
                 val eldest = imgCache.keys.firstOrNull() ?: break
@@ -13737,7 +13769,7 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
             var tries = 0
             while (full == null && tries < 5) {
                 val bytes = GatewayClient.mediaBytes(name)
-                full = bytes?.let { runCatching { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }.getOrNull() }
+                full = bytes?.let { withContext(Dispatchers.Default) { MediaTools.decodeDisplayBitmap(it, 2048)?.asImageBitmap() } }
                 if (full == null) delay(700)
                 tries++
             }
@@ -14926,7 +14958,7 @@ private fun ProfileScreen(
 
 
 @Composable
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = false, onQueryChange: (String) -> Unit = {}, onSelect: (GatewayClient.Song) -> Unit, onClose: () -> Unit) {
     var q by remember { mutableStateOf(initialQuery) }
     val qState = rememberUpdatedState(q)
@@ -14983,7 +15015,19 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     }
     // v162 one-time cleanup: delete the leftover encrypted prefs file that
     // held the removed Spotify Client ID/Secret (free route needs no keys).
-    LaunchedEffect(Unit) { MusicProviders.wipeLegacySpotifyKeys(ctx) }
+    var ytLoginOpen by remember { mutableStateOf(false) }
+    var ytLoggedIn by remember { mutableStateOf(false) }
+    var ytAccountText by remember { mutableStateOf("") }
+    var ytRefreshSeq by remember { mutableStateOf(0) }
+    LaunchedEffect(Unit) {
+        MusicProviders.wipeLegacySpotifyKeys(ctx)
+        withContext(Dispatchers.IO) { YouTubeMusicClient.init(ctx) }
+        ytLoggedIn = YouTubeMusicClient.isLoggedIn(ctx)
+        ytAccountText = YouTubeMusicClient.accountLabel(ctx)
+    }
+    val sheetHaptics = LocalHapticFeedback.current
+    val inflightYtm = remember { mutableMapOf<String, kotlinx.coroutines.Deferred<GatewayClient.Song?>>() }
+    var previewKey by remember { mutableStateOf<String?>(null) }
     // Spotify rows carry no audio URL; resolved audio (JioSaavn match → iTunes
     // preview) is cached per song so preview + apply share one resolution.
     val resolvedSongs = remember { mutableStateMapOf<String, GatewayClient.Song>() }
@@ -15028,10 +15072,10 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     var popularOrder by remember { mutableStateOf(PopularSongs.LIST) }
     var isRefreshing by remember { mutableStateOf(false) }
     val pullRefreshState = rememberPullToRefreshState()
-    LaunchedEffect(provider) {
-        if (provider == MusicProviders.YTMUSIC && ytTrending.isEmpty() && !ytTrendingLoading) {
+    LaunchedEffect(provider, ytRefreshSeq) {
+        if (provider == MusicProviders.YTMUSIC && (ytTrending.isEmpty() || ytRefreshSeq > 0) && !ytTrendingLoading) {
             ytTrendingLoading = true
-            val freshYt = runCatching { YouTubeMusicClient.getTrending() }.getOrNull()
+            val freshYt = runCatching { YouTubeMusicClient.getTrending(ctx) }.getOrNull()
             if (!freshYt.isNullOrEmpty()) ytTrending = freshYt
             ytTrendingLoading = false
         }
@@ -15044,7 +15088,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                 val r = MusicProviders.search(provider, q.trim(), ctx)
                 results = r.first; error = r.second
             } else if (provider == MusicProviders.YTMUSIC) {
-                val freshYt = runCatching { YouTubeMusicClient.getTrending() }.getOrNull()
+                val freshYt = runCatching { YouTubeMusicClient.getTrending(ctx) }.getOrNull()
                 if (!freshYt.isNullOrEmpty()) ytTrending = freshYt
                 else popularOrder = PopularSongs.LIST.shuffled()
             } else {
@@ -15055,11 +15099,18 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
             isRefreshing = false
         }
     }
+    suspend fun resolveYtmCached(sg: GatewayClient.Song): GatewayClient.Song? {
+        val k = sg.title + "|" + sg.artist + "|" + sg.videoId
+        inflightYtm[k]?.let { return it.await() }
+        val def = scope.async(Dispatchers.IO) { YouTubeMusicClient.resolveSongForUse(ctx, sg) }
+        inflightYtm[k] = def
+        return try { def.await() } finally { inflightYtm.remove(k) }
+    }
     suspend fun resolveFavAudio(sg: GatewayClient.Song): String? {
         val key = sg.title + "|" + sg.artist
         resolvedSongs[key]?.url?.takeIf { it.isNotBlank() && !YouTubeMusicClient.isYtMusicUrl(it) }?.let { return it }
-        if (sg.provider == MusicProviders.YTMUSIC || YouTubeMusicClient.isYtMusicUrl(sg.url)) {
-            return YouTubeMusicClient.resolveSongForUse(ctx, sg)?.url
+        if (sg.provider == MusicProviders.YTMUSIC || sg.videoId.isNotBlank() || YouTubeMusicClient.isYtMusicUrl(sg.url)) {
+            return resolveYtmCached(sg)?.url
         }
         if (provider == MusicProviders.SAAVN && sg.url.isNotBlank()) return sg.url
         val r = if (provider == MusicProviders.SPOTIFY) MusicProviders.resolveSpotifyAudio(ctx, sg)
@@ -15086,52 +15137,118 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
             }
         }
     }
-    fun playPreview(url: String) {
+    fun playPreview(url: String, songKey: String = url, headers: Map<String, String> = emptyMap(), onRemoteFail: (() -> Unit)? = null) {
         runCatching {
-            player.reset(); player.setDataSource(url)
+            player.reset()
+            if (url.startsWith("http", ignoreCase = true) && headers.isNotEmpty()) {
+                player.setDataSource(ctx, Uri.parse(url), headers)
+            } else {
+                player.setDataSource(url)
+            }
             player.setOnPreparedListener { p -> if (previewUrl == url) runCatching { p.start() } }
-            player.setOnErrorListener { _, _, _ -> previewUrl = null; true }
-            player.prepareAsync(); previewUrl = url
+            player.setOnCompletionListener { if (previewUrl == url) { previewUrl = null; previewKey = null } }
+            player.setOnErrorListener { _, _, _ ->
+                val wasThis = previewUrl == url
+                if (wasThis && onRemoteFail != null && url.startsWith("http", ignoreCase = true)) {
+                    previewUrl = null
+                    onRemoteFail()
+                } else {
+                    previewUrl = null
+                    previewKey = null
+                }
+                true
+            }
+            player.prepareAsync()
+            previewUrl = url
+            previewKey = songKey
+        }.onFailure {
+            previewUrl = null
+            previewKey = null
+            if (onRemoteFail != null && url.startsWith("http", ignoreCase = true)) onRemoteFail()
         }
     }
     fun previewSong(sg: GatewayClient.Song) {
         val key = sg.title + "|" + sg.artist
-        val eff = resolvedSongs[key] ?: sg
-        val isYtm = sg.provider == MusicProviders.YTMUSIC || YouTubeMusicClient.isYtMusicUrl(eff.url) || provider == MusicProviders.YTMUSIC
-        if (eff.url.isNotBlank() && !YouTubeMusicClient.isYtMusicUrl(eff.url)) {
-            if (previewUrl == eff.url) { runCatching { player.pause() }; previewUrl = null } else playPreview(eff.url)
+        val cached = resolvedSongs[key]?.takeIf { !it.url.startsWith("/") || File(it.url).exists() }
+        val eff = cached ?: sg
+        val isYtm = sg.provider == MusicProviders.YTMUSIC || sg.videoId.isNotBlank() || YouTubeMusicClient.isYtMusicUrl(eff.url)
+        if (previewKey == key || (eff.url.isNotBlank() && previewUrl == eff.url)) {
+            runCatching { player.pause() }
+            previewUrl = null
+            previewKey = null
+            return
+        }
+        if (eff.url.isNotBlank() && !YouTubeMusicClient.isYtMusicUrl(eff.url) && (!eff.url.startsWith("/") || File(eff.url).exists())) {
+            playPreview(eff.url, key)
             return
         }
         if (resolvingKey != null) return
         resolvingKey = key
         scope.launch {
-            val r = if (isYtm) YouTubeMusicClient.resolveSongForUse(ctx, sg)
-                else MusicProviders.resolveSpotifyAudio(ctx, sg)
-            resolvingKey = null
-            if (r != null) { resolvedSongs[key] = r; playPreview(r.url) }
-            else Toast.makeText(ctx, if (isYtm) "Couldn't stream YT Music audio" else "Couldn't find audio for this song", Toast.LENGTH_LONG).show()
+            if (isYtm) {
+                val src = YouTubeMusicClient.resolvePreviewSource(ctx, sg)
+                if (src != null) {
+                    resolvingKey = null
+                    playPreview(src.url, key, src.headers) {
+                        scope.launch {
+                            resolvingKey = key
+                            val full = resolveYtmCached(sg)
+                            resolvingKey = null
+                            if (full != null) {
+                                resolvedSongs[key] = full
+                                playPreview(full.url, key)
+                            } else {
+                                previewKey = null
+                                Toast.makeText(ctx, "Couldn't stream YT Music audio", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                    // Warm up chunked 512KB download in background so tapping Use is instant.
+                    if (!src.isLocal) {
+                        scope.launch {
+                            val full = resolveYtmCached(sg)
+                            if (full != null) resolvedSongs[key] = full
+                        }
+                    } else {
+                        resolvedSongs[key] = sg.copy(url = src.url)
+                    }
+                    return@launch
+                }
+                val r = resolveYtmCached(sg)
+                resolvingKey = null
+                if (r != null) { resolvedSongs[key] = r; playPreview(r.url, key) }
+                else Toast.makeText(ctx, "Couldn't stream YT Music audio", Toast.LENGTH_LONG).show()
+            } else {
+                val r = if (provider == MusicProviders.SPOTIFY) MusicProviders.resolveSpotifyAudio(ctx, sg)
+                    else MusicProviders.resolveFullAudio(ctx, sg)
+                resolvingKey = null
+                if (r != null) { resolvedSongs[key] = r; playPreview(r.url, key) }
+                else Toast.makeText(ctx, "Couldn't find audio for this song", Toast.LENGTH_LONG).show()
+            }
         }
     }
     fun selectSong(sg: GatewayClient.Song) {
         val key = sg.title + "|" + sg.artist
-        val cached = resolvedSongs[key]
-        if (cached != null) { runCatching { player.stop() }; onSelect(cached); return }
-        val isYtm = sg.provider == MusicProviders.YTMUSIC || YouTubeMusicClient.isYtMusicUrl(sg.url) || provider == MusicProviders.YTMUSIC
+        val cached = resolvedSongs[key]?.takeIf { !it.url.startsWith("/") || File(it.url).exists() }
+        if (cached != null) { runCatching { player.stop() }; previewUrl = null; previewKey = null; onSelect(cached); return }
+        val isYtm = sg.provider == MusicProviders.YTMUSIC || sg.videoId.isNotBlank() || YouTubeMusicClient.isYtMusicUrl(sg.url)
         // JioSaavn rows already carry the full-length song — apply directly.
-        if (!isYtm && provider == MusicProviders.SAAVN) { runCatching { player.stop() }; onSelect(sg); return }
+        if (!isYtm && provider == MusicProviders.SAAVN && sg.url.isNotBlank()) {
+            runCatching { player.stop() }; previewUrl = null; previewKey = null; onSelect(sg); return
+        }
         if (resolvingKey != null) return
         resolvingKey = key
         scope.launch {
             val r = when {
-                isYtm -> YouTubeMusicClient.resolveSongForUse(ctx, sg)
+                isYtm -> resolveYtmCached(sg)
                 provider == MusicProviders.SPOTIFY -> MusicProviders.resolveSpotifyAudio(ctx, sg)
                 else -> MusicProviders.resolveFullAudio(ctx, sg)
             }
             resolvingKey = null
-            if (r != null) { resolvedSongs[key] = r; runCatching { player.stop() }; onSelect(r) }
-            else if (isYtm) Toast.makeText(ctx, "Couldn't load YT Music audio", Toast.LENGTH_LONG).show()
+            if (r != null) { resolvedSongs[key] = r; runCatching { player.stop() }; previewUrl = null; previewKey = null; onSelect(r) }
+            else if (isYtm) Toast.makeText(ctx, if (ytLoggedIn) "Couldn't load YT Music audio" else "Couldn't load YT Music audio — sign in & retry", Toast.LENGTH_LONG).show()
             else if (provider == MusicProviders.SPOTIFY) Toast.makeText(ctx, "Couldn't find audio for this song", Toast.LENGTH_LONG).show()
-            else { runCatching { player.stop() }; onSelect(sg) }
+            else { runCatching { player.stop() }; previewUrl = null; previewKey = null; onSelect(sg) }
         }
     }
     // v191: popular + favourite rows carry title+artist only (no audio
@@ -15158,7 +15275,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     fun CoverTile(sg: GatewayClient.Song) {
         val sKey = sg.title + "|" + sg.artist
         val effUrl = (resolvedSongs[sKey] ?: sg).url
-        val isPlaying = previewUrl != null && previewUrl == effUrl
+        val isPlaying = previewKey == sKey || (previewUrl != null && effUrl.isNotBlank() && previewUrl == effUrl)
         val coverUrl = sg.image ?: coverUrlCache[sKey]
         if (sg.image.isNullOrBlank() && !coverUrlCache.containsKey(sKey)) {
             LaunchedEffect(sKey) { coverUrlCache[sKey] = MusicProviders.resolveCoverArt(sg.title, sg.artist) }
@@ -15198,7 +15315,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
             // v255: NO play/pause icon — the cover photo IS the
             // play/pause control (CoverTile). Playing row: blue
             // border + blue title.
-            val isPlaying = previewUrl != null && effUrl.isNotBlank() && previewUrl == effUrl
+            val isPlaying = previewKey == sKey || (previewUrl != null && effUrl.isNotBlank() && previewUrl == effUrl)
             CoverTile(sg)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
@@ -15265,7 +15382,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
         }
     }
     DisposableEffect(Unit) { onDispose { runCatching { player.release() }; onQueryChange(qState.value) } }
-    LaunchedEffect(q, provider) {
+    LaunchedEffect(q, provider, ytRefreshSeq) {
         val query = q.trim()
         // Spotify search is free-route only inside MusicProviders —
         // no keys, no login, no gate here (v162).
@@ -15317,15 +15434,48 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                         }
                         Spacer(Modifier.height(8.dp))
                         // Provider selector — persisted; results below always come from the picked provider.
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             MusicProviders.PROVIDERS.forEach { p ->
-                                FilterChip(selected = provider == p.first, onClick = {
-                                    if (provider != p.first) {
-                                        provider = p.first
-                                        runCatching { musicPrefs.edit().putString("provider", p.first).apply() }
-                                        runCatching { player.stop() }; previewUrl = null
+                                if (p.first == MusicProviders.YTMUSIC) {
+                                    val sel = provider == p.first
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (sel) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                                        border = if (sel) null else androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                        modifier = Modifier.height(32.dp).clip(RoundedCornerShape(8.dp)).combinedClickable(
+                                            onClick = {
+                                                if (provider != p.first) {
+                                                    provider = p.first
+                                                    runCatching { musicPrefs.edit().putString("provider", p.first).apply() }
+                                                    runCatching { player.stop() }; previewUrl = null; previewKey = null
+                                                }
+                                            },
+                                            onLongClick = {
+                                                sheetHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                ytLoginOpen = true
+                                            }
+                                        )
+                                    ) {
+                                        Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                            Text(
+                                                p.second,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = if (sel) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (ytLoggedIn) {
+                                                Box(Modifier.size(6.dp).clip(CircleShape).background(AYX_GREEN))
+                                            }
+                                        }
                                     }
-                                }, label = { Text(p.second) })
+                                } else {
+                                    FilterChip(selected = provider == p.first, onClick = {
+                                        if (provider != p.first) {
+                                            provider = p.first
+                                            runCatching { musicPrefs.edit().putString("provider", p.first).apply() }
+                                            runCatching { player.stop() }; previewUrl = null; previewKey = null
+                                        }
+                                    }, label = { Text(p.second) })
+                                }
                             }
                             // v192: saved-songs page (own screen) — icon beside the Spotify chip.
                             IconButton(onClick = { showSaved = true }) { AyxIcon(Icons.Filled.Bookmark, "Saved songs", tint = MaterialTheme.colorScheme.primary) }
@@ -15336,8 +15486,29 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                             Text("Spotify search is free — songs are matched to audio on JioSaavn.",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
                         } else if (provider == MusicProviders.YTMUSIC) {
-                            Text("YouTube Music — direct AAC audio & synced lyrics.",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
+                            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    "YouTube Music — direct AAC & synced lyrics",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (ytLoggedIn) AYX_GREEN.copy(alpha = 0.14f) else IOS_BLUE.copy(alpha = 0.14f),
+                                    modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { ytLoginOpen = true }
+                                ) {
+                                    Text(
+                                        if (ytLoggedIn) ytAccountText.ifBlank { "Signed in" } else "Sign in",
+                                        color = if (ytLoggedIn) AYX_GREEN else IOS_BLUE,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
                         }
                         if (loading || (provider == MusicProviders.YTMUSIC && q.trim().length < 2 && ytTrendingLoading)) {
                             LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
@@ -15347,7 +15518,12 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                         // silently, so a broken provider (e.g. Spotify's
                         // rate limit) looked like a dead, empty tab.
                         if (!loading && results.isEmpty() && error.isNotBlank()) {
-                            Text("No songs (" + error.take(120) + ")", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp))
+                            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("No songs (" + error.take(120) + ")", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                                if (provider == MusicProviders.YTMUSIC && !ytLoggedIn) {
+                                    TextButton(onClick = { ytLoginOpen = true }) { Text("Sign in") }
+                                }
+                            }
                         } else if (!loading && results.isEmpty() && q.trim().length >= 2) {
                             Text("No results", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp))
                         }
@@ -15393,6 +15569,21 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     }
     // v192: Saved songs page renders above the picker while open.
     if (showSaved) SavedSongsPage()
+    if (ytLoginOpen) {
+        YouTubeMusicLoginDialog(
+            onLoggedIn = { label ->
+                ytLoginOpen = false
+                ytLoggedIn = true
+                ytAccountText = label
+                ytRefreshSeq++
+            },
+            onDismiss = {
+                ytLoginOpen = false
+                ytLoggedIn = YouTubeMusicClient.isLoggedIn(ctx)
+                ytAccountText = YouTubeMusicClient.accountLabel(ctx)
+            }
+        )
+    }
 }
 
 // v272: REAL waveform amplitudes — decodes the audio file (MediaExtractor

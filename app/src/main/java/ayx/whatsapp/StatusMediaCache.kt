@@ -62,7 +62,7 @@ object StatusMediaCache {
         val f = fileFor(ctx, name)
         if (!f.exists() || f.length() == 0L) return null
         return withContext(Dispatchers.IO) {
-            runCatching { BitmapFactory.decodeFile(f.absolutePath) }.getOrNull()
+            MediaTools.decodeDisplayBitmap(f, 2048)
         }
     }
 

@@ -1022,7 +1022,7 @@ object GatewayClient {
         val res = post("/ai/custom/edit", body, 95000)
         if (res.has("error")) return@withContext ImgEditResult(null, res.optString("error"))
         val bytes = android.util.Base64.decode(res.getString("image"), android.util.Base64.DEFAULT)
-        val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val bmp = MediaTools.decodeDisplayBitmap(bytes, 2048)
         ImgEditResult(bmp, if (bmp == null) "Could not decode the provider image." else null)
     }
 
@@ -1131,7 +1131,7 @@ object GatewayClient {
      *  BEFORE posting, which alone could gate a notification by seconds.
      *  A stale cached DP is fine for a notification icon; a miss simply
      *  posts without one (the chat list keeps DPs fresh on its own path). */
-    fun dpCachedBytes(jid: String): ByteArray? = ChatPhotos.read(activePort, jid)
+    fun dpCachedBytes(jid: String, port: Int = activePort): ByteArray? = ChatPhotos.read(port, jid)
 
     /**
      * FULL CHAT LIST (BUG FIX: the app built the chat list ONLY from

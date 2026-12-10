@@ -63,6 +63,10 @@ class NodeService : Service() {
     override fun onCreate() {
         super.onCreate()
         ChatPhotos.init(applicationContext)
+        SetName.init(applicationContext)
+        ContactStore.init(applicationContext)
+        GroupNameStore.init(applicationContext)
+        scope.launch { ContactStore.ensureDeviceContactsLoaded(applicationContext) }
         runningInstance = this
         NodeBridge.nativeInit(applicationContext)
         AyxHere.init(applicationContext)
@@ -289,7 +293,19 @@ class NodeService : Service() {
      * currently open chat (the user is looking at it); the OTHER
      * account never skips (its chats are never on screen).
      */
-    private fun handleIncoming(accountId: String, chat: String, name: String, text: String, mediaType: String?, ts: Long, id: String?, skipOpenChat: Boolean) {
+    private fun handleIncoming(
+        accountId: String,
+        chat: String,
+        name: String,
+        text: String,
+        mediaType: String?,
+        ts: Long,
+        id: String?,
+        skipOpenChat: Boolean,
+        chatName: String? = null,
+        sender: String? = null,
+        alt: String? = null,
+    ) {
         if (chat.isBlank() || ts <= 0L) return
         synchronized(notifLock) {
             if (id != null && !notifiedIds.add(id)) { advanceWatermark(accountId, ts); return }
@@ -302,17 +318,31 @@ class NodeService : Service() {
             }
         }
         if (skipOpenChat && chat == currentOpenChat) return
-        // v307: DP comes from the disk cache only — a network DP fetch
-        // must never gate a notification again.
-        val dp = try { GatewayClient.dpCachedBytes(chat)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) } } catch (_: Exception) { null }
-        // v306: a stored opaque blob is not a notification body —
-        // fall back to the media placeholder (see GatewayClient).
-        val body = if (text.isNotBlank() && !GatewayClient.isOpaqueBlobText(text)) text else if (!mediaType.isNullOrBlank()) "[$mediaType]" else ""
-        // Account 2's label is its saved number (so the user can tell
-        // which account a message is for); account 1 keeps the old
-        // behaviour (no subtext).
+        SetName.init(applicationContext)
+        GroupNameStore.init(applicationContext)
+        ContactStore.ensureDeviceContactsLoaded(applicationContext)
+        // v307: DP comes from the disk cache only (scoped to the message's account port).
+        val acctPort = GatewayClient.portForAccount(accountId)
+        val dpBytes = try {
+            GatewayClient.dpCachedBytes(chat, acctPort)
+                ?: alt?.takeIf { it.isNotBlank() }?.let { GatewayClient.dpCachedBytes(it, acctPort) }
+        } catch (_: Exception) { null }
+        val dp = dpBytes?.let { MediaTools.decodeDisplayBitmap(it, 256) }
+        val rawBody = if (text.isNotBlank() && !GatewayClient.isOpaqueBlobText(text)) text else if (!mediaType.isNullOrBlank()) "[$mediaType]" else ""
+        val (displayTitle, senderPrefix) = ContactStore.resolveNotificationTitle(
+            jid = chat,
+            rawName = name,
+            chatName = chatName,
+            sender = sender,
+            altJid = alt,
+        )
+        val body = if (chat.endsWith("@g.us") && !senderPrefix.isNullOrBlank() && rawBody.isNotBlank()) {
+            "$senderPrefix: $rawBody"
+        } else {
+            rawBody
+        }
         val label = if (accountId == "2") AccountStore.numberFor("2") ?: "Account 2" else null
-        NotificationHelper.notifyMessage(applicationContext, chat, name.ifBlank { chat.substringBefore("@") }, body, dp, accountId, label)
+        NotificationHelper.notifyMessage(applicationContext, chat, displayTitle, body, dp, accountId, label)
     }
 
     /** Hold one account's /events stream open and post on receipt.
@@ -335,9 +365,19 @@ class NodeService : Service() {
                             if (t.startsWith("{") && !t.contains("\"hb\"")) {
                                 try {
                                     val o = JSONObject(t)
-                                    handleIncoming(accountId, o.optString("chat"), o.optString("name"),
-                                        o.optString("text"), o.optString("mediaType").ifEmpty { null },
-                                        o.optLong("ts", 0), o.optString("id").ifEmpty { null }, skipOpenChat)
+                                    handleIncoming(
+                                        accountId = accountId,
+                                        chat = o.optString("chat"),
+                                        name = o.optString("name"),
+                                        text = o.optString("text"),
+                                        mediaType = o.optString("mediaType").ifEmpty { null },
+                                        ts = o.optLong("ts", 0),
+                                        id = o.optString("id").ifEmpty { null },
+                                        skipOpenChat = skipOpenChat,
+                                        chatName = o.optString("chatName").ifEmpty { null },
+                                        sender = o.optString("sender").ifEmpty { null },
+                                        alt = o.optString("alt").ifEmpty { null },
+                                    )
                                 } catch (_: Exception) {}
                             }
                         }
@@ -356,7 +396,18 @@ class NodeService : Service() {
     private suspend fun reconcile(accountId: String, port: Int, skipOpenChat: Boolean) {
         val msgs = GatewayClient.getMessagesSinceOn(port, watermark(accountId))
         msgs.filter { !it.fromMe }.sortedBy { it.ts }.forEach { m ->
-            handleIncoming(accountId, m.chat, m.name ?: "", m.text, m.mediaType, m.ts, m.id, skipOpenChat)
+            handleIncoming(
+                accountId = accountId,
+                chat = m.chat,
+                name = m.name,
+                text = m.text,
+                mediaType = m.mediaType,
+                ts = m.ts,
+                id = m.id,
+                skipOpenChat = skipOpenChat,
+                chatName = m.chatName,
+                sender = m.sender,
+            )
         }
     }
 
