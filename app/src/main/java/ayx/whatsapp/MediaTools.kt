@@ -273,6 +273,15 @@ object MediaTools {
 
     // ---------- public: download song URL + trim to [startMs,endMs] -> AAC .m4a ----------
     fun downloadAndTrimAudio(url: String, out: File, startMs: Long, endMs: Long): Boolean {
+        val localPath = when {
+            url.startsWith("/") -> url
+            url.startsWith("file://") -> android.net.Uri.parse(url).path
+            else -> null
+        }
+        if (localPath != null) {
+            val f = File(localPath)
+            return f.exists() && f.length() > 0L && trimAudioFile(f.absolutePath, out, startMs, endMs)
+        }
         val tmp = File(out.parentFile, "song_dl_${System.currentTimeMillis()}.m4a")
         try {
             // download — with REAL timeouts and a browser UA. The old

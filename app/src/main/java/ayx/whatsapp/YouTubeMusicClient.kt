@@ -1,0 +1,1046 @@
+package ayx.whatsapp
+
+import android.content.Context
+import android.util.Base64
+import android.util.Log
+import android.util.Xml
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import org.xmlpull.v1.XmlPullParser
+import java.io.File
+import java.io.FileOutputStream
+import java.io.StringReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+
+/**
+ * YouTube Music InnerTube client adapted from MetrolistGroup/Metrolist & innertubex patterns:
+ * - Track search & Explore trending via WEB_REMIX
+ * - Full-track AAC M4A / MP4 download & disk caching via VISIONOS_0_1 -> VISIONOS_1_02 -> IOS_PRODUCER
+ * - Multi-tier synced lyrics via YT Music timedLyricsData -> BetterLyrics TTML -> LRCLIB -> KuGou LRC
+ */
+object YouTubeMusicClient {
+    const val URL_PREFIX = "ytm://video/"
+
+    private const val WEB_REMIX_VERSION = "1.20260707.12.00"
+    private const val WEB_REMIX_CLIENT_ID = "67"
+    private const val USER_AGENT_WEB =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
+
+    private const val SONGS_SEARCH_PARAMS = "EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ=="
+    private const val CACHE_DIR_NAME = "ytm_audio"
+    private const val MAX_CACHED_FILES = 12
+    private const val MAX_CACHE_BYTES = 90L * 1024L * 1024L
+    private const val TRENDING_TTL_MS = 10L * 60L * 1000L
+    private const val VISITOR_TTL_MS = 25L * 60L * 1000L
+
+    private data class PlaybackProfile(
+        val id: String,
+        val clientName: String,
+        val clientVersion: String,
+        val clientId: String,
+        val userAgent: String,
+        val osName: String,
+        val osVersion: String,
+        val deviceMake: String,
+        val deviceModel: String,
+        val platform: String? = null,
+    )
+
+    private val playbackProfiles = listOf(
+        PlaybackProfile(
+            id = "VISIONOS_0_1",
+            clientName = "VISIONOS",
+            clientVersion = "0.1",
+            clientId = "101",
+            userAgent =
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_6) AppleWebKit/605.1.15 " +
+                    "(KHTML, like Gecko) Version/17.5 Safari/605.1.15",
+            osName = "VISION_OS",
+            osVersion = "1.3",
+            deviceMake = "Apple",
+            deviceModel = "RealityDevice14,1",
+            platform = "MOBILE",
+        ),
+        PlaybackProfile(
+            id = "VISIONOS_1_02",
+            clientName = "VISIONOS",
+            clientVersion = "1.02",
+            clientId = "101",
+            userAgent =
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 " +
+                    "(KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+            osName = "visionOS",
+            osVersion = "26.5.23O471",
+            deviceMake = "Apple",
+            deviceModel = "RealityDevice17,1",
+        ),
+        PlaybackProfile(
+            id = "IOS_PRODUCER",
+            clientName = "IOS_PRODUCER",
+            clientVersion = "0.10",
+            clientId = "92",
+            userAgent = "com.google.ios.youtubeproducer/0.10 (iPhone16,2; U; CPU iOS 18_6_2 like Mac OS X;)",
+            osName = "iPhone",
+            osVersion = "18.6.2.22G100",
+            deviceMake = "Apple",
+            deviceModel = "iPhone16,2",
+        ),
+    )
+
+    private val visitorMutex = Mutex()
+    @Volatile private var cachedVisitorData: String = ""
+    @Volatile private var visitorFetchedAt: Long = 0L
+
+    private val trendingMutex = Mutex()
+    @Volatile private var cachedTrending: List<GatewayClient.Song> = emptyList()
+    @Volatile private var trendingFetchedAt: Long = 0L
+
+    private val resolveLocks = ConcurrentHashMap<String, CompletableDeferred<GatewayClient.Song?>>()
+    private val lyricsCache = ConcurrentHashMap<String, List<Pair<Long, String>>>()
+
+    private val durationRegex = Regex("""^(?:(\d{1,2}):)?(\d{1,2}):(\d{2})$""")
+    private val playsRegex = Regex("""\b(plays|views|listeners|subscribers)\b""", RegexOption.IGNORE_CASE)
+    private val visitorRegex = Regex("""Cg[A-Za-z0-9_-]{10,}={0,2}""")
+    private val thumbSizeRegex = Regex("""=w\d+-h\d+[^/?]*""")
+    private val lrcLineRegex = Regex("""\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?]""")
+
+    fun isYtMusicUrl(url: String?): Boolean = !url.isNullOrBlank() && url.startsWith(URL_PREFIX)
+
+    fun extractVideoId(song: GatewayClient.Song): String? {
+        if (song.videoId.isNotBlank()) return song.videoId.trim()
+        if (song.url.startsWith(URL_PREFIX)) {
+            return song.url.removePrefix(URL_PREFIX).trim().takeIf { it.isNotEmpty() }
+        }
+        return null
+    }
+
+    private fun currentRegion(): Pair<String, String> {
+        val loc = Locale.getDefault()
+        val hl = loc.language.lowercase(Locale.US).takeIf { it.length == 2 } ?: "en"
+        val gl = loc.country.uppercase(Locale.US).takeIf { it.length == 2 } ?: "IN"
+        return hl to gl
+    }
+
+    private suspend fun getVisitorData(forceRefresh: Boolean = false): String {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && cachedVisitorData.isNotEmpty() && now - visitorFetchedAt < VISITOR_TTL_MS) {
+            return cachedVisitorData
+        }
+        return visitorMutex.withLock {
+            val recheckNow = System.currentTimeMillis()
+            if (!forceRefresh && cachedVisitorData.isNotEmpty() && recheckNow - visitorFetchedAt < VISITOR_TTL_MS) {
+                return@withLock cachedVisitorData
+            }
+            val fetched = runCatching {
+                val raw = httpGetString(
+                    url = "https://www.youtube.com/sw.js_data",
+                    headers = mapOf("User-Agent" to USER_AGENT_WEB),
+                )
+                visitorRegex.find(raw)?.value ?: ""
+            }.getOrDefault("")
+            val fallback = if (fetched.isNotEmpty()) fetched else runCatching {
+                val html = httpGetString(
+                    url = "https://music.youtube.com/",
+                    headers = mapOf("User-Agent" to USER_AGENT_WEB, "Accept-Language" to "en-US,en;q=0.9"),
+                )
+                visitorRegex.find(html)?.value ?: ""
+            }.getOrDefault("")
+            if (fallback.isNotEmpty()) {
+                cachedVisitorData = fallback
+                visitorFetchedAt = System.currentTimeMillis()
+            }
+            cachedVisitorData
+        }
+    }
+
+    /**
+     * Searches YouTube Music songs via WEB_REMIX. Falls back to unfiltered search if the strict Songs filter yields zero hits.
+     */
+    suspend fun searchSongs(query: String): List<GatewayClient.Song> = withContext(Dispatchers.IO) {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) return@withContext emptyList()
+        val filtered = executeSearch(cleanQuery, SONGS_SEARCH_PARAMS)
+        if (filtered.isNotEmpty()) return@withContext filtered
+        executeSearch(cleanQuery, null)
+    }
+
+    private suspend fun executeSearch(query: String, params: String?): List<GatewayClient.Song> {
+        return runCatching {
+            val visitor = getVisitorData()
+            val body = JSONObject().apply {
+                put("context", JSONObject().put("client", webRemixClientJson(visitor)))
+                put("query", query)
+                if (!params.isNullOrEmpty()) put("params", params)
+            }
+            val res = postJson(
+                url = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
+                body = body,
+                headers = webRemixHeaders(visitor),
+            )
+            parseSearchResults(res)
+        }.getOrElse {
+            Log.w("YTM", "search failed: ${it.message}")
+            emptyList()
+        }
+    }
+
+    /**
+     * Loads trending YouTube Music tracks via FEmusic_explore, supplemented by popular hits search when few timed tracks appear.
+     */
+    suspend fun getTrending(): List<GatewayClient.Song> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val existing = cachedTrending
+        if (existing.isNotEmpty() && now - trendingFetchedAt < TRENDING_TTL_MS) {
+            return@withContext existing
+        }
+        trendingMutex.withLock {
+            val checkNow = System.currentTimeMillis()
+            if (cachedTrending.isNotEmpty() && checkNow - trendingFetchedAt < TRENDING_TTL_MS) {
+                return@withLock cachedTrending
+            }
+            val collected = LinkedHashMap<String, GatewayClient.Song>()
+            runCatching {
+                val visitor = getVisitorData()
+                val body = JSONObject().apply {
+                    put("context", JSONObject().put("client", webRemixClientJson(visitor)))
+                    put("browseId", "FEmusic_explore")
+                }
+                val res = postJson(
+                    url = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
+                    body = body,
+                    headers = webRemixHeaders(visitor),
+                )
+                val explored = ArrayList<GatewayClient.Song>()
+                collectSongsRecursive(res, explored)
+                explored.forEach { song ->
+                    val id = song.videoId
+                    if (id.isNotBlank() && !collected.containsKey(id)) {
+                        collected[id] = song
+                    }
+                }
+            }.onFailure {
+                Log.w("YTM", "explore failed: ${it.message}")
+            }
+
+            if (collected.size < 12) {
+                val extra = executeSearch("top trending songs", SONGS_SEARCH_PARAMS)
+                extra.forEach { song ->
+                    val id = song.videoId
+                    if (id.isNotBlank() && !collected.containsKey(id)) {
+                        collected[id] = song
+                    }
+                }
+            }
+
+            val result = collected.values.take(25)
+            if (result.isNotEmpty()) {
+                cachedTrending = result
+                trendingFetchedAt = System.currentTimeMillis()
+            }
+            result
+        }
+    }
+
+    /**
+     * Ensures a YouTube Music song has a locally cached playable audio file (.m4a or .mp4) and returns an updated Song
+     * whose [GatewayClient.Song.url] points to that local file. Concurrent calls for the same videoId share one download.
+     */
+    suspend fun resolveSongForUse(ctx: Context, song: GatewayClient.Song): GatewayClient.Song? {
+        if (!isYtMusicUrl(song.url) && song.provider != MusicProviders.YTMUSIC && song.videoId.isBlank()) {
+            return song
+        }
+        if (song.url.startsWith("/") && File(song.url).let { it.exists() && it.length() > 8192L }) {
+            return song
+        }
+        val videoId = extractVideoId(song) ?: return null
+        cachedAudioFile(ctx, videoId)?.let { file ->
+            if (file.length() > 8192L) {
+                file.setLastModified(System.currentTimeMillis())
+                return song.copy(url = file.absolutePath, provider = MusicProviders.YTMUSIC, videoId = videoId)
+            }
+        }
+
+        val mine = CompletableDeferred<GatewayClient.Song?>()
+        val existing = resolveLocks.putIfAbsent(videoId, mine)
+        if (existing != null) {
+            return existing.await()
+        }
+
+        return try {
+            val resolved = withContext(Dispatchers.IO) {
+                downloadAndCacheTrack(ctx, videoId, song)
+            }
+            mine.complete(resolved)
+            resolved
+        } catch (t: Throwable) {
+            mine.complete(null)
+            throw t
+        } finally {
+            resolveLocks.remove(videoId, mine)
+        }
+    }
+
+    private suspend fun downloadAndCacheTrack(
+        ctx: Context,
+        videoId: String,
+        song: GatewayClient.Song,
+    ): GatewayClient.Song? {
+        val dir = File(ctx.cacheDir, CACHE_DIR_NAME).apply { mkdirs() }
+        pruneCache(dir)
+        val hosts = listOf(
+            "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
+            "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+        )
+        var visitor = getVisitorData()
+        var refreshedVisitor = false
+
+        for (endpoint in hosts) {
+            for (profile in playbackProfiles) {
+                var player = callPlayer(endpoint, profile, videoId, visitor)
+                var status = player?.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
+                if (status == "LOGIN_REQUIRED" && !refreshedVisitor) {
+                    visitor = getVisitorData(forceRefresh = true)
+                    refreshedVisitor = true
+                    player = callPlayer(endpoint, profile, videoId, visitor)
+                    status = player?.optJSONObject("playabilityStatus")?.optString("status").orEmpty()
+                }
+                if (player == null || status != "OK") continue
+
+                val bestFmt = pickBestAudioFormat(player) ?: continue
+                val streamUrl = bestFmt.optString("url")
+                if (streamUrl.isBlank()) continue
+
+                val expectedLen = bestFmt.optString("contentLength").toLongOrNull() ?: 0L
+                val isMuxedMp4 = bestFmt.optInt("itag") == 18 ||
+                    bestFmt.optString("mimeType").startsWith("video/", ignoreCase = true)
+                val ext = if (isMuxedMp4) "mp4" else "m4a"
+                val outFile = File(dir, "$videoId.$ext")
+                val tmpFile = File(dir, "$videoId.$ext.tmp")
+                if (tmpFile.exists()) tmpFile.delete()
+
+                val ok = downloadStreamToFile(streamUrl, profile.userAgent, tmpFile, expectedLen)
+                if (ok && hasValidMp4Header(tmpFile)) {
+                    if (outFile.exists()) outFile.delete()
+                    if (tmpFile.renameTo(outFile)) {
+                        val exactDurSec = parseDurationFromPlayer(player, bestFmt, song.durationSec)
+                        return song.copy(
+                            url = outFile.absolutePath,
+                            durationSec = exactDurSec,
+                            provider = MusicProviders.YTMUSIC,
+                            videoId = videoId,
+                        )
+                    }
+                }
+                tmpFile.delete()
+            }
+        }
+        return null
+    }
+
+    private fun callPlayer(
+        endpoint: String,
+        profile: PlaybackProfile,
+        videoId: String,
+        visitorData: String,
+    ): JSONObject? {
+        return runCatching {
+            val (hl, gl) = currentRegion()
+            val clientObj = JSONObject().apply {
+                put("clientName", profile.clientName)
+                put("clientVersion", profile.clientVersion)
+                put("userAgent", profile.userAgent)
+                put("osName", profile.osName)
+                put("osVersion", profile.osVersion)
+                put("deviceMake", profile.deviceMake)
+                put("deviceModel", profile.deviceModel)
+                if (profile.platform != null) put("platform", profile.platform)
+                put("hl", hl)
+                put("gl", gl)
+                if (visitorData.isNotEmpty()) put("visitorData", visitorData)
+            }
+            val body = JSONObject().apply {
+                put("context", JSONObject().put("client", clientObj))
+                put("videoId", videoId)
+                put(
+                    "playbackContext",
+                    JSONObject().put(
+                        "contentPlaybackContext",
+                        JSONObject().put("html5Preference", "HTML5_PREF_WANTS"),
+                    ),
+                )
+                put("contentCheckOk", true)
+                put("racyCheckOk", true)
+            }
+            val headers = LinkedHashMap<String, String>().apply {
+                put("User-Agent", profile.userAgent)
+                put("X-YouTube-Client-Name", profile.clientId)
+                put("X-YouTube-Client-Version", profile.clientVersion)
+                if (visitorData.isNotEmpty()) put("X-Goog-Visitor-Id", visitorData)
+            }
+            postJson(endpoint, body, headers)
+        }.onFailure {
+            Log.w("YTM", "player ${profile.id} failed for $videoId: ${it.message}")
+        }.getOrNull()
+    }
+
+    private fun pickBestAudioFormat(player: JSONObject): JSONObject? {
+        val streamingData = player.optJSONObject("streamingData") ?: return null
+        val candidates = ArrayList<JSONObject>()
+        streamingData.optJSONArray("adaptiveFormats")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val url = obj.optString("url")
+                val mime = obj.optString("mimeType")
+                val itag = obj.optInt("itag")
+                if (url.isNotBlank() && (mime.startsWith("audio/mp4") || itag == 140 || itag == 139 || itag == 141)) {
+                    candidates.add(obj)
+                }
+            }
+        }
+        if (candidates.isNotEmpty()) {
+            candidates.firstOrNull { it.optInt("itag") == 140 }?.let { return it }
+            return candidates.maxByOrNull { it.optInt("bitrate", 0) }
+        }
+        streamingData.optJSONArray("formats")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                if (obj.optString("url").isNotBlank() && obj.optInt("itag") == 18) {
+                    return obj
+                }
+            }
+        }
+        return null
+    }
+
+    private fun parseDurationFromPlayer(player: JSONObject, fmt: JSONObject, fallbackSec: Int): Int {
+        val lenSec = player.optJSONObject("videoDetails")?.optString("lengthSeconds")?.toIntOrNull()
+        if (lenSec != null && lenSec > 0) return lenSec
+        val approxSec = (fmt.optString("approxDurationMs").toLongOrNull() ?: 0L) / 1000L
+        return if (approxSec > 0L) approxSec.toInt() else fallbackSec
+    }
+
+    private fun downloadStreamToFile(
+        streamUrl: String,
+        userAgent: String,
+        dest: File,
+        expectedLen: Long,
+    ): Boolean {
+        return runCatching {
+            val conn = (URL(streamUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 15_000
+                readTimeout = 25_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", userAgent)
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching false
+                var total = 0L
+                conn.inputStream.use { input ->
+                    FileOutputStream(dest).use { out ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            total += n
+                        }
+                    }
+                }
+                if (total < 8192L) return@runCatching false
+                if (expectedLen > 0L && total < (expectedLen * 95L) / 100L) return@runCatching false
+                true
+            } finally {
+                conn.disconnect()
+            }
+        }.onFailure {
+            Log.w("YTM", "download failed: ${it.message}")
+        }.getOrDefault(false)
+    }
+
+    private fun hasValidMp4Header(file: File): Boolean {
+        if (!file.exists() || file.length() < 12L) return false
+        return runCatching {
+            file.inputStream().use { inp ->
+                val header = ByteArray(12)
+                if (inp.read(header) < 8) return@use false
+                header[4] == 'f'.code.toByte() &&
+                    header[5] == 't'.code.toByte() &&
+                    header[6] == 'y'.code.toByte() &&
+                    header[7] == 'p'.code.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun cachedAudioFile(ctx: Context, videoId: String): File? {
+        val dir = File(ctx.cacheDir, CACHE_DIR_NAME)
+        val m4a = File(dir, "$videoId.m4a")
+        if (m4a.exists() && m4a.length() > 8192L) return m4a
+        val mp4 = File(dir, "$videoId.mp4")
+        if (mp4.exists() && mp4.length() > 8192L) return mp4
+        return null
+    }
+
+    private fun pruneCache(dir: File) {
+        val files = dir.listFiles()?.filter { it.isFile && !it.name.endsWith(".tmp") }?.sortedBy { it.lastModified() }
+            ?: return
+        var totalSize = files.sumOf { it.length() }
+        var remaining = files.size
+        for (f in files) {
+            if (remaining <= MAX_CACHED_FILES && totalSize <= MAX_CACHE_BYTES) break
+            totalSize -= f.length()
+            remaining--
+            f.delete()
+        }
+    }
+
+    /**
+     * Fetches time-synced lyrics for a YouTube Music song in priority order:
+     * 1) YouTube Music native timedLyricsData (next -> ANDROID_MUSIC browse)
+     * 2) BetterLyrics TTML word/line timing
+     * 3) Existing LRCLIB gateway matcher (via GatewayClient.getLyrics, untouched)
+     * 4) KuGou LRC fallback
+     */
+    suspend fun getSyncedLyrics(
+        videoId: String?,
+        title: String,
+        artist: String,
+        durationSec: Int = 0,
+    ): List<Pair<Long, String>> = withContext(Dispatchers.IO) {
+        val cleanId = videoId?.trim().orEmpty()
+        val cacheKey = if (cleanId.isNotEmpty()) {
+            "id:$cleanId"
+        } else {
+            "meta:${title.trim().lowercase(Locale.US)}|${artist.trim().lowercase(Locale.US)}"
+        }
+        lyricsCache[cacheKey]?.let { return@withContext it }
+
+        val cleanTitle = cleanTitleForLyrics(title)
+        val cleanArtist = cleanArtistForLyrics(artist)
+
+        val resolved =
+            (if (cleanId.isNotEmpty()) fetchYtMusicNativeTimedLyrics(cleanId) else emptyList())
+                .takeIf { it.isNotEmpty() }
+                ?: fetchBetterLyrics(cleanTitle, cleanArtist, durationSec).takeIf { it.isNotEmpty() }
+                ?: GatewayClient.getLyrics(cleanTitle, cleanArtist, durationSec).takeIf { it.isNotEmpty() }
+                ?: fetchKuGouLyrics(cleanTitle, cleanArtist, durationSec).takeIf { it.isNotEmpty() }
+                ?: emptyList()
+
+        if (resolved.isNotEmpty()) {
+            lyricsCache[cacheKey] = resolved
+        }
+        resolved
+    }
+
+    private suspend fun fetchYtMusicNativeTimedLyrics(videoId: String): List<Pair<Long, String>> {
+        return runCatching {
+            val visitor = getVisitorData()
+            val nextBody = JSONObject().apply {
+                put("context", JSONObject().put("client", webRemixClientJson(visitor)))
+                put("videoId", videoId)
+            }
+            val nextRes = postJson(
+                url = "https://music.youtube.com/youtubei/v1/next?prettyPrint=false",
+                body = nextBody,
+                headers = webRemixHeaders(visitor),
+            )
+            val browseId = findLyricsBrowseId(nextRes) ?: return@runCatching emptyList()
+
+            val (hl, gl) = currentRegion()
+            val androidClient = JSONObject().apply {
+                put("clientName", "ANDROID_MUSIC")
+                put("clientVersion", "8.25.52")
+                put("osName", "Android")
+                put("osVersion", "14")
+                put("androidSdkVersion", "34")
+                put("hl", hl)
+                put("gl", gl)
+                if (visitor.isNotEmpty()) put("visitorData", visitor)
+            }
+            val browseBody = JSONObject().apply {
+                put("context", JSONObject().put("client", androidClient))
+                put("browseId", browseId)
+            }
+            val browseHeaders = mapOf(
+                "User-Agent" to "com.google.android.apps.youtube.music/8.25.52 (Linux; U; Android 14) gzip",
+                "X-YouTube-Client-Name" to "21",
+                "X-YouTube-Client-Version" to "8.25.52",
+            )
+            val browseRes = postJson(
+                url = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
+                body = browseBody,
+                headers = browseHeaders,
+            )
+            val arr = findJsonArrayRecursive(browseRes, "timedLyricsData") ?: return@runCatching emptyList()
+            val lines = ArrayList<Pair<Long, String>>(arr.length())
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val text = obj.optString("lyricLine").trim()
+                if (text.isEmpty()) continue
+                val startMs = obj.optJSONObject("cueRange")?.optString("startTimeMilliseconds")?.toLongOrNull() ?: continue
+                lines.add(startMs to text)
+            }
+            if (lines.any { it.first > 0L }) lines.sortedBy { it.first } else emptyList()
+        }.onFailure {
+            Log.w("YTM", "native lyrics failed for $videoId: ${it.message}")
+        }.getOrDefault(emptyList())
+    }
+
+    private fun fetchBetterLyrics(title: String, artist: String, durationSec: Int): List<Pair<Long, String>> {
+        if (title.isBlank()) return emptyList()
+        return runCatching {
+            val url = buildString {
+                append("https://lyrics-api.boidu.dev/getLyrics?s=")
+                append(URLEncoder.encode(title, "UTF-8"))
+                if (artist.isNotBlank()) {
+                    append("&a=").append(URLEncoder.encode(artist, "UTF-8"))
+                }
+                if (durationSec > 0) {
+                    append("&d=").append(durationSec)
+                }
+            }
+            val raw = httpGetString(url, mapOf("User-Agent" to "WhatsAyX/1.0", "Accept" to "application/json"))
+            val ttml = JSONObject(raw).optString("ttml")
+            if (ttml.isBlank()) return@runCatching emptyList()
+            parseTtmlToLines(ttml)
+        }.onFailure {
+            Log.w("YTM", "betterlyrics failed: ${it.message}")
+        }.getOrDefault(emptyList())
+    }
+
+    private fun parseTtmlToLines(ttml: String): List<Pair<Long, String>> {
+        val result = ArrayList<Pair<Long, String>>()
+        val parser = Xml.newPullParser()
+        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
+        parser.setInput(StringReader(ttml))
+
+        var inP = false
+        var pBeginMs = -1L
+        val lineBuf = StringBuilder()
+        var depthInsideP = 0
+        var skipDepth = 0
+
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            when (event) {
+                XmlPullParser.START_TAG -> {
+                    val tag = parser.name?.lowercase(Locale.US).orEmpty()
+                    if (!inP && tag == "p") {
+                        inP = true
+                        depthInsideP = 1
+                        skipDepth = 0
+                        lineBuf.setLength(0)
+                        pBeginMs = parseTtmlTimestampMs(parser.getAttributeValue(null, "begin"))
+                    } else if (inP) {
+                        depthInsideP++
+                        val role = parser.getAttributeValue(null, "ttm:role")
+                        if (tag.contains("translation") || role == "x-translation" || role == "x-roman") {
+                            skipDepth = depthInsideP
+                        }
+                    }
+                }
+                XmlPullParser.TEXT -> {
+                    if (inP && skipDepth == 0) {
+                        lineBuf.append(parser.text.orEmpty())
+                    }
+                }
+                XmlPullParser.END_TAG -> {
+                    val tag = parser.name?.lowercase(Locale.US).orEmpty()
+                    if (inP) {
+                        if (depthInsideP == skipDepth) skipDepth = 0
+                        depthInsideP--
+                        if (tag == "p" && depthInsideP == 0) {
+                            val txt = lineBuf.toString().replace(Regex("\\s+"), " ").trim()
+                            if (txt.isNotEmpty() && pBeginMs >= 0L) {
+                                result.add(pBeginMs to txt)
+                            }
+                            inP = false
+                        }
+                    }
+                }
+            }
+            event = parser.next()
+        }
+        return if (result.size >= 2) result.sortedBy { it.first } else emptyList()
+    }
+
+    private fun parseTtmlTimestampMs(raw: String?): Long {
+        if (raw.isNullOrBlank()) return -1L
+        val s = raw.trim()
+        if (s.endsWith("ms")) return s.dropLast(2).toDoubleOrNull()?.toLong() ?: -1L
+        if (s.endsWith("s")) return ((s.dropLast(1).toDoubleOrNull() ?: return -1L) * 1000.0).toLong()
+        val parts = s.split(':')
+        return when (parts.size) {
+            1 -> ((parts[0].toDoubleOrNull() ?: return -1L) * 1000.0).toLong()
+            2 -> {
+                val mins = parts[0].toLongOrNull() ?: return -1L
+                val secs = parts[1].toDoubleOrNull() ?: return -1L
+                mins * 60_000L + (secs * 1000.0).toLong()
+            }
+            3 -> {
+                val hrs = parts[0].toLongOrNull() ?: return -1L
+                val mins = parts[1].toLongOrNull() ?: return -1L
+                val secs = parts[2].toDoubleOrNull() ?: return -1L
+                hrs * 3_600_000L + mins * 60_000L + (secs * 1000.0).toLong()
+            }
+            else -> -1L
+        }
+    }
+
+    private fun fetchKuGouLyrics(title: String, artist: String, durationSec: Int): List<Pair<Long, String>> {
+        if (title.isBlank()) return emptyList()
+        return runCatching {
+            val kw = listOf(title, artist).filter { it.isNotBlank() }.joinToString(" - ")
+            val durMs = if (durationSec > 0) durationSec * 1000 else 0
+            val searchUrl = "https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=" +
+                URLEncoder.encode(kw, "UTF-8") +
+                if (durMs > 0) "&duration=$durMs" else ""
+            val searchJson = JSONObject(httpGetString(searchUrl, mapOf("User-Agent" to USER_AGENT_WEB)))
+            val candidates = searchJson.optJSONArray("candidates") ?: return@runCatching emptyList()
+            if (candidates.length() == 0) return@runCatching emptyList()
+
+            var bestObj: JSONObject? = null
+            var bestDiff = Double.MAX_VALUE
+            for (i in 0 until candidates.length()) {
+                val c = candidates.optJSONObject(i) ?: continue
+                val dRaw = c.optLong("duration", -1L)
+                val diff = if (durationSec > 0 && dRaw > 0L) {
+                    val dSec = abs(dRaw - durationSec).toDouble()
+                    val dMs = abs(dRaw - durationSec * 1000L) / 1000.0
+                    minOf(dSec, dMs)
+                } else 0.0
+                if (bestObj == null || diff < bestDiff) {
+                    bestDiff = diff
+                    bestObj = c
+                }
+            }
+            val picked = bestObj ?: return@runCatching emptyList()
+            if (durationSec > 0 && bestDiff > 8.0) return@runCatching emptyList()
+
+            val id = picked.optString("id")
+            val key = picked.optString("accesskey")
+            if (id.isBlank() || key.isBlank()) return@runCatching emptyList()
+            val dlUrl = "https://lyrics.kugou.com/download?ver=1&client=pc&id=$id&accesskey=$key&fmt=lrc&charset=utf8"
+            val dlJson = JSONObject(httpGetString(dlUrl, mapOf("User-Agent" to USER_AGENT_WEB)))
+            val encoded = dlJson.optString("content")
+            if (encoded.isBlank()) return@runCatching emptyList()
+            val lrcText = String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
+            parseLrcLines(lrcText)
+        }.onFailure {
+            Log.w("YTM", "kugou failed: ${it.message}")
+        }.getOrDefault(emptyList())
+    }
+
+    private fun parseLrcLines(lrc: String): List<Pair<Long, String>> {
+        val out = ArrayList<Pair<Long, String>>()
+        for (rawLine in lrc.lineSequence()) {
+            val line = rawLine.trim()
+            val matches = lrcLineRegex.findAll(line).toList()
+            if (matches.isEmpty()) continue
+            val text = lrcLineRegex.replace(line, "").trim()
+            if (text.isEmpty() || text.startsWith("ti:") || text.startsWith("ar:")) continue
+            for (m in matches) {
+                val mins = m.groupValues[1].toLongOrNull() ?: continue
+                val secs = m.groupValues[2].toLongOrNull() ?: continue
+                val msStr = m.groupValues[3]
+                val ms = when (msStr.length) {
+                    0 -> 0L
+                    1 -> (msStr.toLongOrNull() ?: 0L) * 100L
+                    2 -> (msStr.toLongOrNull() ?: 0L) * 10L
+                    else -> msStr.take(3).toLongOrNull() ?: 0L
+                }
+                out.add((mins * 60_000L + secs * 1_000L + ms) to text)
+            }
+        }
+        return if (out.size >= 2) out.sortedBy { it.first } else emptyList()
+    }
+
+    private fun parseSearchResults(root: JSONObject): List<GatewayClient.Song> {
+        val out = ArrayList<GatewayClient.Song>()
+        val seen = HashSet<String>()
+        val tabs = root.optJSONObject("contents")
+            ?.optJSONObject("tabbedSearchResultsRenderer")
+            ?.optJSONArray("tabs")
+        val secList = tabs?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents")
+        if (secList != null) {
+            for (i in 0 until secList.length()) {
+                val shelf = secList.optJSONObject(i)?.optJSONObject("musicShelfRenderer") ?: continue
+                val contents = shelf.optJSONArray("contents") ?: continue
+                for (j in 0 until contents.length()) {
+                    val renderer = contents.optJSONObject(j)?.optJSONObject("musicResponsiveListItemRenderer") ?: continue
+                    val song = parseResponsiveItem(renderer) ?: continue
+                    if (seen.add(song.videoId)) out.add(song)
+                }
+            }
+        }
+        if (out.isEmpty()) {
+            val recursive = ArrayList<GatewayClient.Song>()
+            collectSongsRecursive(root, recursive)
+            for (s in recursive) {
+                if (seen.add(s.videoId)) out.add(s)
+            }
+        }
+        return out
+    }
+
+    private fun collectSongsRecursive(node: Any?, out: MutableList<GatewayClient.Song>) {
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("musicResponsiveListItemRenderer")?.let { r ->
+                    parseResponsiveItem(r)?.let(out::add)
+                    return
+                }
+                node.optJSONObject("musicTwoRowItemRenderer")?.let { r ->
+                    parseTwoRowItem(r)?.let(out::add)
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    collectSongsRecursive(node.opt(keys.next()), out)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectSongsRecursive(node.opt(i), out)
+                }
+            }
+        }
+    }
+
+    private fun parseResponsiveItem(item: JSONObject): GatewayClient.Song? {
+        val videoId = extractRendererVideoId(item) ?: return null
+        val flexColumns = item.optJSONArray("flexColumns") ?: return null
+        val title = flexColumnText(flexColumns.optJSONObject(0))
+        if (title.isBlank()) return null
+
+        val subtitleParts = ArrayList<String>()
+        for (i in 1 until flexColumns.length()) {
+            val raw = flexColumnText(flexColumns.optJSONObject(i))
+            if (raw.isNotBlank()) {
+                raw.split("•", "·").map { it.trim() }.filter { it.isNotEmpty() }.forEach(subtitleParts::add)
+            }
+        }
+
+        var durationSec = 0
+        val cleanMeta = ArrayList<String>()
+        for (part in subtitleParts) {
+            val parsedDur = parseDurationSeconds(part)
+            if (parsedDur > 0) {
+                durationSec = parsedDur
+            } else if (!playsRegex.containsMatchIn(part)) {
+                cleanMeta.add(part)
+            }
+        }
+        // Ignore obvious multi-hour podcasts or 1-word items without playable type when unfiltered
+        if (durationSec > 1800) return null
+
+        val artist = cleanMeta.firstOrNull().orEmpty().ifBlank { "YouTube Music" }
+        val thumb = extractHighResThumb(item.optJSONObject("thumbnail"))
+        return GatewayClient.Song(
+            title = title,
+            artist = artist,
+            image = thumb,
+            url = "$URL_PREFIX$videoId",
+            durationSec = durationSec,
+            provider = MusicProviders.YTMUSIC,
+            videoId = videoId,
+        )
+    }
+
+    private fun parseTwoRowItem(item: JSONObject): GatewayClient.Song? {
+        val nav = item.optJSONObject("navigationEndpoint")?.optJSONObject("watchEndpoint") ?: return null
+        val videoId = nav.optString("videoId").trim()
+        if (videoId.length != 11) return null
+        val title = runsText(item.optJSONObject("title")?.optJSONArray("runs")).trim()
+        if (title.isBlank()) return null
+        val sub = runsText(item.optJSONObject("subtitle")?.optJSONArray("runs"))
+        val artist = sub.split("•", "·").firstOrNull { !playsRegex.containsMatchIn(it) }?.trim().orEmpty()
+            .ifBlank { "YouTube Music" }
+        val thumb = extractHighResThumb(item.optJSONObject("thumbnailRenderer"))
+        return GatewayClient.Song(
+            title = title,
+            artist = artist,
+            image = thumb,
+            url = "$URL_PREFIX$videoId",
+            durationSec = 0,
+            provider = MusicProviders.YTMUSIC,
+            videoId = videoId,
+        )
+    }
+
+    private fun extractRendererVideoId(item: JSONObject): String? {
+        val direct = item.optJSONObject("playlistItemData")?.optString("videoId")?.trim()
+        if (!direct.isNullOrEmpty() && direct.length == 11) return direct
+        val fromOverlay = item.optJSONObject("overlay")
+            ?.optJSONObject("musicItemThumbnailOverlayRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("musicPlayButtonRenderer")
+            ?.optJSONObject("playNavigationEndpoint")
+            ?.optJSONObject("watchEndpoint")
+            ?.optString("videoId")
+            ?.trim()
+        return fromOverlay?.takeIf { it.length == 11 }
+    }
+
+    private fun flexColumnText(col: JSONObject?): String {
+        val runs = col?.optJSONObject("musicResponsiveListItemFlexColumnRenderer")
+            ?.optJSONObject("text")
+            ?.optJSONArray("runs")
+        return runsText(runs).trim()
+    }
+
+    private fun runsText(runs: JSONArray?): String {
+        if (runs == null) return ""
+        val sb = StringBuilder()
+        for (i in 0 until runs.length()) {
+            sb.append(runs.optJSONObject(i)?.optString("text").orEmpty())
+        }
+        return sb.toString()
+    }
+
+    private fun extractHighResThumb(thumbContainer: JSONObject?): String? {
+        val arr = thumbContainer?.optJSONObject("musicThumbnailRenderer")
+            ?.optJSONObject("thumbnail")
+            ?.optJSONArray("thumbnails")
+            ?: return null
+        val raw = (arr.optJSONObject(arr.length() - 1))?.optString("url")?.takeIf { it.isNotBlank() } ?: return null
+        return raw.replace(thumbSizeRegex, "=w544-h544-l90-rj")
+    }
+
+    private fun parseDurationSeconds(text: String): Int {
+        val m = durationRegex.matchEntire(text.trim()) ?: return 0
+        val h = m.groupValues[1].toIntOrNull() ?: 0
+        val min = m.groupValues[2].toIntOrNull() ?: 0
+        val sec = m.groupValues[3].toIntOrNull() ?: 0
+        return h * 3600 + min * 60 + sec
+    }
+
+    private fun findLyricsBrowseId(node: Any?): String? {
+        when (node) {
+            is JSONObject -> {
+                val bid = node.optString("browseId")
+                if (bid.startsWith("MPLYt")) return bid
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val found = findLyricsBrowseId(node.opt(keys.next()))
+                    if (found != null) return found
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    val found = findLyricsBrowseId(node.opt(i))
+                    if (found != null) return found
+                }
+            }
+        }
+        return null
+    }
+
+    private fun findJsonArrayRecursive(node: Any?, key: String): JSONArray? {
+        when (node) {
+            is JSONObject -> {
+                node.optJSONArray(key)?.let { return it }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val found = findJsonArrayRecursive(node.opt(keys.next()), key)
+                    if (found != null) return found
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    val found = findJsonArrayRecursive(node.opt(i), key)
+                    if (found != null) return found
+                }
+            }
+        }
+        return null
+    }
+
+    private fun cleanTitleForLyrics(title: String): String =
+        title
+            .replace(Regex("""\s*\((?:feat|ft|with|from|official|lyric|audio|video|remix|version)[^)]*\)""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s*\[(?:official|lyric|audio|video|hd|4k)[^]]*]""", RegexOption.IGNORE_CASE), "")
+            .trim()
+            .ifBlank { title.trim() }
+
+    private fun cleanArtistForLyrics(artist: String): String =
+        artist
+            .substringBefore(",")
+            .substringBefore(" & ")
+            .substringBefore(" x ")
+            .trim()
+
+    private fun webRemixClientJson(visitorData: String): JSONObject {
+        val (hl, gl) = currentRegion()
+        return JSONObject().apply {
+            put("clientName", "WEB_REMIX")
+            put("clientVersion", WEB_REMIX_VERSION)
+            put("hl", hl)
+            put("gl", gl)
+            if (visitorData.isNotEmpty()) put("visitorData", visitorData)
+        }
+    }
+
+    private fun webRemixHeaders(visitorData: String): Map<String, String> = LinkedHashMap<String, String>().apply {
+        put("User-Agent", USER_AGENT_WEB)
+        put("Origin", "https://music.youtube.com")
+        put("Referer", "https://music.youtube.com/")
+        put("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
+        put("X-YouTube-Client-Version", WEB_REMIX_VERSION)
+        if (visitorData.isNotEmpty()) put("X-Goog-Visitor-Id", visitorData)
+    }
+
+    private fun postJson(url: String, body: JSONObject, headers: Map<String, String>): JSONObject {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            connectTimeout = 12_000
+            readTimeout = 15_000
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        return try {
+            conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (code !in 200..299) {
+                throw IllegalStateException("HTTP $code")
+            }
+            JSONObject(text)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun httpGetString(url: String, headers: Map<String, String> = emptyMap()): String {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 10_000
+            readTimeout = 12_000
+            instanceFollowRedirects = true
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        }
+        return try {
+            val code = conn.responseCode
+            if (code !in 200..299) throw IllegalStateException("HTTP $code")
+            conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+}

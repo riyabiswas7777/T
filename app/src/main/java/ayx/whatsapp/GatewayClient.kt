@@ -507,7 +507,15 @@ object GatewayClient {
         }
         lines to failures.joinToString(" · ")
     }
-    data class Song(val title: String, val artist: String, val image: String?, val url: String, val durationSec: Int = 0)
+    data class Song(
+        val title: String,
+        val artist: String,
+        val image: String?,
+        val url: String,
+        val durationSec: Int = 0,
+        val provider: String = "",
+        val videoId: String = "",
+    )
     // returns synced lyrics as (timeMs, line); falls back to PLAIN (untimed) lyrics with
     // sequential timestamps when the provider has no synced lines; empty if none at all
     // LYRICS LOCK (2026-10-20): do not modify without user approval.

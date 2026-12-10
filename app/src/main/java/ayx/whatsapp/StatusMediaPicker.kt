@@ -258,11 +258,20 @@ fun AyxStatusPickerSheet(
                             Box(Modifier.size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)))
                         }
                         Row(
-                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 8.dp),
+                            Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text("New Story", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
-                            IconButton(onClick = { close() }) { AyxIcon(Icons.Filled.Close, "close", tint = MaterialTheme.colorScheme.onSurface) }
+                            Box(
+                                Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+                                    .clickable { close() },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AyxIcon(Icons.Filled.Close, "close", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
             // v283 (user order 2026-11-15): the camera button lives at the

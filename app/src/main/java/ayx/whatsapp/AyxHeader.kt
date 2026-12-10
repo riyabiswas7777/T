@@ -6,17 +6,23 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -36,6 +42,8 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
@@ -102,6 +110,116 @@ fun AyxGlassPill(modifier: Modifier = Modifier, transparent: Boolean = false, co
     ) { content() }
 }
 
+/** Dark-canvas glass look used on full-bleed dark media screens (Status Editor / Viewer / Trimmer). */
+@Composable
+fun Modifier.ayxDarkGlass(shape: Shape): Modifier {
+    val a = maxOf(ChatStyle.headerAlpha(), 0.62f)
+    val tint = Color(0xFF1A1E24).copy(alpha = a)
+    val borderAlpha = if (ChatStyle.headerBlurDp.value == 0) 0.18f else 0.14f
+    return this
+        .clip(shape)
+        .background(tint)
+        .border(BorderStroke(1.dp, Color.White.copy(alpha = borderAlpha)), shape)
+}
+
+/** Round dark-glass action button for dark media overlays, matching [AyxGlassCircle] geometry. */
+@Composable
+fun AyxDarkGlassCircle(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    size: Dp = 42.dp,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier
+            .size(size)
+            .ayxDarkGlass(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { content() }
+}
+
+/** Dark-glass center header pill for Status screens, matching [AyxGlassPill]. */
+@Composable
+fun AyxDarkGlassPill(
+    modifier: Modifier = Modifier,
+    height: Dp = 42.dp,
+    content: @Composable () -> Unit,
+) {
+    Box(
+        modifier
+            .height(height)
+            .ayxDarkGlass(RoundedCornerShape(24.dp)),
+        contentAlignment = Alignment.CenterStart,
+    ) { content() }
+}
+
+/** Shared WhatsAyX-style modal header row used by fullscreen Status modals (Crop / Translate / Trimmer). */
+@Composable
+fun AyxDarkModalHeader(
+    title: String,
+    subtitle: String = "",
+    onLeading: () -> Unit,
+    leadingIcon: @Composable () -> Unit,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    if (AyxHeaderSettings.floating.value) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AyxDarkGlassCircle(onClick = onLeading) { leadingIcon() }
+            Spacer(Modifier.width(8.dp))
+            AyxDarkGlassPill(Modifier.weight(1f)) {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        title,
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            subtitle,
+                            color = Color.White.copy(alpha = 0.72f),
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+            if (trailing != null) {
+                Spacer(Modifier.width(8.dp))
+                trailing()
+            } else {
+                Spacer(Modifier.size(42.dp + 8.dp))
+            }
+        }
+    } else {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.clickable(onClick = onLeading).padding(8.dp)) { leadingIcon() }
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(title, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (subtitle.isNotBlank()) {
+                    Text(subtitle, color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            if (trailing != null) trailing() else Spacer(Modifier.size(48.dp))
+        }
+    }
+}
+
 /**
  * The floating header row: [leading] [pill (weight 1)] [trailing buttons].
  * No bar behind it — the blurred strip + the glass pieces ARE the header.
@@ -114,7 +232,7 @@ fun AyxFloatingHeader(
     transparent: Boolean = false,
 ) {
     Row(
-        Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp),
+        Modifier.fillMaxWidth().statusBarsPadding().displayCutoutPadding().padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading()

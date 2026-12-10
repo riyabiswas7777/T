@@ -40,8 +40,9 @@ import javax.crypto.spec.SecretKeySpec
 object MusicProviders {
     const val SAAVN = "saavn"
     const val SPOTIFY = "spotify"
+    const val YTMUSIC = "ytmusic"
     val PROVIDERS: List<Pair<String, String>> = listOf(
-        SAAVN to "JioSaavn", SPOTIFY to "Spotify")
+        SAAVN to "JioSaavn", SPOTIFY to "Spotify", YTMUSIC to "YT Music")
 
     private const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
 
@@ -99,6 +100,7 @@ object MusicProviders {
             try {
                 when (provider) {
                     SPOTIFY -> searchSpotifyWithFallback(q) to ""
+                    YTMUSIC -> YouTubeMusicClient.searchSongs(q) to ""
                     else -> searchSaavnList(q) to ""   // unknown/persisted ids (e.g. removed providers) land on JioSaavn
                 }
             } catch (e: Exception) {

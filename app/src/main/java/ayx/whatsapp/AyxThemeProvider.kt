@@ -1,8 +1,22 @@
 package ayx.whatsapp
 
+import android.app.Activity
+import android.content.Context
+import android.graphics.drawable.ColorDrawable
+import android.hardware.display.DisplayManager
+import android.os.Build
+import android.view.Display
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 
 /**
  * Provides the active [AyxTheme] to the composition.
@@ -26,4 +40,82 @@ fun rememberAyxTheme(): AyxTheme {
     // reading .value makes this recompose on style change
     val styleId = UiStyleStore.uiStyle.value
     return ayxThemeById(styleId)
+}
+
+/** Resolves the active theme key (`light`, `dusk`, `dark`, `oled`) and whether it is a dark surface mode. */
+internal fun resolveWhatsAyxThemeMode(systemDark: Boolean): Pair<String, Boolean> {
+    val mode = ThemeStore.mode.value
+    val theme = when (mode) {
+        "light", "dusk", "dark", "oled" -> mode
+        else -> if (systemDark) "dark" else "light"
+    }
+    return theme to (theme != "light")
+}
+
+/** Ensures all visual/theme preference stores are populated before rendering an Activity window. */
+internal fun ensureWhatsAyxThemeStores(context: Context) {
+    val appCtx = context.applicationContext
+    ThemeStore.init(appCtx)
+    LookFeelStore.init(appCtx)
+    FontStore.init(appCtx)
+    UiStyleStore.init(appCtx)
+    IconStyleSettings.init(appCtx)
+}
+
+/**
+ * Shared root theme wrapper used by MainActivity and ReturnUnlockActivity so the lock screen
+ * inherits WhatsAyX's exact dark/OLED/dusk/light palette, typography, shapes, and transparent system bars.
+ */
+@Composable
+fun WhatsAyxTheme(content: @Composable () -> Unit) {
+    val sysDark = isSystemInDarkTheme()
+    val (theme, dark) = resolveWhatsAyxThemeMode(sysDark)
+    val appCtx = LocalContext.current
+    val palette = LookFeelStore.currentPalette()
+    val accent = if (ThemeStore.accent.value == "palette") {
+        LookFeelStore.palettePrimary(dark)
+    } else {
+        ThemeStore.accentColor()
+    }
+    val scheme = lookFeelScheme(
+        theme = theme,
+        palette = palette,
+        materialYou = LookFeelStore.materialYou.value,
+        accent = accent,
+        ctx = appCtx,
+        dark = dark,
+    )
+    val perfHigh = LookFeelStore.resolvedPerf(appCtx) == "boost" || LookFeelStore.smoothMotion.value
+    val appTypo = FontStore.typographyFor(FontStore.appFamily(appCtx))
+    CompositionLocalProvider(LocalUiStyle provides rememberUiStyle()) {
+        MaterialTheme(colorScheme = scheme, typography = appTypo, shapes = rememberUiShapes()) {
+            val view = LocalView.current
+            val windowBgArgb = MaterialTheme.colorScheme.background.toArgb()
+            SideEffect {
+                val activity = view.context as? Activity ?: return@SideEffect
+                val window = activity.window
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                window.setBackgroundDrawable(ColorDrawable(windowBgArgb))
+                window.statusBarColor = android.graphics.Color.TRANSPARENT
+                window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                if (Build.VERSION.SDK_INT >= 29) {
+                    window.isStatusBarContrastEnforced = false
+                    window.isNavigationBarContrastEnforced = false
+                }
+                WindowCompat.getInsetsController(window, view).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+                try {
+                    val attrs = window.attributes
+                    attrs.preferredRefreshRate = if (perfHigh) {
+                        val dm = view.context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+                        dm?.getDisplay(Display.DEFAULT_DISPLAY)?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 0f
+                    } else 0f
+                    window.attributes = attrs
+                } catch (_: Exception) { }
+            }
+            content()
+        }
+    }
 }

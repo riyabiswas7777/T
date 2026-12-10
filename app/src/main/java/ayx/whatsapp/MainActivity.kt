@@ -709,22 +709,41 @@ open class MainActivity : FragmentActivity() {
         appContent = content
         host.addView(content)
         var showingIntro by mutableStateOf(savedInstanceState == null)
-        val intro = if (showingIntro) WhatsAyxIntroView(this) {
-            host.removeView(it)
-            content.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-            showingIntro = false
-        }.also {
+        val splashStartMs = android.os.SystemClock.uptimeMillis()
+        if (showingIntro) {
+            content.alpha = 0f
+            content.scaleX = 0.96f
+            content.scaleY = 0.96f
+        }
+        val intro = if (showingIntro) WhatsAyxIntroView(
+            context = this,
+            onFinished = {
+                host.removeView(it)
+                content.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                showingIntro = false
+            },
+            onRevealStart = {
+                content.animate()
+                    .alpha(1f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(380L)
+                    .setInterpolator(android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                    .withLayer()
+                    .start()
+            },
+        ).also {
             it.isClickable = true
             content.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             host.addView(it)
         } else null
         setContentView(host)
         lifecycleScope.launch {
-            initializeApplication(content, intro) { showingIntro }
+            initializeApplication(content, intro, splashStartMs) { showingIntro }
         }
     }
 
-    private suspend fun initializeApplication(content: ComposeView, intro: WhatsAyxIntroView?, showingIntro: () -> Boolean) {
+    private suspend fun initializeApplication(content: ComposeView, intro: WhatsAyxIntroView?, splashStartMs: Long, showingIntro: () -> Boolean) {
         withContext(Dispatchers.IO) {
             CrashReporter.install(applicationContext)
             NodeBridge.nativeInit(applicationContext)
@@ -736,31 +755,8 @@ open class MainActivity : FragmentActivity() {
         contentOpened = !locked
         protectionChanged()
         handleDeepLink(intent)
-        // Stamp the foreground-heartbeat throttle so this launch's register
-        // run and the first onResume don't double-fire a heartbeat.
         lastAyxPulseMs = android.os.SystemClock.elapsedRealtime()
         registerAyxInstallation(this)
-        lifecycleScope.launch(Dispatchers.IO) {
-            AyxUpdatesWorker.enqueue(applicationContext)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.deleteNotificationChannel("wagw_engine")
-                nm.deleteNotificationChannel("wagw_engine_min")
-            }
-        }
-
-        // v147: pick up any crash report the previous run left behind, and
-        // run the light update check off the main thread (fail-open: any
-        // error simply means no update dialog).
-        pendingCrashReport.value = CrashReporter.pending(applicationContext)
-        Thread {
-            runCatching {
-                val info = AyxUpdate.fetch()
-                if (info != null && info.versionCode > AyxUpdate.installedVersionCode(this)) {
-                    pendingUpdateInfo.value = info
-                }
-            }
-        }.start()
 
         withContext(Dispatchers.IO) {
             ThemeStore.init(applicationContext)
@@ -776,11 +772,17 @@ open class MainActivity : FragmentActivity() {
             ayx.whatsapp.ui.UiAnimationSettings.init(applicationContext)
             AccountStore.init(applicationContext)
             ChatPhotos.init(applicationContext)
+            ContactStore.init(applicationContext)
         }
-        // v295: the non-first-frame stores init off the main thread (see
-        // above). Order inside the thread is irrelevant — each init is
-        // idempotent and none of them is read before it lands.
-        Thread {
+        // Defer secondary store inits, cache load, and heavy background warmers until after the
+        // cursive splash stroke phase (~960ms) completes so Compose first-frame measure/layout never
+        // competes with brush lettering on the main thread.
+        GatewayClient.setGatewayPort(GatewayClient.portForAccount(AccountStore.activeId()))
+        if (intro != null) {
+            val remainingBrushMs = 960L - (android.os.SystemClock.uptimeMillis() - splashStartMs)
+            if (remainingBrushMs > 0L) delay(remainingBrushMs)
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
             StatusData.init(applicationContext)
             StatusFlags.init(applicationContext)
             SetName.init(applicationContext)
@@ -790,23 +792,26 @@ open class MainActivity : FragmentActivity() {
             MessageMotionSettings.init(applicationContext)
             IosSelectionSettings.init(applicationContext)
             TranslateStore.init(applicationContext)
-        }.start()
-        // v291: point the gateway client at the ACTIVE account's port
-        // (account 1 → 8765 main process, account 2 → 8766 :gateway2).
-        // The client is re-pointed again on every in-process switch.
-        GatewayClient.setGatewayPort(GatewayClient.portForAccount(AccountStore.activeId()))
-        lifecycleScope.launch(Dispatchers.IO) {
             NodeRuntime.ensureStarted(applicationContext)
-        }
-        withContext(Dispatchers.IO) {
-            ContactStore.init(applicationContext)
+            AyxUpdatesWorker.enqueue(applicationContext)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.deleteNotificationChannel("wagw_engine")
+                nm.deleteNotificationChannel("wagw_engine_min")
+            }
+            pendingCrashReport.value = CrashReporter.pending(applicationContext)
+            runCatching {
+                val info = AyxUpdate.fetch()
+                if (info != null && info.versionCode > AyxUpdate.installedVersionCode(this@MainActivity)) {
+                    pendingUpdateInfo.value = info
+                }
+            }
             val (msgs, chats) = ChatCache.load(applicationContext, AccountStore.activeId())
             val recent = HashMap<String, Long>()
             for (c in chats) recent[c.jid] = c.lastTs
             for (m in msgs) recent[m.chat] = maxOf(recent[m.chat] ?: 0, m.ts)
             val visible = recent.entries.sortedByDescending { it.value }.take(32).map { it.key }
             val own = AccountStore.active().number?.let { "$it@s.whatsapp.net" }
-            // The nearest rows should be the last ones inserted into the bounded thumbnail cache.
             ChatPhotos.warm(GatewayClient.activePort, visible.asReversed() + listOfNotNull(own))
             ayxCachedMessages.value = msgs
             ayxCachedChats.value = chats
@@ -818,54 +823,7 @@ open class MainActivity : FragmentActivity() {
         content.setContent {
             val introVisible = showingIntro()
             SideEffect { intro?.contentReady() }
-            val sysDark = isSystemInDarkTheme()
-            val mode = ThemeStore.mode.value
-            // v270 Look & feel: theme = light | dusk | dark | oled, or
-            // "system" (follows the OS). "dark" is a real mode again.
-            val theme = when (mode) {
-                "light", "dusk", "dark", "oled" -> mode
-                else -> if (sysDark) "dark" else "light"
-            }
-            val dark = theme != "light"
-            val appCtx = LocalContext.current
-            val palette = LookFeelStore.currentPalette()
-            val accent = if (ThemeStore.accent.value == "palette")
-                LookFeelStore.palettePrimary(dark) else ThemeStore.accentColor()
-            val scheme = lookFeelScheme(
-                theme = theme,
-                palette = palette,
-                materialYou = LookFeelStore.materialYou.value,
-                accent = accent,
-                ctx = appCtx,
-                dark = dark,
-            )
-            // v270: Boost / Smooth motion prefers the display's max refresh
-            // rate; reading these states here subscribes the root so the
-            // SideEffect below re-runs when they change.
-            val perfHigh = LookFeelStore.resolvedPerf(appCtx) == "boost" || LookFeelStore.smoothMotion.value
-            val appTypo = FontStore.typographyFor(FontStore.appFamily(LocalContext.current))
-            CompositionLocalProvider(LocalUiStyle provides rememberUiStyle()) {
-                MaterialTheme(colorScheme = scheme, typography = appTypo, shapes = rememberUiShapes()) {
-                val view = LocalView.current
-                val barColor = MaterialTheme.colorScheme.surface
-                SideEffect {
-                    val window = (view.context as Activity).window
-                    WindowCompat.setDecorFitsSystemWindows(window, false)
-                    window.statusBarColor = android.graphics.Color.TRANSPARENT
-                    window.navigationBarColor = android.graphics.Color.TRANSPARENT
-                    if (Build.VERSION.SDK_INT >= 29) { window.isStatusBarContrastEnforced = false; window.isNavigationBarContrastEnforced = false }
-                    WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !dark
-                    // v270 Look & feel: Boost / Smooth motion prefers the
-                    // display's max refresh rate; 0 = no preference.
-                    try {
-                        val attrs = window.attributes
-                        attrs.preferredRefreshRate = if (perfHigh) {
-                            val dm = view.context.getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager
-                            dm?.getDisplay(android.view.Display.DEFAULT_DISPLAY)?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 0f
-                        } else 0f
-                        window.attributes = attrs
-                    } catch (_: Exception) { }
-                }
+            WhatsAyxTheme {
                 if (!contentOpened && locked) {
                     val epoch = lockGeneration
                     key(epoch) {
@@ -910,7 +868,6 @@ open class MainActivity : FragmentActivity() {
                         }
                     }
                 }
-            }
             }
         }
     }
@@ -2660,7 +2617,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true) {
                             val aFile = File(dir, "ta_$stamp.m4a")
                             val outFile = File(dir, "final_$stamp.mp4")
                             val durMs = (tEnd - tStart).coerceAtLeast(3000L)
-                            val lyFetched = if (lyricsOff) emptyList() else if (lyrics.isNotEmpty()) lyrics else getCachedLyrics(song.title, song.artist, song.durationSec)
+                            val lyFetched = if (lyricsOff) emptyList() else if (lyrics.isNotEmpty()) lyrics else getSongLyrics(song, song.durationSec)
                             // Safety net: romanize any Devanagari that slipped through (lyrics are normally romanized at fetch time).
                             val lyRomanized = romanizeLyricPairs(lyFetched)
                             // Hindi (or any) lyrics → English letters when requested.
@@ -2695,7 +2652,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true) {
                             if (!vOk) { bakeFail = "❌ Video bake failed (photo/video encode)"; return@withContext null }
                             notify("Preparing audio…")
                             // song audio; if it fails, fall back to a silent AAC track so the MP4 always has audio (WhatsApp needs it)
-                            val haveSong = song != null && MediaTools.downloadAndTrimAudio(song.url, aFile, tStart, tEnd) && aFile.length() > 0
+                            val resolvedSong = if (song != null && YouTubeMusicClient.isYtMusicUrl(song.url)) {
+                                YouTubeMusicClient.resolveSongForUse(ctx, song)
+                            } else song
+                            val haveSong = resolvedSong != null && MediaTools.downloadAndTrimAudio(resolvedSong.url, aFile, tStart, tEnd) && aFile.length() > 0
                             val audioSrc = if (haveSong) aFile else File(dir, "sil_$stamp.m4a").also { MediaTools.makeSilentAac(durMs, it) }
                             notify("Finalizing video…")
                             val muxTmp = File(dir, "mux_$stamp.mp4")
@@ -11774,8 +11734,9 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
             // it now lives on the MEDIA layer only (below), so the
             // header bar + bottom sheet stay sharp and clean.
             Box(Modifier.fillMaxSize()) {
-                val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-                val overlayTopPad = statusTop + 64.dp   // corner buttons sit below the overlaid top bar
+                val statusTop = WindowInsets.statusBars.union(WindowInsets.displayCutout).asPaddingValues().calculateTopPadding()
+                val floatingHdr = AyxHeaderSettings.floating.value
+                val headerClearPad = statusTop + if (floatingHdr) 66.dp else 60.dp
                 // NOTE: the IME inset is deliberately NOT read in this scope
                 // any more. It was read here — at the top of the editor's
                 // whole content tree (media + header + sheet + lyrics +
@@ -11787,12 +11748,8 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                 // The tint now reads the inset inside its own leaf scope
                 // (CaptionFieldTint below); the sheet's rise stays
                 // imePadding, a layout-phase read that never recomposed.
-                // ---- Media layer: full-bleed, no crop (ContentScale.Fit — preview matches the uncropped upload) ----
-                // E3: tapping the media/background hides the keyboard (clears focus).
-                // v191b: editorBlur (18.dp while the music sheet is open)
-                // blurs ONLY the photo/video + lyrics preview here —
-                // never the header bar or the bottom sheet above/below it.
-                Box(Modifier.fillMaxSize().background(Color.Black).blur(editorBlur).clickable(
+                // ---- Media layer: framed cleanly below the top header + cutout bar so screenshots never bleed behind notification icons or New Story ----
+                Box(Modifier.fillMaxSize().padding(top = headerClearPad, bottom = 76.dp).background(Color.Black).blur(editorBlur).clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) { focusManager.clearFocus() }, contentAlignment = Alignment.Center) {
@@ -11839,12 +11796,16 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                 }
                             }
                             if (bmp != null) Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) else Text("Preview unavailable", color = Color.White)
-                            // LEFT-side X: remove the photo (below the overlaid top bar).
-                            IconButton(onClick = { mediaUri = null; editedBytes = null }, modifier = Modifier.align(Alignment.TopStart).padding(top = overlayTopPad, start = 8.dp)) {
-                                AyxIcon(Icons.Filled.Close, "remove photo", tint = Color.White, modifier = Modifier.background(Color.Black.copy(alpha = 0.5f), CircleShape).padding(4.dp))
+                            // Compact dark-glass X cleanly below the header bar (top-end) so it never collides with screenshot content.
+                            AyxDarkGlassCircle(
+                                onClick = { mediaUri = null; editedBytes = null },
+                                size = 34.dp,
+                                modifier = Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 12.dp),
+                            ) {
+                                AyxIcon(Icons.Filled.Close, "remove photo", tint = Color.White, modifier = Modifier.size(18.dp))
                             }
                             if (editedBytes != null) Text("Edited ✓", color = Color.White, style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.align(Alignment.TopStart).padding(top = overlayTopPad + 54.dp, start = 12.dp).background(Color.Black.copy(alpha = 0.5f), uiShapeFor(8)).padding(horizontal = 8.dp, vertical = 4.dp))
+                                modifier = Modifier.align(Alignment.TopStart).padding(top = 12.dp, start = 12.dp).background(Color.Black.copy(alpha = 0.65f), uiShapeFor(8)).padding(horizontal = 8.dp, vertical = 4.dp))
                             // L: Crop moved to the header (icon); "Edit image with AI" removed for now.
                         }
                         else {
@@ -11932,8 +11893,12 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                             }
                             // L: Trim moved to the header (icon).
                             // LEFT-side X: remove the video (below the overlaid top bar).
-                            IconButton(onClick = { runCatching { exoPlayer?.stop() }; videoPlaying = false; mediaUri = null; videoDuration = 0L; vTrimStart = 0L; vTrimEnd = 0L; videoPos = 0L; videoTrimOpen = false }, modifier = Modifier.align(Alignment.TopStart).padding(top = overlayTopPad, start = 8.dp)) {
-                                AyxIcon(Icons.Filled.Close, "remove video", tint = Color.White, modifier = Modifier.background(Color.Black.copy(alpha = 0.5f), CircleShape).padding(4.dp))
+                            AyxDarkGlassCircle(
+                                onClick = { runCatching { exoPlayer?.stop() }; videoPlaying = false; mediaUri = null; videoDuration = 0L; vTrimStart = 0L; vTrimEnd = 0L; videoPos = 0L; videoTrimOpen = false },
+                                size = 34.dp,
+                                modifier = Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 12.dp),
+                            ) {
+                                AyxIcon(Icons.Filled.Close, "remove video", tint = Color.White, modifier = Modifier.size(18.dp))
                             }
                         }
                     if (displayLyrics.isNotEmpty() && !lyricsHidden) {
@@ -12124,56 +12089,81 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                     // the null check (build #641 failed on this).
                     val sng = song
                     if (sng != null) {
-                        MusicStickerChip(sng.title, sng.artist, Modifier.align(Alignment.TopCenter).padding(top = 104.dp))
+                        MusicStickerChip(sng.title, sng.artist, Modifier.align(Alignment.TopCenter).padding(top = headerClearPad + 12.dp))
                     }
-                }   // media layer (full-bleed) done
-                // ---- Top bar overlay: rounded bar, CLEAN (v191b) ----
-                // 28dp rounding on the free (bottom) edge, a dark
-                // scrim + the same glass lip — but NO photo bitmap
-                // behind it any more (user: blurred photo bled into
-                // the header). Buttons, order, behavior unchanged.
-                val headerShape = RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp)
-                Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                    .onGloballyPositioned { headerRect = it.boundsInWindow() }
-                    .clip(headerShape)) {
-                    // v191b (user: blurred photo bled into the header):
-                    // the header bar no longer draws the photo bitmap —
-                    // dark scrim + glass lip only, so the header zone
-                    // stays clean. Buttons, order, behavior unchanged.
-                    Box(Modifier.matchParentSize().alpha(if (capturingHeader) 0f else 1f)) {
-                        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-                            listOf(Color.Black.copy(alpha = 0.58f), Color.Black.copy(alpha = 0.40f)))))
-                        // Glass lip: a faint light line on the bar's bottom edge.
+                }
+                // ---- Top bar: matches WhatsAyX's original floating glass header or clean solid rounded header bar ----
+                if (floatingHdr) {
+                    Row(
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .onGloballyPositioned { headerRect = it.boundsInWindow() }
+                            .statusBarsPadding()
+                            .displayCutoutPadding()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AyxDarkGlassCircle(onClick = onCancel) {
+                            AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "close", tint = Color.White)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        AyxDarkGlassPill(
+                            modifier = Modifier.weight(1f).clickable { pickAudience = true },
+                        ) {
+                            Column(
+                                Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text("New Story", color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text("$audLabel ▾", color = IOS_BLUE, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (mediaType == "image" && mediaUri != null) {
+                                AyxDarkGlassCircle(onClick = { cropOpen = true }) { AyxIcon(Icons.Filled.Crop, "crop", tint = Color.White) }
+                            }
+                            if (mediaType == "video" && mediaUri != null) {
+                                AyxDarkGlassCircle(onClick = { videoTrimOpen = !videoTrimOpen }) { AyxIcon(Icons.Filled.ContentCut, "trim", tint = if (videoTrimOpen) AYX_GREEN else Color.White) }
+                            }
+                            AyxDarkGlassCircle(onClick = { musicOpen = true }) { AyxIcon(Icons.Filled.MusicNote, "add music", tint = if (song != null) AYX_GREEN else Color.White) }
+                            if (mediaType == "video" && mediaUri != null) {
+                                AyxDarkGlassCircle(onClick = {
+                                    videoMuted = !videoMuted
+                                    val v = if (videoMuted) 0f else 1f
+                                    runCatching { exoPlayer?.volume = v }
+                                }) { AyxIcon(if (videoMuted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, "sound", tint = if (videoMuted) AYX_GREEN else Color.White) }
+                            }
+                        }
+                    }
+                } else {
+                    val headerShape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
+                    Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                        .onGloballyPositioned { headerRect = it.boundsInWindow() }
+                        .clip(headerShape)
+                        .background(Color(0xFF0E1115).copy(alpha = 0.94f))) {
                         Box(Modifier.fillMaxWidth().height(1.dp).align(Alignment.BottomCenter)
-                            .background(Color.White.copy(alpha = 0.10f)))
-                    }
-                    Box(Modifier.statusBarsPadding()) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = onCancel) { AyxIcon(Icons.Filled.Close, "close", tint = Color.White) }
-                        Text("New Story", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = 4.dp))
-                        // L: actions as header ICONS (no text chips): Crop for photos, Trim for videos, Music for both.
-                        if (mediaType == "image" && mediaUri != null) {
-                            IconButton(onClick = { cropOpen = true }) { AyxIcon(Icons.Filled.Crop, "crop", tint = Color.White) }
+                            .background(Color.White.copy(alpha = 0.12f)))
+                        Row(Modifier.fillMaxWidth().statusBarsPadding().displayCutoutPadding().padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = onCancel) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "close", tint = Color.White) }
+                            Text("New Story", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = 4.dp))
+                            if (mediaType == "image" && mediaUri != null) {
+                                IconButton(onClick = { cropOpen = true }) { AyxIcon(Icons.Filled.Crop, "crop", tint = Color.White) }
+                            }
+                            if (mediaType == "video" && mediaUri != null) {
+                                IconButton(onClick = { videoTrimOpen = !videoTrimOpen }) { AyxIcon(Icons.Filled.ContentCut, "trim", tint = if (videoTrimOpen) AYX_GREEN else Color.White) }
+                            }
+                            IconButton(onClick = { musicOpen = true }) { AyxIcon(Icons.Filled.MusicNote, "add music", tint = if (song != null) AYX_GREEN else Color.White) }
+                            if (mediaType == "video" && mediaUri != null) {
+                                IconButton(onClick = {
+                                    videoMuted = !videoMuted
+                                    val v = if (videoMuted) 0f else 1f
+                                    runCatching { exoPlayer?.volume = v }
+                                }) { AyxIcon(if (videoMuted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, "sound", tint = if (videoMuted) AYX_GREEN else Color.White) }
+                            }
+                            TextButton(onClick = { pickAudience = true }) { Text(audLabel, color = IOS_BLUE) }
                         }
-                        if (mediaType == "video" && mediaUri != null) {
-                            IconButton(onClick = { videoTrimOpen = !videoTrimOpen }) { AyxIcon(Icons.Filled.ContentCut, "trim", tint = if (videoTrimOpen) AYX_GREEN else Color.White) }
-                        }
-                        IconButton(onClick = { musicOpen = true }) { AyxIcon(Icons.Filled.MusicNote, "add music", tint = if (song != null) AYX_GREEN else Color.White) }
-                        // Sound control lives HERE now (user: the bottom Sound
-                        // row "bekar lag raha ha"): a header speaker toggle,
-                        // routed through AyxIcon so icon themes apply. Same
-                        // behavior as the old row — instant volume flip on the
-                        // live preview; videoMuted still drives the real
-                        // track-drop mux at send time, unchanged.
-                        if (mediaType == "video" && mediaUri != null) {
-                            IconButton(onClick = {
-                                videoMuted = !videoMuted
-                                val v = if (videoMuted) 0f else 1f
-                                runCatching { exoPlayer?.volume = v }
-                            }) { AyxIcon(if (videoMuted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, "sound", tint = if (videoMuted) AYX_GREEN else Color.White) }
-                        }
-                        TextButton(onClick = { pickAudience = true }) { Text(audLabel, color = IOS_BLUE) }
-                    }
                     }
                 }
                 // ---- Bottom controls: rounded SHEET over the media (v191b) ----
@@ -12495,12 +12485,12 @@ private fun PhotoCropDialog(ctx: android.content.Context, uri: android.net.Uri, 
     }
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = Color.Black) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onCancel) { Text("Cancel", color = Color.White) }
-                    Text("✂ Crop", color = Color.White, fontWeight = FontWeight.Bold)
-                    Spacer(Modifier.size(64.dp))
-                }
+            Column(Modifier.fillMaxSize().statusBarsPadding().displayCutoutPadding().navigationBarsPadding().padding(16.dp)) {
+                AyxDarkModalHeader(
+                    title = "Crop Photo",
+                    onLeading = onCancel,
+                    leadingIcon = { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "Cancel", tint = Color.White) },
+                )
                 Spacer(Modifier.height(8.dp))
                 Box(Modifier.fillMaxWidth().weight(1f).clip(uiShapeFor(16)).background(Color(0xFF111111)), contentAlignment = Alignment.Center) {
                     if (bmp == null) {
@@ -12610,15 +12600,13 @@ private fun AiLyricsTranslateSheet(songTitle: String, lyrics: List<Pair<Long, St
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         // Subtle dark teal → charcoal gradient so the sheet doesn't look flat pure-black.
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF0E2A28), Color(0xFF101418), Color(0xFF08090B))))) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onCancel) { Text("Cancel", color = Color.White) }
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
-                        Text("AI Lyrics Translate", color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (songTitle.isNotBlank()) Text(songTitle, color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    Spacer(Modifier.size(64.dp))
-                }
+            Column(Modifier.fillMaxSize().statusBarsPadding().displayCutoutPadding().navigationBarsPadding().padding(16.dp)) {
+                AyxDarkModalHeader(
+                    title = "AI Lyrics Translate",
+                    subtitle = songTitle,
+                    onLeading = onCancel,
+                    leadingIcon = { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "Cancel", tint = Color.White) },
+                )
                 Spacer(Modifier.height(8.dp))
                 if (hasLyrics) {
                     Text("Original lyrics:", color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.labelMedium)
@@ -14032,7 +14020,7 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
                     awaitPointerEventScope { while (true) { awaitPointerEvent().changes.forEach { it.consume() } } }
                 } else Modifier
                 // J: header block = solid black from the very top (notification bar) down to the user row.
-                Column(Modifier.fillMaxWidth().background(Color.Black).statusBarsPadding().padding(8.dp).then(chromeGone)) {
+                Column(Modifier.fillMaxWidth().background(Color.Black).statusBarsPadding().displayCutoutPadding().padding(horizontal = 10.dp, vertical = 8.dp).then(chromeGone)) {
                     // v146 (user order): the progress line must NEVER flash
                     // into its loading sweep when a status opens. The old
                     // rule made EVERY video open sweep (!videoReady) and
@@ -14084,54 +14072,130 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
                     // 14sp bold, time 12sp white; tap the avatar/name opens
                     // that person's chat (own/admin statuses: no-op); mute toggle
                     // for video statuses sits before the ⋮ menu.
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Row(Modifier.weight(1f).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = !myMine && (isAdminStatus || onOpenChat != null)) { if (isAdminStatus) onOpenAyxChat() else onOpenChat?.invoke(group.first) }, verticalAlignment = Alignment.CenterVertically) {
-                            Avatar(group.first, group.first.substringBefore("@"), dpCache, 32.dp)
-                            Spacer(Modifier.width(10.dp))
-                            // Name + THIS item's upload time under it (per-item:
-                            // st changes as the viewer advances, so the time
-                            // follows the item on screen, not the first one).
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    when {
-                                        items.first().mine -> "My Status"
-                                        isAdminStatus -> "AyX"
-                                        else -> ContactStore.nameFor(group.first) ?: items.first().name.ifBlank { "Status" }
-                                    },
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                )
-                                val timeLabel = statusTimeLabel(st.ts)
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    if (timeLabel.isNotBlank()) Text(timeLabel, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                                    if (st.deleted) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = Color(0xFFE53935).copy(alpha = 0.24f),
-                                            border = androidx.compose.foundation.BorderStroke(0.75.dp, Color(0xFFFF6B6B).copy(alpha = 0.72f)),
-                                        ) {
-                                            Text(
-                                                "Deleted",
-                                                color = Color(0xFFFF8A80),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 1,
-                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
-                                            )
+                    val viewerHeaderName = when {
+                        items.first().mine -> "My Status"
+                        isAdminStatus -> "AyX"
+                        else -> ContactStore.nameFor(group.first) ?: items.first().name.ifBlank { "Status" }
+                    }
+                    val timeLabel = statusTimeLabel(st.ts)
+                    val openViewerChat: () -> Unit = { if (isAdminStatus) onOpenAyxChat() else onOpenChat?.invoke(group.first) }
+                    val chatTapEnabled = !myMine && (isAdminStatus || onOpenChat != null)
+                    var viewerMenu by remember { mutableStateOf(false) }
+                    val vctx = LocalContext.current
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (AyxHeaderSettings.floating.value) {
+                            AyxDarkGlassCircle(onClick = onClose, size = 38.dp) {
+                                AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = Color.White, modifier = Modifier.size(19.dp))
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Row(
+                                Modifier
+                                    .weight(1f)
+                                    .height(42.dp)
+                                    .ayxDarkGlass(RoundedCornerShape(24.dp))
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = null,
+                                        enabled = chatTapEnabled,
+                                        onClick = openViewerChat,
+                                    )
+                                    .padding(horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Avatar(group.first, group.first.substringBefore("@"), dpCache, 32.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        viewerHeaderName,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (timeLabel.isNotBlank()) Text(timeLabel, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                        if (st.deleted) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = Color(0xFFE53935).copy(alpha = 0.24f),
+                                                border = androidx.compose.foundation.BorderStroke(0.75.dp, Color(0xFFFF6B6B).copy(alpha = 0.72f)),
+                                            ) {
+                                                Text(
+                                                    "Deleted",
+                                                    color = Color(0xFFFF8A80),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
+                            Spacer(Modifier.width(8.dp))
+                            if (st.mediaType == "video") {
+                                AyxDarkGlassCircle(onClick = { muted = !muted }, size = 38.dp) {
+                                    AyxIcon(if (muted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, "mute", tint = Color.White, modifier = Modifier.size(19.dp))
+                                }
+                                Spacer(Modifier.width(8.dp))
+                            }
+                        } else {
+                            IconButton(onClick = onClose) {
+                                AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = Color.White)
+                            }
+                            Row(
+                                Modifier.weight(1f).clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    enabled = chatTapEnabled,
+                                    onClick = openViewerChat,
+                                ),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Avatar(group.first, group.first.substringBefore("@"), dpCache, 32.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        viewerHeaderName,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (timeLabel.isNotBlank()) Text(timeLabel, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                        if (st.deleted) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = Color(0xFFE53935).copy(alpha = 0.24f),
+                                                border = androidx.compose.foundation.BorderStroke(0.75.dp, Color(0xFFFF6B6B).copy(alpha = 0.72f)),
+                                            ) {
+                                                Text(
+                                                    "Deleted",
+                                                    color = Color(0xFFFF8A80),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (st.mediaType == "video") IconButton(onClick = { muted = !muted }) { AyxIcon(if (muted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, "mute", tint = Color.White) }
                         }
-                        if (st.mediaType == "video") IconButton(onClick = { muted = !muted }) { AyxIcon(if (muted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, "mute", tint = Color.White) }
-                        // V1/V2: 3-dot menu replaces the X button and inline actions.
-                        var viewerMenu by remember { mutableStateOf(false) }
-                        val vctx = LocalContext.current
                         Box {
-                            IconButton(onClick = { viewerMenu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = Color.White) }
+                            if (AyxHeaderSettings.floating.value) {
+                                AyxDarkGlassCircle(onClick = { viewerMenu = true }, size = 38.dp) {
+                                    AyxIcon(Icons.Filled.MoreVert, "menu", tint = Color.White, modifier = Modifier.size(19.dp))
+                                }
+                            } else {
+                                IconButton(onClick = { viewerMenu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = Color.White) }
+                            }
                             DropdownMenu(expanded = viewerMenu, onDismissRequest = { viewerMenu = false }) {
                                 if (myMine) {
                                     // V1: My Status menu (SD2: a tombstone offers
@@ -14959,9 +15023,19 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     // v257: pull-to-refresh state — fresh trending songs + reshuffled
     // Popular order. Standard Material3 pull-to-refresh animation.
     var trending by remember { mutableStateOf<List<GatewayClient.Song>>(emptyList()) }
+    var ytTrending by remember { mutableStateOf<List<GatewayClient.Song>>(emptyList()) }
+    var ytTrendingLoading by remember { mutableStateOf(false) }
     var popularOrder by remember { mutableStateOf(PopularSongs.LIST) }
     var isRefreshing by remember { mutableStateOf(false) }
     val pullRefreshState = rememberPullToRefreshState()
+    LaunchedEffect(provider) {
+        if (provider == MusicProviders.YTMUSIC && ytTrending.isEmpty() && !ytTrendingLoading) {
+            ytTrendingLoading = true
+            val freshYt = runCatching { YouTubeMusicClient.getTrending() }.getOrNull()
+            if (!freshYt.isNullOrEmpty()) ytTrending = freshYt
+            ytTrendingLoading = false
+        }
+    }
     fun doRefresh() {
         if (isRefreshing) return
         isRefreshing = true
@@ -14969,6 +15043,10 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
             if (q.trim().length >= 2) {
                 val r = MusicProviders.search(provider, q.trim(), ctx)
                 results = r.first; error = r.second
+            } else if (provider == MusicProviders.YTMUSIC) {
+                val freshYt = runCatching { YouTubeMusicClient.getTrending() }.getOrNull()
+                if (!freshYt.isNullOrEmpty()) ytTrending = freshYt
+                else popularOrder = PopularSongs.LIST.shuffled()
             } else {
                 val fresh = runCatching { MusicProviders.getTrendingSongs() }.getOrNull()
                 if (!fresh.isNullOrEmpty()) trending = fresh
@@ -14977,20 +15055,12 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
             isRefreshing = false
         }
     }
-    // v256: resolveFavAudio + toggleFav moved HERE from above the
-    // provider declaration — Kotlin local declarations are only
-    // visible AFTER their declaration point, so a helper that needs
-    // provider + resolvedSongs (and the toggleFav that calls it)
-    // must live after those declarations. v255 had them before,
-    // which broke the build (unresolved references).
-    // v255: effective audio URL for a favourited song — mirrors
-    // selectSong's resolution (JioSaavn rows already carry the full
-    // track; Spotify resolves it through the JioSaavn matcher),
-    // falling back to the row's own URL.
-    // v276: iTunes is gone — no more resolveItunesFullAudio branch.
     suspend fun resolveFavAudio(sg: GatewayClient.Song): String? {
         val key = sg.title + "|" + sg.artist
-        resolvedSongs[key]?.url?.takeIf { it.isNotBlank() }?.let { return it }
+        resolvedSongs[key]?.url?.takeIf { it.isNotBlank() && !YouTubeMusicClient.isYtMusicUrl(it) }?.let { return it }
+        if (sg.provider == MusicProviders.YTMUSIC || YouTubeMusicClient.isYtMusicUrl(sg.url)) {
+            return YouTubeMusicClient.resolveSongForUse(ctx, sg)?.url
+        }
         if (provider == MusicProviders.SAAVN && sg.url.isNotBlank()) return sg.url
         val r = if (provider == MusicProviders.SPOTIFY) MusicProviders.resolveSpotifyAudio(ctx, sg)
             else MusicProviders.resolveFullAudio(ctx, sg)
@@ -15027,37 +15097,39 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     fun previewSong(sg: GatewayClient.Song) {
         val key = sg.title + "|" + sg.artist
         val eff = resolvedSongs[key] ?: sg
-        if (eff.url.isNotBlank()) {
+        val isYtm = sg.provider == MusicProviders.YTMUSIC || YouTubeMusicClient.isYtMusicUrl(eff.url) || provider == MusicProviders.YTMUSIC
+        if (eff.url.isNotBlank() && !YouTubeMusicClient.isYtMusicUrl(eff.url)) {
             if (previewUrl == eff.url) { runCatching { player.pause() }; previewUrl = null } else playPreview(eff.url)
             return
         }
         if (resolvingKey != null) return
         resolvingKey = key
         scope.launch {
-            val r = MusicProviders.resolveSpotifyAudio(ctx, sg)
+            val r = if (isYtm) YouTubeMusicClient.resolveSongForUse(ctx, sg)
+                else MusicProviders.resolveSpotifyAudio(ctx, sg)
             resolvingKey = null
             if (r != null) { resolvedSongs[key] = r; playPreview(r.url) }
-            else Toast.makeText(ctx, "Couldn't find audio for this song", Toast.LENGTH_LONG).show()
+            else Toast.makeText(ctx, if (isYtm) "Couldn't stream YT Music audio" else "Couldn't find audio for this song", Toast.LENGTH_LONG).show()
         }
     }
     fun selectSong(sg: GatewayClient.Song) {
         val key = sg.title + "|" + sg.artist
         val cached = resolvedSongs[key]
         if (cached != null) { runCatching { player.stop() }; onSelect(cached); return }
+        val isYtm = sg.provider == MusicProviders.YTMUSIC || YouTubeMusicClient.isYtMusicUrl(sg.url) || provider == MusicProviders.YTMUSIC
         // JioSaavn rows already carry the full-length song — apply directly.
-        if (provider == MusicProviders.SAAVN) { runCatching { player.stop() }; onSelect(sg); return }
+        if (!isYtm && provider == MusicProviders.SAAVN) { runCatching { player.stop() }; onSelect(sg); return }
         if (resolvingKey != null) return
         resolvingKey = key
         scope.launch {
-            // Spotify rows have no audio URL at all; they resolve the
-            // FULL song on JioSaavn before applying (v160). Spotify
-            // keeps its "couldn't find audio" toast; other rows fall
-            // back to applying themselves.
-            // v276: iTunes is gone — no more resolveItunesFullAudio.
-            val r = if (provider == MusicProviders.SPOTIFY) MusicProviders.resolveSpotifyAudio(ctx, sg)
-                    else MusicProviders.resolveFullAudio(ctx, sg)
+            val r = when {
+                isYtm -> YouTubeMusicClient.resolveSongForUse(ctx, sg)
+                provider == MusicProviders.SPOTIFY -> MusicProviders.resolveSpotifyAudio(ctx, sg)
+                else -> MusicProviders.resolveFullAudio(ctx, sg)
+            }
             resolvingKey = null
             if (r != null) { resolvedSongs[key] = r; runCatching { player.stop() }; onSelect(r) }
+            else if (isYtm) Toast.makeText(ctx, "Couldn't load YT Music audio", Toast.LENGTH_LONG).show()
             else if (provider == MusicProviders.SPOTIFY) Toast.makeText(ctx, "Couldn't find audio for this song", Toast.LENGTH_LONG).show()
             else { runCatching { player.stop() }; onSelect(sg) }
         }
@@ -15126,7 +15198,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
             // v255: NO play/pause icon — the cover photo IS the
             // play/pause control (CoverTile). Playing row: blue
             // border + blue title.
-            val isPlaying = previewUrl != null && previewUrl == effUrl
+            val isPlaying = previewUrl != null && effUrl.isNotBlank() && previewUrl == effUrl
             CoverTile(sg)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
@@ -15204,13 +15276,14 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     // v192-probe (user-approved 2026-10-27): probe with the SAME duration-gated
     // criteria the trimmer fetch uses. The old loose no-duration query could match
     // a different cut, so the badge said yes and the trimmer then said "not found".
-    LaunchedEffect(results) {
+    LaunchedEffect(results, provider) {
         for (sg in results.take(14)) {
             val key = sg.title + "|" + sg.artist
             if (!lyricsAvail.containsKey(key)) {
-                // LyricsCache first — no network for songs already fetched.
-                // No usable duration: never badge on an un-gated loose query.
-                lyricsAvail[key] = if (sg.durationSec > 0) {
+                val isYtm = sg.provider == MusicProviders.YTMUSIC || sg.videoId.isNotBlank() || YouTubeMusicClient.isYtMusicUrl(sg.url)
+                lyricsAvail[key] = if (isYtm) {
+                    runCatching { getSongLyrics(sg, sg.durationSec).isNotEmpty() }.getOrDefault(false)
+                } else if (sg.durationSec > 0) {
                     LyricsCache.get(sg.title, sg.artist, sg.durationSec)?.isNotEmpty()
                         ?: runCatching { GatewayClient.getLyrics(sg.title, sg.artist, sg.durationSec).isNotEmpty() }.getOrDefault(false)
                 } else {
@@ -15262,8 +15335,13 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                         if (provider == MusicProviders.SPOTIFY) {
                             Text("Spotify search is free — songs are matched to audio on JioSaavn.",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
+                        } else if (provider == MusicProviders.YTMUSIC) {
+                            Text("YouTube Music — direct AAC audio & synced lyrics.",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 6.dp))
                         }
-                        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
+                        if (loading || (provider == MusicProviders.YTMUSIC && q.trim().length < 2 && ytTrendingLoading)) {
+                            LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
+                        }
                         // v161: a failed search shows its REAL reason in EVERY
                         // state — the Suggested (default) list used to fail
                         // silently, so a broken provider (e.g. Spotify's
@@ -15286,11 +15364,12 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                     ) {
                         LazyColumn(Modifier.fillMaxSize()) {
                             if (q.trim().length < 2) {
-                                // v257: fresh trending songs (from the
-                                // last pull-to-refresh) on top, then the
-                                // Popular list. Favourites live only in
-                                // the Saved page (bookmark icon).
-                                if (trending.isNotEmpty()) {
+                                if (provider == MusicProviders.YTMUSIC && ytTrending.isNotEmpty()) {
+                                    item { Text("YT Music Trending", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
+                                    items(ytTrending) { sg ->
+                                        SongRow(sg, showLyrics = false, onTap = { selectSong(sg) })
+                                    }
+                                } else if (trending.isNotEmpty()) {
                                     item { Text("Trending", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
                                     items(trending) { sg ->
                                         SongRow(sg, showLyrics = false, onTap = { runCatching { player.stop() }; onSelect(sg) })
@@ -15449,7 +15528,7 @@ private fun AudioTrimmer(song: GatewayClient.Song, initialStart: Long = 0L, init
         // Cached lyrics: re-selecting an already-fetched song (e.g. tapping
         // "replace" and picking the same song) loads instantly — no spinner,
         // no refetch. A different song misses the cache and fetches normally.
-        val fetchedLyrics = getCachedLyrics(song.title, song.artist, lyricsFetchDurSec)
+        val fetchedLyrics = getSongLyrics(song, lyricsFetchDurSec)
         // v172: an empty result must never WIPE lyrics already on screen.
         // The v166 measured-duration refresh re-runs this effect with a
         // different duration key, and that pick can come back empty for a
@@ -15489,15 +15568,27 @@ private fun AudioTrimmer(song: GatewayClient.Song, initialStart: Long = 0L, init
         // v273: the trimmer sits on a soft vertical gradient instead of a
         // flat black slab.
         Surface(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF1C1C22), Color(0xFF0A0A0A), Color(0xFF0A0A0A)))), color = Color.Transparent) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(16.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onCancel) { AyxIcon(Icons.Filled.Close, "close", tint = Color.White) }
-                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(song.title, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(song.artist, color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    TextButton(onClick = { runCatching { player.stop() }; onDone(startMs, endMs, reanchorUntimedLyrics(lyrics, startMs)) }, enabled = ready) { Text("Done", color = IOS_BLUE, fontWeight = FontWeight.Bold) }
-                }
+            Column(Modifier.fillMaxSize().statusBarsPadding().displayCutoutPadding().navigationBarsPadding().padding(16.dp)) {
+                AyxDarkModalHeader(
+                    title = song.title,
+                    subtitle = song.artist,
+                    onLeading = { runCatching { player.stop() }; onCancel() },
+                    leadingIcon = { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "close", tint = Color.White) },
+                    trailing = {
+                        if (AyxHeaderSettings.floating.value) {
+                            AyxDarkGlassCircle(
+                                onClick = { runCatching { player.stop() }; onDone(startMs, endMs, reanchorUntimedLyrics(lyrics, startMs)) },
+                                enabled = ready,
+                            ) {
+                                AyxIcon(Icons.Filled.Check, "Done", tint = if (ready) AYX_GREEN else Color.White.copy(alpha = 0.35f))
+                            }
+                        } else {
+                            TextButton(onClick = { runCatching { player.stop() }; onDone(startMs, endMs, reanchorUntimedLyrics(lyrics, startMs)) }, enabled = ready) {
+                                Text("Done", color = IOS_BLUE, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    },
+                )
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     if (!lyricsLoaded) CircularProgressIndicator(color = Color.White)
                     else if (lyrics.isEmpty()) Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 16.dp)) {
@@ -15873,6 +15964,19 @@ private suspend fun getCachedLyrics(title: String, artist: String, durationSec: 
     // transient failure doesn't poison the song; the caller shows "not found".
     if (lyrics.isNotEmpty()) LyricsCache.put(title, artist, lyrics, durationSec)
     return lyrics
+}
+
+/** Provider-aware lyrics fetch: routes YT Music tracks through YouTubeMusicClient synced sources without altering JioSaavn/Spotify. */
+private suspend fun getSongLyrics(song: GatewayClient.Song, durationSec: Int = song.durationSec): List<Pair<Long, String>> {
+    val isYtm = song.provider == MusicProviders.YTMUSIC || song.videoId.isNotBlank() || YouTubeMusicClient.isYtMusicUrl(song.url)
+    if (!isYtm) return getCachedLyrics(song.title, song.artist, durationSec)
+    val vid = YouTubeMusicClient.extractVideoId(song)
+    val cacheKeyTitle = if (!vid.isNullOrBlank()) "ytm:$vid" else song.title
+    LyricsCache.get(cacheKeyTitle, song.artist, durationSec)?.let { return it }
+    val fetched = YouTubeMusicClient.getSyncedLyrics(vid, song.title, song.artist, durationSec)
+    val romanized = romanizeLyricPairs(fetched)
+    if (romanized.isNotEmpty()) LyricsCache.put(cacheKeyTitle, song.artist, romanized, durationSec)
+    return romanized
 }
 
 /**
