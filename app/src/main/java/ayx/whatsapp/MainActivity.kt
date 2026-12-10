@@ -346,7 +346,7 @@ import java.util.Locale
 
 private const val APP_NAME = "WhatsAyX"
 internal val IOS_BLUE = Color(0xFF0A84FF)
-private val AYX_GREEN = Color(0xFF25D366)
+internal val AYX_GREEN = Color(0xFF25D366)
 private val AYX_RED = Color(0xFFFF5A5A)
 
 // One shared background for ALL dialogs/sheets app-wide. Follows the active theme:
@@ -3669,8 +3669,6 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true) {
                     )
                 }
                 else -> {
-                    var ytLoginOpen by remember { mutableStateOf(false) }
-                    val statusTabHaptics = LocalHapticFeedback.current
                     val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp
                     Box(Modifier.fillMaxSize().ayxTopBlur(homeTopBlurH, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp())) {
                     ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
@@ -3746,7 +3744,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true) {
         }
         }
             // Floating rounded glass Home/Status navigation — overlaid so the list scrolls behind it.
+            var ytLoginOpen by remember { mutableStateOf(false) }
             if (isSessionActive && openChat == null && screen == "chats") {
+                val statusTabHaptics = LocalHapticFeedback.current
                 val selC = MaterialTheme.colorScheme.primary; val dimC = MaterialTheme.colorScheme.onSurfaceVariant
                 StyledSurface(shape = uiShapeFor(30), color = MaterialTheme.colorScheme.surface.copy(alpha = ayxGlassAlpha(0.92f, BlurElement.NAVIGATION)),
                     tonalElevation = 0.dp, shadowElevation = 14.dp, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
@@ -3769,16 +3769,16 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true) {
                             Spacer(Modifier.height(2.dp)); Text("Status", color = if (chatsPage == 1) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (chatsPage == 1) FontWeight.SemiBold else FontWeight.Normal)
                         }
                     }
-                    if (ytLoginOpen) {
-                        YouTubeMusicLoginDialog(
-                            onLoggedIn = { label ->
-                                ytLoginOpen = false
-                                notify("YT Music signed in ($label)")
-                            },
-                            onDismiss = { ytLoginOpen = false }
-                        )
-                    }
                 }
+            }
+            if (ytLoginOpen) {
+                YouTubeMusicLoginDialog(
+                    onLoggedIn = { label ->
+                        ytLoginOpen = false
+                        notify("YT Music signed in ($label)")
+                    },
+                    onDismiss = { ytLoginOpen = false }
+                )
             }
             if (showSetName && openChat != null) {
                 val jidForName = openChat!!
