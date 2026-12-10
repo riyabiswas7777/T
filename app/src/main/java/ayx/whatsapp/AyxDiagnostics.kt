@@ -38,7 +38,7 @@ import java.util.Locale
 object AyxDiagnostics {
     private fun reasonName(r: Int): String = when (r) {
         1 -> "EXIT_SELF (app stopped itself)"
-        2 -> "SIGNALED (killed by a signal - usually the phone's battery manager / lmkd)"
+        2 -> "SIGNALED (terminated by a signal)"
         3 -> "LOW_MEMORY (Android needed RAM)"
         4 -> "CRASH"
         5 -> "CRASH_NATIVE (native crash)"
@@ -46,7 +46,7 @@ object AyxDiagnostics {
         7 -> "INITIALIZATION_FAILURE"
         8 -> "PERMISSION_CHANGE"
         9 -> "EXCESSIVE_RESOURCE_USAGE"
-        10 -> "USER_REQUESTED (force-stop / swipe + phone cleaner)"
+        10 -> "USER_REQUESTED (Android recorded a stop request)"
         11 -> "USER_STOPPED"
         12 -> "DEPENDENCY_DIED"
         13 -> "OTHER"
@@ -140,11 +140,10 @@ object AyxDiagnostics {
         sb.append("Why the app process stopped (newest first):\n").append(exitReasons(ctx)).append("\n\n")
         sb.append("Gateway /diag:\n").append(GatewayClient.diag()).append("\n\n")
         sb.append("How to read it:\n")
-        sb.append("- FREEZER / SIGNALED / USER_REQUESTED while you did not touch the app = the phone's battery manager.\n")
-        sb.append("  Fix: Allow battery (no optimization), Allow autostart / background activity, lock the app in Recents,\n")
-        sb.append("  or turn ON \"Keep connected (silent notification)\".\n")
-        sb.append("- LOW_MEMORY = Android needed RAM; same fixes.\n")
-        sb.append("- CRASH / ANR = a bug: copy this text to the developer.\n")
+        sb.append("- USER_REQUESTED = Android recorded a stop request. Check the description for its source.\n")
+        sb.append("- FREEZER = Android froze the process. SIGNALED = the process received a terminating signal.\n")
+        sb.append("- LOW_MEMORY = Android needed RAM.\n")
+        sb.append("- ANR = Android timed out waiting for the app. For ANR or CRASH, share this report with the developer.\n")
         sb.toString()
     }
 }

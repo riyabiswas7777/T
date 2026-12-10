@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -23,17 +25,23 @@ class AyxUpdatesWorker(appContext: Context, params: WorkerParameters) : Coroutin
         val appCtx = applicationContext
         if (!AyxIntegrity.ok(appCtx)) return@withContext Result.success()
         AyxBgSyncReceiver.schedule(appCtx)
-        runCatching { AyxSync.syncNow(appCtx) }
         ChatStyle.init(appCtx)
         if (ChatStyle.runBackground.value && !NodeService.isRunning()) {
             runCatching { NodeService.start(appCtx) }
             runCatching { Gateway2Service.start(appCtx) }
         }
+        AyxSync.syncNow(appCtx)
         Result.success()
     }
 
     companion object {
         private const val WORK_NAME = "ayx_updates_periodic"
+
+        fun enqueueAlarmTick(ctx: Context) = WorkManager.getInstance(ctx).enqueueUniqueWork(
+            "ayx_updates_alarm_tick",
+            ExistingWorkPolicy.KEEP,
+            OneTimeWorkRequestBuilder<AyxUpdatesWorker>().build(),
+        )
 
         fun enqueue(ctx: Context) {
             val appCtx = ctx.applicationContext

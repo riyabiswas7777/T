@@ -3,9 +3,12 @@ package ayx.whatsapp
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
-import android.os.SystemClock
+import android.graphics.RectF
+import android.graphics.Shader
 import android.view.View
 import androidx.core.graphics.PathParser
 import kotlin.math.PI
@@ -27,6 +30,19 @@ internal class WhatsAyxIntroView(
         Letter(outline(R.string.intro_y), 549f, 608f, 655, 155),
         Letter(outline(R.string.intro_x), 592f, 728f, 746, 190),
     )
+    private val revealEndMs = letters.maxOf { it.start + it.duration }
+    private val wordmark = Path().apply { letters.forEach { addPath(it.path) } }
+    private val bounds = RectF().also { wordmark.computeBounds(it, true) }
+    private val viewOrigin = IntArray(2)
+    private val rootOrigin = IntArray(2)
+    private val sweepMatrix = Matrix()
+    private val sweep = LinearGradient(
+        -58f, 0f, 58f, -30f,
+        intArrayOf(Color.TRANSPARENT, 0x704e5671, 0xbaffffff.toInt(), Color.TRANSPARENT),
+        floatArrayOf(0f, .40f, .64f, 1f),
+        Shader.TileMode.CLAMP,
+    )
+    private val sheen = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = sweep }
     private val sparkles = listOf(
         Sparkle(134f, 91f, 17f, 965, 305),
         Sparkle(288f, 57f, 21f, 998, 360),
@@ -50,18 +66,38 @@ internal class WhatsAyxIntroView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val now = SystemClock.uptimeMillis()
+        val now = drawingTime
         if (firstDrawMs < 0) firstDrawMs = now
         val elapsed = (now - firstDrawMs).coerceAtMost(2000L).toInt()
         val unit = min(width, height) / 1080f
-        val zoom = 1f + 0.20f * ease(progress(elapsed, 1520, 460))
+        val zoomTime = progress(elapsed, 850, 1150)
+        // Quintic easing starts and lands with zero velocity and acceleration.
+        val zoom = 1f + .2f * zoomTime * zoomTime * zoomTime * (10f + zoomTime * (6f * zoomTime - 15f))
+        val windowRoot = rootView
+        windowRoot.getLocationInWindow(rootOrigin)
+        getLocationInWindow(viewOrigin)
         val saved = canvas.save()
-        canvas.translate(width / 2f, height / 2f + 24f * unit)
+        canvas.translate(
+            windowRoot.width * .5f + rootOrigin[0] - viewOrigin[0],
+            windowRoot.height * .5f + rootOrigin[1] - viewOrigin[1],
+        )
         canvas.scale(unit * zoom, unit * zoom)
-        canvas.translate(-416f, -176f)
+        canvas.translate(-bounds.centerX(), -bounds.centerY())
 
-        drawOpeningStroke(canvas, elapsed)
-        for (letter in letters) drawLetter(canvas, letter, elapsed)
+        if (elapsed < revealEndMs) {
+            drawOpeningStroke(canvas, elapsed)
+            for (letter in letters) drawLetter(canvas, letter, elapsed)
+        } else {
+            ink.alpha = (255f * (1f - ease(progress(elapsed, 1850, 150)))).toInt()
+            canvas.drawPath(wordmark, ink)
+            val reflection = progress(elapsed, 950, 665)
+            if (reflection > 0f && reflection < 1f) {
+                val x = bounds.left - 120f + (bounds.width() + 240f) * ease(reflection)
+                sweepMatrix.setTranslate(x, bounds.centerY())
+                sweep.setLocalMatrix(sweepMatrix)
+                canvas.drawPath(wordmark, sheen)
+            }
+        }
         for (sparkle in sparkles) drawSparkle(canvas, sparkle, elapsed)
         canvas.restoreToCount(saved)
 

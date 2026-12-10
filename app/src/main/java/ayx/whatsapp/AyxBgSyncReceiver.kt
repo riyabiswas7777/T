@@ -8,41 +8,36 @@ import android.content.Intent
 import android.os.Build
 import android.os.PowerManager
 import android.util.Log
+import androidx.work.await
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
-/**
- * Lightweight background alarm wakeup for two critical paths when the process
- * is killed by battery managers / lmkd with "Keep connected" OFF:
- *  1) Runs AyxSync.syncNow() via goAsync() so Admin replies, announcements,
- *     and AyX statuses still notify in the status bar without opening the app.
- *  2) If "Run in background" is ON and NodeService died, restarts NodeService
- *     and Gateway2Service so WhatsApp /events catchup delivers missed messages.
- */
+/** Hands the alarm off to persistent work. Network calls never own the broadcast. */
 class AyxBgSyncReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
+        if (intent?.action != ACTION_BG_SYNC) return
         val appCtx = context.applicationContext
-        schedule(appCtx)
-        if (!AyxIntegrity.ok(appCtx)) return
         val pending = goAsync()
-        scope.launch {
+        val submission = scope.async<Unit> {
+            if (AyxIntegrity.ok(appCtx)) {
+                schedule(appCtx)
+                AyxUpdatesWorker.enqueueAlarmTick(appCtx).await()
+            }
+        }
+        // A cold WorkManager database or a saturated IO pool must not extend the
+        // broadcast. The independently scoped submission can still complete later.
+        scope.launch(Dispatchers.Main.immediate) {
             try {
-                withTimeoutOrNull(8_500L) {
-                    runCatching { AyxSync.syncNow(appCtx) }
-                    ChatStyle.init(appCtx)
-                    if (ChatStyle.runBackground.value && !NodeService.isRunning()) {
-                        runCatching { NodeService.start(appCtx) }
-                        runCatching { Gateway2Service.start(appCtx) }
-                    }
-                }
+                withTimeoutOrNull(3_000L) { submission.await() }
             } catch (e: Exception) {
-                Log.w(TAG, "bg sync tick failed: ${e.message}")
+                Log.w(TAG, "Could not enqueue background sync", e)
             } finally {
-                runCatching { pending.finish() }
+                pending.finish()
             }
         }
     }

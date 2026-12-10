@@ -84,6 +84,7 @@ object AyxSync {
     private const val RECENT_BOOTSTRAP_NOTIFY_MS = 24L * 3600L * 1000L
 
     private val syncLock = Any()
+    private val avatarLock = Any()
     @Volatile private var lastFgAttemptMs = 0L
     @Volatile private var cachedAdminBmp: Bitmap? = null
     @Volatile private var cachedAdminImgBmp: ImageBitmap? = null
@@ -94,7 +95,7 @@ object AyxSync {
      */
     fun adminAvatarBitmap(ctx: Context): Bitmap? {
         cachedAdminBmp?.let { if (!it.isRecycled) return it }
-        return synchronized(syncLock) {
+        return synchronized(avatarLock) {
             cachedAdminBmp?.let { if (!it.isRecycled) return it }
             val appCtx = ctx.applicationContext
             val artId = appCtx.resources.getIdentifier("about_art", "drawable", appCtx.packageName)
