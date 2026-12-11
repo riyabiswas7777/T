@@ -743,21 +743,6 @@ open class MainActivity : FragmentActivity() {
             context = this,
             onFinished = {
                 host.removeView(it)
-                // Defer dropping the pre-warm hardware layer by a few
-                // frames: removing it re-rasters the whole Compose tree,
-                // and doing that in the same frame as the intro removal +
-                // showingIntro flip was a visible end-of-splash hitch.
-                val dropLayer = object : android.view.Choreographer.FrameCallback {
-                    var left = 3
-                    override fun doFrame(frameTimeNanos: Long) {
-                        if (--left <= 0) {
-                            content.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
-                        } else {
-                            android.view.Choreographer.getInstance().postFrameCallback(this)
-                        }
-                    }
-                }
-                android.view.Choreographer.getInstance().postFrameCallback(dropLayer)
                 content.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                 showingIntro = false
                 splashExitDone.complete(Unit)
@@ -785,7 +770,7 @@ open class MainActivity : FragmentActivity() {
     }
 
     private suspend fun waitForDrawnFrames(view: android.view.View, frames: Int = 3) {
-        withTimeoutOrNull(450L) {
+        withTimeoutOrNull(250L) {
             val layoutDone = kotlinx.coroutines.CompletableDeferred<Unit>()
             view.post {
                 val vto = view.viewTreeObserver
@@ -921,11 +906,13 @@ open class MainActivity : FragmentActivity() {
             }
         }
 
-        // Pre-warm Compose measure, layout & 4 GPU RenderThread frames into a pre-allocated hardware
-        // layer while hidden behind opaque intro, THEN start pure centered 340ms alpha dissolve.
+        // Content composes behind the opaque intro; wait only 2 drawn
+        // frames before the dissolve. The old full-screen hardware-layer
+        // pre-warm forced a whole extra raster of the chat list (and a
+        // re-raster when the layer dropped), which delayed contentReady
+        // and froze the intro's end phase on a static frame.
         if (intro != null) {
-            content.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
-            waitForDrawnFrames(content, frames = 4)
+            waitForDrawnFrames(content, frames = 2)
             intro.contentReady()
             withTimeoutOrNull(900L) { splashExitDone.await() }
             // 650ms (was 320ms): libnode load + Node process start are
