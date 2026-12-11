@@ -704,7 +704,17 @@ open class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
-        val host = FrameLayout(this)
+        // Lock edge-to-edge before adding the splash view so system bars never resize host mid-intro.
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= 29) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+        val host = FrameLayout(this).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+        }
         val content = ComposeView(this)
         appContent = content
         host.addView(content)
@@ -725,16 +735,11 @@ open class MainActivity : FragmentActivity() {
                 splashExitDone.complete(Unit)
             },
             onRevealStart = {
-                content.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
                 content.alpha = 0f
-                content.scaleX = 0.96f
-                content.scaleY = 0.96f
                 content.animate()
                     .alpha(1f)
-                    .scaleX(1f)
-                    .scaleY(1f)
-                    .setDuration(380L)
-                    .setInterpolator(android.view.animation.PathInterpolator(0.16f, 1f, 0.3f, 1f))
+                    .setDuration(340L)
+                    .setInterpolator(android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f))
                     .start()
             },
             onLettersComplete = {
@@ -884,13 +889,14 @@ open class MainActivity : FragmentActivity() {
             }
         }
 
-        // Pre-warm Compose measure, layout & 3 GPU RenderThread frames while hidden behind opaque intro,
-        // THEN notify intro so the synchronized 380ms GPU depth-fade runs with zero frame drops.
+        // Pre-warm Compose measure, layout & 4 GPU RenderThread frames into a pre-allocated hardware
+        // layer while hidden behind opaque intro, THEN start pure centered 340ms alpha dissolve.
         if (intro != null) {
-            waitForDrawnFrames(content, frames = 3)
+            content.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+            waitForDrawnFrames(content, frames = 4)
             intro.contentReady()
             withTimeoutOrNull(900L) { splashExitDone.await() }
-            delay(180L)
+            delay(320L)
         }
 
         // Phase 2 (after exit transition settles cleanly): load libnode.so, integrity, avatars & daemon.
@@ -13873,6 +13879,7 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
         repostTarget == null && !adminSending && adminMediaUri == null)
     Box(Modifier.fullscreenOverlay()) {
         ayx.whatsapp.ui.StatusPageTransition(currentKey, swipeDirection) {
+        val statusBackdrop = rememberStatusBackdropState()
         Surface(Modifier.fillMaxSize(), color = Color.Black) {
             Box(Modifier.fillMaxSize().blur(statusBlur).pointerInput(currentKey) {
                 awaitEachGesture {
@@ -13913,6 +13920,7 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
                 // through the SAME chain as live ones below — the header
                 // keeps the "· Status Deleted" label next to the time.
                 // The empty placeholder screen is gone from this path.
+                Box(Modifier.fillMaxSize().ayxRecordMediaBackdrop(statusBackdrop, st.mediaType != "video" && st.text.isNotBlank())) {
                 if (st.mediaType == "audio" && st.mediaName != null) {
                     // voice status → same bubble/glass style & waveform player as chat voice notes
                     val darkSt = isSystemInDarkTheme()
@@ -13994,6 +14002,7 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
                     // so links in it stay tappable and holds register.
                     val tbg = st.bg?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() } ?: Color(0xFF128C7E)
                     Box(Modifier.fillMaxSize().background(tbg))
+                }
                 }
                 // BUG2b: while the reply keyboard is up, a tap on the status
                 // dismisses ONLY the keyboard — it must not also navigate.
@@ -14321,22 +14330,25 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
                 // above the reply pill.
                 Column(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                        .navigationBarsPadding().imePadding().padding(horizontal = 10.dp, vertical = 16.dp).then(chromeGone),
+                        .navigationBarsPadding().imePadding().padding(bottom = 16.dp).then(chromeGone),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     // v276: music sticker — above the caption, like official WhatsApp.
                     if (st.songTitle.isNotBlank()) {
-                        MusicStickerChip(st.songTitle, st.songArtist, Modifier.padding(horizontal = 6.dp)) {
+                        MusicStickerChip(st.songTitle, st.songArtist, Modifier.padding(horizontal = 16.dp)) {
                             Toast.makeText(ctx, "♪ " + st.songTitle + if (st.songArtist.isNotBlank()) " — " + st.songArtist else "", Toast.LENGTH_SHORT).show()
                         }
                         Spacer(Modifier.height(10.dp))
                     }
                     if (st.text.isNotBlank() && st.mediaType != null) {
                         Box(
-                            Modifier.fillMaxWidth().padding(horizontal = 6.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(Color.Black.copy(alpha = if (captionExpanded) 0.72f else 0.48f))
+                            Modifier.fillMaxWidth()
+                                .ayxCaptionGlassBlur(
+                                    state = statusBackdrop,
+                                    blurRadiusDp = 24.dp,
+                                    tintAlpha = if (captionExpanded) 0.62f else 0.42f,
+                                )
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                         ) {
                             if (captionExpanded) {
@@ -14408,7 +14420,7 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
                     }
                     if (myMine) {
                         Column(
-                            Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showViewers = true },
+                            Modifier.padding(horizontal = 12.dp).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { showViewers = true },
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             AyxIcon(Icons.Filled.KeyboardArrowUp, null, tint = Color.White)
@@ -14416,7 +14428,7 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
                         }
                     } else if (!isAdminStatus) {
                         val isLiked = st.id?.let { likedState[it] } ?: st.likedByMe
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (TextAnimSettings.enabled.value) {
                                 AnimatedOutlinedField(replyText, { if (!replySending && !adminSending) replyText = it }, placeholderText = "Reply to status…", singleLine = true, shape = uiShapeFor(26),
                                     textColor = Color.White, hintColor = Color.White.copy(alpha = 0.6f), accentColor = Color.White,
@@ -15068,6 +15080,8 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     val sheetHaptics = LocalHapticFeedback.current
     val inflightYtm = remember { mutableMapOf<String, kotlinx.coroutines.Deferred<GatewayClient.Song?>>() }
     var previewKey by remember { mutableStateOf<String?>(null) }
+    var previewReqId by remember { mutableStateOf(0) }
+    var selectReqId by remember { mutableStateOf(0) }
     // Spotify rows carry no audio URL; resolved audio (JioSaavn match → iTunes
     // preview) is cached per song so preview + apply share one resolution.
     val resolvedSongs = remember { mutableStateMapOf<String, GatewayClient.Song>() }
@@ -15267,55 +15281,40 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
         val eff = cached ?: sg
         val isYtm = sg.provider == MusicProviders.YTMUSIC || sg.videoId.isNotBlank() || YouTubeMusicClient.isYtMusicUrl(eff.url)
         if (previewKey == key || (eff.url.isNotBlank() && previewUrl == eff.url)) {
+            previewReqId++
+            if (resolvingKey == key) resolvingKey = null
             runCatching { player.pause() }
             previewUrl = null
             previewKey = null
             return
         }
         if (eff.url.isNotBlank() && !YouTubeMusicClient.isYtMusicUrl(eff.url) && (!eff.url.startsWith("/") || File(eff.url).exists())) {
+            previewReqId++
             playPreview(eff.url, key)
             return
         }
-        if (resolvingKey != null) return
+        val myReq = ++previewReqId
         resolvingKey = key
         scope.launch {
             if (isYtm) {
-                val src = YouTubeMusicClient.resolvePreviewSource(ctx, sg)
-                if (src != null) {
-                    resolvingKey = null
-                    playPreview(src.url, key, src.headers) {
-                        scope.launch {
-                            resolvingKey = key
-                            val full = resolveYtmCached(sg)
-                            resolvingKey = null
-                            if (full != null) {
-                                resolvedSongs[key] = full
-                                playPreview(full.url, key)
-                            } else {
-                                previewKey = null
-                                Toast.makeText(ctx, "Couldn't stream YT Music audio", Toast.LENGTH_LONG).show()
-                            }
-                        }
-                    }
-                    // Warm up chunked 512KB download in background so tapping Use is instant.
-                    if (!src.isLocal) {
-                        scope.launch {
-                            val full = resolveYtmCached(sg)
-                            if (full != null) resolvedSongs[key] = full
-                        }
-                    } else {
-                        resolvedSongs[key] = sg.copy(url = src.url)
-                    }
-                    return@launch
-                }
                 val r = resolveYtmCached(sg)
-                resolvingKey = null
-                if (r != null) { resolvedSongs[key] = r; playPreview(r.url, key) }
-                else Toast.makeText(ctx, "Couldn't stream YT Music audio", Toast.LENGTH_LONG).show()
+                if (resolvingKey == key) resolvingKey = null
+                if (myReq != previewReqId) return@launch
+                if (r != null) {
+                    resolvedSongs[key] = r
+                    playPreview(r.url, key)
+                } else {
+                    Toast.makeText(
+                        ctx,
+                        if (ytLoggedIn) "Couldn't play this track on YT Music" else "Couldn't play track — sign in & retry",
+                        Toast.LENGTH_LONG,
+                    ).show()
+                }
             } else {
                 val r = if (provider == MusicProviders.SPOTIFY) MusicProviders.resolveSpotifyAudio(ctx, sg)
                     else MusicProviders.resolveFullAudio(ctx, sg)
-                resolvingKey = null
+                if (resolvingKey == key) resolvingKey = null
+                if (myReq != previewReqId) return@launch
                 if (r != null) { resolvedSongs[key] = r; playPreview(r.url, key) }
                 else Toast.makeText(ctx, "Couldn't find audio for this song", Toast.LENGTH_LONG).show()
             }
@@ -15324,13 +15323,13 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     fun selectSong(sg: GatewayClient.Song) {
         val key = sg.title + "|" + sg.artist
         val cached = resolvedSongs[key]?.takeIf { !it.url.startsWith("/") || File(it.url).exists() }
-        if (cached != null) { runCatching { player.stop() }; previewUrl = null; previewKey = null; onSelect(cached); return }
+        if (cached != null) { previewReqId++; selectReqId++; runCatching { player.stop() }; previewUrl = null; previewKey = null; onSelect(cached); return }
         val isYtm = sg.provider == MusicProviders.YTMUSIC || sg.videoId.isNotBlank() || YouTubeMusicClient.isYtMusicUrl(sg.url)
         // JioSaavn rows already carry the full-length song — apply directly.
         if (!isYtm && provider == MusicProviders.SAAVN && sg.url.isNotBlank()) {
-            runCatching { player.stop() }; previewUrl = null; previewKey = null; onSelect(sg); return
+            previewReqId++; selectReqId++; runCatching { player.stop() }; previewUrl = null; previewKey = null; onSelect(sg); return
         }
-        if (resolvingKey != null) return
+        val myReq = ++selectReqId
         resolvingKey = key
         scope.launch {
             val r = when {
@@ -15338,7 +15337,8 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                 provider == MusicProviders.SPOTIFY -> MusicProviders.resolveSpotifyAudio(ctx, sg)
                 else -> MusicProviders.resolveFullAudio(ctx, sg)
             }
-            resolvingKey = null
+            if (resolvingKey == key) resolvingKey = null
+            if (myReq != selectReqId) return@launch
             if (r != null) { resolvedSongs[key] = r; runCatching { player.stop() }; previewUrl = null; previewKey = null; onSelect(r) }
             else if (isYtm) Toast.makeText(ctx, if (ytLoggedIn) "Couldn't load YT Music audio" else "Couldn't load YT Music audio — sign in & retry", Toast.LENGTH_LONG).show()
             else if (provider == MusicProviders.SPOTIFY) Toast.makeText(ctx, "Couldn't find audio for this song", Toast.LENGTH_LONG).show()

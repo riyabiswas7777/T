@@ -234,14 +234,14 @@ internal class WhatsAyxIntroView(
         val minDim = min(width, height).toFloat().coerceAtLeast(1f)
         val unit = minDim / 1080f
 
-        // Smooth entrance opacity & continuous After-Effects camera push across the whole splash.
+        // Smooth entrance opacity & subtle ease-in during write-on, then locked dead-center at 1.0f scale.
         val introAlpha = easeOutCubic(progress(elapsed, 0, 170))
-        val cameraT = easeOutExpo(progress(elapsed, 0, HOLD_END_MS))
-        val zoom = 0.90f + 0.14f * cameraT
+        val settleT = easeOutCubic(progress(elapsed, 0, LETTERS_DONE_MS))
+        val zoom = 0.94f + 0.06f * settleT
 
-        // Atmospheric radial emerald glow pulsing behind the logo.
+        // Atmospheric radial emerald glow pulsing gently behind the centered logo.
         auroraBmp?.let { ab ->
-            val breath = 0.55f + 0.45f * sin(PI * progress(elapsed, 80, HOLD_END_MS - 80)).toFloat()
+            val breath = 0.58f + 0.42f * sin(PI * progress(elapsed, 80, HOLD_END_MS - 80)).toFloat()
             val rx = bounds.width() * unit * zoom * 0.92f
             val ry = bounds.height() * unit * zoom * 1.45f
             auroraDstRect.set(cx - rx, cy - ry, cx + rx, cy + ry)
@@ -319,9 +319,7 @@ internal class WhatsAyxIntroView(
         onRevealStart?.invoke()
         animate()
             .alpha(0f)
-            .scaleX(1.12f)
-            .scaleY(1.12f)
-            .setDuration(380L)
+            .setDuration(340L)
             .setInterpolator(PathInterpolator(0.22f, 1f, 0.36f, 1f))
             .withLayer()
             .withEndAction { onFinished(this) }

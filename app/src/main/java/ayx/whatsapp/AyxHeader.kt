@@ -24,11 +24,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
@@ -40,8 +45,12 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -310,4 +319,90 @@ fun Modifier.ayxTopBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Modif
             canvas.restore()
         }
     }
+}
+
+class StatusBackdropState(
+    val mediaLayer: GraphicsLayer?,
+    val blurLayer: GraphicsLayer?,
+) {
+    var originX by mutableFloatStateOf(0f)
+    var originY by mutableFloatStateOf(0f)
+    var ready by mutableFloatStateOf(0f)
+}
+
+@Composable
+fun rememberStatusBackdropState(): StatusBackdropState {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+        return remember { StatusBackdropState(null, null) }
+    }
+    val media = rememberGraphicsLayer()
+    val blur = rememberGraphicsLayer()
+    return remember(media, blur) { StatusBackdropState(media, blur) }
+}
+
+fun Modifier.ayxRecordMediaBackdrop(state: StatusBackdropState, enabled: Boolean): Modifier {
+    if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S || state.mediaLayer == null) {
+        return this
+    }
+    return this
+        .onGloballyPositioned { coords ->
+            val pos = coords.positionInRoot()
+            state.originX = pos.x
+            state.originY = pos.y
+        }
+        .drawWithContent {
+            state.mediaLayer.record { this@drawWithContent.drawContent() }
+            if (state.ready == 0f) state.ready = 1f
+            drawLayer(state.mediaLayer)
+        }
+}
+
+@Composable
+fun Modifier.ayxCaptionGlassBlur(
+    state: StatusBackdropState,
+    blurRadiusDp: Dp = 24.dp,
+    tintAlpha: Float = 0.44f,
+): Modifier {
+    var capX by remember { mutableFloatStateOf(0f) }
+    var capY by remember { mutableFloatStateOf(0f) }
+    return this
+        .onGloballyPositioned { coords ->
+            val pos = coords.positionInRoot()
+            capX = pos.x
+            capY = pos.y
+        }
+        .drawBehind {
+            val w = size.width
+            val h = size.height
+            if (w <= 0f || h <= 0f) return@drawBehind
+            val mLayer = state.mediaLayer
+            val bLayer = state.blurLayer
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && mLayer != null && bLayer != null && state.ready > 0f) {
+                val r = blurRadiusDp.toPx().coerceAtLeast(8f)
+                bLayer.renderEffect = BlurEffect(r, r, TileMode.Clamp)
+                bLayer.record {
+                    translate(left = state.originX - capX, top = state.originY - capY) {
+                        drawLayer(mLayer)
+                    }
+                }
+                clipRect(0f, 0f, w, h) {
+                    drawLayer(bLayer)
+                }
+            }
+            drawRect(
+                Brush.verticalGradient(
+                    listOf(
+                        Color(0xFF141820).copy(alpha = tintAlpha),
+                        Color(0xFF0A0D12).copy(alpha = (tintAlpha + 0.14f).coerceAtMost(0.86f)),
+                    ),
+                ),
+            )
+            val borderPx = 0.75.dp.toPx()
+            drawRect(Color.White.copy(alpha = 0.16f), size = androidx.compose.ui.geometry.Size(w, borderPx))
+            drawRect(
+                Color.White.copy(alpha = 0.12f),
+                topLeft = androidx.compose.ui.geometry.Offset(0f, (h - borderPx).coerceAtLeast(0f)),
+                size = androidx.compose.ui.geometry.Size(w, borderPx),
+            )
+        }
 }

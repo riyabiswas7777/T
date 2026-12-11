@@ -14,6 +14,7 @@ import org.json.JSONObject
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.io.StringReader
 import java.net.HttpURLConnection
 import java.net.URL
@@ -22,6 +23,9 @@ import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 /**
@@ -75,6 +79,8 @@ object YouTubeMusicClient {
         val deviceModel: String,
         val platform: String? = null,
         val supportsCookies: Boolean = false,
+        val androidSdkVersion: Int? = null,
+        val skipVisitor: Boolean = false,
     )
 
     private val playbackProfiles = listOf(
@@ -115,6 +121,31 @@ object YouTubeMusicClient {
             osVersion = "18.6.2.22G100",
             deviceMake = "Apple",
             deviceModel = "iPhone16,2",
+        ),
+        PlaybackProfile(
+            id = "ANDROID_VR",
+            clientName = "ANDROID_VR",
+            clientVersion = "1.60.19",
+            clientId = "28",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            osName = "Android",
+            osVersion = "12L",
+            deviceMake = "Oculus",
+            deviceModel = "Quest 3",
+            androidSdkVersion = 32,
+            skipVisitor = true,
+        ),
+        PlaybackProfile(
+            id = "TVHTML5",
+            clientName = "TVHTML5",
+            clientVersion = "7.20260714.12.00",
+            clientId = "7",
+            userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            osName = "Cobalt",
+            osVersion = "24.lts.13",
+            deviceMake = "Google",
+            deviceModel = "Chromecast",
+            supportsCookies = true,
         ),
         PlaybackProfile(
             id = "WEB_REMIX",
@@ -464,14 +495,19 @@ object YouTubeMusicClient {
                 if (!forceRefresh && cachedLikedSongs.isNotEmpty() && recheck - likedFetchedAt < LIBRARY_TTL_MS) {
                     return@withLock cachedLikedSongs to ""
                 }
-                val res = runCatching { browsePagedSongs("FEmusic_liked_videos", maxPages = 3) }
-                if (res.isSuccess) {
-                    val list = res.getOrDefault(emptyList())
-                    if (list.isNotEmpty()) {
-                        cachedLikedSongs = list
-                        likedFetchedAt = System.currentTimeMillis()
-                    }
-                    list to ""
+                val res = runCatching { browsePagedSongs("FEmusic_liked_videos", maxPages = 25) }
+                val primaryList = res.getOrDefault(emptyList())
+                val finalList = if (primaryList.isNotEmpty()) {
+                    primaryList
+                } else {
+                    runCatching { browsePagedSongs("VLLM", maxPages = 25) }.getOrDefault(emptyList())
+                }
+                if (finalList.isNotEmpty()) {
+                    cachedLikedSongs = finalList
+                    likedFetchedAt = System.currentTimeMillis()
+                    finalList to ""
+                } else if (res.isSuccess) {
+                    emptyList<GatewayClient.Song>() to ""
                 } else {
                     val err = res.exceptionOrNull()?.message ?: "Could not load Liked songs"
                     Log.w("YTM", "liked failed: $err")
@@ -585,7 +621,7 @@ object YouTubeMusicClient {
         if (!forceRefresh) {
             playlistTracksCache[normId]?.takeIf { it.isNotEmpty() }?.let { return@withContext it to "" }
         }
-        val res = runCatching { browsePagedSongs(normId, maxPages = 3) }
+        val res = runCatching { browsePagedSongs(normId, maxPages = 25) }
         if (res.isSuccess) {
             val tracks = res.getOrDefault(emptyList())
             if (tracks.isNotEmpty()) playlistTracksCache[normId] = tracks
@@ -604,16 +640,13 @@ object YouTubeMusicClient {
                 val visitor = if (useVisitor) getVisitorData() else ""
                 val body = JSONObject().apply {
                     put("context", webRemixContextJson(visitor))
-                    if (continuation.isNullOrBlank() && !browseId.isNullOrBlank()) {
+                    if (!continuation.isNullOrBlank()) {
+                        put("continuation", continuation)
+                    } else if (!browseId.isNullOrBlank()) {
                         put("browseId", browseId)
                     }
                 }
-                val endpoint = if (!continuation.isNullOrBlank()) {
-                    val encTok = URLEncoder.encode(continuation, "UTF-8")
-                    "https://music.youtube.com/youtubei/v1/browse?ctoken=$encTok&continuation=$encTok&type=next&prettyPrint=false"
-                } else {
-                    "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
-                }
+                val endpoint = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
                 return postJson(endpoint, body, webRemixHeaders(visitor))
             } catch (e: Exception) {
                 lastErr = e
@@ -623,9 +656,10 @@ object YouTubeMusicClient {
         throw lastErr ?: IllegalStateException("browse failed")
     }
 
-    private suspend fun browsePagedSongs(browseId: String, maxPages: Int = 2): List<GatewayClient.Song> {
+    private suspend fun browsePagedSongs(browseId: String, maxPages: Int = 25): List<GatewayClient.Song> {
         val collected = LinkedHashMap<String, GatewayClient.Song>()
-        var root = browseJson(browseId, null)
+        val seenTokens = HashSet<String>()
+        val root = browseJson(browseId, null)
         val firstBatch = ArrayList<GatewayClient.Song>()
         val targetNode: Any = root.optJSONObject("contents")
             ?.optJSONObject("twoColumnBrowseResultsRenderer")
@@ -636,7 +670,7 @@ object YouTubeMusicClient {
 
         var cont = findContinuationToken(targetNode) ?: findContinuationToken(root)
         var page = 1
-        while (!cont.isNullOrBlank() && page < maxPages) {
+        while (!cont.isNullOrBlank() && page < maxPages && seenTokens.add(cont)) {
             val nextRoot = runCatching { browseJson(null, cont) }.getOrNull() ?: break
             val nextBatch = ArrayList<GatewayClient.Song>()
             collectSongsRecursive(nextRoot, nextBatch)
@@ -853,6 +887,7 @@ object YouTubeMusicClient {
     ): JSONObject? {
         return runCatching {
             val gl = currentCountry()
+            val effVisitor = if (profile.skipVisitor) "" else visitorData
             val clientObj = JSONObject().apply {
                 put("clientName", profile.clientName)
                 put("clientVersion", profile.clientVersion)
@@ -861,10 +896,11 @@ object YouTubeMusicClient {
                 put("osVersion", profile.osVersion)
                 put("deviceMake", profile.deviceMake)
                 put("deviceModel", profile.deviceModel)
+                if (profile.androidSdkVersion != null) put("androidSdkVersion", profile.androidSdkVersion)
                 if (profile.platform != null) put("platform", profile.platform)
                 put("hl", "en")
                 put("gl", gl)
-                if (visitorData.isNotEmpty()) put("visitorData", visitorData)
+                if (effVisitor.isNotEmpty()) put("visitorData", effVisitor)
             }
             val contextObj = JSONObject().put("client", clientObj)
             if (profile.supportsCookies && authDataSyncId.isNotEmpty()) {
@@ -887,10 +923,11 @@ object YouTubeMusicClient {
                 put("User-Agent", profile.userAgent)
                 put("X-YouTube-Client-Name", profile.clientId)
                 put("X-YouTube-Client-Version", profile.clientVersion)
-                if (visitorData.isNotEmpty()) put("X-Goog-Visitor-Id", visitorData)
+                if (effVisitor.isNotEmpty()) put("X-Goog-Visitor-Id", effVisitor)
                 if (profile.supportsCookies && authCookie.isNotEmpty()) {
                     put("Cookie", authCookie)
                     put("Origin", "https://music.youtube.com")
+                    put("X-Origin", "https://music.youtube.com")
                     put("Referer", "https://music.youtube.com/")
                     buildSapisidAuthHeader(authCookie)?.let { put("Authorization", it) }
                     put("X-Goog-AuthUser", authUserIdx)
@@ -944,43 +981,90 @@ object YouTubeMusicClient {
         dest: File,
         expectedLen: Long,
     ): Boolean {
-        return runCatching {
-            var offset = 0L
-            FileOutputStream(dest).use { out ->
-                val buf = ByteArray(16 * 1024)
-                while (offset < expectedLen) {
-                    val end = minOf(offset + CHUNK_SIZE_BYTES - 1L, expectedLen - 1L)
-                    val conn = (URL(streamUrl).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "GET"
-                        connectTimeout = 10_000
-                        readTimeout = 12_000
-                        instanceFollowRedirects = true
-                        headers.forEach { (k, v) -> setRequestProperty(k, v) }
-                        setRequestProperty("Range", "bytes=$offset-$end")
-                    }
-                    var chunkBytes = 0L
-                    try {
-                        val code = conn.responseCode
-                        if (code !in 200..299) return@runCatching false
-                        conn.inputStream.use { inp ->
-                            while (true) {
-                                val n = inp.read(buf)
-                                if (n < 0) break
-                                out.write(buf, 0, n)
-                                chunkBytes += n
+        if (expectedLen <= 0L) return false
+        val totalChunks = ((expectedLen + CHUNK_SIZE_BYTES - 1L) / CHUNK_SIZE_BYTES).toInt().coerceAtLeast(1)
+        val workers = minOf(3, totalChunks)
+        val nextIdx = AtomicInteger(0)
+        val failed = AtomicBoolean(false)
+        val downloaded = AtomicInteger(0)
+        val pool = Executors.newFixedThreadPool(workers)
+        return try {
+            RandomAccessFile(dest, "rw").use { raf ->
+                raf.setLength(expectedLen)
+                val rafLock = Any()
+                val tasks = (0 until workers).map {
+                    pool.submit {
+                        val buf = ByteArray(16 * 1024)
+                        val chunkBuf = java.io.ByteArrayOutputStream(CHUNK_SIZE_BYTES)
+                        while (!failed.get()) {
+                            val idx = nextIdx.getAndIncrement()
+                            if (idx >= totalChunks) break
+                            val start = idx.toLong() * CHUNK_SIZE_BYTES
+                            val end = minOf(start + CHUNK_SIZE_BYTES - 1L, expectedLen - 1L)
+                            var okChunk = false
+                            for (attempt in 0 until 3) {
+                                if (failed.get()) break
+                                chunkBuf.reset()
+                                val res = runCatching {
+                                    val conn = (URL(streamUrl).openConnection() as HttpURLConnection).apply {
+                                        requestMethod = "GET"
+                                        connectTimeout = 10_000
+                                        readTimeout = 12_000
+                                        instanceFollowRedirects = true
+                                        headers.forEach { (k, v) -> setRequestProperty(k, v) }
+                                        setRequestProperty("Range", "bytes=$start-$end")
+                                    }
+                                    try {
+                                        val code = conn.responseCode
+                                        if (code !in 200..299) {
+                                            if (code == 403 || code == 404 || code == 410) {
+                                                failed.set(true)
+                                            }
+                                            return@runCatching false
+                                        }
+                                        conn.inputStream.use { inp ->
+                                            while (true) {
+                                                val n = inp.read(buf)
+                                                if (n < 0) break
+                                                chunkBuf.write(buf, 0, n)
+                                            }
+                                        }
+                                        chunkBuf.size() > 0
+                                    } finally {
+                                        conn.disconnect()
+                                    }
+                                }.getOrDefault(false)
+                                if (res) {
+                                    okChunk = true
+                                    break
+                                }
+                                if (attempt < 2 && !failed.get()) {
+                                    runCatching { Thread.sleep(250L * (attempt + 1)) }
+                                }
                             }
+                            if (!okChunk) {
+                                failed.set(true)
+                                break
+                            }
+                            val bytes = chunkBuf.toByteArray()
+                            synchronized(rafLock) {
+                                raf.seek(start)
+                                raf.write(bytes)
+                            }
+                            downloaded.addAndGet(bytes.size)
                         }
-                    } finally {
-                        conn.disconnect()
                     }
-                    if (chunkBytes <= 0L) return@runCatching false
-                    offset += chunkBytes
                 }
+                for (t in tasks) t.get()
             }
-            offset >= (expectedLen * 95L) / 100L && offset >= 8192L
-        }.onFailure {
-            Log.w("YTM", "chunked download failed: ${it.message}")
-        }.getOrDefault(false)
+            val got = downloaded.get().toLong()
+            !failed.get() && got >= (expectedLen * 95L) / 100L && got >= 8192L
+        } catch (t: Throwable) {
+            Log.w("YTM", "chunked download failed: ${t.message}")
+            false
+        } finally {
+            pool.shutdownNow()
+        }
     }
 
     private fun downloadStreamToFile(
@@ -1550,7 +1634,7 @@ object YouTubeMusicClient {
                 cleanMeta.add(part)
             }
         }
-        if (durationSec > 1800) return null
+        if (durationSec > 7200) return null
 
         val artist = cleanMeta.firstOrNull().orEmpty().ifBlank { "YouTube Music" }
         val thumb = extractHighResThumb(item.optJSONObject("thumbnail"))
@@ -1607,7 +1691,30 @@ object YouTubeMusicClient {
             ?.optJSONObject("watchEndpoint")
             ?.optString("videoId")
             ?.trim()
-        return fromTitleRun?.takeIf { it.length == 11 }
+        if (!fromTitleRun.isNullOrEmpty() && fromTitleRun.length == 11) return fromTitleRun
+        return findWatchVideoIdInObject(item)
+    }
+
+    private fun findWatchVideoIdInObject(node: Any?): String? {
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("watchEndpoint")?.optString("videoId")?.trim()
+                    ?.takeIf { it.length == 11 }?.let { return it }
+                node.optString("videoId").trim().takeIf { it.length == 11 }?.let { return it }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val found = findWatchVideoIdInObject(node.opt(keys.next()))
+                    if (found != null) return found
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    val found = findWatchVideoIdInObject(node.opt(i))
+                    if (found != null) return found
+                }
+            }
+        }
+        return null
     }
 
     private fun flexColumnText(col: JSONObject?): String {
