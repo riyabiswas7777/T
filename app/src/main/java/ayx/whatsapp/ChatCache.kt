@@ -29,7 +29,7 @@ object ChatCache {
     private const val MAX_MSGS = 2000
     private const val MAX_CHATS = 500
     // The poll calls save() every second; write at most once per 10s.
-    private const val SAVE_THROTTLE_MS = 3_000L
+    private const val SAVE_THROTTLE_MS = 15_000L
     @Volatile private var lastSaveMs = 0L
 
     private fun dir(ctx: Context, accountId: String) = File(File(ctx.filesDir, DIR), accountId)
