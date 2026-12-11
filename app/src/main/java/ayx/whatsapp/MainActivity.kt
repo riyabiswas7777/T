@@ -709,31 +709,36 @@ open class MainActivity : FragmentActivity() {
         appContent = content
         host.addView(content)
         var showingIntro by mutableStateOf(savedInstanceState == null)
-        val splashHoldDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val lettersDone = kotlinx.coroutines.CompletableDeferred<Unit>()
         val splashExitDone = kotlinx.coroutines.CompletableDeferred<Unit>()
-        if (showingIntro) {
-            content.alpha = 0f
-        } else {
-            splashHoldDone.complete(Unit)
+        if (!showingIntro) {
+            lettersDone.complete(Unit)
             splashExitDone.complete(Unit)
         }
         val intro = if (showingIntro) WhatsAyxIntroView(
             context = this,
             onFinished = {
                 host.removeView(it)
+                content.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
                 content.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                 showingIntro = false
                 splashExitDone.complete(Unit)
             },
             onRevealStart = {
+                content.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+                content.alpha = 0f
+                content.scaleX = 0.96f
+                content.scaleY = 0.96f
                 content.animate()
                     .alpha(1f)
-                    .setDuration(240L)
-                    .setInterpolator(android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f))
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(380L)
+                    .setInterpolator(android.view.animation.PathInterpolator(0.16f, 1f, 0.3f, 1f))
                     .start()
             },
-            onHoldReached = {
-                splashHoldDone.complete(Unit)
+            onLettersComplete = {
+                lettersDone.complete(Unit)
             },
         ).also {
             it.isClickable = true
@@ -742,19 +747,45 @@ open class MainActivity : FragmentActivity() {
         } else null
         setContentView(host)
         lifecycleScope.launch {
-            initializeApplication(content, intro, splashHoldDone, splashExitDone) { showingIntro }
+            initializeApplication(content, intro, lettersDone, splashExitDone) { showingIntro }
+        }
+    }
+
+    private suspend fun waitForDrawnFrames(view: android.view.View, frames: Int = 3) {
+        withTimeoutOrNull(450L) {
+            val layoutDone = kotlinx.coroutines.CompletableDeferred<Unit>()
+            view.post {
+                val vto = view.viewTreeObserver
+                if (vto.isAlive) {
+                    vto.addOnPreDrawListener(object : android.view.ViewTreeObserver.OnPreDrawListener {
+                        override fun onPreDraw(): Boolean {
+                            if (view.viewTreeObserver.isAlive) view.viewTreeObserver.removeOnPreDrawListener(this)
+                            layoutDone.complete(Unit)
+                            return true
+                        }
+                    })
+                    view.invalidate()
+                } else {
+                    layoutDone.complete(Unit)
+                }
+            }
+            layoutDone.await()
+            repeat(frames) {
+                val frameDef = kotlinx.coroutines.CompletableDeferred<Unit>()
+                android.view.Choreographer.getInstance().postFrameCallback { frameDef.complete(Unit) }
+                frameDef.await()
+            }
         }
     }
 
     private suspend fun initializeApplication(
         content: ComposeView,
         intro: WhatsAyxIntroView?,
-        splashHoldDone: kotlinx.coroutines.CompletableDeferred<Unit>,
+        lettersDone: kotlinx.coroutines.CompletableDeferred<Unit>,
         splashExitDone: kotlinx.coroutines.CompletableDeferred<Unit>,
         showingIntro: () -> Boolean,
     ) {
-        // Phase 1 (during splash animation): ONLY tiny fast XML prefs needed for theme, passcode gate & display names.
-        // Zero native .so loading, zero ChatCache JSON parsing, and zero Compose measure until splash completes.
+        // Phase 1 (0..760ms): Tiny fast XML prefs only + ChatCache IO prefetch; zero Compose measure & zero libnode.so.
         withContext(Dispatchers.IO) {
             CrashReporter.install(applicationContext)
             ThemeStore.init(applicationContext)
@@ -780,6 +811,7 @@ open class MainActivity : FragmentActivity() {
             MessageMotionSettings.init(applicationContext)
             IosSelectionSettings.init(applicationContext)
             TranslateStore.init(applicationContext)
+            ChatPhotos.init(applicationContext)
         }
         locked = ProtectionStore.enabled(this)
         contentOpened = !locked
@@ -788,13 +820,15 @@ open class MainActivity : FragmentActivity() {
         lastAyxPulseMs = android.os.SystemClock.elapsedRealtime()
         GatewayClient.setGatewayPort(GatewayClient.portForAccount(AccountStore.activeId()))
 
-        if (intro != null) {
-            withTimeoutOrNull(1450L) { splashHoldDone.await() }
-        }
-        val (msgs, chats) = withContext(Dispatchers.IO) {
-            ChatPhotos.init(applicationContext)
+        val cacheDeferred = lifecycleScope.async(Dispatchers.IO) {
             ChatCache.load(applicationContext, AccountStore.activeId())
         }
+
+        // Wait cleanly until the brush lettering finishes before inflating Compose behind the opaque splash.
+        if (intro != null) {
+            withTimeoutOrNull(950L) { lettersDone.await() }
+        }
+        val (msgs, chats) = cacheDeferred.await()
         ayxCachedMessages.value = msgs
         ayxCachedChats.value = chats
         if (msgs.isNotEmpty() || chats.isNotEmpty()) ayxChatsFirstLoadDone.value = true
@@ -802,7 +836,6 @@ open class MainActivity : FragmentActivity() {
 
         content.setContent {
             val introVisible = showingIntro()
-            SideEffect { intro?.contentReady() }
             WhatsAyxTheme {
                 if (!contentOpened && locked) {
                     val epoch = lockGeneration
@@ -850,10 +883,17 @@ open class MainActivity : FragmentActivity() {
                 }
             }
         }
-        // Phase 2 (after splash fade completes): load libnode.so, integrity, warm avatars & start node daemon.
+
+        // Pre-warm Compose measure, layout & 3 GPU RenderThread frames while hidden behind opaque intro,
+        // THEN notify intro so the synchronized 380ms GPU depth-fade runs with zero frame drops.
         if (intro != null) {
-            withTimeoutOrNull(500L) { splashExitDone.await() }
+            waitForDrawnFrames(content, frames = 3)
+            intro.contentReady()
+            withTimeoutOrNull(900L) { splashExitDone.await() }
+            delay(180L)
         }
+
+        // Phase 2 (after exit transition settles cleanly): load libnode.so, integrity, avatars & daemon.
         withContext(Dispatchers.IO) {
             NodeBridge.nativeInit(applicationContext)
             AyxHere.init(applicationContext)
@@ -15067,19 +15107,67 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     // v257: pull-to-refresh state — fresh trending songs + reshuffled
     // Popular order. Standard Material3 pull-to-refresh animation.
     var trending by remember { mutableStateOf<List<GatewayClient.Song>>(emptyList()) }
-    var ytTrending by remember { mutableStateOf<List<GatewayClient.Song>>(emptyList()) }
-    var ytTrendingLoading by remember { mutableStateOf(false) }
+    var ytFolder by remember { mutableStateOf("liked") } // "liked" | "playlists" | "recent"
+    var ytLikedSongs by remember { mutableStateOf<List<GatewayClient.Song>>(emptyList()) }
+    var ytHistorySongs by remember { mutableStateOf<List<GatewayClient.Song>>(emptyList()) }
+    var ytPlaylists by remember { mutableStateOf<List<YouTubeMusicClient.YtmPlaylist>>(emptyList()) }
+    var selectedYtPlaylist by remember { mutableStateOf<YouTubeMusicClient.YtmPlaylist?>(null) }
+    var ytPlaylistTracks by remember { mutableStateOf<List<GatewayClient.Song>>(emptyList()) }
+    var ytLibLoading by remember { mutableStateOf(false) }
+    var ytLibError by remember { mutableStateOf("") }
     var popularOrder by remember { mutableStateOf(PopularSongs.LIST) }
     var isRefreshing by remember { mutableStateOf(false) }
     val pullRefreshState = rememberPullToRefreshState()
-    LaunchedEffect(provider, ytRefreshSeq) {
-        if (provider == MusicProviders.YTMUSIC && (ytTrending.isEmpty() || ytRefreshSeq > 0) && !ytTrendingLoading) {
-            ytTrendingLoading = true
-            val freshYt = runCatching { YouTubeMusicClient.getTrending(ctx) }.getOrNull()
-            if (!freshYt.isNullOrEmpty()) ytTrending = freshYt
-            ytTrendingLoading = false
+
+    suspend fun loadYtLibrary(force: Boolean = false) {
+        if (!ytLoggedIn) return
+        ytLibLoading = true
+        ytLibError = ""
+        val likedRes = YouTubeMusicClient.getLikedSongs(ctx, forceRefresh = force)
+        ytLikedSongs = likedRes.first
+        val plRes = YouTubeMusicClient.getUserPlaylists(ctx, forceRefresh = force)
+        ytPlaylists = plRes.first
+        val histRes = YouTubeMusicClient.getListenHistorySongs(ctx, forceRefresh = force)
+        ytHistorySongs = histRes.first
+        val activeErr = when (ytFolder) {
+            "playlists" -> if (plRes.first.isEmpty()) plRes.second else ""
+            "recent" -> if (histRes.first.isEmpty()) histRes.second else ""
+            else -> if (likedRes.first.isEmpty()) likedRes.second else ""
+        }
+        ytLibError = activeErr
+        if (ytFolder == "liked" && ytLikedSongs.isEmpty() && ytHistorySongs.isNotEmpty() && !force) {
+            ytFolder = "recent"
+        }
+        ytLibLoading = false
+    }
+
+    LaunchedEffect(provider, ytLoggedIn, ytRefreshSeq) {
+        if (provider == MusicProviders.YTMUSIC && ytLoggedIn) {
+            loadYtLibrary(force = ytRefreshSeq > 0)
+        } else if (provider == MusicProviders.YTMUSIC && !ytLoggedIn) {
+            ytLikedSongs = emptyList()
+            ytHistorySongs = emptyList()
+            ytPlaylists = emptyList()
+            selectedYtPlaylist = null
+            ytPlaylistTracks = emptyList()
+            ytLibError = ""
         }
     }
+
+    LaunchedEffect(selectedYtPlaylist?.id, ytRefreshSeq) {
+        val pl = selectedYtPlaylist
+        if (pl == null) {
+            ytPlaylistTracks = emptyList()
+            return@LaunchedEffect
+        }
+        ytLibLoading = true
+        ytLibError = ""
+        val res = YouTubeMusicClient.getPlaylistTracks(ctx, pl.id, forceRefresh = ytRefreshSeq > 0)
+        ytPlaylistTracks = res.first
+        if (res.first.isEmpty()) ytLibError = res.second
+        ytLibLoading = false
+    }
+
     fun doRefresh() {
         if (isRefreshing) return
         isRefreshing = true
@@ -15088,9 +15176,15 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                 val r = MusicProviders.search(provider, q.trim(), ctx)
                 results = r.first; error = r.second
             } else if (provider == MusicProviders.YTMUSIC) {
-                val freshYt = runCatching { YouTubeMusicClient.getTrending(ctx) }.getOrNull()
-                if (!freshYt.isNullOrEmpty()) ytTrending = freshYt
-                else popularOrder = PopularSongs.LIST.shuffled()
+                val pl = selectedYtPlaylist
+                if (ytLoggedIn && pl != null) {
+                    ytLibError = ""
+                    val res = YouTubeMusicClient.getPlaylistTracks(ctx, pl.id, forceRefresh = true)
+                    ytPlaylistTracks = res.first
+                    if (res.first.isEmpty()) ytLibError = res.second
+                } else if (ytLoggedIn) {
+                    loadYtLibrary(force = true)
+                }
             } else {
                 val fresh = runCatching { MusicProviders.getTrendingSongs() }.getOrNull()
                 if (!fresh.isNullOrEmpty()) trending = fresh
@@ -15410,8 +15504,18 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
             }
         }
     }
-    // Full-screen bottom sheet. Back dismisses (Dialog). Swipe DOWN on the handle dismisses → reveals the editor.
-    Dialog(onDismissRequest = { runCatching { player.stop() }; onClose() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    // Full-screen bottom sheet. Back dismisses (Dialog), stepping out of a YT playlist folder first if open.
+    Dialog(
+        onDismissRequest = {
+            if (provider == MusicProviders.YTMUSIC && q.trim().length < 2 && selectedYtPlaylist != null) {
+                selectedYtPlaylist = null
+            } else {
+                runCatching { player.stop() }
+                onClose()
+            }
+        },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             Surface(shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp), color = dialogBg(),
                 tonalElevation = 3.dp, shadowElevation = 16.dp,
@@ -15486,9 +15590,9 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                             Text("Spotify search is free — songs are matched to audio on JioSaavn.",
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
                         } else if (provider == MusicProviders.YTMUSIC) {
-                            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    "YouTube Music — direct AAC & synced lyrics",
+                                    if (ytLoggedIn) "Your YT Music library • tap to select" else "Sign in for your Liked, Playlists & history",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -15509,8 +15613,64 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                     )
                                 }
                             }
+                            if (ytLoggedIn && q.trim().length < 2) {
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    val ytmFolders = listOf(
+                                        Triple("liked", "Liked", Icons.Filled.Favorite to ytLikedSongs.size),
+                                        Triple("playlists", "Playlists", Icons.Filled.FolderOpen to ytPlaylists.size),
+                                        Triple("recent", "Recent", Icons.Filled.GraphicEq to ytHistorySongs.size),
+                                    )
+                                    ytmFolders.forEach { (id, title, meta) ->
+                                        val (icon, count) = meta
+                                        val active = ytFolder == id
+                                        Surface(
+                                            shape = uiShapeFor(12),
+                                            color = if (active) AYX_GREEN.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            border = androidx.compose.foundation.BorderStroke(
+                                                1.dp,
+                                                if (active) AYX_GREEN.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                            ),
+                                            modifier = Modifier.height(34.dp).clip(uiShapeFor(12)).clickable {
+                                                ytFolder = id
+                                                if (id != "playlists") selectedYtPlaylist = null
+                                            },
+                                        ) {
+                                            Row(
+                                                Modifier.padding(horizontal = 11.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                AyxIcon(
+                                                    icon,
+                                                    null,
+                                                    tint = if (active) AYX_GREEN else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier.size(15.dp),
+                                                )
+                                                Text(
+                                                    title,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                                    color = if (active) AYX_GREEN else MaterialTheme.colorScheme.onSurface,
+                                                )
+                                                if (count > 0) {
+                                                    Text(
+                                                        count.toString(),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (active) AYX_GREEN else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
-                        if (loading || (provider == MusicProviders.YTMUSIC && q.trim().length < 2 && ytTrendingLoading)) {
+                        if (loading || (provider == MusicProviders.YTMUSIC && q.trim().length < 2 && ytLibLoading)) {
                             LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
                         }
                         // v161: a failed search shows its REAL reason in EVERY
@@ -15531,7 +15691,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                     Spacer(Modifier.height(6.dp))
                     // v257: pull down to refresh — standard Material3
                     // pull-to-refresh animation; refresh brings new
-                    // songs (search re-runs, or fresh Trending).
+                    // songs (search re-runs, or fresh library/Trending).
                     PullToRefreshBox(
                         isRefreshing = isRefreshing,
                         onRefresh = { doRefresh() },
@@ -15540,21 +15700,177 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                     ) {
                         LazyColumn(Modifier.fillMaxSize()) {
                             if (q.trim().length < 2) {
-                                if (provider == MusicProviders.YTMUSIC && ytTrending.isNotEmpty()) {
-                                    item { Text("YT Music Trending", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
-                                    items(ytTrending) { sg ->
-                                        SongRow(sg, showLyrics = false, onTap = { selectSong(sg) })
+                                if (provider == MusicProviders.YTMUSIC) {
+                                    if (!ytLoggedIn) {
+                                        item {
+                                            Surface(
+                                                shape = uiShapeFor(18),
+                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                                                modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
+                                            ) {
+                                                Column(
+                                                    Modifier.padding(18.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    AyxIcon(Icons.Filled.MusicNote, null, tint = AYX_GREEN, modifier = Modifier.size(30.dp))
+                                                    Text("Connect YouTube Music", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                                    Text(
+                                                        "Sign in with Google to open your Liked songs, saved Playlists & songs you listen to — or search any track above.",
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        textAlign = TextAlign.Center,
+                                                    )
+                                                    Spacer(Modifier.height(2.dp))
+                                                    Button(
+                                                        onClick = { ytLoginOpen = true },
+                                                        shape = uiShapeFor(14),
+                                                        colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN, contentColor = Color.Black),
+                                                    ) { Text("Sign in with Google", fontWeight = FontWeight.SemiBold) }
+                                                }
+                                            }
+                                        }
+                                    } else if (ytFolder == "playlists") {
+                                        val activePl = selectedYtPlaylist
+                                        if (activePl != null) {
+                                            item {
+                                                Row(
+                                                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    Surface(
+                                                        shape = uiShapeFor(10),
+                                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                        modifier = Modifier.clip(uiShapeFor(10)).clickable { selectedYtPlaylist = null },
+                                                    ) {
+                                                        Row(
+                                                            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                        ) {
+                                                            AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", modifier = Modifier.size(16.dp))
+                                                            Text("Playlists", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                                        }
+                                                    }
+                                                    Text(
+                                                        activePl.title,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                }
+                                            }
+                                            if (ytPlaylistTracks.isNotEmpty()) {
+                                                items(ytPlaylistTracks) { sg ->
+                                                    SongRow(sg, showLyrics = false, onTap = { selectSong(sg) })
+                                                }
+                                            } else if (!ytLibLoading) {
+                                                item {
+                                                    Text(
+                                                        ytLibError.ifBlank { "No songs found in this playlist" },
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp),
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            if (ytPlaylists.isNotEmpty()) {
+                                                item { Text("Your Playlists", style = MaterialTheme.typography.labelMedium, color = AYX_GREEN, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp, start = 2.dp)) }
+                                                items(ytPlaylists) { pl ->
+                                                    val plImgUrl = pl.image
+                                                    val plBmp = plImgUrl?.let { coverCache[it] }
+                                                    if (!plImgUrl.isNullOrBlank() && !coverCache.containsKey(plImgUrl)) {
+                                                        LaunchedEffect(plImgUrl) { coverCache[plImgUrl] = loadCoverBitmap(plImgUrl) }
+                                                    }
+                                                    Surface(
+                                                        shape = uiShapeFor(14),
+                                                        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                                                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(uiShapeFor(14)).clickable {
+                                                            selectedYtPlaylist = pl
+                                                        },
+                                                    ) {
+                                                        Row(
+                                                            Modifier.fillMaxWidth().padding(10.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                        ) {
+                                                            Box(
+                                                                Modifier.size(48.dp).clip(uiShapeFor(10)).background(AYX_GREEN.copy(alpha = 0.14f)),
+                                                                contentAlignment = Alignment.Center,
+                                                            ) {
+                                                                if (plBmp != null) {
+                                                                    Image(plBmp, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                                                } else {
+                                                                    AyxIcon(Icons.Filled.FolderOpen, null, tint = AYX_GREEN, modifier = Modifier.size(22.dp))
+                                                                }
+                                                            }
+                                                            Column(Modifier.weight(1f)) {
+                                                                Text(pl.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                                Text(
+                                                                    pl.subtitle.ifBlank { "YouTube Music Playlist" },
+                                                                    style = MaterialTheme.typography.bodySmall,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                )
+                                                            }
+                                                            AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Open playlist", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                        }
+                                                    }
+                                                }
+                                            } else if (!ytLibLoading) {
+                                                item {
+                                                    Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                                        Text(
+                                                            ytLibError.ifBlank { "No playlists found on your account" },
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.weight(1f),
+                                                        )
+                                                        TextButton(onClick = { ytRefreshSeq++ }) { Text("Retry") }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        val activeList = if (ytFolder == "recent") ytHistorySongs else ytLikedSongs
+                                        val sectionLabel = if (ytFolder == "recent") "Songs you listen to" else "Liked Songs"
+                                        if (activeList.isNotEmpty()) {
+                                            item { Text(sectionLabel, style = MaterialTheme.typography.labelMedium, color = AYX_GREEN, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
+                                            items(activeList) { sg ->
+                                                SongRow(sg, showLyrics = false, onTap = { selectSong(sg) })
+                                            }
+                                        } else if (!ytLibLoading) {
+                                            item {
+                                                Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                                                    Text(
+                                                        ytLibError.ifBlank { if (ytFolder == "recent") "No recent listens found" else "No liked songs found" },
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.weight(1f),
+                                                    )
+                                                    TextButton(onClick = { ytRefreshSeq++ }) { Text("Retry") }
+                                                }
+                                            }
+                                        }
                                     }
-                                } else if (trending.isNotEmpty()) {
-                                    item { Text("Trending", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
-                                    items(trending) { sg ->
-                                        SongRow(sg, showLyrics = false, onTap = { runCatching { player.stop() }; onSelect(sg) })
+                                } else {
+                                    if (trending.isNotEmpty()) {
+                                        item { Text("Trending", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
+                                        items(trending) { sg ->
+                                            SongRow(sg, showLyrics = false, onTap = { runCatching { player.stop() }; onSelect(sg) })
+                                        }
                                     }
-                                }
-                                item { Text("Popular", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
-                                items(popularOrder) { entry ->
-                                    val sg = GatewayClient.Song(entry.first, entry.second, null, "", 0)
-                                    SongRow(sg, showLyrics = false, onTap = { selectCatalogSong(sg) })
+                                    item { Text("Popular", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
+                                    items(popularOrder) { entry ->
+                                        val sg = GatewayClient.Song(entry.first, entry.second, null, "", 0)
+                                        SongRow(sg, showLyrics = false, onTap = { selectCatalogSong(sg) })
+                                    }
                                 }
                             } else {
                                 itemsIndexed(results) { _, sg ->

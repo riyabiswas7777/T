@@ -95,7 +95,7 @@ fun YouTubeMusicLoginDialog(
             val cfgJson = withTimeoutOrNull(1800L) {
                 val def = CompletableDeferred<String>()
                 view.evaluateJavascript(
-                    "(function(){var c=window.yt&&window.yt.config_;return c?JSON.stringify({v:c.VISITOR_DATA||'',d:c.DATASYNC_ID||'',u:c.SESSION_INDEX||'0'}):'{}';})()",
+                    "(function(){var c=window.yt&&window.yt.config_;if(!c)return'{}';var ds=c.DELEGATED_SESSION_ID||'';if(!ds&&c.DATASYNC_ID&&c.DATASYNC_ID.indexOf('||')>0&&!c.DATASYNC_ID.endsWith('||'))ds=c.DATASYNC_ID.split('||')[0];return JSON.stringify({v:c.VISITOR_DATA||'',d:ds,u:c.SESSION_INDEX||'0'});})()",
                 ) { raw -> def.complete(raw ?: "{}") }
                 def.await()
             } ?: "{}"
@@ -108,7 +108,7 @@ fun YouTubeMusicLoginDialog(
             }.getOrNull()
 
             visitorData = parsed?.optString("v").orEmpty()
-            dataSyncId = parsed?.optString("d").orEmpty().substringBefore("||")
+            dataSyncId = parsed?.optString("d").orEmpty()
             authUser = parsed?.optString("u").orEmpty().ifBlank { "0" }
 
             if (visitorData.isNotBlank() && visitorData != "null") break

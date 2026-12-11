@@ -45,6 +45,7 @@ object YouTubeMusicClient {
     private const val MAX_CACHED_FILES = 12
     private const val MAX_CACHE_BYTES = 90L * 1024L * 1024L
     private const val TRENDING_TTL_MS = 10L * 60L * 1000L
+    private const val LIBRARY_TTL_MS = 5L * 60L * 1000L
     private const val VISITOR_TTL_MS = 25L * 60L * 1000L
     private const val CHUNK_SIZE_BYTES = 512 * 1024
 
@@ -53,6 +54,13 @@ object YouTubeMusicClient {
         val headers: Map<String, String>,
         val song: GatewayClient.Song,
         val isLocal: Boolean,
+    )
+
+    data class YtmPlaylist(
+        val id: String,
+        val title: String,
+        val subtitle: String,
+        val image: String?,
     )
 
     private data class PlaybackProfile(
@@ -138,6 +146,15 @@ object YouTubeMusicClient {
     @Volatile private var cachedTrending: List<GatewayClient.Song> = emptyList()
     @Volatile private var trendingFetchedAt: Long = 0L
 
+    private val libraryMutex = Mutex()
+    @Volatile private var cachedLikedSongs: List<GatewayClient.Song> = emptyList()
+    @Volatile private var likedFetchedAt: Long = 0L
+    @Volatile private var cachedHistorySongs: List<GatewayClient.Song> = emptyList()
+    @Volatile private var historyFetchedAt: Long = 0L
+    @Volatile private var cachedPlaylists: List<YtmPlaylist> = emptyList()
+    @Volatile private var playlistsFetchedAt: Long = 0L
+    private val playlistTracksCache = ConcurrentHashMap<String, List<GatewayClient.Song>>()
+
     private val resolveLocks = ConcurrentHashMap<String, CompletableDeferred<GatewayClient.Song?>>()
     private val lyricsCache = ConcurrentHashMap<String, List<Pair<Long, String>>>()
 
@@ -186,7 +203,18 @@ object YouTubeMusicClient {
         authAccountEmail = ""
         cachedTrending = emptyList()
         trendingFetchedAt = 0L
+        clearLibraryCaches()
         ctx.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit().clear().apply()
+    }
+
+    private fun clearLibraryCaches() {
+        cachedLikedSongs = emptyList()
+        likedFetchedAt = 0L
+        cachedHistorySongs = emptyList()
+        historyFetchedAt = 0L
+        cachedPlaylists = emptyList()
+        playlistsFetchedAt = 0L
+        playlistTracksCache.clear()
     }
 
     /**
@@ -231,6 +259,7 @@ object YouTubeMusicClient {
         authAccountEmail = acctEmail
         cachedTrending = emptyList()
         trendingFetchedAt = 0L
+        clearLibraryCaches()
 
         ctx.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
             .putString("cookie", authCookie)
@@ -417,6 +446,209 @@ object YouTubeMusicClient {
             }
             result
         }
+    }
+
+    /**
+     * Loads the signed-in user's Liked Songs from YT Music (FEmusic_liked_videos).
+     */
+    suspend fun getLikedSongs(ctx: Context, forceRefresh: Boolean = false): Pair<List<GatewayClient.Song>, String> =
+        withContext(Dispatchers.IO) {
+            init(ctx)
+            if (!isLoggedIn(ctx)) return@withContext emptyList<GatewayClient.Song>() to "Sign in to view Liked songs"
+            val now = System.currentTimeMillis()
+            if (!forceRefresh && cachedLikedSongs.isNotEmpty() && now - likedFetchedAt < LIBRARY_TTL_MS) {
+                return@withContext cachedLikedSongs to ""
+            }
+            libraryMutex.withLock {
+                val recheck = System.currentTimeMillis()
+                if (!forceRefresh && cachedLikedSongs.isNotEmpty() && recheck - likedFetchedAt < LIBRARY_TTL_MS) {
+                    return@withLock cachedLikedSongs to ""
+                }
+                val res = runCatching { browsePagedSongs("FEmusic_liked_videos", maxPages = 3) }
+                if (res.isSuccess) {
+                    val list = res.getOrDefault(emptyList())
+                    if (list.isNotEmpty()) {
+                        cachedLikedSongs = list
+                        likedFetchedAt = System.currentTimeMillis()
+                    }
+                    list to ""
+                } else {
+                    val err = res.exceptionOrNull()?.message ?: "Could not load Liked songs"
+                    Log.w("YTM", "liked failed: $err")
+                    cachedLikedSongs to if (cachedLikedSongs.isEmpty()) err else ""
+                }
+            }
+        }
+
+    /**
+     * Loads songs the signed-in user listens to on YT Music (History + Listen Again / Quick Picks).
+     */
+    suspend fun getListenHistorySongs(ctx: Context, forceRefresh: Boolean = false): Pair<List<GatewayClient.Song>, String> =
+        withContext(Dispatchers.IO) {
+            init(ctx)
+            if (!isLoggedIn(ctx)) return@withContext emptyList<GatewayClient.Song>() to "Sign in to view listening history"
+            val now = System.currentTimeMillis()
+            if (!forceRefresh && cachedHistorySongs.isNotEmpty() && now - historyFetchedAt < LIBRARY_TTL_MS) {
+                return@withContext cachedHistorySongs to ""
+            }
+            libraryMutex.withLock {
+                val recheck = System.currentTimeMillis()
+                if (!forceRefresh && cachedHistorySongs.isNotEmpty() && recheck - historyFetchedAt < LIBRARY_TTL_MS) {
+                    return@withLock cachedHistorySongs to ""
+                }
+                val collected = LinkedHashMap<String, GatewayClient.Song>()
+                var lastErr = ""
+
+                // 1) Recent listening history
+                runCatching { browsePagedSongs("FEmusic_history", maxPages = 2) }
+                    .onSuccess { items -> items.forEach { if (it.videoId.isNotBlank()) collected.putIfAbsent(it.videoId, it) } }
+                    .onFailure { lastErr = it.message ?: "history failed"; Log.w("YTM", "history failed: $lastErr") }
+
+                // 2) Home "Listen again" / "Quick picks" shelves if few history tracks
+                runCatching { browseJson("FEmusic_home") }
+                    .onSuccess { home ->
+                        val personal = parsePersonalHomeShelves(home)
+                        personal.forEach { if (it.videoId.isNotBlank()) collected.putIfAbsent(it.videoId, it) }
+                    }
+                    .onFailure { if (lastErr.isEmpty()) lastErr = it.message ?: "" }
+
+                val out = collected.values.toList()
+                if (out.isNotEmpty()) {
+                    cachedHistorySongs = out
+                    historyFetchedAt = System.currentTimeMillis()
+                    out to ""
+                } else {
+                    cachedHistorySongs to (lastErr.ifBlank { "No recent listens found" })
+                }
+            }
+        }
+
+    /**
+     * Loads the signed-in user's created and saved playlists (FEmusic_liked_playlists).
+     */
+    suspend fun getUserPlaylists(ctx: Context, forceRefresh: Boolean = false): Pair<List<YtmPlaylist>, String> =
+        withContext(Dispatchers.IO) {
+            init(ctx)
+            if (!isLoggedIn(ctx)) return@withContext emptyList<YtmPlaylist>() to "Sign in to view playlists"
+            val now = System.currentTimeMillis()
+            if (!forceRefresh && cachedPlaylists.isNotEmpty() && now - playlistsFetchedAt < LIBRARY_TTL_MS) {
+                return@withContext cachedPlaylists to ""
+            }
+            libraryMutex.withLock {
+                val recheck = System.currentTimeMillis()
+                if (!forceRefresh && cachedPlaylists.isNotEmpty() && recheck - playlistsFetchedAt < LIBRARY_TTL_MS) {
+                    return@withLock cachedPlaylists to ""
+                }
+                val found = LinkedHashMap<String, YtmPlaylist>()
+                var lastErr = ""
+                for (browseId in listOf("FEmusic_liked_playlists", "FEmusic_library_landing")) {
+                    val res = runCatching { browseJson(browseId) }
+                    if (res.isSuccess) {
+                        val list = ArrayList<YtmPlaylist>()
+                        collectPlaylistsRecursive(res.getOrThrow(), list)
+                        list.forEach { pl ->
+                            if (!pl.id.equals("VLSE", true) && !pl.id.equals("SE", true) && !pl.id.equals("VLLM", true)) {
+                                found.putIfAbsent(pl.id, pl)
+                            }
+                        }
+                        if (found.isNotEmpty()) break
+                    } else {
+                        lastErr = res.exceptionOrNull()?.message ?: "Could not load playlists"
+                        Log.w("YTM", "playlists ($browseId) failed: $lastErr")
+                    }
+                }
+                val out = found.values.toList()
+                if (out.isNotEmpty()) {
+                    cachedPlaylists = out
+                    playlistsFetchedAt = System.currentTimeMillis()
+                    out to ""
+                } else {
+                    cachedPlaylists to (if (cachedPlaylists.isEmpty()) lastErr else "")
+                }
+            }
+        }
+
+    /**
+     * Loads tracks inside a selected YouTube Music playlist.
+     */
+    suspend fun getPlaylistTracks(
+        ctx: Context,
+        playlistId: String,
+        forceRefresh: Boolean = false,
+    ): Pair<List<GatewayClient.Song>, String> = withContext(Dispatchers.IO) {
+        init(ctx)
+        val normId = if (playlistId.startsWith("VL") || playlistId.startsWith("FE") || playlistId.startsWith("MPRE") || playlistId.startsWith("RD")) {
+            playlistId
+        } else {
+            "VL$playlistId"
+        }
+        if (!forceRefresh) {
+            playlistTracksCache[normId]?.takeIf { it.isNotEmpty() }?.let { return@withContext it to "" }
+        }
+        val res = runCatching { browsePagedSongs(normId, maxPages = 3) }
+        if (res.isSuccess) {
+            val tracks = res.getOrDefault(emptyList())
+            if (tracks.isNotEmpty()) playlistTracksCache[normId] = tracks
+            tracks to ""
+        } else {
+            val err = res.exceptionOrNull()?.message ?: "Could not load playlist"
+            Log.w("YTM", "playlist $normId failed: $err")
+            (playlistTracksCache[normId] ?: emptyList()) to err
+        }
+    }
+
+    private suspend fun browseJson(browseId: String?, continuation: String? = null): JSONObject {
+        var lastErr: Exception? = null
+        for (useVisitor in listOf(true, false)) {
+            try {
+                val visitor = if (useVisitor) getVisitorData() else ""
+                val body = JSONObject().apply {
+                    put("context", webRemixContextJson(visitor))
+                    if (continuation.isNullOrBlank() && !browseId.isNullOrBlank()) {
+                        put("browseId", browseId)
+                    }
+                }
+                val endpoint = if (!continuation.isNullOrBlank()) {
+                    val encTok = URLEncoder.encode(continuation, "UTF-8")
+                    "https://music.youtube.com/youtubei/v1/browse?ctoken=$encTok&continuation=$encTok&type=next&prettyPrint=false"
+                } else {
+                    "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
+                }
+                return postJson(endpoint, body, webRemixHeaders(visitor))
+            } catch (e: Exception) {
+                lastErr = e
+                if (useVisitor) cachedVisitorData = ""
+            }
+        }
+        throw lastErr ?: IllegalStateException("browse failed")
+    }
+
+    private suspend fun browsePagedSongs(browseId: String, maxPages: Int = 2): List<GatewayClient.Song> {
+        val collected = LinkedHashMap<String, GatewayClient.Song>()
+        var root = browseJson(browseId, null)
+        val firstBatch = ArrayList<GatewayClient.Song>()
+        val targetNode: Any = root.optJSONObject("contents")
+            ?.optJSONObject("twoColumnBrowseResultsRenderer")
+            ?.optJSONObject("secondaryContents")
+            ?: root
+        collectSongsRecursive(targetNode, firstBatch)
+        firstBatch.forEach { if (it.videoId.isNotBlank()) collected.putIfAbsent(it.videoId, it) }
+
+        var cont = findContinuationToken(targetNode) ?: findContinuationToken(root)
+        var page = 1
+        while (!cont.isNullOrBlank() && page < maxPages) {
+            val nextRoot = runCatching { browseJson(null, cont) }.getOrNull() ?: break
+            val nextBatch = ArrayList<GatewayClient.Song>()
+            collectSongsRecursive(nextRoot, nextBatch)
+            var added = 0
+            nextBatch.forEach {
+                if (it.videoId.isNotBlank() && collected.putIfAbsent(it.videoId, it) == null) added++
+            }
+            if (added == 0) break
+            cont = findContinuationToken(nextRoot)
+            page++
+        }
+        return collected.values.toList()
     }
 
     /**
@@ -1161,6 +1393,115 @@ object YouTubeMusicClient {
         )
     }
 
+    private fun parsePersonalHomeShelves(root: JSONObject): List<GatewayClient.Song> {
+        val out = ArrayList<GatewayClient.Song>()
+        val seen = HashSet<String>()
+        val secList = root.optJSONObject("contents")
+            ?.optJSONObject("singleColumnBrowseResultsRenderer")
+            ?.optJSONArray("tabs")
+            ?.optJSONObject(0)
+            ?.optJSONObject("tabRenderer")
+            ?.optJSONObject("content")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents")
+            ?: findJsonArrayRecursive(root.optJSONObject("contents"), "contents")
+            ?: return out
+        val personalHints = listOf("listen again", "quick picks", "forgotten", "favorites", "favourites", "your ")
+        for (i in 0 until secList.length()) {
+            val section = secList.optJSONObject(i) ?: continue
+            val shelf = section.optJSONObject("musicCarouselShelfRenderer")
+                ?: section.optJSONObject("musicShelfRenderer")
+                ?: continue
+            val headerRuns = shelf.optJSONObject("header")
+                ?.optJSONObject("musicCarouselShelfBasicHeaderRenderer")
+                ?.optJSONObject("title")?.optJSONArray("runs")
+                ?: shelf.optJSONObject("title")?.optJSONArray("runs")
+            val heading = runsText(headerRuns).trim().lowercase(Locale.US)
+            if (heading.isNotBlank() && personalHints.none { heading.contains(it) }) continue
+            val items = ArrayList<GatewayClient.Song>()
+            collectSongsRecursive(shelf, items)
+            items.forEach { if (it.videoId.isNotBlank() && seen.add(it.videoId)) out.add(it) }
+        }
+        return out
+    }
+
+    private fun collectPlaylistsRecursive(node: Any?, out: MutableList<YtmPlaylist>) {
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("musicTwoRowItemRenderer")?.let { r ->
+                    parsePlaylistTwoRow(r)?.let(out::add)
+                    return
+                }
+                node.optJSONObject("musicResponsiveListItemRenderer")?.let { r ->
+                    parsePlaylistResponsiveRow(r)?.let(out::add)
+                    return
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    collectPlaylistsRecursive(node.opt(keys.next()), out)
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    collectPlaylistsRecursive(node.opt(i), out)
+                }
+            }
+        }
+    }
+
+    private fun parsePlaylistTwoRow(item: JSONObject): YtmPlaylist? {
+        val browseId = item.optJSONObject("navigationEndpoint")
+            ?.optJSONObject("browseEndpoint")
+            ?.optString("browseId")?.trim()
+            ?.takeIf { it.isPlaylistBrowseId() }
+            ?: return null
+        val title = runsText(item.optJSONObject("title")?.optJSONArray("runs")).trim()
+        if (title.isBlank()) return null
+        val subtitle = runsText(item.optJSONObject("subtitle")?.optJSONArray("runs")).trim()
+        val thumb = extractHighResThumb(item.optJSONObject("thumbnailRenderer"))
+        return YtmPlaylist(id = browseId, title = title, subtitle = subtitle, image = thumb)
+    }
+
+    private fun parsePlaylistResponsiveRow(item: JSONObject): YtmPlaylist? {
+        val browseId = item.optJSONObject("navigationEndpoint")
+            ?.optJSONObject("browseEndpoint")
+            ?.optString("browseId")?.trim()
+            ?.takeIf { it.isPlaylistBrowseId() }
+            ?: return null
+        val flex = item.optJSONArray("flexColumns") ?: return null
+        val title = flexColumnText(flex.optJSONObject(0))
+        if (title.isBlank()) return null
+        val subtitle = flexColumnText(flex.optJSONObject(1))
+        val thumb = extractHighResThumb(item.optJSONObject("thumbnail"))
+        return YtmPlaylist(id = browseId, title = title, subtitle = subtitle, image = thumb)
+    }
+
+    private fun String.isPlaylistBrowseId(): Boolean =
+        startsWith("VL") || startsWith("PL") || startsWith("OLAK") || startsWith("RDCLAK")
+
+    private fun findContinuationToken(node: Any?): String? {
+        when (node) {
+            is JSONObject -> {
+                node.optJSONObject("nextContinuationData")?.optString("continuation")
+                    ?.takeIf { it.isNotBlank() }?.let { return it }
+                node.optJSONObject("continuationCommand")?.optString("token")
+                    ?.takeIf { it.isNotBlank() }?.let { return it }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val found = findContinuationToken(node.opt(keys.next()))
+                    if (found != null) return found
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    val found = findContinuationToken(node.opt(i))
+                    if (found != null) return found
+                }
+            }
+        }
+        return null
+    }
+
     private fun collectSongsRecursive(node: Any?, out: MutableList<GatewayClient.Song>) {
         when (node) {
             is JSONObject -> {
@@ -1396,6 +1737,7 @@ object YouTubeMusicClient {
     private fun webRemixHeaders(visitorData: String): Map<String, String> = LinkedHashMap<String, String>().apply {
         put("User-Agent", USER_AGENT_WEB)
         put("Origin", "https://music.youtube.com")
+        put("X-Origin", "https://music.youtube.com")
         put("Referer", "https://music.youtube.com/")
         put("X-YouTube-Client-Name", WEB_REMIX_CLIENT_ID)
         put("X-YouTube-Client-Version", WEB_REMIX_VERSION)
