@@ -285,7 +285,7 @@ fun Modifier.ayxTopBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Modif
         // recomposition during gateway history sync) — the top strip is
         // only ~15% of the height, so this cuts the blur GPU cost ~6x
         // with identical visuals.
-        blurred.record(density, layoutDirection, IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1))) { drawLayer(content) }
+        blurred.record(this, layoutDirection, IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1))) { drawLayer(content) }
         blurred.renderEffect = BlurEffect(r, r, TileMode.Clamp)
 
         // 0. Sharp content below the strip: plain clipped layer draw,
