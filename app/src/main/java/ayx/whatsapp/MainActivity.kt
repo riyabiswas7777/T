@@ -702,6 +702,20 @@ open class MainActivity : FragmentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Splash-end smoothness: ask the panel for its native max refresh
+        // (90/120/144Hz) from the first frame. Some OEMs otherwise cap the
+        // app at 60Hz until a scroll/animation hints otherwise, which reads
+        // as splash lag on a high-refresh phone.
+        if (Build.VERSION.SDK_INT >= 30) {
+            runCatching {
+                val maxHz = display?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 0f
+                if (maxHz > 60f) {
+                    val lp = window.attributes
+                    lp.preferredRefreshRate = maxHz
+                    window.attributes = lp
+                }
+            }
+        }
         installSplashScreen()
         super.onCreate(savedInstanceState)
         // Lock edge-to-edge before adding the splash view so system bars never resize host mid-intro.
@@ -729,18 +743,32 @@ open class MainActivity : FragmentActivity() {
             context = this,
             onFinished = {
                 host.removeView(it)
-                content.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
+                // Defer dropping the pre-warm hardware layer by a few
+                // frames: removing it re-rasters the whole Compose tree,
+                // and doing that in the same frame as the intro removal +
+                // showingIntro flip was a visible end-of-splash hitch.
+                val dropLayer = object : android.view.Choreographer.FrameCallback {
+                    var left = 3
+                    override fun doFrame(frameTimeNanos: Long) {
+                        if (--left <= 0) {
+                            content.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
+                        } else {
+                            android.view.Choreographer.getInstance().postFrameCallback(this)
+                        }
+                    }
+                }
+                android.view.Choreographer.getInstance().postFrameCallback(dropLayer)
                 content.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                 showingIntro = false
                 splashExitDone.complete(Unit)
             },
             onRevealStart = {
-                content.alpha = 0f
-                content.animate()
-                    .alpha(1f)
-                    .setDuration(340L)
-                    .setInterpolator(android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f))
-                    .start()
+                // No content fade-in: the chat list is already rasterized
+                // behind the opaque intro, so the intro's own alpha fade
+                // IS the dissolve. Animating a second full-screen layer's
+                // alpha at the same time only doubles the compositor work
+                // during the exact frames that must stay at native refresh.
+                content.alpha = 1f
             },
             onLettersComplete = {
                 lettersDone.complete(Unit)
@@ -817,6 +845,10 @@ open class MainActivity : FragmentActivity() {
             IosSelectionSettings.init(applicationContext)
             TranslateStore.init(applicationContext)
             ChatPhotos.init(applicationContext)
+            // Seed the paired-session flag here (IO) so the first
+            // composition never reads/parses creds.json on the main
+            // thread during the splash hold/exit window.
+            ayxLocalPairedSeed = localPairedSession(applicationContext, AccountStore.active().authDir)
         }
         locked = ProtectionStore.enabled(this)
         contentOpened = !locked
@@ -864,7 +896,7 @@ open class MainActivity : FragmentActivity() {
                             agreed = true
                             registerAyxInstallation(ctx)
                         }
-                        else GatewayApp(updateBlur = pendingUpdateInfo.value != null, promptPermissions = !introVisible && !locked)
+                        else GatewayApp(updateBlur = pendingUpdateInfo.value != null, promptPermissions = !introVisible && !locked, introVisible = introVisible)
                     }
                     // v271 Orion ThemeReveal — washes the new theme in from
                     // the tap point on theme / palette changes.
@@ -896,7 +928,10 @@ open class MainActivity : FragmentActivity() {
             waitForDrawnFrames(content, frames = 4)
             intro.contentReady()
             withTimeoutOrNull(900L) { splashExitDone.await() }
-            delay(320L)
+            // 650ms (was 320ms): libnode load + Node process start are
+            // CPU-heavy; starting them while the user is still seeing the
+            // exit settle / first scroll frames read as end-of-splash lag.
+            delay(650L)
         }
 
         // Phase 2 (after exit transition settles cleanly): load libnode.so, integrity, avatars & daemon.
@@ -915,13 +950,18 @@ open class MainActivity : FragmentActivity() {
                 nm.deleteNotificationChannel("wagw_engine")
                 nm.deleteNotificationChannel("wagw_engine_min")
             }
+            pendingCrashReport.value = CrashReporter.pending(applicationContext)
+        }
+        // Avatar warm (32 decodes) + update fetch staggered well past the
+        // splash exit so they never compete with the first frames.
+        lifecycleScope.launch(Dispatchers.IO) {
+            delay(1600L)
             val recent = HashMap<String, Long>()
             for (c in chats) recent[c.jid] = c.lastTs
             for (m in msgs) recent[m.chat] = maxOf(recent[m.chat] ?: 0, m.ts)
             val visible = recent.entries.sortedByDescending { it.value }.take(32).map { it.key }
             val own = AccountStore.active().number?.let { "$it@s.whatsapp.net" }
             ChatPhotos.warm(GatewayClient.activePort, visible.asReversed() + listOfNotNull(own))
-            pendingCrashReport.value = CrashReporter.pending(applicationContext)
             runCatching {
                 val info = AyxUpdate.fetch()
                 if (info != null && info.versionCode > AyxUpdate.installedVersionCode(this@MainActivity)) {
@@ -1635,6 +1675,10 @@ private var ayxAppOpenSendDone = false
 // The empty state is shown after the first messages/chats fetch completes.
 private val ayxChatsFirstLoadDone = mutableStateOf(false)
 
+// Seeded on Dispatchers.IO in initializeApplication (phase 1) before the
+// first composition; GatewayApp reads this instead of touching disk.
+@Volatile private var ayxLocalPairedSeed = false
+
 // v297: instant chat list from the local disk cache (ChatCache) — the
 // chats NO LONGER reload from the network on every launch.
 // ayxChatsCacheReady: the disk-cache read finished (empty or not).
@@ -1649,7 +1693,7 @@ private var ayxPollLoaded = false
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
-fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true) {
+fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, introVisible: Boolean = false) {
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
 
@@ -1661,7 +1705,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true) {
     // v198: read once synchronously at startup (creds.json is tiny) so a
     // fresh boot with restored creds goes straight to Restoring instead
     // of flashing "Generating QR…" until the first poll returns.
-    var localPaired by remember { mutableStateOf(localPairedSession(ctx)) }
+    var localPaired by remember { mutableStateOf(ayxLocalPairedSeed) }
     // Allow a short startup grace period before offering a gateway restart.
     var gatewayDownLong by remember { mutableStateOf(false) }
     // v304: the session is "active" for UI purposes when the gateway says
@@ -1803,7 +1847,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true) {
     val optimistic = remember { mutableStateListOf<OptMsg>() }
     // S4: media uploads in progress — shown with progress in the chat.
     val uploading = remember { mutableStateListOf<UploadingMedia>() }
-    val vvLocal = remember { mutableStateListOf<GatewayClient.Msg>().apply { addAll(VvLocal.load(ctx)) } }
+    val vvLocal = remember { mutableStateListOf<GatewayClient.Msg>() }
+    LaunchedEffect(Unit) {
+        // Disk read + JSON parse — never in the first composition
+        // (it ran on the main thread during the splash exit window).
+        val loaded = withContext(Dispatchers.IO) { runCatching { VvLocal.load(ctx) }.getOrDefault(emptyList()) }
+        if (loaded.isNotEmpty()) vvLocal.addAll(loaded)
+    }
     val dpCache = remember(ChatPhotos.generation) { mutableStateMapOf<String, ImageBitmap?>() }
     val previewCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
 
@@ -1987,8 +2037,15 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true) {
         }
     }
     fun loadWallpaper() {
-        val f = File(ctx.filesDir, "wallpaper.jpg")
-        wallpaper = if (f.exists()) runCatching { decodeScaled(f.absolutePath, 1440)?.asImageBitmap() }.getOrNull() else null
+        // Decode on IO: this used to decode a 1440px JPEG on the MAIN
+        // thread inside LaunchedEffect at first composition — a tens-of-ms
+        // block landing exactly in the splash hold/exit window.
+        scope.launch {
+            val f = File(ctx.filesDir, "wallpaper.jpg")
+            wallpaper = if (f.exists()) withContext(Dispatchers.IO) {
+                runCatching { decodeScaled(f.absolutePath, 1440)?.asImageBitmap() }.getOrNull()
+            } else null
+        }
     }
     LaunchedEffect(Unit) { loadWallpaper() }
     // v207: old chat TakePicture launcher removed — in-app CameraX camera is used now.
@@ -2164,8 +2221,18 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true) {
     var chatWp by remember { mutableStateOf<ImageBitmap?>(null) }
     fun loadChatWp(jid: String?) {
         val perChat = jid?.let { File(ctx.filesDir, "wp_${it.hashCode()}.jpg") }
-        val f = if (perChat != null && perChat.exists()) perChat else File(ctx.filesDir, "wallpaper.jpg")
-        chatWp = if (f.exists()) runCatching { decodeScaled(f.absolutePath, 1440)?.asImageBitmap() }.getOrNull() else null
+        if (perChat == null || !perChat.exists()) {
+            // Same file as the home wallpaper — reuse the already-decoded
+            // bitmap instead of decoding the same 1440px JPEG a second
+            // time on the main thread at startup.
+            chatWp = wallpaper
+            return
+        }
+        scope.launch {
+            chatWp = withContext(Dispatchers.IO) {
+                runCatching { decodeScaled(perChat.absolutePath, 1440)?.asImageBitmap() }.getOrNull()
+            }
+        }
     }
     val chatWallpaperPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         val jid = openChat
@@ -3716,7 +3783,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true) {
                 }
                 else -> {
                     val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp
-                    Box(Modifier.fillMaxSize().ayxTopBlur(homeTopBlurH, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp())) {
+                    // Top blur OFF while the intro is up: ayxTopBlur
+                    // re-records the full screen into two graphics layers
+                    // + a BlurEffect + two saveLayers EVERY frame. Running
+                    // that under the splash crossfade blew the 120Hz frame
+                    // budget and dropped frames at the end of the splash.
+                    // It switches on the frame the intro leaves.
+                    Box(Modifier.fillMaxSize().ayxTopBlur(homeTopBlurH, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value && !introVisible, AyxHeaderSettings.radiusDp())) {
                     ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
                     ayxSnippet = ayxSnippet,
                     listPresence = listPresence,
