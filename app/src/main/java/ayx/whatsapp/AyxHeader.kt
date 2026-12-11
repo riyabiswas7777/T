@@ -54,6 +54,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 
 /**
@@ -278,12 +279,26 @@ fun Modifier.ayxTopBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Modif
         }
         val w = size.width
         val r = maxRadius.toPx().coerceAtLeast(10f)
-        blurred.record { drawLayer(content) }
+        // Boot-lag fix: the blurred layer is STRIP-sized, not full-screen.
+        // Before, the blur RenderEffect + both saveLayers processed the
+        // whole 1080x2400 surface every frame (scroll + every poll
+        // recomposition during gateway history sync) — the top strip is
+        // only ~15% of the height, so this cuts the blur GPU cost ~6x
+        // with identical visuals.
+        blurred.record(density, layoutDirection, IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1))) { drawLayer(content) }
         blurred.renderEffect = BlurEffect(r, r, TileMode.Clamp)
 
-        // 1. Sharp content: cut out top 0..38% and smoothly fade in from 38%..100%
+        // 0. Sharp content below the strip: plain clipped layer draw,
+        // no saveLayer at all.
         drawIntoCanvas { canvas ->
-            canvas.saveLayer(Rect(0f, 0f, size.width, size.height), Paint())
+            canvas.save()
+            canvas.clipRect(Rect(0f, h, w, size.height))
+            drawLayer(content)
+            canvas.restore()
+        }
+        // 1. Sharp content in the strip: cut out top 0..38% and smoothly fade in from 38%..100%
+        drawIntoCanvas { canvas ->
+            canvas.saveLayer(Rect(0f, 0f, w, h), Paint())
             drawLayer(content)
             drawRect(
                 Brush.verticalGradient(
