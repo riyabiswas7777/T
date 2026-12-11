@@ -942,11 +942,11 @@ open class MainActivity : FragmentActivity() {
         // Avatar warm (32 decodes) + update fetch staggered well past the
         // splash exit so they never compete with the first frames.
         lifecycleScope.launch(Dispatchers.IO) {
-            delay(1600L)
+            delay(6000L)
             val recent = HashMap<String, Long>()
             for (c in chats) recent[c.jid] = c.lastTs
             for (m in msgs) recent[m.chat] = maxOf(recent[m.chat] ?: 0, m.ts)
-            val visible = recent.entries.sortedByDescending { it.value }.take(32).map { it.key }
+            val visible = recent.entries.sortedByDescending { it.value }.take(20).map { it.key }
             val own = AccountStore.active().number?.let { "$it@s.whatsapp.net" }
             ChatPhotos.warm(GatewayClient.activePort, visible.asReversed() + listOfNotNull(own))
             runCatching {
@@ -1666,6 +1666,16 @@ private val ayxChatsFirstLoadDone = mutableStateOf(false)
 // first composition; GatewayApp reads this instead of touching disk.
 @Volatile private var ayxLocalPairedSeed = false
 
+// Boot-quiet window: the first ~12s after process start are when Node +
+// Baileys history sync saturate CPU while the user is trying to scroll.
+// Non-essential work (presence rotation, network DP fetch, status media
+// prefetch, offscreen Status page composition) waits this out; the poll
+// data fetch is coalesced inside it. Nothing is removed — it all still
+// runs, just not on top of the first interaction frames.
+private val ayxProcessStartMs = android.os.SystemClock.elapsedRealtime()
+private fun ayxBootQuiet(): Boolean =
+    android.os.SystemClock.elapsedRealtime() - ayxProcessStartMs < 12_000L
+
 // v297: instant chat list from the local disk cache (ChatCache) — the
 // chats NO LONGER reload from the network on every launch.
 // ayxChatsCacheReady: the disk-cache read finished (empty or not).
@@ -1869,6 +1879,12 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // an attachment staged in one chat must NEVER follow you into another chat → drop it whenever the open chat changes
     LaunchedEffect(openChat) { pendingMedia = null; sendViewOnce = false; pendingBatch = emptyList() }
     var chatsPage by remember { mutableStateOf(0) }
+    // Boot-quiet: the Status page stays uncomposed during the first 12s
+    // (beyondViewportPageCount 0) so its rows/thumbs/avatars do not
+    // compete with the chat list's first frames; it composes on first
+    // swipe, and stays composed after the window (count back to 1).
+    var bootQuietDone by remember { mutableStateOf(!ayxBootQuiet()) }
+    LaunchedEffect(Unit) { if (!bootQuietDone) { delay(12_500L); bootQuietDone = true } }
     // Home chat-list scroll state lives HERE (app level, never leaves the
     // composition): the list unmounts while a chat is open, and a state
     // remembered inside ChatList reset the scroll to the top on every
@@ -2266,6 +2282,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // A full cycle for 40 chats is ~60 s + 5 s pause; online/offline and
     // last seen change slowly, so that freshness is enough for the list.
     LaunchedEffect(openChat) {
+        // Boot-quiet: presence requests compete with Baileys history sync
+        // for gateway + CPU during the first seconds; rows fill in after.
+        if (listPresence.isEmpty()) { while (ayxBootQuiet() && openChat == null) delay(1000L) }
         while (openChat == null) {
             val targets = messages.groupBy { it.chat }
                 .filterKeys { it.endsWith("@s.whatsapp.net") }
@@ -2419,6 +2438,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         var toldRelogin = false
         var lastFetchedDataRev = -1   // v304: gateway data revision of the last messages/chats fetch (see the dataRev gate below)
         var lastContactsSyncAt = 0L
+        var lastDataFetchAt = 0L
         var unreachableSince = 0L   // v198: start of the current unbroken "gateway unreachable" window
         var autoRestartDone = false // v236: auto-restart once when gateway down >45s (v195 gate blocks in-process restart)
         while (true) {
@@ -2513,7 +2533,16 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 // Messages + full chat list fetched IN PARALLEL (they were serial,
                 // doubling the poll cycle and delaying tick updates after sends).
                 // Chat-list failure must never kill the poll; the last good list persists.
-                if (status.dataRev == 0 || status.dataRev != lastFetchedDataRev || chats.isEmpty() || messages.isEmpty()) {
+                // Boot-quiet coalescing: during history sync dataRev moves
+                // every second, and every fetch assigns new lists ->
+                // home-rows rebuild + chat-list recompose + top-blur redraw
+                // on top of Node/Baileys CPU. Inside the first 12s, fetch
+                // data at most once per 2.5s (latest rev is picked up next
+                // cycle; nothing is lost, messages land <=2.5s later).
+                val fetchDue = !ayxBootQuiet() || chats.isEmpty() || messages.isEmpty() ||
+                    System.currentTimeMillis() - lastDataFetchAt >= 2_500L
+                if (fetchDue && (status.dataRev == 0 || status.dataRev != lastFetchedDataRev || chats.isEmpty() || messages.isEmpty())) {
+                    lastDataFetchAt = System.currentTimeMillis()
                     val msgDeferred = async(Dispatchers.IO) { GatewayClient.getMessagesOrNull() }
                     val chatsDeferred = async(Dispatchers.IO) { GatewayClient.getChatsOrNull() }
                     val statusesDeferred = if (status.registered) async(Dispatchers.IO) { runCatching { GatewayClient.getStatuses() }.getOrNull() } else null
@@ -2541,7 +2570,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         val mergedStatuses = if (freshStatuses.isNotEmpty()) StatusData.merge(freshStatuses) else StatusData.load()
                         if (mergedStatuses != statuses) {
                             statuses = mergedStatuses
-                            StatusMediaCache.prefetch(ctx, statuses)
+                            // Boot-quiet: status media downloads wait; the
+                            // Status page load prefetches when opened.
+                            if (!ayxBootQuiet()) StatusMediaCache.prefetch(ctx, statuses)
                         }
                     }
                     syncPushNamesIntoStore(freshMsgs ?: emptyList(), freshChats ?: emptyList())
@@ -3780,6 +3811,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
                     ayxSnippet = ayxSnippet,
                     listPresence = listPresence,
+                    beyondViewport = if (bootQuietDone || chatsPage == 1) 1 else 0,
                     searchMode = searchMode,
                     onSearchQuery = { searchQuery = it },
                     chatListState = homeChatListState,
@@ -4116,7 +4148,16 @@ internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBi
         val epoch = ChatPhotos.generation
         if (dp == null) {
             suspend fun load(): ImageBitmap? {
-                val bytes = GatewayClient.dpBytesOn(port, normJid) ?: return null
+                // Disk first (instant, no gateway load). A network DP fetch
+                // during boot competes with Baileys history sync for the
+                // gateway and CPU — every visible row was firing one.
+                // Missing DPs fetch after the boot-quiet window instead;
+                // the placeholder shows meanwhile.
+                val disk = withContext(Dispatchers.IO) { ChatPhotos.read(port, normJid) }
+                val bytes = disk ?: run {
+                    while (ayxBootQuiet()) delay(1000L)
+                    GatewayClient.dpBytesOn(port, normJid)
+                } ?: return null
                 return withContext(Dispatchers.Default) { ChatPhotos.decode(port, normJid, bytes, epoch) }
             }
             var image = load()
@@ -10772,7 +10813,7 @@ private fun NewChatScreen(contacts: List<DeviceContact>, loading: Boolean, dpCac
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, pickerOpen: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}, listPresence: Map<String, GatewayClient.Presence> = emptyMap(), onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}) {
+private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, pickerOpen: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}, listPresence: Map<String, GatewayClient.Presence> = emptyMap(), beyondViewport: Int = 1, onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}) {
     val pager = rememberPagerState(initialPage = page) { 2 }
     // content scrolls BEHIND the glass header (topInset) and the floating bottom nav (bottom)
     val contentPad = androidx.compose.foundation.layout.PaddingValues(top = topInset + 6.dp, bottom = 118.dp)
@@ -10799,7 +10840,7 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
     // frequency are unchanged.
     // v268: same as ChatList — blur the pager ONLY while the update
     // dialog is up (updateBlurDp > 0), never on a plain remount.
-    HorizontalPager(state = pager, beyondViewportPageCount = 1, modifier = Modifier.fillMaxSize().then(if (updateBlurDp > 0.dp) Modifier.blur(updateBlurDp) else Modifier)) { pg ->
+    HorizontalPager(state = pager, beyondViewportPageCount = beyondViewport, modifier = Modifier.fillMaxSize().then(if (updateBlurDp > 0.dp) Modifier.blur(updateBlurDp) else Modifier)) { pg ->
         // Tab-switch settle: the newly active page animates with the chosen
         // Animation Style (not just a fade) so the setting visibly applies
         // on the home tabs. graphicsLayer-only (no layout change), skipped
