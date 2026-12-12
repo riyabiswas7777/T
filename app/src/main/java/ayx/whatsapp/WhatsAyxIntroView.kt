@@ -340,8 +340,10 @@ internal class WhatsAyxIntroView(
         onRevealStart?.invoke()
         animate()
             .alpha(0f)
-            .setDuration(280L)
-            .setInterpolator(PathInterpolator(0.22f, 1f, 0.36f, 1f))
+            .scaleX(1.035f)
+            .scaleY(1.035f)
+            .setDuration(240L)
+            .setInterpolator(PathInterpolator(0.23f, 1f, 0.32f, 1f))
             .withLayer()
             .withEndAction { onFinished(this) }
             .start()

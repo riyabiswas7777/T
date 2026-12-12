@@ -52,7 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -436,13 +436,12 @@ fun Modifier.ayxGlassBubble(
     glarePhase: () -> Float = { 0f },
 ): Modifier = this
     .clip(shape)
-    .drawWithContent {
+    .drawWithCache {
         val mode = GlassBubblesStore.glassMode.intValue
         val alpha = GlassBubblesStore.effectiveTintAlpha(fromMe)
         val vib = GlassBubblesStore.vibrancy.intValue
         val vibBoost = 1f + vib * 0.14f
 
-        // 1. Vibrancy-adjusted translucent glass fill
         val boostedBase = Color(
             red = (baseColor.red * vibBoost).coerceIn(0f, 1f),
             green = (baseColor.green * vibBoost).coerceIn(0f, 1f),
@@ -457,133 +456,135 @@ fun Modifier.ayxGlassBubble(
                 is Outline.Generic -> addPath(outline.path)
             }
         }
+        val w = size.width
+        val h = size.height
 
-        clipPath(clipPathObj) {
-            drawRect(boostedBase)
+        var iosVertBrush: Brush? = null
+        var iosPrismBrush: Brush? = null
+        var iosBevelBrush: Brush? = null
+        var iosBevelStroke: Stroke? = null
+        var tgBrush: Brush? = null
+        var blurBrush: Brush? = null
 
-            // 2. Mode-specific glass body gradient (refraction / frost / lens depth)
-            val w = size.width
-            val h = size.height
-            if (mode == 2) {
-                // Liquid Glass (iOS): crisp edge clarity + subtle lens depth + prism dispersion
+        when (mode) {
+            2 -> {
                 val refLevel = GlassBubblesStore.refraction.intValue
                 val clarity = GlassBubblesStore.iosClarity.intValue
                 val bevel = GlassBubblesStore.iosBevel.intValue
                 val disp = GlassBubblesStore.iosDispersion.intValue
-
                 val topHighlightAlpha = (0.14f + clarity * 0.05f + refLevel * 0.03f).coerceAtMost(0.38f)
                 val bottomDepthAlpha = (0.06f + bevel * 0.03f).coerceAtMost(0.22f)
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = topHighlightAlpha),
-                            Color.Transparent,
-                            Color.Black.copy(alpha = bottomDepthAlpha),
-                        )
+                iosVertBrush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = topHighlightAlpha),
+                        Color.Transparent,
+                        Color.Black.copy(alpha = bottomDepthAlpha),
                     )
                 )
-
-                // Prism dispersion rim along top-left & bottom-right
                 if (disp > 0) {
                     val prismAlpha = (0.06f * disp).coerceAtMost(0.24f)
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color(0xFF64D2FF).copy(alpha = prismAlpha),
-                                Color.Transparent,
-                                Color(0xFFFF66C4).copy(alpha = prismAlpha * 0.85f),
-                            ),
-                            start = Offset.Zero,
-                            end = Offset(w, h),
-                        )
-                    )
-                }
-
-                // Inner bevel sheen
-                if (bevel > 0) {
-                    val bevelStroke = (0.8f + bevel * 0.7f).dp.toPx()
-                    drawOutline(
-                        outline = outline,
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.22f + clarity * 0.04f),
-                                Color.Transparent,
-                                Color.White.copy(alpha = 0.08f),
-                            ),
-                            start = Offset.Zero,
-                            end = Offset(w, h),
+                    iosPrismBrush = Brush.linearGradient(
+                        colors = listOf(
+                            Color(0xFF64D2FF).copy(alpha = prismAlpha),
+                            Color.Transparent,
+                            Color(0xFFFF66C4).copy(alpha = prismAlpha * 0.85f),
                         ),
-                        style = Stroke(width = bevelStroke),
+                        start = Offset.Zero,
+                        end = Offset(w, h),
                     )
                 }
-            } else if (mode == 1) {
-                // Liquid Glass (TG): soft internal lens reflection
+                if (bevel > 0) {
+                    iosBevelStroke = Stroke(width = (0.8f + bevel * 0.7f).dp.toPx())
+                    iosBevelBrush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.White.copy(alpha = 0.22f + clarity * 0.04f),
+                            Color.Transparent,
+                            Color.White.copy(alpha = 0.08f),
+                        ),
+                        start = Offset.Zero,
+                        end = Offset(w, h),
+                    )
+                }
+            }
+            1 -> {
                 val refLevel = GlassBubblesStore.refraction.intValue
                 val soft = GlassBubblesStore.liquidBlur.intValue
                 val sheen = (0.10f + refLevel * 0.04f).coerceAtMost(0.28f)
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = sheen),
-                            Color.White.copy(alpha = 0.02f * soft),
-                            Color.Black.copy(alpha = 0.08f),
-                        ),
-                        start = Offset(0f, 0f),
-                        end = Offset(w * 0.8f, h),
-                    )
+                tgBrush = Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = sheen),
+                        Color.White.copy(alpha = 0.02f * soft),
+                        Color.Black.copy(alpha = 0.08f),
+                    ),
+                    start = Offset.Zero,
+                    end = Offset(w * 0.8f, h),
                 )
-            } else {
-                // Blur mode: clean frosted top-to-bottom sheen
+            }
+            else -> {
                 val blurLv = GlassBubblesStore.blur.intValue
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.08f + blurLv * 0.025f),
-                            Color.Transparent,
-                        )
+                blurBrush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.08f + blurLv * 0.025f),
+                        Color.Transparent,
                     )
                 )
             }
         }
 
-        // 3. Message text & inner content
-        drawContent()
+        val hasBorder = GlassBubblesStore.border.value
+        val borderStyleVal = GlassBubblesStore.borderStyle.intValue
+        val liveGlareVal = GlassBubblesStore.liveGlare.value
+        val borderStroke = if (hasBorder) Stroke(width = GlassBubblesStore.borderWidth.value.dp.toPx()) else null
+        val bColor = if (hasBorder) GlassBubblesStore.parsedBorderColor(accent, dark) else Color.Transparent
+        val bAlpha = if (!hasBorder) 0f else if (GlassBubblesStore.borderOpacityAuto.value) {
+            if (dark) 0.34f else 0.45f
+        } else {
+            (GlassBubblesStore.borderOpacity.intValue / 100f).coerceIn(0f, 1f)
+        }
+        val glareColors = if (hasBorder && borderStyleVal == 0) {
+            listOf(
+                bColor.copy(alpha = (bAlpha * 1.35f).coerceAtMost(0.95f)),
+                bColor.copy(alpha = (bAlpha * 0.25f)),
+                bColor.copy(alpha = (bAlpha * 0.9f).coerceAtMost(0.85f)),
+            )
+        } else emptyList()
+        val staticGlareBrush = if (hasBorder && borderStyleVal == 0 && !liveGlareVal) {
+            val cx = w * 0.5f; val cy = h * 0.5f
+            val dx = cos(0.65f) * w * 0.6f; val dy = sin(0.65f) * h * 0.6f
+            Brush.linearGradient(colors = glareColors, start = Offset(cx - dx, cy - dy), end = Offset(cx + dx, cy + dy))
+        } else null
+        val solidBorderCol = if (hasBorder && borderStyleVal != 0) bColor.copy(alpha = bAlpha) else Color.Transparent
 
-        // 4. Outer glass border / live glare
-        if (GlassBubblesStore.border.value) {
-            val strokePx = GlassBubblesStore.borderWidth.value.dp.toPx()
-            val bColor = GlassBubblesStore.parsedBorderColor(accent, dark)
-            val bAlpha = if (GlassBubblesStore.borderOpacityAuto.value) {
-                if (dark) 0.34f else 0.45f
-            } else {
-                (GlassBubblesStore.borderOpacity.intValue / 100f).coerceIn(0f, 1f)
+        onDrawWithContent {
+            clipPath(clipPathObj) {
+                drawRect(boostedBase)
+                if (iosVertBrush != null) {
+                    drawRect(brush = iosVertBrush)
+                    if (iosPrismBrush != null) drawRect(brush = iosPrismBrush)
+                    if (iosBevelBrush != null && iosBevelStroke != null) {
+                        drawOutline(outline = outline, brush = iosBevelBrush, style = iosBevelStroke)
+                    }
+                } else if (tgBrush != null) {
+                    drawRect(brush = tgBrush)
+                } else if (blurBrush != null) {
+                    drawRect(brush = blurBrush)
+                }
             }
-
-            if (GlassBubblesStore.borderStyle.intValue == 0) {
-                val angle = if (GlassBubblesStore.liveGlare.value) glarePhase() else 0.65f
-                val cx = size.width * 0.5f
-                val cy = size.height * 0.5f
-                val dx = cos(angle) * size.width * 0.6f
-                val dy = sin(angle) * size.height * 0.6f
-                drawOutline(
-                    outline = outline,
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            bColor.copy(alpha = (bAlpha * 1.35f).coerceAtMost(0.95f)),
-                            bColor.copy(alpha = (bAlpha * 0.25f)),
-                            bColor.copy(alpha = (bAlpha * 0.9f).coerceAtMost(0.85f)),
-                        ),
-                        start = Offset(cx - dx, cy - dy),
-                        end = Offset(cx + dx, cy + dy),
-                    ),
-                    style = Stroke(width = strokePx),
-                )
-            } else {
-                drawOutline(
-                    outline = outline,
-                    color = bColor.copy(alpha = bAlpha),
-                    style = Stroke(width = strokePx),
-                )
+            drawContent()
+            if (hasBorder && borderStroke != null) {
+                if (borderStyleVal == 0) {
+                    val brush = staticGlareBrush ?: run {
+                        val angle = glarePhase()
+                        val cx = w * 0.5f
+                        val cy = h * 0.5f
+                        val dx = cos(angle) * w * 0.6f
+                        val dy = sin(angle) * h * 0.6f
+                        Brush.linearGradient(colors = glareColors, start = Offset(cx - dx, cy - dy), end = Offset(cx + dx, cy + dy))
+                    }
+                    drawOutline(outline = outline, brush = brush, style = borderStroke)
+                } else {
+                    drawOutline(outline = outline, color = solidBorderCol, style = borderStroke)
+                }
             }
         }
     }

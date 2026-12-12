@@ -10,9 +10,10 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -77,22 +78,26 @@ fun WhatsAyxTheme(content: @Composable () -> Unit) {
     } else {
         ThemeStore.accentColor()
     }
-    val scheme = lookFeelScheme(
-        theme = theme,
-        palette = palette,
-        materialYou = LookFeelStore.materialYou.value,
-        accent = accent,
-        ctx = appCtx,
-        dark = dark,
-    )
-    val perfHigh = LookFeelStore.resolvedPerf(appCtx) == "boost" || LookFeelStore.smoothMotion.value
-    val appTypo = FontStore.typographyFor(FontStore.appFamily(appCtx))
+    val materialYou = LookFeelStore.materialYou.value
+    val scheme = remember(theme, palette.id, materialYou, accent, dark) {
+        lookFeelScheme(
+            theme = theme,
+            palette = palette,
+            materialYou = materialYou,
+            accent = accent,
+            ctx = appCtx,
+            dark = dark,
+        )
+    }
+    val perfHigh = LookFeelStore.resolvedPerf(appCtx) != "lite" || LookFeelStore.smoothMotion.value
+    val appFam = FontStore.appFamily(appCtx)
+    val appTypo = remember(appFam) { FontStore.typographyFor(appFam) }
     CompositionLocalProvider(LocalUiStyle provides rememberUiStyle()) {
         MaterialTheme(colorScheme = scheme, typography = appTypo, shapes = rememberUiShapes()) {
             val view = LocalView.current
             val windowBgArgb = MaterialTheme.colorScheme.background.toArgb()
-            SideEffect {
-                val activity = view.context as? Activity ?: return@SideEffect
+            LaunchedEffect(view, dark, windowBgArgb, perfHigh) {
+                val activity = view.context as? Activity ?: return@LaunchedEffect
                 val window = activity.window
                 WindowCompat.setDecorFitsSystemWindows(window, false)
                 window.setBackgroundDrawable(ColorDrawable(windowBgArgb))
@@ -108,11 +113,14 @@ fun WhatsAyxTheme(content: @Composable () -> Unit) {
                 }
                 try {
                     val attrs = window.attributes
-                    attrs.preferredRefreshRate = if (perfHigh) {
+                    val targetHz = if (perfHigh) {
                         val dm = view.context.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
                         dm?.getDisplay(Display.DEFAULT_DISPLAY)?.supportedModes?.maxOfOrNull { it.refreshRate } ?: 0f
                     } else 0f
-                    window.attributes = attrs
+                    if (attrs.preferredRefreshRate != targetHz) {
+                        attrs.preferredRefreshRate = targetHz
+                        window.attributes = attrs
+                    }
                 } catch (_: Exception) { }
             }
             content()

@@ -95,6 +95,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 
@@ -321,9 +322,10 @@ private object GlyphSlotMap {
     fun glyphFor(vector: ImageVector): String? = MAP[vector]
 }
 
-/** Decodes the embedded base64 glyphs once and caches the bitmaps. */
+/** Decodes the embedded base64 glyphs once and caches the bitmaps + Compose ImageBitmaps. */
 object PackGlyphStore {
     private val cache = HashMap<String, Bitmap?>()
+    private val imgCache = HashMap<String, ImageBitmap?>()
 
     fun bitmap(pack: IconPackStyle, slot: String): Bitmap? {
         val key = "${pack.id}:$slot"
@@ -336,6 +338,16 @@ object PackGlyphStore {
             }.getOrNull()
             cache[key] = decoded
             return decoded
+        }
+    }
+
+    fun imageBitmap(pack: IconPackStyle, slot: String): ImageBitmap? {
+        val key = "${pack.id}:$slot"
+        synchronized(imgCache) {
+            if (imgCache.containsKey(key)) return imgCache[key]
+            val img = bitmap(pack, slot)?.asImageBitmap()
+            imgCache[key] = img
+            return img
         }
     }
 }
@@ -380,12 +392,13 @@ fun PackGlyph(
     modifier: Modifier = Modifier,
     tint: Color = LocalContentColor.current,
 ) {
-    val bmp = remember(pack.id, slot) { PackGlyphStore.bitmap(pack, slot) } ?: return
+    val bmp = remember(pack.id, slot) { PackGlyphStore.imageBitmap(pack, slot) } ?: return
+    val cf = remember(pack.renderMode, tint) { colorFilterFor(pack.renderMode, tint) }
     Image(
-        bitmap = bmp.asImageBitmap(),
+        bitmap = bmp,
         contentDescription = contentDescription,
         modifier = modifier,
-        colorFilter = colorFilterFor(pack.renderMode, tint),
+        colorFilter = cf,
         filterQuality = FilterQuality.None,
     )
 }
@@ -419,16 +432,17 @@ fun AyxIcon(
     val pack = IconPackRegistry.pack(styleId)
     val slot = if (pack != null) GlyphSlotMap.glyphFor(imageVector) else null
     val bmp = remember(styleId, slot) {
-        if (pack != null && slot != null) PackGlyphStore.bitmap(pack, slot) else null
+        if (pack != null && slot != null) PackGlyphStore.imageBitmap(pack, slot) else null
     }
     if (pack == null || slot == null || bmp == null) {
         Icon(imageVector, contentDescription, modifier, tint)
     } else {
+        val cf = remember(pack.renderMode, tint) { colorFilterFor(pack.renderMode, tint) }
         Image(
-            bitmap = bmp.asImageBitmap(),
+            bitmap = bmp,
             contentDescription = contentDescription,
             modifier = modifier,
-            colorFilter = colorFilterFor(pack.renderMode, tint),
+            colorFilter = cf,
             filterQuality = FilterQuality.None,
         )
     }

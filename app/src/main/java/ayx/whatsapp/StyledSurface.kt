@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -126,7 +127,7 @@ private fun Modifier.neuShadow(shape: Shape, face: Color, dark: Boolean): Modifi
     }
     val light = if (dark) Color.White.copy(alpha = 0.10f) else Color.White
     val deep = if (dark) Color.Black.copy(alpha = 0.90f) else Color(0x44000000)
-    return this.drawBehind {
+    return this.drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
         val r = if (outline is Outline.Rounded) {
             val rr = outline.roundRect
@@ -134,13 +135,20 @@ private fun Modifier.neuShadow(shape: Shape, face: Color, dark: Boolean): Modifi
         } else 0f
         val blur = 10.dp.toPx()
         val off = 5.dp.toPx()
-        drawIntoCanvas { canvas ->
-            val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-            p.color = face.toArgb()
-            p.setShadowLayer(blur, -off, -off, light.toArgb())
-            canvas.nativeCanvas.drawRoundRect(0f, 0f, size.width, size.height, r, r, p)
-            p.setShadowLayer(blur, off, off, deep.toArgb())
-            canvas.nativeCanvas.drawRoundRect(0f, 0f, size.width, size.height, r, r, p)
+        val faceArgb = face.toArgb()
+        val lightPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = faceArgb
+            setShadowLayer(blur, -off, -off, light.toArgb())
+        }
+        val deepPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = faceArgb
+            setShadowLayer(blur, off, off, deep.toArgb())
+        }
+        onDrawBehind {
+            drawIntoCanvas { canvas ->
+                canvas.nativeCanvas.drawRoundRect(0f, 0f, size.width, size.height, r, r, lightPaint)
+                canvas.nativeCanvas.drawRoundRect(0f, 0f, size.width, size.height, r, r, deepPaint)
+            }
         }
     }
 }

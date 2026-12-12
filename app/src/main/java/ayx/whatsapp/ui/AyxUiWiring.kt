@@ -1,11 +1,12 @@
 package ayx.whatsapp.ui
 
 import ayx.whatsapp.AyxAnim
+import ayx.whatsapp.AyxMotion
+import ayx.whatsapp.LookFeelStore
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,16 +17,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
-import kotlinx.coroutines.delay
 
 /**
  * Wiring for the Settings → User Interface options.
@@ -91,45 +83,20 @@ fun ayxDialogAlpha(baseAlpha: Float = 1f): Float =
 fun <T> AyxAnimatedScreen(
     targetState: T,
     isChat: Boolean = false,
-    // v268: when true for the incoming target, the switch is instant (no
-    // enter/exit animation, no motion blur). Used for returning to the
-    // home chat list from Settings/Profile: the full-screen scale+fade
-    // ran on every return and the list inside the animating container
-    // dropped the first scroll gestures — read as a scroll "lock".
     instantWhenTarget: (T) -> Boolean = { false },
     content: @Composable (T) -> Unit,
 ) {
     val style = UiAnimationSettings.animationStyle.value
-    val motionBlur = UiAnimationSettings.motionBlurEnabled.value && !isChat
-    val instant = instantWhenTarget(targetState)
-    // Transient motion-blur: max radius at switch, decays to 0 over ~300ms.
-    // Skipped for chat screens (see isChat), for non-Zoom styles, and for
-    // instant targets (no transition = nothing to blur).
-    var blurActive by remember(targetState) { mutableStateOf(motionBlur && style == AnimationStyle.ZOOM && !instant) }
-    LaunchedEffect(targetState) {
-        if (motionBlur && style == AnimationStyle.ZOOM && !instant) {
-            blurActive = true
-            delay(300)
-            blurActive = false
-        } else {
-            blurActive = false
-        }
-    }
+    val disabled = LookFeelStore.disableAnimations.value
     AnimatedContent(
         targetState = targetState,
         transitionSpec = {
-            if (instantWhenTarget(targetState)) EnterTransition.None togetherWith ExitTransition.None
+            if (disabled || instantWhenTarget(targetState)) EnterTransition.None togetherWith ExitTransition.None
             else ayxTransitionFor(if (isChat) AnimationStyle.FADE else style)
         },
         label = "ayxScreen",
     ) { slotState ->
-        Box(
-            Modifier.then(
-                if (blurActive) Modifier.blur(AyxMotionBlurMaxRadius) else Modifier,
-            ),
-        ) {
-            content(slotState)
-        }
+        content(slotState)
     }
 }
 
@@ -147,45 +114,54 @@ fun AyxAnimatedScreen(
 @Composable
 internal fun StatusPageTransition(itemKey: Any, direction: Int, content: @Composable () -> Unit) {
     val style = UiAnimationSettings.animationStyle.value
+    val disabled = LookFeelStore.disableAnimations.value
     androidx.compose.runtime.key(itemKey) {
         val visible = remember {
-            androidx.compose.animation.core.MutableTransitionState(direction == 0 || style == AnimationStyle.NONE)
+            androidx.compose.animation.core.MutableTransitionState(disabled || direction == 0)
                 .apply { targetState = true }
+        }
+        val enterTransition = if (disabled) {
+            EnterTransition.None
+        } else if (direction != 0) {
+            // Directional left/right swipe across users always uses a snappy GPU slide + fade
+            slideInHorizontally(tween(185, easing = AyxMotion.EaseOutStrong)) { (direction * it * 0.36f).toInt() } +
+                fadeIn(tween(155, easing = AyxMotion.EaseOutStrong))
+        } else {
+            ayxTransitionFor(style, backwards = false).targetContentEnter
         }
         androidx.compose.animation.AnimatedVisibility(
             visibleState = visible,
-            enter = ayxTransitionFor(style, backwards = direction < 0).targetContentEnter,
+            enter = enterTransition,
             exit = ExitTransition.None,
         ) { content() }
     }
 }
 
 private fun ayxTransitionFor(style: AnimationStyle, backwards: Boolean = false): ContentTransform {
-    // v309: every style is now one of the COMPLETE_ANIMATION_A2Z.md transitions
-    // (200ms standard; fragment transitions 200ms alpha + 250ms translate).
-    val d = AyxAnim.DUR
+    val enterMs = 185
+    val exitMs = 135
+    val ease = AyxMotion.EaseOutStrong
     return when (style) {
-        // md m3_motion_fade_enter: scale 0.8 -> 1.0 + fade
-        AnimationStyle.ZOOM -> AyxAnim.fadeScaleEnter togetherWith AyxAnim.fadeScaleExit
-        // md fade_in / fade_out
-        AnimationStyle.FADE -> fadeIn(tween(d)) togetherWith fadeOut(tween(d))
-        // md slide_in_end / slide_out_start (translate + alpha)
-        AnimationStyle.SLIDE -> (slideInHorizontally(tween(d)) { if (backwards) -it else it } + fadeIn(tween(d))) togetherWith
-            (slideOutHorizontally(tween(d)) { -it } + fadeOut(tween(d)))
-        // md slide_in_bottom / slide_out_bottom (50%p + alpha)
-        AnimationStyle.SLIDE_UP -> AyxAnim.slideBottomEnter togetherWith AyxAnim.slideBottomExit
-        // md grow_fade_in_from_bottom-like scale 0.9 -> 1 + fade
-        AnimationStyle.SCALE -> (scaleIn(tween(d), initialScale = 0.9f) + fadeIn(tween(d))) togetherWith
-            (scaleOut(tween(d), targetScale = 0.9f) + fadeOut(tween(d)))
-        // md fade_in_fragments / fade_out_fragments: alpha 200 + translate 250 (40%p in, 60%p out)
-        AnimationStyle.FADE_SLIDE -> (slideInVertically(tween(250)) { (it * 0.4f).toInt() } + fadeIn(tween(d))) togetherWith
-            (fadeOut(tween(d)) + slideOutVertically(tween(250)) { (it * 0.6f).toInt() })
-        AnimationStyle.MD_FADE_SCALE -> AyxAnim.fadeScaleEnter togetherWith AyxAnim.fadeScaleExit
-        AnimationStyle.MD_SLIDE_BOTTOM -> AyxAnim.slideBottomEnter togetherWith AyxAnim.slideBottomExit
-        AnimationStyle.MD_SLIDE_END -> (slideInHorizontally(tween(d)) { (if (backwards) -it else it) / 2 } + fadeIn(tween(d))) togetherWith
-            (slideOutHorizontally(tween(d)) { -it / 2 } + fadeOut(tween(d)))
-        AnimationStyle.MD_FRAGMENT -> (slideInVertically(tween(250)) { (it * 0.4f).toInt() } + fadeIn(tween(d))) togetherWith
-            (fadeOut(tween(d)) + slideOutVertically(tween(250)) { (it * 0.6f).toInt() })
+        AnimationStyle.ZOOM, AnimationStyle.MD_FADE_SCALE ->
+            (scaleIn(tween(enterMs, easing = ease), initialScale = 0.93f) + fadeIn(tween(enterMs, easing = ease))) togetherWith
+                (scaleOut(tween(exitMs, easing = ease), targetScale = 0.96f) + fadeOut(tween(exitMs)))
+        AnimationStyle.FADE ->
+            fadeIn(tween(165, easing = ease)) togetherWith fadeOut(tween(exitMs))
+        AnimationStyle.SLIDE ->
+            (slideInHorizontally(tween(enterMs, easing = ease)) { ((if (backwards) -it else it) * 0.28f).toInt() } + fadeIn(tween(enterMs, easing = ease))) togetherWith
+                (slideOutHorizontally(tween(exitMs, easing = ease)) { (-it * 0.16f).toInt() } + fadeOut(tween(exitMs)))
+        AnimationStyle.SLIDE_UP, AnimationStyle.MD_SLIDE_BOTTOM ->
+            (slideInVertically(tween(enterMs, easing = ease)) { (it * 0.18f).toInt() } + fadeIn(tween(enterMs, easing = ease))) togetherWith
+                (slideOutVertically(tween(exitMs, easing = ease)) { (it * 0.14f).toInt() } + fadeOut(tween(exitMs)))
+        AnimationStyle.SCALE ->
+            (scaleIn(tween(enterMs, easing = ease), initialScale = 0.94f) + fadeIn(tween(enterMs, easing = ease))) togetherWith
+                (scaleOut(tween(exitMs, easing = ease), targetScale = 0.96f) + fadeOut(tween(exitMs)))
+        AnimationStyle.FADE_SLIDE, AnimationStyle.MD_FRAGMENT ->
+            (slideInVertically(tween(enterMs, easing = ease)) { (it * 0.14f).toInt() } + fadeIn(tween(enterMs, easing = ease))) togetherWith
+                (fadeOut(tween(exitMs)) + slideOutVertically(tween(exitMs, easing = ease)) { (it * 0.14f).toInt() })
+        AnimationStyle.MD_SLIDE_END ->
+            (slideInHorizontally(tween(enterMs, easing = ease)) { ((if (backwards) -it else it) * 0.25f).toInt() } + fadeIn(tween(enterMs, easing = ease))) togetherWith
+                (slideOutHorizontally(tween(exitMs, easing = ease)) { (-it * 0.14f).toInt() } + fadeOut(tween(exitMs)))
         AnimationStyle.NONE -> EnterTransition.None togetherWith ExitTransition.None
     }
 }

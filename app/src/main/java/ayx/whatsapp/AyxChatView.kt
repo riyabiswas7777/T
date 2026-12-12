@@ -82,7 +82,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -476,41 +475,6 @@ fun AyxSupportChatScreen(
                             }
                         }
                     } else {
-                        val topVisibleIdx by remember(listState) {
-                            derivedStateOf {
-                                val maxIdx = listState.layoutInfo.visibleItemsInfo
-                                    .filter { it.index >= 1 }
-                                    .maxOfOrNull { it.index } ?: return@derivedStateOf -1
-                                maxIdx - 1
-                            }
-                        }
-                        val topVisibleDate by remember(timeline, topVisibleIdx) {
-                            derivedStateOf {
-                                val m = timeline.getOrNull(topVisibleIdx)
-                                if (m != null && m.ts > 0L) telegramDateLabel(m.ts) else ""
-                            }
-                        }
-                        var ayxScrollDateVisible by remember { mutableStateOf(false) }
-                        var ayxScrolledOnce by remember { mutableStateOf(false) }
-                        var ayxLastTop by remember { mutableStateOf(-1) }
-                        LaunchedEffect(listState) {
-                            snapshotFlow { Triple(listState.isScrollInProgress, topVisibleIdx, topVisibleDate) }
-                                .collect { (scrolling, idx, dateStr) ->
-                                    if (scrolling) {
-                                        ayxScrolledOnce = true
-                                        if (dateStr.isNotEmpty()) ayxScrollDateVisible = true
-                                    } else if (ayxScrolledOnce && idx != ayxLastTop && ayxLastTop != -1 && dateStr.isNotEmpty()) {
-                                        ayxScrollDateVisible = true
-                                    }
-                                    ayxLastTop = idx
-                                }
-                        }
-                        LaunchedEffect(listState.isScrollInProgress, ayxScrollDateVisible, topVisibleDate) {
-                            if (!listState.isScrollInProgress && ayxScrollDateVisible) {
-                                delay(1300L)
-                                ayxScrollDateVisible = false
-                            }
-                        }
                         LazyColumn(
                             state = listState,
                             reverseLayout = true,
@@ -545,9 +509,10 @@ fun AyxSupportChatScreen(
                                 }
                             }
                         }
-                        TelegramFloatingScrollDatePill(
-                            visible = ayxScrollDateVisible,
-                            dateLabel = topVisibleDate,
+                        TelegramScrollDatePillOverlay(
+                            listState = listState,
+                            baseIndex = { 1 },
+                            resolveTs = { idx -> timeline.getOrNull(idx)?.ts ?: 0L },
                             modifier = Modifier.align(Alignment.TopCenter).padding(top = topClear + 4.dp),
                         )
                     }

@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -61,7 +62,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -95,6 +98,7 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 enum class IosGlyph {
     REPLY,
@@ -929,35 +933,69 @@ fun TelegramPinnedMessagesSheet(
 
 // ===== Telegram Scroll Date Pill & Inline Day Header Helpers (Image 2 style) =====
 
+private class TelegramDateThreadCache {
+    val cal: Calendar = Calendar.getInstance()
+    val monthDayFmt = SimpleDateFormat("MMMM d", Locale.ENGLISH)
+    val fullDateFmt = SimpleDateFormat("MMMM d, yyyy", Locale.ENGLISH)
+    val shortTimeFmt = SimpleDateFormat("h:mm a", Locale.getDefault())
+    var cachedDayStartMs: Long = Long.MIN_VALUE
+    var cachedNextDayMs: Long = Long.MIN_VALUE
+    var cachedYear: Int = 0
+}
+
+private val telegramDateThreadCache = ThreadLocal<TelegramDateThreadCache>()
+
+private fun dateCache(): TelegramDateThreadCache {
+    var c = telegramDateThreadCache.get()
+    if (c == null) {
+        c = TelegramDateThreadCache()
+        telegramDateThreadCache.set(c)
+    }
+    return c
+}
+
 internal fun telegramDayBucket(ts: Long): Int {
     if (ts <= 0L) return 0
-    val cal = Calendar.getInstance().apply { timeInMillis = ts }
+    val cal = dateCache().cal
+    cal.timeInMillis = ts
     return cal.get(Calendar.YEAR) * 1000 + cal.get(Calendar.DAY_OF_YEAR)
 }
 
 internal fun telegramDateLabel(ts: Long): String {
     if (ts <= 0L) return ""
-    val now = Calendar.getInstance().apply {
-        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+    val dc = dateCache()
+    val nowMs = System.currentTimeMillis()
+    if (nowMs < dc.cachedDayStartMs || nowMs >= dc.cachedNextDayMs) {
+        dc.cal.timeInMillis = nowMs
+        dc.cal.set(Calendar.HOUR_OF_DAY, 0)
+        dc.cal.set(Calendar.MINUTE, 0)
+        dc.cal.set(Calendar.SECOND, 0)
+        dc.cal.set(Calendar.MILLISECOND, 0)
+        dc.cachedDayStartMs = dc.cal.timeInMillis
+        dc.cachedYear = dc.cal.get(Calendar.YEAR)
+        dc.cal.add(Calendar.DAY_OF_YEAR, 1)
+        dc.cachedNextDayMs = dc.cal.timeInMillis
     }
-    val msgDay = Calendar.getInstance().apply {
-        timeInMillis = ts
-        set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
-    }
-    val sameYear = now.get(Calendar.YEAR) == msgDay.get(Calendar.YEAR)
-    val dayDiff = ((now.timeInMillis - msgDay.timeInMillis) / 86_400_000L).toInt()
+    dc.cal.timeInMillis = ts
+    val msgYear = dc.cal.get(Calendar.YEAR)
+    dc.cal.set(Calendar.HOUR_OF_DAY, 0)
+    dc.cal.set(Calendar.MINUTE, 0)
+    dc.cal.set(Calendar.SECOND, 0)
+    dc.cal.set(Calendar.MILLISECOND, 0)
+    val msgMidnight = dc.cal.timeInMillis
+    val dayDiff = ((dc.cachedDayStartMs - msgMidnight) / 86_400_000L).toInt()
     return when {
         dayDiff == 0 -> "Today"
         dayDiff == 1 -> "Yesterday"
-        sameYear -> SimpleDateFormat("MMMM d", Locale.ENGLISH).format(Date(ts))
-        else -> SimpleDateFormat("MMMM d, yyyy", Locale.ENGLISH).format(Date(ts))
+        msgYear == dc.cachedYear -> dc.monthDayFmt.format(Date(ts))
+        else -> dc.fullDateFmt.format(Date(ts))
     }
 }
 
 private fun telegramShortDateTime(ts: Long): String {
     if (ts <= 0L) return ""
     val day = telegramDateLabel(ts)
-    val t = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(ts)).lowercase(Locale.getDefault())
+    val t = dateCache().shortTimeFmt.format(Date(ts)).lowercase(Locale.getDefault())
     return if (day.isNotEmpty()) "$day, $t" else t
 }
 
@@ -1002,10 +1040,83 @@ fun TelegramFloatingScrollDatePill(
 ) {
     AnimatedVisibility(
         visible = visible && dateLabel.isNotBlank(),
-        enter = fadeIn(tween(170)) + scaleIn(tween(180), initialScale = 0.90f),
-        exit = fadeOut(tween(260)) + scaleOut(tween(240), targetScale = 0.92f),
+        enter = fadeIn(tween(150)) + scaleIn(tween(170), initialScale = 0.90f),
+        exit = fadeOut(tween(240)) + scaleOut(tween(220), targetScale = 0.92f),
         modifier = modifier,
     ) {
         TelegramDatePill(label = dateLabel, floating = true)
     }
+}
+
+/**
+ * Isolated scroll-date tracker for reversed chat LazyColumns.
+ * Keeps scroll-induced recompositions strictly local to the pill itself
+ * and always reads the latest list/offset lambdas via rememberUpdatedState
+ * so async history pagination never leaves a stale snapshotFlow closure.
+ */
+@Composable
+fun TelegramScrollDatePillOverlay(
+    listState: LazyListState,
+    baseIndex: () -> Int,
+    resolveTs: (Int) -> Long,
+    modifier: Modifier = Modifier,
+) {
+    val latestBase by rememberUpdatedState(baseIndex)
+    val latestResolveTs by rememberUpdatedState(resolveTs)
+    var visible by remember(listState) { mutableStateOf(false) }
+    var dateLabel by remember(listState) { mutableStateOf("") }
+    var hideToken by remember(listState) { mutableIntStateOf(0) }
+
+    LaunchedEffect(listState) {
+        var userInteracted = false
+        var prevScrolling = false
+        var prevOffsetKey = -1L
+        snapshotFlow {
+            val base = latestBase()
+            val infos = listState.layoutInfo.visibleItemsInfo
+            val topIdx = infos.asSequence()
+                .filter { it.index >= base }
+                .maxOfOrNull { it.index } ?: -1
+            val ts = if (topIdx >= base) latestResolveTs(topIdx - base) else latestResolveTs(0)
+            val scrolling = listState.isScrollInProgress
+            val offsetKey = (listState.firstVisibleItemIndex.toLong() shl 24) xor
+                (listState.firstVisibleItemScrollOffset.toLong() and 0xFFFFFFL)
+            Triple(scrolling, offsetKey, ts)
+        }.collect { (scrolling, offsetKey, ts) ->
+            val resolved = if (ts > 0L) telegramDateLabel(ts) else ""
+            if (resolved.isNotEmpty()) {
+                dateLabel = resolved
+            }
+            if (scrolling) {
+                userInteracted = true
+                if (resolved.isNotEmpty()) {
+                    visible = true
+                }
+            } else if (prevScrolling) {
+                // Scroll just stopped — arm hide countdown.
+                if (visible) hideToken++
+            } else if (userInteracted && offsetKey != prevOffsetKey && prevOffsetKey != -1L && resolved.isNotEmpty()) {
+                // Handle subtle residual snap / programmatic jump after user has scrolled.
+                visible = true
+                hideToken++
+            }
+            prevScrolling = scrolling
+            prevOffsetKey = offsetKey
+        }
+    }
+
+    LaunchedEffect(listState, hideToken, visible) {
+        if (visible && !listState.isScrollInProgress) {
+            delay(1250L)
+            if (!listState.isScrollInProgress) {
+                visible = false
+            }
+        }
+    }
+
+    TelegramFloatingScrollDatePill(
+        visible = visible,
+        dateLabel = dateLabel,
+        modifier = modifier,
+    )
 }

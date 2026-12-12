@@ -265,28 +265,28 @@ fun MessageMotionItem(
     content: @Composable () -> Unit,
 ) {
     val cfg = MessageMotionSettings
-    if (!cfg.enabled.value || isAudio) { content(); return }
+    if (!cfg.enabled.value || LookFeelStore.disableAnimations.value || isAudio) { content(); return }
     val session = MessageMotionTracker.sessionId(chatKey)
     val plan = remember(chatKey, motionKey, session) {
         MessageMotionTracker.planFor(chatKey, motionKey, fromMe, text)
     }
     if (!plan.animated) { content(); return }
 
-    // v309: md animation — fade + scale 0.8 -> 1.0, 200ms (AyxAnim). The old
-    // per-style pop/smooth/slide/fade tracks are gone; plan.animated /
-    // delay (cascade, live-only) still decide WHICH bubbles animate.
-    val scale = remember(chatKey, motionKey, session) { Animatable(0.8f) }
-    val alphaA = remember(chatKey, motionKey, session) { Animatable(0f) }
+    // Single Animatable driving alpha + subtle scale on graphicsLayer only (no nested coroutine).
+    val progress = remember(chatKey, motionKey, session) { Animatable(0f) }
+    val startSc = MessageMotionSettings.startScale(plan.style).coerceAtLeast(0.84f)
+    val dur = (155f * plan.factor).toInt().coerceIn(90, 220)
     LaunchedEffect(chatKey, motionKey, session) {
         if (plan.delayMs > 0) delay(plan.delayMs.toLong())
-        launch { alphaA.animateTo(1f, tween(AyxAnim.DUR)) }
-        scale.animateTo(1f, tween(AyxAnim.DUR))
+        progress.animateTo(1f, tween(dur, easing = AyxMotion.EaseOutStrong))
     }
     Box(
         Modifier.graphicsLayer {
-            this.alpha = alphaA.value
-            scaleX = scale.value
-            scaleY = scale.value
+            val t = progress.value
+            this.alpha = t
+            val sc = startSc + (1f - startSc) * t
+            scaleX = sc
+            scaleY = sc
             transformOrigin = TransformOrigin(0.5f, 0.5f)
         },
     ) { content() }

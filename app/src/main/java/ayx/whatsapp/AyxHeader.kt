@@ -6,6 +6,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
@@ -102,11 +104,16 @@ fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false): Modifier {
         .border(BorderStroke(1.dp, Color.White.copy(alpha = borderAlpha)), shape)
 }
 
-/** 44dp round glass button. */
+/** 44dp round glass button with instant press-down response. */
 @Composable
 fun AyxGlassCircle(onClick: () -> Unit, modifier: Modifier = Modifier, transparent: Boolean = false, content: @Composable () -> Unit) {
+    val src = remember { MutableInteractionSource() }
     Box(
-        modifier.size(44.dp).ayxGlass(CircleShape, transparent).clickable(onClick = onClick),
+        modifier
+            .ayxPress(src, pressedScale = 0.93f)
+            .size(44.dp)
+            .ayxGlass(CircleShape, transparent)
+            .clickable(interactionSource = src, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { content() }
 }
@@ -270,68 +277,66 @@ fun Modifier.ayxTopBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Modif
     if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S || maxRadius.value <= 0f) return this
     val content = rememberGraphicsLayer()
     val blurred = rememberGraphicsLayer()
-    return this.drawWithContent {
-        content.record { this@drawWithContent.drawContent() }
+    val cachedPaint1 = remember { Paint() }
+    val cachedPaint2 = remember { Paint() }
+    val cachedEffect = remember(maxRadius) { arrayOfNulls<BlurEffect>(1) }
+    return this.drawWithCache {
         val h = stripHeight.toPx().coerceIn(0f, size.height)
-        if (h <= 1f) {
-            drawLayer(content)
-            return@drawWithContent
-        }
         val w = size.width
         val r = maxRadius.toPx().coerceAtLeast(10f)
-        // Boot-lag fix: the blurred layer is STRIP-sized, not full-screen.
-        // Before, the blur RenderEffect + both saveLayers processed the
-        // whole 1080x2400 surface every frame (scroll + every poll
-        // recomposition during gateway history sync) — the top strip is
-        // only ~15% of the height, so this cuts the blur GPU cost ~6x
-        // with identical visuals.
-        blurred.record(this, layoutDirection, IntSize(w.toInt().coerceAtLeast(1), h.toInt().coerceAtLeast(1))) { drawLayer(content) }
-        blurred.renderEffect = BlurEffect(r, r, TileMode.Clamp)
+        val intW = w.toInt().coerceAtLeast(1)
+        val intH = h.toInt().coerceAtLeast(1)
+        val effect = cachedEffect[0] ?: BlurEffect(r, r, TileMode.Clamp).also { cachedEffect[0] = it }
+        blurred.renderEffect = effect
+        val belowRect = Rect(0f, h, w, size.height)
+        val stripRect = Rect(0f, 0f, w, h)
+        val stripSize = androidx.compose.ui.geometry.Size(w, h + 2f)
+        val sharpMask = Brush.verticalGradient(
+            0f to Color.Black,
+            0.38f to Color.Black,
+            0.72f to Color.Black.copy(alpha = 0.45f),
+            1f to Color.Transparent,
+            startY = 0f,
+            endY = h,
+        )
+        val blurMask = Brush.verticalGradient(
+            0f to Color.Black,
+            0.38f to Color.Black,
+            0.72f to Color.Black.copy(alpha = 0.55f),
+            1f to Color.Transparent,
+            startY = 0f,
+            endY = h,
+        )
+        onDrawWithContent {
+            content.record { this@onDrawWithContent.drawContent() }
+            if (h <= 1f) {
+                drawLayer(content)
+                return@onDrawWithContent
+            }
+            blurred.record(this, layoutDirection, IntSize(intW, intH)) { drawLayer(content) }
+            if (blurred.renderEffect !== effect) blurred.renderEffect = effect
 
-        // 0. Sharp content below the strip: plain clipped layer draw,
-        // no saveLayer at all.
-        drawIntoCanvas { canvas ->
-            canvas.save()
-            canvas.clipRect(Rect(0f, h, w, size.height))
-            drawLayer(content)
-            canvas.restore()
-        }
-        // 1. Sharp content in the strip: cut out top 0..38% and smoothly fade in from 38%..100%
-        drawIntoCanvas { canvas ->
-            canvas.saveLayer(Rect(0f, 0f, w, h), Paint())
-            drawLayer(content)
-            drawRect(
-                Brush.verticalGradient(
-                    0f to Color.Black,
-                    0.38f to Color.Black,
-                    0.72f to Color.Black.copy(alpha = 0.45f),
-                    1f to Color.Transparent,
-                    startY = 0f,
-                    endY = h,
-                ),
-                size = androidx.compose.ui.geometry.Size(w, h + 2f),
-                blendMode = BlendMode.DstOut,
-            )
-            canvas.restore()
-        }
-
-        // 2. Pure Gaussian-blurred layer: 100% opaque on top 0..38%, smoothly fades to 0% at 100%
-        drawIntoCanvas { canvas ->
-            canvas.saveLayer(Rect(0f, 0f, w, h), Paint())
-            drawLayer(blurred)
-            drawRect(
-                Brush.verticalGradient(
-                    0f to Color.Black,
-                    0.38f to Color.Black,
-                    0.72f to Color.Black.copy(alpha = 0.55f),
-                    1f to Color.Transparent,
-                    startY = 0f,
-                    endY = h,
-                ),
-                size = androidx.compose.ui.geometry.Size(w, h + 2f),
-                blendMode = BlendMode.DstIn,
-            )
-            canvas.restore()
+            // 0. Sharp content below the strip: plain clipped layer draw, no saveLayer at all.
+            drawIntoCanvas { canvas ->
+                canvas.save()
+                canvas.clipRect(belowRect)
+                drawLayer(content)
+                canvas.restore()
+            }
+            // 1. Sharp content in the strip: crossfade mask
+            drawIntoCanvas { canvas ->
+                canvas.saveLayer(stripRect, cachedPaint1)
+                drawLayer(content)
+                drawRect(sharpMask, size = stripSize, blendMode = BlendMode.DstOut)
+                canvas.restore()
+            }
+            // 2. Blurred top strip fading smoothly into sharp content
+            drawIntoCanvas { canvas ->
+                canvas.saveLayer(stripRect, cachedPaint2)
+                drawLayer(blurred)
+                drawRect(blurMask, size = stripSize, blendMode = BlendMode.DstIn)
+                canvas.restore()
+            }
         }
     }
 }
@@ -380,44 +385,48 @@ fun Modifier.ayxCaptionGlassBlur(
 ): Modifier {
     var capX by remember { mutableFloatStateOf(0f) }
     var capY by remember { mutableFloatStateOf(0f) }
+    val cachedEffect = remember(blurRadiusDp) { arrayOfNulls<BlurEffect>(1) }
+    val scrimColors = remember(tintAlpha) {
+        listOf(
+            Color(0xFF141820).copy(alpha = tintAlpha),
+            Color(0xFF0A0D12).copy(alpha = (tintAlpha + 0.14f).coerceAtMost(0.86f)),
+        )
+    }
     return this
         .onGloballyPositioned { coords ->
             val pos = coords.positionInRoot()
             capX = pos.x
             capY = pos.y
         }
-        .drawBehind {
+        .drawWithCache {
             val w = size.width
             val h = size.height
-            if (w <= 0f || h <= 0f) return@drawBehind
-            val mLayer = state.mediaLayer
-            val bLayer = state.blurLayer
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && mLayer != null && bLayer != null && state.ready > 0f) {
-                val r = blurRadiusDp.toPx().coerceAtLeast(8f)
-                bLayer.renderEffect = BlurEffect(r, r, TileMode.Clamp)
-                bLayer.record {
-                    translate(left = state.originX - capX, top = state.originY - capY) {
-                        drawLayer(mLayer)
+            val r = blurRadiusDp.toPx().coerceAtLeast(8f)
+            val effect = cachedEffect[0] ?: BlurEffect(r, r, TileMode.Clamp).also { cachedEffect[0] = it }
+            val scrimBrush = Brush.verticalGradient(scrimColors)
+            val borderPx = 0.75.dp.toPx()
+            val topLineCol = Color.White.copy(alpha = 0.16f)
+            val botLineCol = Color.White.copy(alpha = 0.12f)
+            val lineSize = androidx.compose.ui.geometry.Size(w, borderPx)
+            val botTopLeft = androidx.compose.ui.geometry.Offset(0f, (h - borderPx).coerceAtLeast(0f))
+            onDrawBehind {
+                if (w <= 0f || h <= 0f) return@onDrawBehind
+                val mLayer = state.mediaLayer
+                val bLayer = state.blurLayer
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && mLayer != null && bLayer != null && state.ready > 0f) {
+                    if (bLayer.renderEffect !== effect) bLayer.renderEffect = effect
+                    bLayer.record {
+                        translate(left = state.originX - capX, top = state.originY - capY) {
+                            drawLayer(mLayer)
+                        }
+                    }
+                    clipRect(0f, 0f, w, h) {
+                        drawLayer(bLayer)
                     }
                 }
-                clipRect(0f, 0f, w, h) {
-                    drawLayer(bLayer)
-                }
+                drawRect(scrimBrush)
+                drawRect(topLineCol, size = lineSize)
+                drawRect(botLineCol, topLeft = botTopLeft, size = lineSize)
             }
-            drawRect(
-                Brush.verticalGradient(
-                    listOf(
-                        Color(0xFF141820).copy(alpha = tintAlpha),
-                        Color(0xFF0A0D12).copy(alpha = (tintAlpha + 0.14f).coerceAtMost(0.86f)),
-                    ),
-                ),
-            )
-            val borderPx = 0.75.dp.toPx()
-            drawRect(Color.White.copy(alpha = 0.16f), size = androidx.compose.ui.geometry.Size(w, borderPx))
-            drawRect(
-                Color.White.copy(alpha = 0.12f),
-                topLeft = androidx.compose.ui.geometry.Offset(0f, (h - borderPx).coerceAtLeast(0f)),
-                size = androidx.compose.ui.geometry.Size(w, borderPx),
-            )
         }
 }
