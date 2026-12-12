@@ -828,6 +828,7 @@ open class MainActivity : FragmentActivity() {
             TextAnimSettings.init(applicationContext)
             MessageMotionSettings.init(applicationContext)
             IosSelectionSettings.init(applicationContext)
+            PinnedStore.init(applicationContext)
             TranslateStore.init(applicationContext)
             ChatPhotos.init(applicationContext)
             // Seed the paired-session flag here (IO) so the first
@@ -2260,6 +2261,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     val listPresence = remember { mutableStateMapOf<String, GatewayClient.Presence>() }
     val blkPrefs = remember { ctx.getSharedPreferences("wagw", Context.MODE_PRIVATE) }
     LaunchedEffect(Unit) {
+        PinnedStore.init(ctx)
         ChatFlags.prefs = blkPrefs
         ChatFlags.reveal = false
         StatusFlags.reveal = false
@@ -3438,6 +3440,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             }
         } else if (openChat != null && isSessionActive) {
             val ocChat = openChat!!
+            var pinJumpTarget by remember(ocChat) { mutableStateOf<Pair<String, Int>?>(null) }
             // ===== Edge-to-edge chat: wallpaper + messages full-bleed, floating glass header on top =====
             // isChat = fade-only: a scale transition here lays old + new
             // chat out together (overlapping bubbles, ghost input text).
@@ -3573,6 +3576,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 onDownload = { downloadMedia(scope, ctx, it) { s -> notify(s) } },
                 onReact = { m, e -> scope.launch { m.id?.let { GatewayClient.react(m.chat, it, e, m.fromMe) } } },
                 onDeleteMsg = { m, everyone ->
+                    PinnedStore.unpinMessage(m.chat, PinnedStore.stablePinId(m))
                     DeletedMsgs.remove(ctx, m.chat, m.id, m.ts, m.text)
                     messages = messages.filterNot { x ->
                         if (m.id != null) x.id == m.id
@@ -3648,6 +3652,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 // it opens that exact status in the viewer.
                 statuses = statuses,
                 onOpenStatus = { st -> storyStatusId = st.id; storyView = st.sender },
+                pinJumpTarget = pinJumpTarget,
             )
             }
             val ocBlocked = ocChat in blockedJids
@@ -3665,6 +3670,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 onAvatarClick = { dpView = ocChat },
                 onInfo = { infoChat = ocChat; infoTitle = title },
                 onSearch = { chatSearchOpen = true },
+                onJumpPinned = { msgId -> pinJumpTarget = msgId to ((pinJumpTarget?.second ?: 0) + 1) },
                 // U2: selection mode renders inside the header (3-dot replaced by delete + select-all).
                 selCount = if (chatSelMode) chatSelIds.size else 0,
                 onExitSel = { exitChatSel() },
@@ -3855,6 +3861,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         if (jid == AyxSync.AYX_ADMIN_SENDER) {
                             notify("AyX support chat cannot be deleted")
                         } else {
+                            PinnedStore.unpinChat(jid)
+                            PinnedStore.unpinAllMessages(jid)
                             DeletedMsgs.clearChat(ctx, jid)
                             messages = messages.filterNot { it.chat == jid }
                             chats = chats.filterNot { it.jid == jid }
@@ -4358,13 +4366,20 @@ private fun rememberHomeRows(messages: List<GatewayClient.Msg>, chats: List<Gate
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitmap?>, query: String, contentPad: androidx.compose.foundation.layout.PaddingValues, ayxSnippet: String, onToggleReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, listState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), listPresence: Map<String, GatewayClient.Presence> = emptyMap()) {
+    val ctx = LocalContext.current
+    val homeHaptics = LocalHapticFeedback.current
+    val chatPinVer = PinnedStore.chatPinsVersion.intValue
     val hasHidden by remember(rows) { derivedStateOf { rows.any { ChatFlags.hidden[it.jid] == true } } }
-    val groups by remember(rows, query) {
+    val groups by remember(rows, query, chatPinVer) {
         derivedStateOf {
             rows.filter { row ->
                 (ChatFlags.reveal || ChatFlags.hidden[row.jid] != true) &&
                     (query.isBlank() || row.jid.contains(query) || chatTitleOfRow(row).contains(query, true))
-            }
+            }.sortedWith(
+                compareByDescending<ChatRow> { PinnedStore.isChatPinned(it.jid) }
+                    .thenByDescending { it.lastTs }
+                    .thenByDescending { PinnedStore.pinnedAt(it.jid) },
+            )
         }
     }
     // v265: NO entrance stagger on the home list. The index*35ms cascade
@@ -4387,8 +4402,9 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
             }
         }
     }
-    // long-press a chat → blur the list behind + a floating action sheet (iOS/WhatsApp style)
+    // long-press a chat → blur the list behind + iOS floating preview & frosted action card
     var menuChat by remember { mutableStateOf<String?>(null) }
+    var menuChatAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var mutePick by remember { mutableStateOf<String?>(null) }
     val blurDp by animateDpAsState(if (menuChat != null || mutePick != null) 18.dp else 0.dp, label = "homeblur")
 
@@ -4421,8 +4437,24 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
             // appearance still fades in (graphicsLayer-only, seen-set),
             // but nothing ever waits before appearing.
             AyxFadeInListItem(key = "$homeMountKey:${entry.jid}", index = itemIndex, delayMs = 0) {
-            Row(Modifier.fillMaxWidth().then(rowCard).combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = { onOpen(entry.jid) }, onLongClick = { menuChat = entry.jid }).padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically) {
+            var rowBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+            Row(
+                Modifier.fillMaxWidth()
+                    .onGloballyPositioned { rowBounds = it.boundsInWindow() }
+                    .then(rowCard)
+                    .combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { onOpen(entry.jid) },
+                        onLongClick = {
+                            homeHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            menuChatAnchor = rowBounds
+                            menuChat = entry.jid
+                        },
+                    )
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Avatar(entry.jid, name, dpCache, 50.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
@@ -4448,19 +4480,25 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
                                 }
                             }
                         }
-                        // No-message chats have no time yet — show nothing,
-                        // never a 1970 epoch date.
-                        // v8.57: delivery ticks for the last OUTGOING message,
-                        // WhatsApp-style, just before the time (same MsgTicks
-                        // rendering as the chat screen: clock / single /
-                        // double / blue double for read).
-                        if (entry.lastTs > 0) {
+                        val isPinnedChat = PinnedStore.isChatPinned(entry.jid)
+                        if (entry.lastTs > 0 || isPinnedChat) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                entry.lastMsg?.takeIf { it.fromMe }?.let { lm ->
-                                    MsgTicks(lm.status, MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Spacer(Modifier.width(3.dp))
+                                if (isPinnedChat) {
+                                    AyxIcon(
+                                        Icons.Filled.PushPin,
+                                        "pinned chat",
+                                        modifier = Modifier.size(13.dp).graphicsLayer { rotationZ = 45f },
+                                        tint = AYX_GREEN,
+                                    )
+                                    if (entry.lastTs > 0) Spacer(Modifier.width(4.dp))
                                 }
-                                Text(fmt(entry.lastTs), style = MaterialTheme.typography.labelSmall)
+                                if (entry.lastTs > 0) {
+                                    entry.lastMsg?.takeIf { it.fromMe }?.let { lm ->
+                                        MsgTicks(lm.status, MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Spacer(Modifier.width(3.dp))
+                                    }
+                                    Text(fmt(entry.lastTs), style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }
@@ -4520,12 +4558,25 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
         val cname = row?.let { chatTitleOfRow(it) } ?: jid.substringBefore("@")
         val clast = row?.lastMsg
         val cprev = clast?.let { chatPreview(it, jid.endsWith("@g.us")) } ?: ""
+        val pinnedChat = PinnedStore.isChatPinned(jid)
         ChatActionSheet(
-            name = cname, jid = jid, preview = cprev, dpCache = dpCache,
+            name = cname, jid = jid, preview = cprev, lastTs = row?.lastTs ?: 0L, dpCache = dpCache,
+            anchor = menuChatAnchor,
+            pinned = pinnedChat,
+            pinnedCount = PinnedStore.pinnedChatCount(),
             muted = ChatFlags.isMuted(jid),
             hidden = ChatFlags.hidden[jid] == true,
             locked = ChatFlags.locked[jid] == true,
             onDismiss = { menuChat = null },
+            onTogglePin = {
+                val res = PinnedStore.togglePinChat(jid)
+                when (res) {
+                    PinnedStore.PinChatResult.PINNED -> Toast.makeText(ctx, "Chat pinned (${PinnedStore.pinnedChatCount()}/${PinnedStore.MAX_PINNED_CHATS})", Toast.LENGTH_SHORT).show()
+                    PinnedStore.PinChatResult.UNPINNED -> Toast.makeText(ctx, "Chat unpinned", Toast.LENGTH_SHORT).show()
+                    PinnedStore.PinChatResult.LIMIT_REACHED -> Toast.makeText(ctx, "Only 5 chats can be pinned. Unpin another chat first.", Toast.LENGTH_SHORT).show()
+                }
+                menuChat = null
+            },
             onMute = { menuChat = null; mutePick = jid },
             onUnmute = { ChatFlags.unmute(jid); menuChat = null },
             onHide = { ChatFlags.toggleHidden(jid); menuChat = null },
@@ -4538,41 +4589,90 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
     }
 }
 
-// Chat long-press action sheet (home screen) — mute (timed), hide, lock, delete
+// Chat long-press action sheet (home screen) — same iOS frosted UI with pin (max 5), mute, hide, lock, delete
 @Composable
-private fun ChatActionSheet(name: String, jid: String, preview: String, dpCache: MutableMap<String, ImageBitmap?>,
-    muted: Boolean, hidden: Boolean, locked: Boolean, onDismiss: () -> Unit,
-    onMute: () -> Unit, onUnmute: () -> Unit, onHide: () -> Unit, onLock: () -> Unit, onDelete: () -> Unit) {
-    val onSurf = MaterialTheme.colorScheme.onSurface
-    // Full-screen blurred-backdrop menu: the chat itself floats above its action box.
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDismiss() }, contentAlignment = Alignment.Center) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                StyledSurface(shape = uiShapeFor(20), color = dialogBg().copy(alpha = 0.98f), shadowElevation = 10.dp,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, onSurf.copy(alpha = 0.08f)), modifier = Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(jid, name, dpCache, 48.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (preview.isNotBlank()) Text(preview, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+private fun ChatActionSheet(
+    name: String,
+    jid: String,
+    preview: String,
+    lastTs: Long,
+    dpCache: MutableMap<String, ImageBitmap?>,
+    anchor: androidx.compose.ui.geometry.Rect? = null,
+    pinned: Boolean,
+    pinnedCount: Int,
+    muted: Boolean,
+    hidden: Boolean,
+    locked: Boolean,
+    onDismiss: () -> Unit,
+    onTogglePin: () -> Unit,
+    onMute: () -> Unit,
+    onUnmute: () -> Unit,
+    onHide: () -> Unit,
+    onLock: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val dark = isSystemInDarkTheme()
+    val cardBg = if (dark) Color(0xFF1A1B1E).copy(alpha = 0.94f) else Color.White.copy(alpha = 0.96f)
+    val borderCol = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val pinLabel = when {
+        pinned -> "Unpin chat"
+        pinnedCount >= PinnedStore.MAX_PINNED_CHATS -> "Pin chat (${pinnedCount}/5)"
+        else -> "Pin chat"
+    }
+    val actions = listOf(
+        IosMenuAction(pinLabel, if (pinned) IosGlyph.UNPIN else IosGlyph.PIN, onClick = onTogglePin),
+        IosMenuAction(if (muted) "Unmute chat" else "Mute chat", if (muted) IosGlyph.UNMUTE else IosGlyph.MUTE, onClick = if (muted) onUnmute else onMute),
+        IosMenuAction(if (hidden) "Unhide chat" else "Hide chat", if (hidden) IosGlyph.UNHIDE else IosGlyph.HIDE, onClick = onHide),
+        IosMenuAction(if (locked) "Unlock chat" else "Lock chat", if (locked) IosGlyph.UNLOCK else IosGlyph.LOCK, onClick = onLock),
+        IosMenuAction("Delete chat", IosGlyph.DELETE, destructive = true, onClick = onDelete),
+    )
+    val headerText = buildString {
+        if (lastTs > 0L) append(fmt(lastTs))
+        if (pinned || lastTs <= 0L) {
+            if (isNotEmpty()) append(" · ")
+            append("Pinned $pinnedCount/${PinnedStore.MAX_PINNED_CHATS}")
+        }
+    }
+    IosContextOverlay(
+        anchor = anchor,
+        alignEnd = false,
+        headerLabel = headerText,
+        actions = actions,
+        onDismiss = onDismiss,
+        menuWidth = 236.dp,
+        preview = { _ ->
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = cardBg,
+                shadowElevation = 14.dp,
+                tonalElevation = 0.dp,
+                border = BorderStroke(0.75.dp, borderCol),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Avatar(jid, name, dpCache, 48.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, false))
+                            if (pinned || lastTs > 0L) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (pinned) {
+                                        AyxIcon(Icons.Filled.PushPin, "pinned", modifier = Modifier.size(12.dp).graphicsLayer { rotationZ = 45f }, tint = AYX_GREEN)
+                                        if (lastTs > 0L) Spacer(Modifier.width(4.dp))
+                                    }
+                                    if (lastTs > 0L) Text(fmt(lastTs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                        if (preview.isNotBlank()) {
+                            Text(preview, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
-                StyledSurface(shape = uiShapeFor(20), color = dialogBg().copy(alpha = 0.98f), shadowElevation = 12.dp,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, onSurf.copy(alpha = 0.08f)), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(vertical = 6.dp)) {
-                        if (muted) ActionSheetItem(Icons.Filled.Notifications, "Unmute chat", AYX_GREEN, onUnmute)
-                        else ActionSheetItem(Icons.Filled.NotificationsOff, "Mute chat", AYX_GREEN, onMute)
-                        ActionSheetItem(if (hidden) Icons.Filled.Visibility else Icons.Filled.VisibilityOff, if (hidden) "Unhide chat" else "Hide chat", AYX_GREEN, onHide)
-                        ActionSheetItem(if (locked) Icons.Filled.LockOpen else Icons.Filled.Lock, if (locked) "Unlock chat" else "Lock chat", AYX_GREEN, onLock)
-                        HorizontalDivider(color = onSurf.copy(alpha = 0.08f))
-                        ActionSheetItem(Icons.Filled.Delete, "Delete chat", AYX_RED, onDelete, destructive = true)
-                    }
-                }
             }
-        }
-    }
+        },
+    )
 }
 
 // Mute duration picker — 5m / 10m / 30m / 1h / 2h / 3h / permanently
@@ -4780,9 +4880,11 @@ private fun ChatDetail(
      * in the quote block; tapping it opens the status in the viewer. */
     statuses: List<GatewayClient.StatusItem> = emptyList(),
     onOpenStatus: (GatewayClient.StatusItem) -> Unit = {},
+    pinJumpTarget: Pair<String, Int>? = null,
 ) {
     val clipboard = LocalClipboardManager.current
     val ctx = LocalContext.current
+    val msgHaptics = LocalHapticFeedback.current
     // v290 (Feature 2): status-reply preview lookup — a quoted message id
     // that matches a status id means the reply is to that status. Rebuilt
     // only when the status list changes.
@@ -4840,6 +4942,7 @@ private fun ChatDetail(
     var deletedIds by remember(chat) { mutableStateOf<Set<String>>(emptySet()) }
     val doDeleteMsg: (GatewayClient.Msg, Boolean) -> Unit = { m, everyone ->
         DeletedMsgs.remove(ctx, m.chat, m.id, m.ts, m.text)
+        PinnedStore.unpinMessage(m.chat, PinnedStore.stablePinId(m))
         m.id?.let { deletedIds = deletedIds + it }
         pagedMsgs = pagedMsgs.filterNot { x ->
             if (m.id != null) x.id == m.id
@@ -4851,9 +4954,17 @@ private fun ChatDetail(
         MessageActionSheet(
             m = rm,
             anchor = reactAnchor,
+            isPinned = PinnedStore.isMessagePinned(chat, rm),
             previewCache = previewCache,
             onDismiss = { reactMsg = null },
             onReact = { e -> onReact(rm, e); reactMsg = null },
+            onPinToggle = {
+                val sName = if (rm.fromMe) "You" else (rm.sender?.let { SetName.get(it) ?: ContactStore.nameFor(it) }
+                    ?: SetName.get(chat) ?: ContactStore.nameFor(chat) ?: rm.name)
+                val added = PinnedStore.togglePinMessage(chat, rm, sName)
+                Toast.makeText(ctx, if (added) "Message pinned" else "Message unpinned", Toast.LENGTH_SHORT).show()
+                reactMsg = null
+            },
             onEdit = { editMsg = rm; reactMsg = null },
             onInfo = { infoMsg = rm; reactMsg = null },
             onReply = { replyTo = rm; reactMsg = null },
@@ -4980,8 +5091,10 @@ private fun ChatDetail(
         snapshotFlow { listState.isScrollInProgress }
             .collect { MessageMotionTracker.setScrolling(chat, it) }
     }
-    // clear the floating header: status bar + header card height, so the top message is never hidden
-    val topClear = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp
+    // clear the floating header (+ pinned message bar when active): status bar + header card height
+    val hasPinnedMsgs = PinnedStore.pinnedMessages(chat).isNotEmpty()
+    val pinnedClear = if (hasPinnedMsgs) 60.dp else 0.dp
+    val topClear = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp + pinnedClear
 
     // ===== In-chat message search + quote-tap jump (ONE shared scroll/highlight helper) =====
     val jumpScope = rememberCoroutineScope()
@@ -5013,14 +5126,19 @@ private fun ChatDetail(
     }
     fun jumpToRow(rowIdx: Int) {
         val target = rows.getOrNull(rowIdx) ?: return
-        target.id?.let { highlightId = it }
+        val targetKey = target.id ?: PinnedStore.stablePinId(target)
+        highlightId = targetKey
         // Scroll to the DISPLAY item (album group or single) holding the target.
-        val dIdx = displayGroups.indexOfFirst { g -> g.any { it.id != null && it.id == target.id } }
+        val dIdx = displayGroups.indexOfFirst { g -> g.any { (it.id != null && it.id == target.id) || PinnedStore.stablePinId(it) == targetKey } }
         jumpScope.launch { listState.animateScrollToItem(1 + uploading.size + (if (dIdx >= 0) dIdx else rowIdx)) }
     }
     fun jumpToMsgId(id: String) {
-        val idx = rows.indexOfFirst { it.id == id }
+        val idx = rows.indexOfFirst { it.id == id || PinnedStore.stablePinId(it) == id }
         if (idx >= 0) jumpToRow(idx) else pendingJumpId = id
+    }
+    LaunchedEffect(pinJumpTarget) {
+        val req = pinJumpTarget ?: return@LaunchedEffect
+        jumpToMsgId(req.first)
     }
     fun onQuoteTap(m: GatewayClient.Msg) {
         val qid = m.quotedId
@@ -5039,7 +5157,7 @@ private fun ChatDetail(
     // scroll-pagination uses) until it appears — or history runs out → toast.
     LaunchedEffect(pendingJumpId, rows, hasMoreHistory) {
         val target = pendingJumpId ?: return@LaunchedEffect
-        val idx = rows.indexOfFirst { it.id == target }
+        val idx = rows.indexOfFirst { it.id == target || PinnedStore.stablePinId(it) == target }
         if (idx >= 0) { jumpToRow(idx); pendingJumpId = null; return@LaunchedEffect }
         if (!hasMoreHistory) {
             Toast.makeText(ctx, "Original message not available", Toast.LENGTH_SHORT).show()
@@ -5145,8 +5263,44 @@ private fun ChatDetail(
                 IconButton(onClick = { onSearchOpenChange(false); searchQuery = ""; searchPos = 0 }) { AyxIcon(Icons.Filled.Close, "close search") }
             }
         }
-        // v203: list wrapped in a Box so the scroll-to-latest FAB can float
-        // bottom-end above the composer. Layout otherwise unchanged.
+        // v203: list wrapped in a Box so the scroll-to-latest FAB and Telegram
+        // floating scroll date pill can float cleanly over the list.
+        val topVisibleGroupIdx by remember(listState, uploading.size) {
+            derivedStateOf {
+                val base = 1 + uploading.size
+                val maxIdx = listState.layoutInfo.visibleItemsInfo
+                    .filter { it.index >= base }
+                    .maxOfOrNull { it.index } ?: return@derivedStateOf -1
+                maxIdx - base
+            }
+        }
+        val topVisibleDate by remember(displayGroups, topVisibleGroupIdx) {
+            derivedStateOf {
+                val m = displayGroups.getOrNull(topVisibleGroupIdx)?.firstOrNull()
+                if (m != null && m.ts > 0L) telegramDateLabel(m.ts) else ""
+            }
+        }
+        var scrollDateVisible by remember(chat) { mutableStateOf(false) }
+        var hasScrolledSinceOpen by remember(chat) { mutableStateOf(false) }
+        var lastTopGroup by remember(chat) { mutableStateOf(-1) }
+        LaunchedEffect(listState, chat) {
+            snapshotFlow { Triple(listState.isScrollInProgress, topVisibleGroupIdx, topVisibleDate) }
+                .collect { (scrolling, topIdx, dateStr) ->
+                    if (scrolling) {
+                        hasScrolledSinceOpen = true
+                        if (dateStr.isNotEmpty()) scrollDateVisible = true
+                    } else if (hasScrolledSinceOpen && topIdx != lastTopGroup && lastTopGroup != -1 && dateStr.isNotEmpty()) {
+                        scrollDateVisible = true
+                    }
+                    lastTopGroup = topIdx
+                }
+        }
+        LaunchedEffect(listState.isScrollInProgress, scrollDateVisible, topVisibleDate, chat) {
+            if (!listState.isScrollInProgress && scrollDateVisible) {
+                delay(1300L)
+                scrollDateVisible = false
+            }
+        }
         Box(Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(state = listState, reverseLayout = true, modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
             contentPadding = PaddingValues(top = if (searchOpen) 8.dp else topClear, bottom = 80.dp),
@@ -5185,6 +5339,8 @@ private fun ChatDetail(
             // reorder made the whole list slide/jump constantly.
             itemsIndexed(displayGroups, key = { _, g -> groupRowKey(g) }) { itemIndex, g ->
                 val first = g.first()
+                val olderMsg = displayGroups.getOrNull(itemIndex + 1)?.firstOrNull()
+                val showDayHeader = first.ts > 0L && (olderMsg == null || telegramDayBucket(first.ts) != telegramDayBucket(olderMsg.ts))
                 val motionKey = groupRowKey(g)
                 var itemBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
                 val bubble: @Composable () -> Unit = {
@@ -5193,7 +5349,7 @@ private fun ChatDetail(
                             val m = first
                             MessageBubble(m, previewCache, dpCache, onMedia, onShare, onDownload,
                                 onReply = { replyTo = it }, onAvatarClick = onAvatarClick,
-                                highlighted = highlightId != null && m.id == highlightId,
+                                highlighted = highlightId != null && (m.id == highlightId || PinnedStore.stablePinId(m) == highlightId),
                                 onQuoteTap = { onQuoteTap(it) },
                                 statusForQuote = { qid -> statusById[qid] },
                                 onOpenStatus = onOpenStatus,
@@ -5201,7 +5357,7 @@ private fun ChatDetail(
                                 selMode = selMode, selected = m.id != null && m.id in selIds,
                                 onToggleSelect = { mm -> mm.id?.let { if (it in selIds) selIds.remove(it) else selIds.add(it); if (selIds.isEmpty()) onExitSel() } },
                                 onTranslate = { onTranslateMsg(it) },
-                                onLongClick = { reactAnchor = itemBounds; reactMsg = it },
+                                onLongClick = { msgHaptics.performHapticFeedback(HapticFeedbackType.LongPress); reactAnchor = itemBounds; reactMsg = it },
                                 onPhoneClick = { number ->
                                     try {
                                         AppNav.pendingOpenChat.value = number + "@s.whatsapp.net"
@@ -5212,25 +5368,40 @@ private fun ChatDetail(
                         } else {
                             AlbumBubble(msgs = g, previewCache = previewCache, dpCache = dpCache,
                                 onMedia = onMedia,
-                                highlighted = highlightId != null && g.any { it.id == highlightId },
+                                highlighted = highlightId != null && g.any { it.id == highlightId || PinnedStore.stablePinId(it) == highlightId },
                                 selMode = selMode,
                                 isSelected = { mm -> mm.id != null && mm.id in selIds },
                                 onToggleSelect = { mm -> mm.id?.let { if (it in selIds) selIds.remove(it) else selIds.add(it); if (selIds.isEmpty()) onExitSel() } },
-                                onLongClick = { reactAnchor = itemBounds; reactMsg = it })
+                                onLongClick = { msgHaptics.performHapticFeedback(HapticFeedbackType.LongPress); reactAnchor = itemBounds; reactMsg = it })
                         }
                     }
                 }
-                // Message Motion ON → the bubble enters with the motion
-                // effect (Settings → Appearance → Message Motion) INSTEAD
-                // of the generic scroll fade-in; OFF → stock fade-in,
-                // exactly as before.
-                if (MessageMotionSettings.enabled.value) {
-                    MessageMotionItem(chatKey = chat, motionKey = motionKey, fromMe = first.fromMe, isAudio = g.size == 1 && first.mediaType == "audio", text = g.firstOrNull { it.text.isNotBlank() }?.text ?: "") { bubble() }
-                } else {
-                    AyxFadeInListItem(key = motionKey, index = itemIndex) { bubble() }
+                Column(Modifier.fillMaxWidth()) {
+                    if (showDayHeader) {
+                        Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                            TelegramDatePill(label = telegramDateLabel(first.ts), floating = false)
+                        }
+                    }
+                    // Message Motion ON → the bubble enters with the motion
+                    // effect (Settings → Appearance → Message Motion) INSTEAD
+                    // of the generic scroll fade-in; OFF → stock fade-in,
+                    // exactly as before.
+                    if (MessageMotionSettings.enabled.value) {
+                        MessageMotionItem(chatKey = chat, motionKey = motionKey, fromMe = first.fromMe, isAudio = g.size == 1 && first.mediaType == "audio", text = g.firstOrNull { it.text.isNotBlank() }?.text ?: "") { bubble() }
+                    } else {
+                        AyxFadeInListItem(key = motionKey, index = itemIndex) { bubble() }
+                    }
                 }
             }
         }
+        // Telegram-style floating scroll date pill ("December 12") while scrolling up/down
+        TelegramFloatingScrollDatePill(
+            visible = scrollDateVisible,
+            dateLabel = topVisibleDate,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = if (searchOpen) 8.dp else topClear + 4.dp),
+        )
         // v203: floating jump-to-latest arrow — visible only when scrolled up
         // past the newest messages. reverseLayout: index 0 = newest = bottom,
         // so firstVisibleItemIndex > 2 means he scrolled up; tap animates to
@@ -5533,21 +5704,16 @@ private fun FontPickerDialog(ctx: Context, current: String, onDismiss: () -> Uni
     }
 }
 
-// ===== Message long-press action sheet: dark glass, reactions + actions with icons =====
-// iOS-style selection (IosSelectionSettings, default ON): the chat behind
-// blurs (ChatDetail's menuBlur), the pressed message's copy floats AT the
-// message's own on-screen position over the blur (the anchor), the reaction
-// pill sits directly above it and the action box below — all popping in
-// with a short staggered scale/fade (260 ms; the reference plugin runs
-// 250 ms at x1 speed). Setting OFF → the plain centered sheet: no anchor,
-// no pop, no blur, exactly as before this change.
+// ===== Message long-press action sheet: iOS frosted reactions + actions with right-aligned icons =====
 @Composable
 private fun MessageActionSheet(
     m: GatewayClient.Msg,
     anchor: androidx.compose.ui.geometry.Rect? = null,
+    isPinned: Boolean = false,
     previewCache: MutableMap<String, ImageBitmap?>? = null,
     onDismiss: () -> Unit,
     onReact: (String) -> Unit,
+    onPinToggle: () -> Unit,
     onEdit: () -> Unit,
     onInfo: () -> Unit,
     onReply: () -> Unit,
@@ -5557,113 +5723,77 @@ private fun MessageActionSheet(
     onDeleteEveryone: () -> Unit,
     onDeleteMe: () -> Unit,
 ) {
-    val onSurf = MaterialTheme.colorScheme.onSurface
     val dark = isSystemInDarkTheme()
     val spec = bubbleSpec(m.fromMe, dark)
-    val side = if (m.fromMe) Alignment.End else Alignment.Start
-    val ios = IosSelectionSettings.enabled.value
-    val anchored = ios && anchor != null
-    // pop-in progress, staggered pill → copy → menu
-    var shown by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { shown = true }
-    val popRaw by animateFloatAsState(if (shown) 1f else 0f, animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing), label = "iosPop")
-    val pop = if (ios) popRaw else 1f
-    fun stag(start: Float, end: Float): Float = ((pop - start) / (end - start)).coerceIn(0f, 1f)
-    val pillP = stag(0f, 0.55f)
-    val copyP = stag(0.12f, 0.78f)
-    val menuP = stag(0.3f, 1f)
-    val originX = if (m.fromMe) 1f else 0f
-    // media thumbnail for the floating copy — the bubble's own preview pipeline
     val ctx = LocalContext.current
     val mediaName = m.mediaName
-    LaunchedEffect(mediaName) { if (mediaName != null && previewCache != null && !previewCache.containsKey(mediaName)) previewCache[mediaName] = loadPreview(ctx, m) }
+    LaunchedEffect(mediaName) {
+        if (mediaName != null && previewCache != null && !previewCache.containsKey(mediaName)) {
+            previewCache[mediaName] = loadPreview(ctx, m)
+        }
+    }
     val copyPreview = (mediaName?.let { previewCache?.get(it) }) ?: remember(m.thumb) { decodeThumb(m.thumb) }
     val showMedia = copyPreview != null && m.mediaType != null && m.mediaType != "audio" && !m.deleted
-    // vertical lift: a top spacer sized so the copy lands where the real
-    // bubble sits (anchor top − status bar − pill height − the 10.dp gap)
-    val density = LocalDensity.current
-    // start from the pill's known height (42.dp emoji + 8.dp padding) so the
-    // spacer is right on frame one; onGloballyPositioned corrects it live
-    var pillHPx by remember { mutableStateOf(with(density) { 50.dp.roundToPx() }) }
-    val liftSpacer = if (anchored && anchor != null) {
-        val want = with(density) { anchor.top.toDp() } -
-            with(density) { WindowInsets.statusBars.getTop(this).toDp() } -
-            with(density) { pillHPx.toDp() } - 10.dp
-        want.coerceAtLeast(4.dp)
-    } else {
-        0.dp
+
+    val canEdit = m.fromMe && m.text.isNotBlank() && !m.deleted
+    val canCopy = m.text.isNotBlank() && !m.deleted
+    val actions = buildList {
+        if (!m.deleted) add(IosMenuAction("Reply", IosGlyph.REPLY, onClick = onReply))
+        if (!m.deleted) add(IosMenuAction(if (isPinned) "Unpin" else "Pin", if (isPinned) IosGlyph.UNPIN else IosGlyph.PIN, onClick = onPinToggle))
+        if (!m.deleted) add(IosMenuAction("Forward", IosGlyph.FORWARD, onClick = onForward))
+        if (canCopy) add(IosMenuAction("Copy", IosGlyph.COPY, onClick = onCopy))
+        if (canEdit) add(IosMenuAction("Edit", IosGlyph.EDIT, onClick = onEdit))
+        add(IosMenuAction("Select", IosGlyph.SELECT, onClick = onSelect))
+        add(IosMenuAction("Message info", IosGlyph.INFO, onClick = onInfo))
+        if (m.fromMe && !m.deleted) add(IosMenuAction("Delete for everyone", IosGlyph.DELETE, destructive = true, onClick = onDeleteEveryone))
+        add(IosMenuAction("Delete for me", IosGlyph.DELETE, destructive = true, onClick = onDeleteMe))
     }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDismiss() }, contentAlignment = if (anchored) Alignment.TopCenter else Alignment.Center) {
-            Column(Modifier.fillMaxWidth().statusBarsPadding().navigationBarsPadding().padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
-                horizontalAlignment = side) {
-                if (anchored) Spacer(Modifier.height(liftSpacer))
-                // reaction pill
-                StyledSurface(shape = uiShapeFor(28), color = dialogBg().copy(alpha = 0.98f), shadowElevation = 10.dp,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, onSurf.copy(alpha = 0.08f)),
-                    modifier = Modifier.onGloballyPositioned { pillHPx = it.size.height }
-                        .graphicsLayer { scaleX = 0.7f + 0.3f * pillP; scaleY = 0.7f + 0.3f * pillP; alpha = pillP; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(originX, 1f) }) {
-                    Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        listOf("👍", "❤️", "😂", "😮", "😢", "🙏").forEach { e ->
-                            Box(Modifier.size(42.dp).clip(CircleShape).clickable { onReact(e) }, contentAlignment = Alignment.Center) {
-                                Text(e, style = MaterialTheme.typography.headlineSmall)
-                            }
+
+    IosContextOverlay(
+        anchor = anchor,
+        alignEnd = m.fromMe,
+        headerLabel = fmt(m.ts).ifBlank { null },
+        actions = actions,
+        onDismiss = onDismiss,
+        menuWidth = 238.dp,
+        topPill = if (m.deleted) null else ({ _ ->
+            IosQuickReactionCapsule(
+                selectedEmoji = m.reaction,
+                onReact = onReact,
+            )
+        }),
+        preview = { _ ->
+            Surface(color = spec.first, shape = spec.third, shadowElevation = 10.dp, modifier = Modifier.widthIn(max = 300.dp)) {
+                Column(Modifier.clip(spec.third)) {
+                    if (showMedia) {
+                        if (m.mediaType == "sticker") {
+                            Image(copyPreview!!, "sticker", Modifier.size(160.dp).align(Alignment.CenterHorizontally), contentScale = ContentScale.Fit)
+                        } else {
+                            Image(copyPreview!!, "message media", Modifier.widthIn(min = 200.dp, max = 300.dp).heightIn(max = 260.dp), contentScale = ContentScale.Crop)
                         }
                     }
-                }
-                Spacer(Modifier.height(10.dp))
-                // floating copy of the long-pressed message — now with the
-                // media thumbnail, like the real bubble (it was text-only)
-                Surface(color = spec.first, shape = spec.third, shadowElevation = 8.dp,
-                    modifier = Modifier.widthIn(max = 300.dp)
-                        .graphicsLayer { scaleX = 0.92f + 0.08f * copyP; scaleY = 0.92f + 0.08f * copyP; alpha = copyP; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(originX, 0.5f) }) {
-                    Column(Modifier.clip(spec.third)) {
-                        if (showMedia) {
-                            if (m.mediaType == "sticker") {
-                                Image(copyPreview!!, "sticker", Modifier.size(160.dp).align(Alignment.CenterHorizontally), contentScale = ContentScale.Fit)
-                            } else {
-                                Image(copyPreview!!, "message media", Modifier.widthIn(min = 200.dp, max = 300.dp).heightIn(max = 260.dp), contentScale = ContentScale.Crop)
-                            }
-                        }
-                        val preview = when { m.deleted -> "This message was deleted"; m.text.isNotBlank() -> m.text; showMedia -> ""; m.mediaType == "sticker" -> "Sticker"; m.mediaType != null -> "[${m.mediaType}]"; else -> "" }
-                        if (preview.isNotBlank()) {
-                            Text(preview, color = spec.second, style = MaterialTheme.typography.bodyLarge, maxLines = 10, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-                        }
+                    val preview = when {
+                        m.deleted -> "This message was deleted"
+                        m.text.isNotBlank() -> m.text
+                        showMedia -> ""
+                        m.mediaType == "sticker" -> "Sticker"
+                        m.mediaType != null -> "[${m.mediaType}]"
+                        else -> ""
                     }
-                }
-                Spacer(Modifier.height(10.dp))
-                // action box — same side as the message
-                StyledSurface(shape = uiShapeFor(20), color = dialogBg().copy(alpha = 0.98f), shadowElevation = 12.dp,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, onSurf.copy(alpha = 0.08f)),
-                    modifier = Modifier.widthIn(min = 230.dp, max = 300.dp)
-                        .graphicsLayer { scaleX = 0.75f + 0.25f * menuP; scaleY = 0.75f + 0.25f * menuP; alpha = menuP; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(originX, 0f) }) {
-                    Column(Modifier.padding(vertical = 6.dp)) {
-                        val canEdit = m.fromMe && m.text.isNotBlank() && !m.deleted
-                        val canCopy = m.text.isNotBlank() && !m.deleted
-                        if (canEdit) ActionSheetItem(Icons.Filled.Edit, "Edit message", AYX_GREEN, onEdit)
-                        ActionSheetItem(Icons.Filled.Info, "Message info", AYX_GREEN, onInfo)
-                        if (!m.deleted) ActionSheetItem(Icons.AutoMirrored.Filled.Reply, "Reply", AYX_GREEN, onReply)
-                        if (!m.deleted) ActionSheetItem(Icons.AutoMirrored.Filled.ArrowForward, "Forward", AYX_GREEN, onForward)
-                        if (canCopy) ActionSheetItem(Icons.Filled.ContentCopy, "Copy", AYX_GREEN, onCopy)
-                        ActionSheetItem(Icons.Filled.Checklist, "Select", AYX_GREEN, onSelect)
-                        HorizontalDivider(color = onSurf.copy(alpha = 0.08f))
-                        if (m.fromMe && !m.deleted) ActionSheetItem(Icons.Filled.Delete, "Delete for everyone", AYX_RED, onDeleteEveryone, destructive = true)
-                        ActionSheetItem(Icons.Filled.DeleteOutline, "Delete for me", AYX_RED, onDeleteMe, destructive = true)
+                    if (preview.isNotBlank()) {
+                        Text(
+                            preview,
+                            color = spec.second,
+                            style = MaterialTheme.typography.bodyLarge,
+                            maxLines = 10,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
                     }
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun ActionSheetItem(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, tint: Color, onClick: () -> Unit, destructive: Boolean = false) {
-    Row(Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 18.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-        AyxIcon(icon, null, tint = tint, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(18.dp))
-        Text(label, style = MaterialTheme.typography.bodyLarge, color = if (destructive) tint else MaterialTheme.colorScheme.onSurface)
-    }
+        },
+    )
 }
 
 // ===== Polished edit dialog: icon, prefilled, char counter, clear, disabled-when-unchanged =====
@@ -5764,6 +5894,7 @@ private fun ChatGlassHeader(
     onInfo: () -> Unit = {},
     /** Opens the in-chat message search bar (state hoisted to the parent). */
     onSearch: () -> Unit = {},
+    onJumpPinned: (String) -> Unit = {},
     /** U2: >0 while messages are selected — the 3-dot menu is REPLACED by delete + select-all. */
     selCount: Int = 0,
     onExitSel: () -> Unit = {},
@@ -5771,28 +5902,22 @@ private fun ChatGlassHeader(
     onSelectAll: () -> Unit = {},
 ) {
     val dark = isSystemInDarkTheme()
-    // v188 (user CORRECTION — supersedes v186/v187): ONE single rounded
-    // box containing, in order: back arrow + DP + name/presence + 3-dot
-    // menu — ALL inside the same box (v187's arrow-OUTSIDE layout was
-    // wrong). Strip start padding 4dp, end 8dp, top 8dp, bottom 6dp,
-    // statusBarsPadding unchanged; pill inner Row padding 2/2/5/5.
-    // Box = dark translucent surface, alpha from the "Chat header blur"
-    // setting via ChatStyle.headerAlpha() (v185 wiring kept) —
-    // headerBlurDp is a state read here in composition, so a blur change
-    // recomposes the header instantly. Rounded uiShapeFor(24), thin 1dp
-    // subtle border (v187: image-2 look — low-alpha light outline),
-    // NO shadow. OFF (toggle) = the v183 transparent look exactly
-    // (no box; exit via system back — BackHandler covers it).
     val onBar = MaterialTheme.colorScheme.onSurface
     var menu by remember { mutableStateOf(false) }
     val pillOn = ChatStyle.headerPillEnabled.value
     val pillShape = uiShapeFor(24)
     val pillBg = MaterialTheme.colorScheme.surface.copy(alpha = ChatStyle.headerAlpha())
 
-    // ONE header strip: single box (arrow + DP + name + menu) or transparent identity (v188: 4dp).
-    // U2: in selection mode the header itself becomes the selection bar — close + count + select-all + delete
-    // (the 3-dot menu is hidden until selection is cleared). Selection content has NO pill.
-    Box(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 6.dp)) {
+    val pinned = PinnedStore.pinnedMessages(jid)
+    var activePinIdx by remember(jid) { mutableStateOf(0) }
+    var showPinnedSheet by remember(jid) { mutableStateOf(false) }
+    LaunchedEffect(pinned.size) {
+        if (activePinIdx >= pinned.size) activePinIdx = 0
+    }
+
+    // ONE header strip + optional Telegram-style Pinned Message bar directly beneath it
+    Column(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 6.dp)) {
+    Box(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 2.dp, end = 2.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             if (selCount > 0) {
                 IconButton(onClick = onExitSel) { AyxIcon(Icons.Filled.Close, "Cancel", tint = onBar) }
@@ -5896,6 +6021,35 @@ private fun ChatGlassHeader(
                 }
             }
         }
+    }
+    AnimatedVisibility(
+        visible = pinned.isNotEmpty() && selCount == 0,
+        enter = fadeIn(tween(180)) + expandVertically(tween(200)),
+        exit = fadeOut(tween(150)) + shrinkVertically(tween(180)),
+    ) {
+        TelegramPinnedBar(
+            pinned = pinned,
+            activeIndex = activePinIdx,
+            onJumpActive = {
+                if (pinned.isNotEmpty()) {
+                    val idx = activePinIdx.coerceIn(0, pinned.lastIndex)
+                    onJumpPinned(pinned[idx].msgId)
+                    activePinIdx = (idx + 1) % pinned.size
+                }
+            },
+            onOpenAllPinned = { showPinnedSheet = true },
+            modifier = Modifier.padding(start = 4.dp, top = 6.dp),
+        )
+    }
+    }
+    if (showPinnedSheet) {
+        TelegramPinnedMessagesSheet(
+            pinned = pinned,
+            onJump = { onJumpPinned(it.msgId) },
+            onUnpinOne = { PinnedStore.unpinMessage(jid, it.msgId) },
+            onUnpinAll = { PinnedStore.unpinAllMessages(jid) },
+            onDismiss = { showPinnedSheet = false },
+        )
     }
 }
 
@@ -6462,7 +6616,16 @@ private fun styleSpec(fromMe: Boolean, dark: Boolean, recvGrey: Color, recvText:
 /** WhatsApp-style inline time + double-tick, bottom-right of the bubble. */
 @Composable
 private fun BubbleTimeTicks(m: GatewayClient.Msg, textColor: Color, modifier: Modifier = Modifier) {
+    val pinned = PinnedStore.isMessagePinned(m.chat, m)
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (pinned) {
+            AyxIcon(
+                Icons.Filled.PushPin,
+                "pinned",
+                modifier = Modifier.size(11.dp).graphicsLayer { rotationZ = 45f },
+                tint = if (m.fromMe) Color.White.copy(alpha = 0.72f) else textColor.copy(alpha = 0.62f),
+            )
+        }
         Text(fmt(m.ts), style = MaterialTheme.typography.labelSmall,
             color = if (m.fromMe) Color.White.copy(alpha = 0.7f) else textColor.copy(alpha = 0.6f))
         if (m.fromMe && !m.deleted) MsgTicks(m.status, textColor)
@@ -10969,7 +11132,17 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
     val read = active.filter { StatusData.groupSeen(it.value) }.sortedByDescending { e -> e.value.maxOf { it.ts } }
     val muted = groups.filter { it.key != AyxSync.AYX_ADMIN_SENDER && StatusFlags.isMuted(it.key) }.sortedByDescending { e -> e.value.maxOf { it.ts } }
 
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = contentPad) {
+    val statusHaptics = LocalHapticFeedback.current
+    var menuSender by remember { mutableStateOf<String?>(null) }
+    var menuAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var myStatusMenuAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    var showMyStatusMenu by remember { mutableStateOf(false) }
+    val statusBlurDp by animateDpAsState(if (menuSender != null || showMyStatusMenu) 18.dp else 0.dp, label = "statusblur")
+
+    LazyColumn(
+        Modifier.fillMaxSize().then(if (statusBlurDp > 0.dp) Modifier.blur(statusBlurDp) else Modifier),
+        contentPadding = contentPad,
+    ) {
         item {
             Text(if (StatusFlags.reveal) "My Status · showing hidden" else "My Status",
                 style = MaterialTheme.typography.labelMedium, color = IOS_BLUE,
@@ -10997,10 +11170,21 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
             } else {
                 val st = mine.firstOrNull()
                 val activeUp = pendingUploads.firstOrNull()
+                var myRowBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clickable { onOpenMyStatusSheet() }
+                        .onGloballyPositioned { myRowBounds = it.boundsInWindow() }
+                        .combinedClickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = { onOpenMyStatusSheet() },
+                            onLongClick = {
+                                statusHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                myStatusMenuAnchor = myRowBounds
+                                showMyStatusMenu = true
+                            },
+                        )
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -11096,22 +11280,89 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
         }
         if (unread.isNotEmpty()) itemsIndexed(unread.toList(), key = { _, e -> "u:" + e.key }) { idx, entry ->
             AyxFadeInListItem(key = "$statusMountKey:u:${entry.key}", index = idx, delayMs = statusStaggerMs(idx)) {
-                StatusRow(entry.key, entry.value, seen = false, dpCache = dpCache, onOpen = onOpen)
+                StatusRow(entry.key, entry.value, seen = false, dpCache = dpCache, onOpen = onOpen, onLongPress = { s, rect ->
+                    statusHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    menuAnchor = rect
+                    menuSender = s
+                })
             }
         }
         if (read.isNotEmpty()) item { StatusSectionHeader("Viewed updates") }
         itemsIndexed(read.toList(), key = { _, e -> "v:" + e.key }) { idx, entry ->
             AyxFadeInListItem(key = "$statusMountKey:v:${entry.key}", index = unread.size + idx, delayMs = statusStaggerMs(unread.size + idx)) {
-                StatusRow(entry.key, entry.value, seen = true, dpCache = dpCache, onOpen = onOpen)
+                StatusRow(entry.key, entry.value, seen = true, dpCache = dpCache, onOpen = onOpen, onLongPress = { s, rect ->
+                    statusHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    menuAnchor = rect
+                    menuSender = s
+                })
             }
         }
         if (muted.isNotEmpty()) item { StatusSectionHeader("Muted updates") }
         itemsIndexed(muted.toList(), key = { _, e -> "m:" + e.key }) { idx, entry ->
             AyxFadeInListItem(key = "$statusMountKey:m:${entry.key}", index = unread.size + read.size + idx, delayMs = statusStaggerMs(unread.size + read.size + idx)) {
-                StatusRow(entry.key, entry.value, seen = StatusData.groupSeen(entry.value), dpCache = dpCache, onOpen = onOpen)
+                StatusRow(entry.key, entry.value, seen = StatusData.groupSeen(entry.value), dpCache = dpCache, onOpen = onOpen, onLongPress = { s, rect ->
+                    statusHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    menuAnchor = rect
+                    menuSender = s
+                })
             }
         }
         if (unread.isEmpty() && read.isEmpty() && muted.isEmpty()) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { Text("No recent updates", color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+    }
+
+    if (showMyStatusMenu) {
+        val stLatest = mine.firstOrNull()
+        val dark = isSystemInDarkTheme()
+        val cardBg = if (dark) Color(0xFF1A1B1E).copy(alpha = 0.94f) else Color.White.copy(alpha = 0.96f)
+        val borderCol = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+        val myActions = buildList {
+            if (stLatest != null) add(IosMenuAction("Open latest status", IosGlyph.VIEW, onClick = { showMyStatusMenu = false; onOpen(stLatest) }))
+            add(IosMenuAction("Manage My Status", IosGlyph.INFO, onClick = { showMyStatusMenu = false; onOpenMyStatusSheet() }))
+            add(IosMenuAction("Add new status", IosGlyph.EDIT, onClick = { showMyStatusMenu = false; onAddStatus() }))
+        }
+        IosContextOverlay(
+            anchor = myStatusMenuAnchor,
+            alignEnd = false,
+            headerLabel = "${mine.size} uploaded · $totalMyViews ${if (totalMyViews == 1) "view" else "views"}",
+            actions = myActions,
+            onDismiss = { showMyStatusMenu = false },
+            menuWidth = 236.dp,
+            preview = { _ ->
+                Surface(shape = RoundedCornerShape(18.dp), color = cardBg, shadowElevation = 14.dp, border = BorderStroke(0.75.dp, borderCol), modifier = Modifier.fillMaxWidth()) {
+                    Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (stLatest != null) StatusThumbCircle(stLatest, size = 48.dp)
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("My Status", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "${mine.size} uploaded · $totalMyViews ${if (totalMyViews == 1) "view" else "views"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+            },
+        )
+    }
+
+    menuSender?.let { sender ->
+        val senderList = groups.find { it.key == sender }?.value ?: others.filter { it.sender == sender }
+        if (senderList.isNotEmpty()) {
+            StatusActionSheet(
+                sender = sender,
+                list = senderList,
+                seen = StatusData.groupSeen(senderList),
+                dpCache = dpCache,
+                anchor = menuAnchor,
+                onDismiss = { menuSender = null },
+                onOpen = { st -> menuSender = null; onOpen(st) },
+            )
+        } else {
+            menuSender = null
+        }
     }
 }
 
@@ -11146,34 +11397,105 @@ private fun StatusSectionHeader(text: String) {
         modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 2.dp))
 }
 
-// status list row with a WhatsApp-style seen/unseen ring + long-press mute/hide/lock (mirrors chat long-press)
+// status list row with a WhatsApp-style seen/unseen ring + iOS long-press menu (matches chat & home long-press)
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun StatusRow(sender: String, list: List<GatewayClient.StatusItem>, seen: Boolean, dpCache: MutableMap<String, ImageBitmap?>, onOpen: (GatewayClient.StatusItem) -> Unit) {
+private fun StatusRow(
+    sender: String,
+    list: List<GatewayClient.StatusItem>,
+    seen: Boolean,
+    dpCache: MutableMap<String, ImageBitmap?>,
+    onOpen: (GatewayClient.StatusItem) -> Unit,
+    onLongPress: (String, androidx.compose.ui.geometry.Rect?) -> Unit = { _, _ -> },
+) {
     val latest = list.maxByOrNull { it.ts } ?: list.first()
     val isAdmin = sender == AyxSync.AYX_ADMIN_SENDER
-    var menu by remember { mutableStateOf(false) }
-    Box {
-        Row(Modifier.fillMaxWidth().combinedClickable(onClick = { onOpen(latest) }, onLongClick = if (isAdmin) null else ({ menu = true })).padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            val ring = if (seen) MaterialTheme.colorScheme.outline.copy(alpha = 0.45f) else AYX_GREEN
-            Box(Modifier.size(54.dp).border(2.dp, ring, CircleShape).padding(3.dp), contentAlignment = Alignment.Center) {
-                Avatar(sender, latest.name, dpCache, 46.dp)
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(if (isAdmin) "AyX" else (ContactStore.nameFor(sender) ?: latest.name.ifBlank { "Status" }), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                StatusTimeRow(list, latest.ts)
-            }
-            if (!isAdmin && StatusFlags.isMuted(sender)) AyxIcon(Icons.Filled.VisibilityOff, "muted", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
-            if (!isAdmin && StatusFlags.isLocked(sender)) { Spacer(Modifier.width(6.dp)); AyxIcon(Icons.Filled.Lock, "locked", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
+    var rowBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    Row(
+        Modifier.fillMaxWidth()
+            .onGloballyPositioned { rowBounds = it.boundsInWindow() }
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = { onOpen(latest) },
+                onLongClick = if (isAdmin) null else ({ onLongPress(sender, rowBounds) }),
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        val ring = if (seen) MaterialTheme.colorScheme.outline.copy(alpha = 0.45f) else AYX_GREEN
+        Box(Modifier.size(54.dp).border(2.dp, ring, CircleShape).padding(3.dp), contentAlignment = Alignment.Center) {
+            Avatar(sender, latest.name, dpCache, 46.dp)
         }
-        if (!isAdmin) DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-            DropdownMenuItem(text = { Text(if (StatusFlags.isMuted(sender)) "Unmute status" else "Mute status") }, onClick = { menu = false; StatusFlags.toggleMuted(sender) })
-            DropdownMenuItem(text = { Text(if (StatusFlags.isHidden(sender)) "Unhide status" else "Hide status") }, onClick = { menu = false; StatusFlags.toggleHidden(sender) })
-            DropdownMenuItem(text = { Text(if (StatusFlags.isLocked(sender)) "Unlock status" else "Lock status") }, onClick = { menu = false; StatusFlags.toggleLocked(sender) })
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(if (isAdmin) "AyX" else (ContactStore.nameFor(sender) ?: latest.name.ifBlank { "Status" }), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            StatusTimeRow(list, latest.ts)
         }
+        if (!isAdmin && StatusFlags.isMuted(sender)) AyxIcon(Icons.Filled.VisibilityOff, "muted", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+        if (!isAdmin && StatusFlags.isLocked(sender)) { Spacer(Modifier.width(6.dp)); AyxIcon(Icons.Filled.Lock, "locked", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
     }
     HorizontalDivider()
+}
+
+@Composable
+private fun StatusActionSheet(
+    sender: String,
+    list: List<GatewayClient.StatusItem>,
+    seen: Boolean,
+    dpCache: MutableMap<String, ImageBitmap?>,
+    anchor: androidx.compose.ui.geometry.Rect? = null,
+    onDismiss: () -> Unit,
+    onOpen: (GatewayClient.StatusItem) -> Unit,
+) {
+    val latest = list.maxByOrNull { it.ts } ?: list.first()
+    val displayName = ContactStore.nameFor(sender) ?: latest.name.ifBlank { "Status" }
+    val dark = isSystemInDarkTheme()
+    val cardBg = if (dark) Color(0xFF1A1B1E).copy(alpha = 0.94f) else Color.White.copy(alpha = 0.96f)
+    val borderCol = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val muted = StatusFlags.isMuted(sender)
+    val hidden = StatusFlags.isHidden(sender)
+    val locked = StatusFlags.isLocked(sender)
+
+    val actions = listOf(
+        IosMenuAction("Open status", IosGlyph.VIEW, onClick = { onOpen(latest) }),
+        IosMenuAction(if (muted) "Unmute status" else "Mute status", if (muted) IosGlyph.UNMUTE else IosGlyph.MUTE, onClick = { StatusFlags.toggleMuted(sender); onDismiss() }),
+        IosMenuAction(if (hidden) "Unhide status" else "Hide status", if (hidden) IosGlyph.UNHIDE else IosGlyph.HIDE, onClick = { StatusFlags.toggleHidden(sender); onDismiss() }),
+        IosMenuAction(if (locked) "Unlock status" else "Lock status", if (locked) IosGlyph.UNLOCK else IosGlyph.LOCK, onClick = { StatusFlags.toggleLocked(sender); onDismiss() }),
+    )
+
+    IosContextOverlay(
+        anchor = anchor,
+        alignEnd = false,
+        headerLabel = "${list.size} update(s) · ${fmt(latest.ts)}",
+        actions = actions,
+        onDismiss = onDismiss,
+        menuWidth = 236.dp,
+        preview = { _ ->
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = cardBg,
+                shadowElevation = 14.dp,
+                tonalElevation = 0.dp,
+                border = BorderStroke(0.75.dp, borderCol),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val ring = if (seen) MaterialTheme.colorScheme.outline.copy(alpha = 0.45f) else AYX_GREEN
+                    Box(Modifier.size(54.dp).border(2.dp, ring, CircleShape).padding(3.dp), contentAlignment = Alignment.Center) {
+                        Avatar(sender, latest.name, dpCache, 46.dp)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(displayName, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        StatusTimeRow(list, latest.ts)
+                    }
+                    if (muted) AyxIcon(Icons.Filled.VisibilityOff, "muted", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                    if (locked) { Spacer(Modifier.width(6.dp)); AyxIcon(Icons.Filled.Lock, "locked", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
+                }
+            }
+        },
+    )
 }
 
 

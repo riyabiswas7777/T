@@ -3,12 +3,16 @@ package ayx.whatsapp
 import android.os.Build
 import android.view.Gravity
 import android.view.WindowManager
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -67,11 +71,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -294,6 +304,10 @@ fun MyStatusSheet(
     val sorted = remember(mine) { mine.sortedByDescending { it.ts } }
     var viewersForId by remember { mutableStateOf<String?>(null) }
     var confirmDeleteId by remember { mutableStateOf<String?>(null) }
+    var menuStatus by remember { mutableStateOf<GatewayClient.StatusItem?>(null) }
+    var menuAnchor by remember { mutableStateOf<Rect?>(null) }
+    val sheetHaptics = LocalHapticFeedback.current
+    val sheetBlurDp by animateDpAsState(if (menuStatus != null) 18.dp else 0.dp, label = "myStatusMenuBlur")
 
     LaunchedEffect(Unit) {
         runCatching { GatewayClient.syncStatusUploadsFromGateway() }
@@ -345,6 +359,7 @@ fun MyStatusSheet(
                 LazyColumn(
                     Modifier
                         .fillMaxSize()
+                        .then(if (sheetBlurDp > 0.dp) Modifier.blur(sheetBlurDp) else Modifier)
                         .ayxTopBlur(headerHeight, blurEnabled, AyxHeaderSettings.radiusDp()),
                     contentPadding = PaddingValues(
                         top = headerHeight + 8.dp,
@@ -536,7 +551,7 @@ fun MyStatusSheet(
                             ) {
                                 Column(Modifier.padding(vertical = 4.dp)) {
                                     sorted.forEachIndexed { idx, st ->
-                                        var rowMenu by remember(st.id ?: st.ts) { mutableStateOf(false) }
+                                        var rowBounds by remember(st.id ?: st.ts) { mutableStateOf<Rect?>(null) }
                                         val typeBadge = when {
                                             st.mediaType == "video" -> "Video"
                                             st.mediaType == "audio" -> "Voice"
@@ -546,10 +561,20 @@ fun MyStatusSheet(
                                         Row(
                                             Modifier
                                                 .fillMaxWidth()
-                                                .clickable {
-                                                    onClose()
-                                                    onOpenStatus(st)
-                                                }
+                                                .onGloballyPositioned { rowBounds = it.boundsInWindow() }
+                                                .combinedClickable(
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = null,
+                                                    onClick = {
+                                                        onClose()
+                                                        onOpenStatus(st)
+                                                    },
+                                                    onLongClick = {
+                                                        sheetHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                        menuAnchor = rowBounds
+                                                        menuStatus = st
+                                                    },
+                                                )
                                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
@@ -595,36 +620,11 @@ fun MyStatusSheet(
                                                     AyxIcon(Icons.Filled.Visibility, "Viewers", tint = accentGreen, modifier = Modifier.size(19.dp))
                                                 }
                                             }
-                                            Box {
-                                                IconButton(onClick = { rowMenu = true }) {
-                                                    AyxIcon(Icons.Filled.MoreVert, "More", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                }
-                                                DropdownMenu(expanded = rowMenu, onDismissRequest = { rowMenu = false }) {
-                                                    if (st.id != null) {
-                                                        DropdownMenuItem(
-                                                            text = { Text("Viewed by (${st.viewCount})") },
-                                                            onClick = { rowMenu = false; viewersForId = st.id },
-                                                        )
-                                                    }
-                                                    if (st.id != null && !st.deleted) {
-                                                        DropdownMenuItem(
-                                                            text = { Text("Forward") },
-                                                            onClick = { rowMenu = false; onClose(); onForwardStatus(st.id!!) },
-                                                        )
-                                                    }
-                                                    if (st.mediaName != null) {
-                                                        DropdownMenuItem(
-                                                            text = { Text("Save") },
-                                                            onClick = { rowMenu = false; onDownloadStatus(st) },
-                                                        )
-                                                    }
-                                                    if (st.id != null && !st.deleted) {
-                                                        DropdownMenuItem(
-                                                            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                                                            onClick = { rowMenu = false; confirmDeleteId = st.id },
-                                                        )
-                                                    }
-                                                }
+                                            IconButton(onClick = {
+                                                menuAnchor = rowBounds
+                                                menuStatus = st
+                                            }) {
+                                                AyxIcon(Icons.Filled.MoreVert, "More", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
                                         }
                                         if (idx < sorted.lastIndex) {
@@ -699,6 +699,55 @@ fun MyStatusSheet(
             }
         }
 
+        menuStatus?.let { st ->
+            val dark = isSystemInDarkTheme()
+            val cardBg = if (dark) Color(0xFF1A1B1E).copy(alpha = 0.94f) else Color.White.copy(alpha = 0.96f)
+            val borderCol = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+            val actions = buildList {
+                add(IosMenuAction("Open status", IosGlyph.VIEW, onClick = { menuStatus = null; onClose(); onOpenStatus(st) }))
+                if (st.id != null) add(IosMenuAction("Viewed by (${st.viewCount})", IosGlyph.INFO, onClick = { menuStatus = null; viewersForId = st.id }))
+                if (st.id != null && !st.deleted) add(IosMenuAction("Forward", IosGlyph.FORWARD, onClick = { menuStatus = null; onClose(); onForwardStatus(st.id!!) }))
+                if (st.mediaName != null) add(IosMenuAction("Save", IosGlyph.SAVE, onClick = { menuStatus = null; onDownloadStatus(st) }))
+                if (st.id != null && !st.deleted) add(IosMenuAction("Delete", IosGlyph.DELETE, destructive = true, onClick = { menuStatus = null; confirmDeleteId = st.id }))
+            }
+            val timeStr = viewTime(st.ts).ifBlank { "Just now" }
+            IosContextOverlay(
+                anchor = menuAnchor,
+                alignEnd = false,
+                headerLabel = timeStr,
+                actions = actions,
+                onDismiss = { menuStatus = null },
+                menuWidth = 236.dp,
+                preview = { _ ->
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = cardBg,
+                        shadowElevation = 14.dp,
+                        border = BorderStroke(0.75.dp, borderCol),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            StatusThumbCircle(st, size = 48.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    when {
+                                        st.deleted -> "Deleted"
+                                        st.viewCount == 1 -> "1 view"
+                                        else -> "${st.viewCount} views"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (st.deleted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                )
+                                val sub = if (st.text.isNotBlank()) "$timeStr · ${st.text}" else timeStr
+                                Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                },
+            )
+        }
         viewersForId?.let { sid ->
             StatusViewersSheet(listOf(sid), dpCache, onClose = { viewersForId = null; onRefresh() })
         }
