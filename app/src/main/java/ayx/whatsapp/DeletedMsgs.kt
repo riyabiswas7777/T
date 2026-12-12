@@ -21,6 +21,7 @@ import org.json.JSONObject
  */
 object DeletedMsgs {
     private const val PREF = "ayx_deleted_msgs"
+    private val memCache = java.util.concurrent.ConcurrentHashMap<String, List<GatewayClient.Msg>>()
 
     private fun prefs(ctx: Context) =
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
@@ -47,6 +48,7 @@ object DeletedMsgs {
         }
         cur.add(o.toString())
         p.edit().putStringSet(chat, cur).apply()
+        memCache.remove(chat)
     }
 
     /** Permanently forget a user-deleted message so it never resurrects in the chat. */
@@ -66,13 +68,19 @@ object DeletedMsgs {
         if (removed) {
             if (cur.isEmpty()) p.edit().remove(chat).apply()
             else p.edit().putStringSet(chat, cur).apply()
+            memCache.remove(chat)
         }
     }
 
     /** Full saved messages (deleted=false) — ready to re-inject into the chat. */
     fun getForChat(ctx: Context, chat: String): List<GatewayClient.Msg> {
-        val set = prefs(ctx).getStringSet(chat, emptySet()) ?: return emptyList()
-        return set.mapNotNull { e ->
+        memCache[chat]?.let { return it }
+        val set = prefs(ctx).getStringSet(chat, emptySet())
+        if (set.isNullOrEmpty()) {
+            memCache[chat] = emptyList()
+            return emptyList()
+        }
+        val parsed = set.mapNotNull { e ->
             try {
                 val o = JSONObject(e)
                 val id = o.optString("id").ifEmpty { return@mapNotNull null }
@@ -92,9 +100,12 @@ object DeletedMsgs {
                 )
             } catch (_: Exception) { null } // old "|"-format or corrupt: content lost, skip
         }
+        memCache[chat] = parsed
+        return parsed
     }
 
     fun clearChat(ctx: Context, chat: String) {
         prefs(ctx).edit().remove(chat).apply()
+        memCache.remove(chat)
     }
 }

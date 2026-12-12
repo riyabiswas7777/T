@@ -108,6 +108,7 @@ internal class WhatsAyxIntroView(
     }
 
     init {
+        setLayerType(LAYER_TYPE_HARDWARE, null)
         setBackgroundColor(resources.getColor(R.color.ic_launcher_background, context.theme))
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         Thread({
@@ -294,7 +295,7 @@ internal class WhatsAyxIntroView(
                 }
             }
             for (i in done until letters.size) {
-                drawActiveLetter(canvas, letters[i], elapsed, introAlpha)
+                drawActiveLetter(canvas, i, letters[i], elapsed, introAlpha)
             }
         } else {
             val finishPulse = if (rawElapsed <= HOLD_END_MS) {
@@ -340,12 +341,14 @@ internal class WhatsAyxIntroView(
         onRevealStart?.invoke()
         animate()
             .alpha(0f)
-            .scaleX(1.035f)
-            .scaleY(1.035f)
-            .setDuration(240L)
-            .setInterpolator(PathInterpolator(0.23f, 1f, 0.32f, 1f))
-            .withLayer()
-            .withEndAction { onFinished(this) }
+            .scaleX(1.03f)
+            .scaleY(1.03f)
+            .setDuration(220L)
+            .setInterpolator(PathInterpolator(0.22f, 1f, 0.36f, 1f))
+            .withEndAction {
+                visibility = GONE
+                post { onFinished(this) }
+            }
             .start()
     }
 
@@ -366,7 +369,7 @@ internal class WhatsAyxIntroView(
         canvas.restoreToCount(saved)
     }
 
-    private fun drawActiveLetter(canvas: Canvas, letter: Letter, elapsed: Int, introAlpha: Float) {
+    private fun drawActiveLetter(canvas: Canvas, letterIdx: Int, letter: Letter, elapsed: Int, introAlpha: Float) {
         val t = progress(elapsed, letter.start, letter.duration)
         if (t <= 0f || t >= 1f) return
         val lift = (1f - t) * (1f - t)
@@ -376,7 +379,7 @@ internal class WhatsAyxIntroView(
         canvas.scale(1f + .10f * lift, 1f + .10f * lift, letter.left, 180f)
         val span = letter.right - letter.left + 2f
         val edge = letter.left - 1f + span * e
-        val lb = letterBmps?.getOrNull(letters.indexOf(letter))
+        val lb = letterBmps?.getOrNull(letterIdx)
         canvas.clipRect(letter.left - 1f, 0f, edge + 24f * (1f - t), WORDMARK_H)
         if (lb != null) {
             bmpPaint.alpha = (102 * introAlpha * (1f - lift)).toInt()

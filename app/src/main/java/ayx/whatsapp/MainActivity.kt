@@ -746,11 +746,14 @@ open class MainActivity : FragmentActivity() {
         }
         val intro = if (showingIntro) WhatsAyxIntroView(
             context = this,
-            onFinished = {
-                host.removeView(it)
-                content.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-                showingIntro = false
-                splashExitDone.complete(Unit)
+            onFinished = { v ->
+                v.visibility = android.view.View.GONE
+                v.postOnAnimation {
+                    host.removeView(v)
+                    content.importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                    showingIntro = false
+                    splashExitDone.complete(Unit)
+                }
             },
             onRevealStart = {
                 // No content fade-in: the chat list is already rasterized
@@ -912,13 +915,14 @@ open class MainActivity : FragmentActivity() {
             }
         }
 
-        // Content composes behind the opaque intro; wait cleanly for drawn frames
-        // before dissolving, then stagger heavy Node runtime boot past the exit settle.
+        // Content composes behind the opaque intro; wait cleanly for drawn frames and a short
+        // raster settle before starting the exit dissolve, then delay heavy native boot past exit.
         if (intro != null) {
-            waitForDrawnFrames(content, frames = 2)
+            waitForDrawnFrames(content, frames = 3)
+            delay(80L)
             intro.contentReady()
-            withTimeoutOrNull(900L) { splashExitDone.await() }
-            delay(850L)
+            withTimeoutOrNull(950L) { splashExitDone.await() }
+            delay(500L)
         }
 
         // Phase 2 (after exit transition settles cleanly): load libnode.so, integrity, avatars & daemon.
@@ -1403,11 +1407,21 @@ private fun groupSenderName(m: GatewayClient.Msg): String {
  * v306: a stored opaque blob (older builds could save one as Msg.text) is
  * NOT text — it falls through to the media placeholder like blank text.
  */
+private fun mediaPlaceholderLabel(mediaType: String?): String = when (mediaType?.trim()?.lowercase()) {
+    "sticker" -> "Sticker"
+    "video" -> "Video"
+    "image" -> "Photo"
+    "audio" -> "Voice message"
+    "document" -> "Document"
+    null, "" -> ""
+    else -> "[${mediaType.trim()}]"
+}
+
 private fun chatPreview(m: GatewayClient.Msg, isGroup: Boolean): String {
     val body = when {
         m.deleted -> "deleted"
         m.text.isNotBlank() && !GatewayClient.isOpaqueBlobText(m.text) -> m.text
-        m.mediaType != null -> if (m.mediaType == "sticker") "Sticker" else "[${m.mediaType}]"
+        m.mediaType != null -> mediaPlaceholderLabel(m.mediaType)
         m.mediaName != null -> "[media]"
         else -> "[message]"
     }
@@ -1418,10 +1432,29 @@ private fun chatPreview(m: GatewayClient.Msg, isGroup: Boolean): String {
     }
 }
 
+private fun chatInfoPreview(info: GatewayClient.ChatInfo): String {
+    val txt = info.lastText.trim()
+    val mt = info.lastMediaType.trim()
+    val body = when {
+        txt.isNotEmpty() && !GatewayClient.isOpaqueBlobText(txt) -> txt
+        mt.isNotEmpty() -> mediaPlaceholderLabel(mt)
+        else -> ""
+    }
+    if (body.isEmpty()) return ""
+    return if (info.lastFromMe) "You: $body" else body
+}
+
 private object AyxThumbCache {
     private val cache = android.util.LruCache<String, ImageBitmap>(180)
     fun get(key: String): ImageBitmap? = cache.get(key)
     fun put(key: String, bmp: ImageBitmap) { cache.put(key, bmp) }
+    fun peek(b64: String?): ImageBitmap? {
+        if (b64.isNullOrEmpty()) return null
+        return cache.get("${b64.length}:${b64.hashCode()}")
+    }
+    suspend fun decodeAsync(b64: String?): ImageBitmap? = withContext(Dispatchers.Default) {
+        decodeThumb(b64)
+    }
 }
 
 private fun decodeThumb(b64: String?): ImageBitmap? {
@@ -1912,7 +1945,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // remembered inside ChatList reset the scroll to the top on every
     // back-press. Hoisted, the exact position survives chat open/back.
     val homeChatListState = remember { LazyListState() }
-    val homeRows = rememberHomeRows(messages, chats)
+    val chatTailMsgs = remember { mutableStateMapOf<String, GatewayClient.Msg>() }
+    val tailSnapshot by remember { derivedStateOf { chatTailMsgs.toMap() } }
+    val homeRows = rememberHomeRows(messages, chats, tailSnapshot)
     val settingsPageState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     var storyView by remember { mutableStateOf<String?>(null) }
     // v290: opening a status from a status-reply preview (Feature 2) jumps
@@ -2421,7 +2456,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         }
     }
 
-    LaunchedEffect(ChatStyle.runBackground.value) {
+    val introNow by rememberUpdatedState(introVisible)
+    LaunchedEffect(ChatStyle.runBackground.value, introVisible) {
+        if (introVisible) return@LaunchedEffect
+        delay(180L)
         // node runs in-process regardless; the foreground service (silent notification) is only for background keep-alive
         withContext(Dispatchers.IO) { NodeRuntime.ensureStarted(ctx.applicationContext) }
         // v291: the second account's gateway lives in the :gateway2
@@ -2440,8 +2478,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             doLoadContacts()
         } else contactsPerm.launch(Manifest.permission.READ_CONTACTS)
     }
-    LaunchedEffect(status.registered) {
-        if (status.registered) {
+    LaunchedEffect(status.registered, introVisible) {
+        if (!introVisible && status.registered) {
             val wa = runCatching { GatewayClient.getContacts() }.getOrDefault(emptyList())
             wa.forEach { c -> if (isUsableWaName(c.name)) { ContactStore.put(c.jid, c.name.trim()); if (c.number.isNotBlank()) ContactStore.put(c.number, c.name.trim()) } }
         }
@@ -2458,6 +2496,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         }
     }
     LaunchedEffect(Unit) {
+        while (introNow) delay(60L)
+        delay(160L)
         var toldRelogin = false
         var lastFetchedDataRev = -1   // v304: gateway data revision of the last messages/chats fetch (see the dataRev gate below)
         var lastContactsSyncAt = 0L
@@ -3378,6 +3418,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         statuses = statuses,
                         onOpenStatus = { st -> storyStatusId = st.id; storyView = st.sender },
                         pinJumpTarget = pinJumpTarget,
+                        onLatestMsg = { lm ->
+                            val prev = chatTailMsgs[slotChat]
+                            if (prev == null || lm.ts >= prev.ts) chatTailMsgs[slotChat] = lm
+                        },
                     )
                     val ocBlocked = slotChat in blockedJids
                     ChatGlassHeader(
@@ -4252,10 +4296,12 @@ private fun chatTitleOfRow(row: ChatRow): String {
 private object HomeCascadeKey { val key: Long = System.nanoTime(); val at: Long = System.currentTimeMillis() }
 
 @Composable
-private fun rememberHomeRows(messages: List<GatewayClient.Msg>, chats: List<GatewayClient.ChatInfo>): List<ChatRow> {
-    // MERGED chat list (BUG FIX: rows used to come ONLY from messages, so
-    // chats with no recent messages never appeared — fewer chats than the
-    // original WhatsApp). Union of message-derived chats + gateway /chats.
+private fun rememberHomeRows(
+    messages: List<GatewayClient.Msg>,
+    chats: List<GatewayClient.ChatInfo>,
+    tailMsgs: Map<String, GatewayClient.Msg> = emptyMap(),
+): List<ChatRow> {
+    // MERGED chat list: union of message-derived chats + gateway /chats + opened-chat latest message tail.
     val listCtx = LocalContext.current
     val ayxVer = AyxSync.messagesVersion.value
     val supportData by produceState(emptyList<AyxSync.UserMessageItem>() to 0, listCtx, ayxVer) {
@@ -4265,11 +4311,20 @@ private fun rememberHomeRows(messages: List<GatewayClient.Msg>, chats: List<Gate
         }
     }
     val (ayxTickets, ayxUnread) = supportData
-    return remember(messages, chats, ayxTickets, ayxUnread) {
+    return remember(messages, chats, tailMsgs, ayxTickets, ayxUnread) {
         val byJid = LinkedHashMap<String, ChatRow>()
         for ((jid, msgs) in messages.groupBy { it.chat }) {
             if (jid == "status@broadcast") continue
             byJid[jid] = ChatRow(jid, msgs, null)
+        }
+        for ((jid, tail) in tailMsgs) {
+            if (jid == "status@broadcast") continue
+            val cur = byJid[jid]
+            if (cur == null) {
+                byJid[jid] = ChatRow(jid, listOf(tail), null)
+            } else if ((cur.lastMsg?.ts ?: 0L) < tail.ts && (tail.id == null || cur.msgs.none { it.id == tail.id })) {
+                byJid[jid] = cur.copy(msgs = cur.msgs + tail)
+            }
         }
         for (info in chats) {
             if (info.jid == "status@broadcast") continue
@@ -4279,7 +4334,11 @@ private fun rememberHomeRows(messages: List<GatewayClient.Msg>, chats: List<Gate
         if (ayxTickets.isNotEmpty() && !byJid.containsKey(AyxSync.AYX_ADMIN_SENDER)) {
             val synth = ArrayList<GatewayClient.Msg>(ayxTickets.size * 2)
             for (tk in ayxTickets) {
-                val txt = tk.body.ifBlank { if (tk.mediaUrl != null) "[media]" else "" }
+                val rawBody = tk.body.trim()
+                val cleanBody = if (rawBody.startsWith("[Status:") && '\n' in rawBody) {
+                    rawBody.substringAfter('\n').trim().ifBlank { rawBody }
+                } else rawBody
+                val txt = cleanBody.ifBlank { if (tk.mediaUrl != null) "[media]" else "" }
                 val mt = when {
                     tk.mediaMime?.startsWith("video/") == true || tk.mediaMime == "video" -> "video"
                     tk.mediaUrl != null -> "image"
@@ -4484,9 +4543,14 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
                             else -> serverUnread
                         }
                     } else if ((clearedUnread[entry.jid] ?: 0L) >= entry.lastTs && entry.lastTs > 0) 0 else serverUnread
-                    // No-message chats have an honestly empty preview —
-                    // never a fake "[message]".
-                    val preview = entry.lastMsg?.let { chatPreview(it, entry.isGroup) } ?: ""
+                    val msgPrev = entry.lastMsg?.let { chatPreview(it, entry.isGroup) }
+                    val infoPrev = entry.info?.let { chatInfoPreview(it) }?.takeIf { it.isNotEmpty() }
+                    val preview = when {
+                        entry.lastMsg != null && infoPrev != null && (entry.info?.lastTs ?: 0L) > entry.lastMsg.ts -> infoPrev
+                        msgPrev != null -> msgPrev
+                        infoPrev != null -> infoPrev
+                        else -> ""
+                    }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text(preview, style = MaterialTheme.typography.bodySmall,
                             maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -4840,6 +4904,7 @@ private fun ChatDetail(
     statuses: List<GatewayClient.StatusItem> = emptyList(),
     onOpenStatus: (GatewayClient.StatusItem) -> Unit = {},
     pinJumpTarget: Pair<String, Int>? = null,
+    onLatestMsg: (GatewayClient.Msg) -> Unit = {},
 ) {
     val clipboard = LocalClipboardManager.current
     val ctx = LocalContext.current
@@ -4945,7 +5010,11 @@ private fun ChatDetail(
     // (offline / old build), the global poll feed still shows what it has.
     LaunchedEffect(chat) {
         val fresh = GatewayClient.getChatMessages(chat, limit = 200)
-        if (fresh.isNotEmpty()) { pagedMsgs = fresh.filterNot { it.id != null && it.id in deletedIds }; hasMoreHistory = fresh.size >= 200 }
+        if (fresh.isNotEmpty()) {
+            pagedMsgs = fresh.filterNot { it.id != null && it.id in deletedIds }
+            hasMoreHistory = fresh.size >= 200
+            fresh.maxByOrNull { it.ts }?.let(onLatestMsg)
+        }
         initialPageDone = true
     }
     // Merge paged history + live poll messages for this chat (new arrivals
@@ -5030,20 +5099,35 @@ private fun ChatDetail(
     // scroll NEVER jumps or resets. Poll refreshes only merge by id.
     // No auto-scroll-to-bottom anywhere: a new message arriving while the
     // user is scrolled up reading history must not hijack their scroll.
+    val rowsLive by rememberUpdatedState(rows)
+    val pagedLive by rememberUpdatedState(pagedMsgs)
+    val hasMoreLive by rememberUpdatedState(hasMoreHistory)
+    val loadingOlderLive by rememberUpdatedState(loadingOlder)
     LaunchedEffect(listState, chat) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0 }
-            .collect { lastVisible ->
-                if (!hasMoreHistory || loadingOlder || rows.isEmpty()) return@collect
-                if (lastVisible >= rows.size - 5) {
-                    loadingOlder = true
-                    val before = rows.minOf { it.ts }   // oldest currently shown
+        snapshotFlow {
+            val li = listState.layoutInfo
+            (li.visibleItemsInfo.lastOrNull()?.index ?: 0) to li.totalItemsCount
+        }.collect { (lastVisible, totalItems) ->
+            val curRows = rowsLive
+            if (!hasMoreLive || loadingOlderLive || curRows.isEmpty() || totalItems <= 0) return@collect
+            if (lastVisible >= (totalItems - 6).coerceAtLeast(1)) {
+                loadingOlder = true
+                try {
+                    val before = curRows.minOf { it.ts }
                     val older = GatewayClient.getChatMessages(chat, before = before, limit = 200)
-                    val fresh = older.filter { o -> o.id == null || pagedMsgs.none { it.id == o.id } }
-                    if (fresh.isNotEmpty()) pagedMsgs = (pagedMsgs + fresh).sortedByDescending { it.ts }
+                    val curPaged = pagedLive
+                    val merged = withContext(Dispatchers.Default) {
+                        val existingIds = curPaged.mapNotNullTo(HashSet(curPaged.size)) { it.id }
+                        val fresh = older.filter { o -> o.id == null || o.id !in existingIds }
+                        if (fresh.isEmpty()) null else (curPaged + fresh).sortedByDescending { it.ts }
+                    }
+                    if (merged != null) pagedMsgs = merged
                     if (older.size < 200) hasMoreHistory = false
+                } finally {
                     loadingOlder = false
                 }
             }
+        }
     }
     // Message Motion: mirror the list's scroll state into the tracker so
     // rows first composed mid-scroll use the Scroll style (Settings →
@@ -5089,9 +5173,29 @@ private fun ChatDetail(
         val target = rows.getOrNull(rowIdx) ?: return
         val targetKey = target.id ?: PinnedStore.stablePinId(target)
         highlightId = targetKey
-        // Scroll to the DISPLAY item (album group or single) holding the target.
         val dIdx = displayGroups.indexOfFirst { g -> g.any { (it.id != null && it.id == target.id) || PinnedStore.stablePinId(it) == targetKey } }
-        jumpScope.launch { listState.animateScrollToItem(1 + uploading.size + (if (dIdx >= 0) dIdx else rowIdx)) }
+        val itemIdx = 1 + uploading.size + (if (dIdx >= 0) dIdx else rowIdx)
+        val li = listState.layoutInfo
+        // If target is already comfortably visible (neither buried under composer nor clipped under header),
+        // flash highlight without jerking the scroll position down/away.
+        val clearlyVisible = li.visibleItemsInfo.any { info ->
+            info.index == itemIdx &&
+                info.offset >= 80 &&
+                (info.offset + info.size) <= (li.viewportEndOffset - 120)
+        }
+        if (clearlyVisible) return
+        // Anchor ~2 items newer so in reverseLayout the jumped message lands in comfortable view above composer.
+        val maxIdx = (li.totalItemsCount - 1).coerceAtLeast(0)
+        val anchorIdx = (itemIdx - 2).coerceIn(0, maxIdx)
+        jumpScope.launch {
+            val cur = listState.firstVisibleItemIndex
+            val dist = kotlin.math.abs(anchorIdx - cur)
+            if (dist > 14) {
+                val preJump = if (anchorIdx > cur) anchorIdx - 10 else anchorIdx + 10
+                listState.scrollToItem(preJump.coerceIn(0, maxIdx))
+            }
+            listState.animateScrollToItem(anchorIdx)
+        }
     }
     fun jumpToMsgId(id: String) {
         val idx = rows.indexOfFirst { it.id == id || PinnedStore.stablePinId(it) == id }
@@ -5104,8 +5208,6 @@ private fun ChatDetail(
     fun onQuoteTap(m: GatewayClient.Msg) {
         val qid = m.quotedId
         if (!qid.isNullOrBlank()) { jumpToMsgId(qid); return }
-        // Messages received before the gateway sent quoted ids: fall back to
-        // the nearest OLDER message whose text matches the quote preview.
         val qt = m.quotedText
         val cand = if (!qt.isNullOrBlank())
             rows.filter { it.id != null && it.id != m.id && it.text == qt && it.ts <= m.ts }.maxByOrNull { it.ts }
@@ -5114,8 +5216,6 @@ private fun ChatDetail(
         if (cand?.id != null) jumpToRow(rows.indexOfFirst { it.id == cand.id })
         else Toast.makeText(ctx, "Original message not available", Toast.LENGTH_SHORT).show()
     }
-    // Quote-jump target not loaded yet: page older history in (same fetch the
-    // scroll-pagination uses) until it appears — or history runs out → toast.
     LaunchedEffect(pendingJumpId, rows, hasMoreHistory) {
         val target = pendingJumpId ?: return@LaunchedEffect
         val idx = rows.indexOfFirst { it.id == target || PinnedStore.stablePinId(it) == target }
@@ -5127,12 +5227,19 @@ private fun ChatDetail(
         }
         if (!loadingOlder) {
             loadingOlder = true
-            val before = rows.minOfOrNull { it.ts } ?: 0
-            val older = GatewayClient.getChatMessages(chat, before = before, limit = 200)
-            val fresh = older.filter { o -> o.id == null || pagedMsgs.none { it.id == o.id } }
-            if (fresh.isNotEmpty()) pagedMsgs = (pagedMsgs + fresh).sortedByDescending { it.ts }
-            if (older.size < 200 || fresh.isEmpty()) hasMoreHistory = false
-            loadingOlder = false
+            try {
+                val before = rows.minOfOrNull { it.ts } ?: 0
+                val older = GatewayClient.getChatMessages(chat, before = before, limit = 200)
+                val merged = withContext(Dispatchers.Default) {
+                    val existingIds = pagedMsgs.mapNotNullTo(HashSet(pagedMsgs.size)) { it.id }
+                    val fresh = older.filter { o -> o.id == null || o.id !in existingIds }
+                    if (fresh.isEmpty()) null else (pagedMsgs + fresh).sortedByDescending { it.ts }
+                }
+                if (merged != null) pagedMsgs = merged
+                if (older.size < 200 || merged == null) hasMoreHistory = false
+            } finally {
+                loadingOlder = false
+            }
         }
     }
     // Jump flash-highlight fades after ~1.6s.
@@ -5272,9 +5379,9 @@ private fun ChatDetail(
                 val olderMsg = displayGroups.getOrNull(itemIndex + 1)?.firstOrNull()
                 val showDayHeader = first.ts > 0L && (olderMsg == null || telegramDayBucket(first.ts) != telegramDayBucket(olderMsg.ts))
                 val motionKey = groupRowKey(g)
-                var itemBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+                val coordsHolder = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
                 val bubble: @Composable () -> Unit = {
-                    Box(Modifier.fillMaxWidth().onGloballyPositioned { itemBounds = it.boundsInWindow() }) {
+                    Box(Modifier.fillMaxWidth().onGloballyPositioned { coordsHolder[0] = it }) {
                         if (g.size == 1) {
                             val m = first
                             MessageBubble(m, previewCache, dpCache, onMedia, onShare, onDownload,
@@ -5287,7 +5394,7 @@ private fun ChatDetail(
                                 selMode = selMode, selected = m.id != null && m.id in selIds,
                                 onToggleSelect = { mm -> mm.id?.let { if (it in selIds) selIds.remove(it) else selIds.add(it); if (selIds.isEmpty()) onExitSel() } },
                                 onTranslate = { onTranslateMsg(it) },
-                                onLongClick = { msgHaptics.performHapticFeedback(HapticFeedbackType.LongPress); reactAnchor = itemBounds; reactMsg = it },
+                                onLongClick = { msgHaptics.performHapticFeedback(HapticFeedbackType.LongPress); reactAnchor = coordsHolder[0]?.takeIf { c -> c.isAttached }?.boundsInWindow(); reactMsg = it },
                                 onPhoneClick = { number ->
                                     try {
                                         AppNav.pendingOpenChat.value = number + "@s.whatsapp.net"
@@ -5302,7 +5409,7 @@ private fun ChatDetail(
                                 selMode = selMode,
                                 isSelected = { mm -> mm.id != null && mm.id in selIds },
                                 onToggleSelect = { mm -> mm.id?.let { if (it in selIds) selIds.remove(it) else selIds.add(it); if (selIds.isEmpty()) onExitSel() } },
-                                onLongClick = { msgHaptics.performHapticFeedback(HapticFeedbackType.LongPress); reactAnchor = itemBounds; reactMsg = it })
+                                onLongClick = { msgHaptics.performHapticFeedback(HapticFeedbackType.LongPress); reactAnchor = coordsHolder[0]?.takeIf { c -> c.isAttached }?.boundsInWindow(); reactMsg = it })
                         }
                     }
                 }
@@ -6584,8 +6691,29 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
     val hasMedia = m.mediaType != null
 
     val name = m.mediaName
-    LaunchedEffect(name) { if (name != null && !previewCache.containsKey(name)) previewCache[name] = loadPreview(ctx, m) }
-    val preview = (name?.let { previewCache[it] }) ?: remember(m.thumb) { decodeThumb(m.thumb) }
+    val thumbCached = remember(m.thumb) { AyxThumbCache.peek(m.thumb) }
+    val thumbDecoded by produceState(thumbCached, m.thumb) {
+        if (value == null && !m.thumb.isNullOrEmpty()) {
+            value = AyxThumbCache.decodeAsync(m.thumb)
+        }
+    }
+    var fetchedPreview by remember(name) { mutableStateOf(name?.let { previewCache[it] }) }
+    LaunchedEffect(name) {
+        if (name != null && fetchedPreview == null) {
+            val existing = previewCache[name]
+            if (existing != null) {
+                fetchedPreview = existing
+            } else {
+                delay(90L)
+                val loaded = loadPreview(ctx, m)
+                if (loaded != null) {
+                    previewCache[name] = loaded
+                    fetchedPreview = loaded
+                }
+            }
+        }
+    }
+    val preview = fetchedPreview ?: thumbDecoded
     val isStickerMsg = m.mediaType == "sticker"
 
     var swipeX by remember(m.id) { mutableStateOf(0f) }
@@ -9023,18 +9151,20 @@ private fun LookFeelScreen(onOpenFont: () -> Unit) {
     }
 }
 
-// Settings → Appearance → Status style: unified single continuous shadow track + white progress line.
+// Settings → Appearance → Status style: unified full-width progress line (straight Default,
+// gentle Wavy, or tight Squiggly — all rendered as ONE continuous shadow line without broken gaps).
 private val STATUS_STYLES = listOf(
-    "single" to "Single Line (Default)"
+    "default" to "Default", "wavy" to "Wavy", "squiggly" to "Squiggly"
 )
 
 @Composable
 private fun StatusStyleGrid() {
+    val current = ThemeStore.statusProgressStyle.value
     Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         for (row in STATUS_STYLES.chunked(2)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 for ((k, lbl) in row) {
-                    val sel = true
+                    val sel = current == k || (k == "default" && current !in listOf("default", "wavy", "squiggly"))
                     StyledSurface(
                         onClick = { ThemeStore.setStatusProgressStyle(k) },
                         shape = uiShapeFor(16),
@@ -9047,8 +9177,8 @@ private fun StatusStyleGrid() {
                                 .background(if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)))
                             Spacer(Modifier.width(10.dp))
                             Text(lbl, style = MaterialTheme.typography.bodyLarge,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary)
+                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                         }
                     }
                 }
@@ -12753,41 +12883,30 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                             // Explicit Row (not trailingIcon) so the button can never detach or misalign when the
                             // keyboard opens; the overlay's imePadding() keeps the whole row just above the keyboard.
                             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                // Keyboard open → SOLID background behind the caption/keyboard zone (the video used to bleed through the transparent gradient); keyboard closed keeps the gradient scrim over the full-bleed media.
-                                Box(Modifier.weight(1f).clip(uiShapeFor(24))) {
-                                    // v172 (user): the caption box carries the SAME
-                                    // frosted backdrop as the song panel. Its own
-                                    // tint is only ~13% white, so wherever the
-                                    // sheet's fixed-height backdrop bitmap does not
-                                    // reach (IME-open sheet growth; rows added
-                                    // after the backdrop settled), the bare photo
-                                    // ghosted straight through the type box. The
-                                    // frost is drawn HERE from the same settled
-                                    // bitmap — no new capture, so the v132/161/169
-                                    // capture discipline is untouched — under the
-                                    // sheet's scrim strength, so the zone reads
-                                    // identical in every state (keyboard open or
-                                    // closed, photo or video). Hidden for the one
-                                    // video-capture frame, exactly like the
-                                    // sheet's own backdrop layers.
-                                    Box(Modifier.matchParentSize().alpha(if (capturingSheet) 0f else 1f)) {
-                                        val csb = sheetBackdrop
-                                        if (csb != null) Image(csb.asImageBitmap(), null, Modifier.matchParentSize().ayxBlurBackground(true, 10.dp), contentScale = ContentScale.Crop)
-                                        Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.45f)))
-                                    }
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .clip(uiShapeFor(24))
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(
+                                                    Color(0xFF181C23).copy(alpha = 0.84f),
+                                                    Color(0xFF0E1116).copy(alpha = 0.90f),
+                                                )
+                                            )
+                                        )
+                                        .border(1.dp, Color.White.copy(alpha = 0.14f), uiShapeFor(24)),
+                                ) {
                                     Box(Modifier.matchParentSize().background(CaptionFieldTint()))
                                     if (TextAnimSettings.enabled.value) {
                                         AnimatedOutlinedField(caption, { caption = it }, placeholderText = "Add a caption…", maxLines = 3, shape = uiShapeFor(24),
                                             textColor = Color.White, hintColor = Color.White.copy(alpha = 0.6f), accentColor = Color.White,
-                                            borderColor = Color.White.copy(alpha = 0.10f), focusedBorderColor = Color.White.copy(alpha = 0.22f),
+                                            borderColor = Color.Transparent, focusedBorderColor = Color.Transparent,
                                             modifier = Modifier.fillMaxWidth())
                                     } else {
                                         OutlinedTextField(caption, { caption = it }, placeholder = { Text("Add a caption…", color = Color.White.copy(alpha = 0.6f)) }, maxLines = 3, shape = uiShapeFor(24),
-                                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color.White.copy(alpha = 0.22f), unfocusedBorderColor = Color.White.copy(alpha = 0.10f),
+                                            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent,
                                                 focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
-                                                // v190 (user): typed caption back to plain
-                                                // white — the v169 lyric-accent red made
-                                                // typed text unreadable as input.
                                                 focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White),
                                             modifier = Modifier.fillMaxWidth())
                                     }
@@ -12897,12 +13016,19 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
         onCancel = { translateOpen = false },
         onOpenApiSettings = { translateOpen = false; showGroqDlg = true })
     songToTrim?.let { sng ->
-        AudioTrimmer(sng, initialStart = trimStart, initialEnd = trimEnd, onDone = { st, en, ly -> song = sng; trimStart = st; trimEnd = en; songLyrics = ly; translatedLyrics = null; translatedActive = false; showTranslateRow = false; songToTrim = null
-            // v276: the lyrics clock (previewPos) must jump to the new
-            // trim start — it used to stay at 0 (or the old position),
-            // so the overlay kept showing the FIRST lyric line after a
-            // trim until the user pressed play.
-            previewPos = st }, onCancel = { songToTrim = null; musicOpen = true })
+        AudioTrimmer(
+            song = sng,
+            initialStart = trimStart,
+            initialEnd = trimEnd,
+            backdropUri = mediaUri,
+            backdropType = mediaType,
+            backdropBytes = editedBytes,
+            onDone = { st, en, ly ->
+                song = sng; trimStart = st; trimEnd = en; songLyrics = ly; translatedLyrics = null; translatedActive = false; showTranslateRow = false; songToTrim = null
+                previewPos = st
+            },
+            onCancel = { songToTrim = null; musicOpen = true },
+        )
     }
 }
 /**
@@ -14056,6 +14182,7 @@ private fun SingleLineStatusProgress(
     currentIndex: Int,
     currentFrac: Float,
     loading: Boolean,
+    style: String = ThemeStore.statusProgressStyle.value,
     modifier: Modifier = Modifier,
 ) {
     val safeTotal = total.coerceAtLeast(1)
@@ -14069,6 +14196,16 @@ private fun SingleLineStatusProgress(
         animationSpec = tween(durationMillis = 80, easing = LinearEasing),
         label = "singleStatusLine",
     )
+    val isWave = style == "wavy" || style == "squiggly"
+    val wavePhase = if (!isWave) 0f else {
+        val inf = rememberInfiniteTransition(label = "singleStatusWavePhase")
+        inf.animateFloat(
+            initialValue = 0f,
+            targetValue = 6.28318f,
+            animationSpec = infiniteRepeatable(tween(if (style == "wavy") 3200 else 2500, easing = LinearEasing), RepeatMode.Restart),
+            label = "singleStatusPhase",
+        ).value
+    }
     val sweepFrac = if (!loading) 0f else {
         val inf = rememberInfiniteTransition(label = "singleStatusLoad")
         inf.animateFloat(
@@ -14078,50 +14215,95 @@ private fun SingleLineStatusProgress(
             label = "singleStatusSweep",
         ).value
     }
+    val wavePath = remember { Path() }
     androidx.compose.foundation.Canvas(modifier) {
         val w = size.width
         val h = size.height
         if (w <= 0f || h <= 0f) return@Canvas
-        val barH = (3.4.dp.toPx()).coerceAtMost(h)
-        val haloH = (5.dp.toPx()).coerceAtMost(h)
-        val topY = (h - barH) * 0.5f
-        val haloTopY = (h - haloH) * 0.5f
-        val barRadius = androidx.compose.ui.geometry.CornerRadius(barH * 0.5f, barH * 0.5f)
-        val haloRadius = androidx.compose.ui.geometry.CornerRadius(haloH * 0.5f, haloH * 0.5f)
-        // Complete full-width dark outer shadow + translucent complete shadow line
-        drawRoundRect(
-            color = Color.Black.copy(alpha = 0.34f),
-            topLeft = androidx.compose.ui.geometry.Offset(0f, haloTopY),
-            size = androidx.compose.ui.geometry.Size(w, haloH),
-            cornerRadius = haloRadius,
-        )
-        drawRoundRect(
-            color = Color.White.copy(alpha = 0.32f),
-            topLeft = androidx.compose.ui.geometry.Offset(0f, topY),
-            size = androidx.compose.ui.geometry.Size(w, barH),
-            cornerRadius = barRadius,
-        )
-        // Crisp bright white progress fill on top of the shadow line
-        val fillW = (w * animatedFrac).coerceIn(0f, w)
-        if (fillW > 0.5f) {
+        if (isWave) {
+            val midY = h * 0.5f
+            val amp = (h * (if (style == "wavy") 0.30f else 0.25f)).coerceAtLeast(1.8.dp.toPx())
+            val waveLen = (if (style == "wavy") 32.dp else 14.dp).toPx().coerceAtLeast(4f)
+            val step = (waveLen / 20f).coerceAtLeast(1.5f)
+            val strokeW = 2.4.dp.toPx()
+            val haloW = 4.2.dp.toPx()
+            fun fillWavePath(x0: Float, x1: Float) {
+                wavePath.rewind()
+                var x = x0
+                wavePath.moveTo(x, midY + amp * kotlin.math.sin((x / waveLen) * 6.28318f + wavePhase))
+                while (x < x1) {
+                    x = minOf(x + step, x1)
+                    wavePath.lineTo(x, midY + amp * kotlin.math.sin((x / waveLen) * 6.28318f + wavePhase))
+                }
+            }
+            // ONE complete full-width shadow wave track (zero gaps)
+            fillWavePath(0f, w)
+            drawPath(
+                wavePath,
+                Color.Black.copy(alpha = 0.32f),
+                style = Stroke(width = haloW, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+            drawPath(
+                wavePath,
+                Color.White.copy(alpha = 0.34f),
+                style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            )
+            if (loading) {
+                val x0 = (w * sweepFrac).coerceIn(0f, w)
+                val x1 = (w * (sweepFrac + 0.32f)).coerceIn(0f, w)
+                if (x1 > x0 + 1f) {
+                    fillWavePath(x0, x1)
+                    drawPath(wavePath, Color.White, style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                }
+            } else {
+                val fillW = (w * animatedFrac).coerceIn(0f, w)
+                if (fillW > 1f) {
+                    fillWavePath(0f, fillW)
+                    drawPath(wavePath, Color.White, style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                }
+            }
+        } else {
+            val barH = (3.4.dp.toPx()).coerceAtMost(h)
+            val haloH = (5.dp.toPx()).coerceAtMost(h)
+            val topY = (h - barH) * 0.5f
+            val haloTopY = (h - haloH) * 0.5f
+            val barRadius = androidx.compose.ui.geometry.CornerRadius(barH * 0.5f, barH * 0.5f)
+            val haloRadius = androidx.compose.ui.geometry.CornerRadius(haloH * 0.5f, haloH * 0.5f)
+            // Complete full-width dark outer shadow + translucent complete shadow line
             drawRoundRect(
-                color = Color.White,
+                color = Color.Black.copy(alpha = 0.34f),
+                topLeft = androidx.compose.ui.geometry.Offset(0f, haloTopY),
+                size = androidx.compose.ui.geometry.Size(w, haloH),
+                cornerRadius = haloRadius,
+            )
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.32f),
                 topLeft = androidx.compose.ui.geometry.Offset(0f, topY),
-                size = androidx.compose.ui.geometry.Size(fillW, barH),
+                size = androidx.compose.ui.geometry.Size(w, barH),
                 cornerRadius = barRadius,
             )
-        }
-        if (loading) {
-            val segW = w * 0.28f
-            val start = (w * sweepFrac).coerceIn(0f, w)
-            val end = (w * sweepFrac + segW).coerceIn(0f, w)
-            if (end > start + 0.5f) {
+            // Crisp bright white progress fill on top of the shadow line
+            val fillW = (w * animatedFrac).coerceIn(0f, w)
+            if (fillW > 0.5f) {
                 drawRoundRect(
                     color = Color.White,
-                    topLeft = androidx.compose.ui.geometry.Offset(start, topY),
-                    size = androidx.compose.ui.geometry.Size(end - start, barH),
+                    topLeft = androidx.compose.ui.geometry.Offset(0f, topY),
+                    size = androidx.compose.ui.geometry.Size(fillW, barH),
                     cornerRadius = barRadius,
                 )
+            }
+            if (loading) {
+                val segW = w * 0.28f
+                val start = (w * sweepFrac).coerceIn(0f, w)
+                val end = (w * sweepFrac + segW).coerceIn(0f, w)
+                if (end > start + 0.5f) {
+                    drawRoundRect(
+                        color = Color.White,
+                        topLeft = androidx.compose.ui.geometry.Offset(start, topY),
+                        size = androidx.compose.ui.geometry.Size(end - start, barH),
+                        cornerRadius = barRadius,
+                    )
+                }
             }
         }
     }
@@ -14645,15 +14827,37 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
                     // survives ONLY as the audio style's playing motion,
                     // which is a playing state, not a load gate.
                     val activeLoading = st.mediaType == "audio"
-                    // Unified single continuous status progress bar: complete shadow track across full width + crisp white fill.
-                    key(group.first) {
-                        SingleLineStatusProgress(
-                            total = items.size,
-                            currentIndex = ii,
-                            currentFrac = progress,
-                            loading = activeLoading,
-                            modifier = Modifier.fillMaxWidth().height(8.dp),
-                        )
+                    // Unified single continuous status progress bar (Default / Wavy / Squiggly) + live item counter badge
+                    val progStyle = ThemeStore.statusProgressStyle.value
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        key(group.first) {
+                            SingleLineStatusProgress(
+                                total = items.size,
+                                currentIndex = ii,
+                                currentFrac = progress,
+                                loading = activeLoading,
+                                style = progStyle,
+                                modifier = Modifier.weight(1f).height(11.dp),
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.42f),
+                            border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.22f)),
+                        ) {
+                            Text(
+                                text = "${ii + 1}/${items.size}",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
                     }
                     Spacer(Modifier.height(8.dp))
                     // v282 (Nagram): header geometry — avatar 32dp, name
@@ -16489,7 +16693,17 @@ private suspend fun ayxWaveformBars(url: String, count: Int): FloatArray? = with
 }
 
 @Composable
-private fun AudioTrimmer(song: GatewayClient.Song, initialStart: Long = 0L, initialEnd: Long = 0L, onDone: (Long, Long, List<Pair<Long, String>>) -> Unit, onCancel: () -> Unit) {
+private fun AudioTrimmer(
+    song: GatewayClient.Song,
+    initialStart: Long = 0L,
+    initialEnd: Long = 0L,
+    backdropUri: Uri? = null,
+    backdropType: String = "",
+    backdropBytes: ByteArray? = null,
+    onDone: (Long, Long, List<Pair<Long, String>>) -> Unit,
+    onCancel: () -> Unit,
+) {
+    val ctx = LocalContext.current
     val player = remember { MediaPlayer() }
     val scope = rememberCoroutineScope()
     var durationMs by remember { mutableStateOf(0L) }
@@ -16498,25 +16712,43 @@ private fun AudioTrimmer(song: GatewayClient.Song, initialStart: Long = 0L, init
     var endMs by remember { mutableStateOf(if (initialEnd > initialStart) initialEnd else 15000L) }
     var posMs by remember { mutableStateOf(0L) }
     var playing by remember { mutableStateOf(false) }
-    // Pause the preview when the app goes to background (user leaves WhatsAyX mid-preview).
     PauseOnBackground(player) { playing = false }
     var lyrics by remember { mutableStateOf<List<Pair<Long, String>>>(emptyList()) }
     var lyricsLoaded by remember { mutableStateOf(false) }
     var lyricsAttempt by remember { mutableStateOf(0) }
-    // v166: the duration the current lyrics were fetched with. Starts at the
-    // catalog METADATA duration (fast first paint); the refresh effect below
-    // swaps in the MEASURED file duration once the player is prepared. Since
-    // v160 the applied song can be another catalog's file (chimera copy in
-    // MusicProviders), whose nominal metadata duration sits 1–2s off the real
-    // file — inside the rescale's >=3s dead zone, so drift went uncorrected.
-    // Feeding the true duration makes the gateway pick the lrclib release
-    // that matches the actual file. (The getLyrics machinery itself is
-    // unchanged — it always accepted a duration; it now receives the true one.)
     var lyricsFetchDurSec by remember { mutableStateOf(song.durationSec) }
     var manualOpen by remember { mutableStateOf(false) }
-    // v272: the waveform is REAL now — decoded amplitudes from the file
-    // (ayxWaveformBars); the seeded random bars are only the first-paint
-    // fallback until the decode lands.
+
+    // Async cover artwork + picked status media background (never blocks UI thread)
+    val songArtBmp by produceState<ImageBitmap?>(null, song.image, song.title, song.artist) {
+        value = withContext(Dispatchers.IO) {
+            val url = song.image?.takeIf { it.isNotBlank() }
+                ?: runCatching { MusicProviders.resolveCoverArt(song.title, song.artist) }.getOrNull()
+            if (!url.isNullOrBlank()) runCatching { loadCoverBitmap(url) }.getOrNull() else null
+        }
+    }
+    val statusMediaBmp by produceState<ImageBitmap?>(null, backdropUri, backdropType, backdropBytes) {
+        value = withContext(Dispatchers.IO) {
+            when {
+                backdropBytes != null -> MediaTools.decodeDisplayBitmap(backdropBytes, 1080)?.asImageBitmap()
+                backdropUri != null && backdropType == "video" -> {
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(ctx, backdropUri)
+                        mmr.getFrameAtTime(0)?.asImageBitmap()
+                    } catch (_: Exception) {
+                        null
+                    } finally {
+                        runCatching { mmr.release() }
+                    }
+                }
+                backdropUri != null -> MediaTools.decodeDisplayBitmap(ctx, backdropUri, 1080)?.asImageBitmap()
+                else -> null
+            }
+        }
+    }
+    val bgBitmap = statusMediaBmp ?: songArtBmp
+
     val fakeBars = remember(song.url) { val r = java.util.Random(song.url.hashCode().toLong()); FloatArray(64) { 0.22f + r.nextFloat() * 0.78f } }
     var realBars by remember { mutableStateOf<FloatArray?>(null) }
     LaunchedEffect(song.url) {
@@ -16535,33 +16767,11 @@ private fun AudioTrimmer(song: GatewayClient.Song, initialStart: Long = 0L, init
         onDispose { runCatching { player.release() } }
     }
     LaunchedEffect(lyricsAttempt, lyricsFetchDurSec) {
-        // Silent refresh: while a better-keyed fetch is in flight, keep the
-        // current lines on screen (spinner only when there is nothing yet);
-        // the new list replaces them the moment it lands.
         if (lyrics.isEmpty()) lyricsLoaded = false
-        // Cached lyrics: re-selecting an already-fetched song (e.g. tapping
-        // "replace" and picking the same song) loads instantly — no spinner,
-        // no refetch. A different song misses the cache and fetches normally.
         val fetchedLyrics = getSongLyrics(song, lyricsFetchDurSec)
-        // v172: an empty result must never WIPE lyrics already on screen.
-        // The v166 measured-duration refresh re-runs this effect with a
-        // different duration key, and that pick can come back empty for a
-        // song whose first fetch succeeded (the gateway ranks candidates
-        // by closest duration and can land on a lyrics-less one) — the old
-        // unconditional assignment blanked the list to "Lyrics not found"
-        // and handed EMPTY lyrics to the editor on Done, even though the
-        // picker had shown "© lyrics" for the song. A non-empty refresh
-        // still swaps in (better sync); an empty one keeps what is shown.
         if (fetchedLyrics.isNotEmpty() || lyrics.isEmpty()) lyrics = fetchedLyrics
         lyricsLoaded = true
     }
-    // v166: ONE measured-duration lyrics refresh per song load. Fires only
-    // once the player is prepared; if prepare fails (ready never set,
-    // durationMs stays 0) the metadata-duration fetch above simply stands —
-    // exactly the pre-v166 behavior. The >=1s gap requirement against the
-    // duration the current lyrics were fetched with prevents a refetch when
-    // the metadata was already right, and because lyricsFetchDurSec is then
-    // equal to the measured value, this can never fire twice for one load.
     LaunchedEffect(ready) {
         if (!ready) return@LaunchedEffect
         val measuredSec = (durationMs / 1000L).toInt()
@@ -16574,112 +16784,336 @@ private fun AudioTrimmer(song: GatewayClient.Song, initialStart: Long = 0L, init
             delay(80)
         }
     }
-    // Karaoke shows re-anchored lyrics so the highlighted line matches the audio actually
-    // playing (untimed lyrics are fabricated from song start; playback starts at startMs).
     val karaokeLyrics = remember(lyrics, startMs) { reanchorUntimedLyrics(lyrics, startMs) }
     val curLyric = karaokeLyrics.indexOfLast { it.first <= posMs }
+    val hasLyrics = karaokeLyrics.isNotEmpty()
+    val selLen = (endMs - startMs).coerceAtLeast(0L)
+
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        // v273: the trimmer sits on a soft vertical gradient instead of a
-        // flat black slab.
-        Surface(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF1C1C22), Color(0xFF0A0A0A), Color(0xFF0A0A0A)))), color = Color.Transparent) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().displayCutoutPadding().navigationBarsPadding().padding(16.dp)) {
-                AyxDarkModalHeader(
-                    title = song.title,
-                    subtitle = song.artist,
-                    onLeading = { runCatching { player.stop() }; onCancel() },
-                    leadingIcon = { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "close", tint = Color.White) },
-                    trailing = {
-                        if (AyxHeaderSettings.floating.value) {
-                            AyxDarkGlassCircle(
-                                onClick = { runCatching { player.stop() }; onDone(startMs, endMs, reanchorUntimedLyrics(lyrics, startMs)) },
-                                enabled = ready,
-                            ) {
-                                AyxIcon(Icons.Filled.Check, "Done", tint = if (ready) AYX_GREEN else Color.White.copy(alpha = 0.35f))
-                            }
-                        } else {
-                            TextButton(onClick = { runCatching { player.stop() }; onDone(startMs, endMs, reanchorUntimedLyrics(lyrics, startMs)) }, enabled = ready) {
-                                Text("Done", color = IOS_BLUE, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    },
+        Box(Modifier.fillMaxSize().background(Color(0xFF090B0F))) {
+            // Subtle blurred background artwork / picked photo — slightly soft-blurred when lyrics show
+            if (bgBitmap != null) {
+                val bgBlur = if (hasLyrics) 16.dp else 5.dp
+                Image(
+                    bitmap = bgBitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alpha = if (hasLyrics) 0.56f else 0.70f,
+                    modifier = Modifier.fillMaxSize().blur(bgBlur),
                 )
-                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    if (!lyricsLoaded) CircularProgressIndicator(color = Color.White)
-                    else if (lyrics.isEmpty()) Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = 16.dp)) {
-                        Text("Lyrics not found", color = Color.White.copy(alpha = 0.85f), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(4.dp))
-                        Text("The lyrics provider has no lyrics for this song.", color = Color.White.copy(alpha = 0.5f), style = MaterialTheme.typography.labelSmall, textAlign = TextAlign.Center)
+            }
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0xFF0A0D12).copy(alpha = 0.52f),
+                            Color(0xFF090B10).copy(alpha = if (hasLyrics) 0.36f else 0.52f),
+                            Color(0xFF07090D).copy(alpha = 0.90f),
+                        )
+                    )
+                )
+            )
+            Column(
+                Modifier.fillMaxSize()
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                // ---- Redesigned Floating Glass Song Header ----
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    AyxDarkGlassCircle(
+                        onClick = { runCatching { player.stop() }; onCancel() },
+                        size = 42.dp,
+                    ) {
+                        AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "close", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        Modifier.weight(1f)
+                            .height(48.dp)
+                            .ayxDarkGlass(RoundedCornerShape(24.dp))
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        val thumb = songArtBmp ?: bgBitmap
+                        Box(
+                            Modifier.size(34.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.12f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (thumb != null) {
+                                Image(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                            } else {
+                                AyxIcon(Icons.Filled.MusicNote, null, tint = AYX_GREEN, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                song.title,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                buildString {
+                                    if (song.artist.isNotBlank()) append(song.artist)
+                                    if (durationMs > 0L) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append(fmtMs(selLen))
+                                    }
+                                },
+                                color = Color.White.copy(alpha = 0.72f),
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    AyxDarkGlassCircle(
+                        onClick = { runCatching { player.stop() }; onDone(startMs, endMs, reanchorUntimedLyrics(lyrics, startMs)) },
+                        enabled = ready,
+                        size = 42.dp,
+                    ) {
+                        AyxIcon(
+                            Icons.Filled.Check,
+                            "Done",
+                            tint = if (ready) AYX_GREEN else Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
+                // ---- Blurred Frosted Lyrics Stage ----
+                Box(
+                    Modifier.weight(1f).fillMaxWidth().padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (!lyricsLoaded) {
+                        Surface(
+                            shape = RoundedCornerShape(22.dp),
+                            color = Color.Black.copy(alpha = 0.38f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                        ) {
+                            Row(Modifier.padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Text("Loading synced lyrics…", color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.bodyMedium)
+                            }
+                        }
+                    } else if (karaokeLyrics.isEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(24.dp),
+                            color = Color.Black.copy(alpha = 0.42f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 22.dp),
+                            ) {
+                                AyxIcon(Icons.Filled.MusicNote, null, tint = Color.White.copy(alpha = 0.72f), modifier = Modifier.size(30.dp))
+                                Spacer(Modifier.height(8.dp))
+                                Text("Lyrics not found", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                Spacer(Modifier.height(4.dp))
+                                Text(
+                                    "You can still trim the audio or add custom lyrics manually.",
+                                    color = Color.White.copy(alpha = 0.65f),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Spacer(Modifier.height(14.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    OutlinedButton(
+                                        onClick = { lyricsAttempt++ },
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                                    ) { Text("Retry", color = Color.White) }
+                                    FilledTonalButton(onClick = { manualOpen = true }) { Text("Enter lyrics") }
+                                }
+                            }
+                        }
+                    } else {
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(26.dp))
+                                .background(Color.Black.copy(alpha = 0.30f))
+                                .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(26.dp))
+                                .padding(horizontal = 16.dp, vertical = 18.dp),
+                        ) {
+                            Row(
+                                Modifier.align(Alignment.TopCenter).fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "SYNCED LYRICS",
+                                    color = Color.White.copy(alpha = 0.56f),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 1.1.sp,
+                                )
+                                Text(
+                                    "Edit",
+                                    color = IOS_BLUE,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.clip(CircleShape).clickable { manualOpen = true }.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 6.dp),
+                            ) {
+                                for (off in -2..2) {
+                                    val idx = curLyric + off
+                                    if (idx in karaokeLyrics.indices) {
+                                        val isCur = off == 0
+                                        val alpha = when (kotlin.math.abs(off)) {
+                                            0 -> 1f
+                                            1 -> 0.56f
+                                            else -> 0.24f
+                                        }
+                                        Text(
+                                            text = karaokeLyrics[idx].second,
+                                            color = Color.White.copy(alpha = alpha),
+                                            fontWeight = if (isCur) FontWeight.ExtraBold else FontWeight.Medium,
+                                            fontSize = if (isCur) 22.sp else if (kotlin.math.abs(off) == 1) 15.sp else 13.sp,
+                                            lineHeight = if (isCur) 28.sp else 20.sp,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(vertical = if (isCur) 8.dp else 4.dp, horizontal = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---- Modern Glass Bottom Waveform & Length Trimmer Dock ----
+                Surface(
+                    shape = RoundedCornerShape(26.dp),
+                    color = Color(0xFF0E1218).copy(alpha = 0.78f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Box(
+                                    Modifier.size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(if (ready) IOS_BLUE.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f))
+                                        .border(1.dp, if (ready) IOS_BLUE.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.16f), CircleShape)
+                                        .clickable(enabled = ready) {
+                                            if (playing) {
+                                                runCatching { player.pause() }; playing = false
+                                            } else runCatching {
+                                                player.seekTo(startMs.toInt()); posMs = startMs; player.start(); playing = true
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AyxIcon(
+                                        if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                        "play",
+                                        tint = if (ready) IOS_BLUE else Color.White.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color.White.copy(alpha = 0.09f),
+                                ) {
+                                    Text(
+                                        "${fmtMs(startMs)} → ${fmtMs(endMs)}",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                "${fmtMs(posMs)} / ${fmtMs(durationMs)}",
+                                color = Color.White.copy(alpha = 0.80f),
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
                         Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(onClick = { lyricsAttempt++ }) { Text("Retry", color = IOS_BLUE) }
-                            TextButton(onClick = { manualOpen = true }) { Text("Enter lyrics manually", color = IOS_BLUE) }
+                        Box(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White.copy(alpha = 0.05f))
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                        ) {
+                            WaveformTrimmer(bars, durationMs, startMs, endMs, posMs, edgeHandles = true) { ns, ne ->
+                                startMs = ns; endMs = ne
+                                if (ready) { runCatching { player.seekTo(ns.toInt()) }; posMs = ns }
+                            }
                         }
-                    }
-                    else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        for (off in -2..2) {
-                            val idx = curLyric + off
-                            if (idx in karaokeLyrics.indices) Text(karaokeLyrics[idx].second,
-                                color = if (off == 0) Color.White else Color.White.copy(alpha = 0.3f),
-                                fontWeight = if (off == 0) FontWeight.Bold else FontWeight.Normal,
-                                style = if (off == 0) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyMedium,
-                                textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(vertical = 5.dp, horizontal = 8.dp))
+                        if (durationMs > 6000L) {
+                            val clampedLen = selLen.coerceIn(1000L, durationMs)
+                            val maxLen = minOf(60000L, durationMs)
+                            Spacer(Modifier.height(8.dp))
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Length", color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.labelMedium)
+                                Slider(
+                                    value = clampedLen.toFloat().coerceIn(5000f, maxLen.toFloat()),
+                                    onValueChange = { nl ->
+                                        val newLen = nl.toLong().coerceIn(5000L, maxLen)
+                                        endMs = (startMs + newLen).coerceAtMost(durationMs)
+                                        if (endMs - startMs < newLen) startMs = (endMs - newLen).coerceAtLeast(0L)
+                                        if (ready) { runCatching { player.seekTo(startMs.toInt()) }; posMs = startMs }
+                                    },
+                                    valueRange = 5000f..maxLen.toFloat(),
+                                    modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = IOS_BLUE,
+                                        activeTrackColor = IOS_BLUE,
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.22f),
+                                    ),
+                                )
+                                Surface(shape = CircleShape, color = IOS_BLUE.copy(alpha = 0.18f)) {
+                                    Text(
+                                        fmtMs(clampedLen),
+                                        color = IOS_BLUE,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
                         }
+                        Text(
+                            "Drag edges to trim • Swipe track to move clip",
+                            color = Color.White.copy(alpha = 0.50f),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(top = 4.dp).align(Alignment.CenterHorizontally),
+                        )
                     }
                 }
-                Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { if (playing) { runCatching { player.pause() }; playing = false } else runCatching { player.seekTo(startMs.toInt()); posMs = startMs; player.start(); playing = true } }, enabled = ready) {
-                        AyxIcon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, "play", tint = IOS_BLUE)
-                    }
-                    Text(fmtMs(posMs) + " / " + fmtMs(durationMs), color = Color.White, style = MaterialTheme.typography.labelMedium)
-                }
-                // v272: edge handles ON — the song trimmer can resize the
-                // window from its edges now, not just slide it around.
-                WaveformTrimmer(bars, durationMs, startMs, endMs, posMs, edgeHandles = true) { ns, ne ->
-                    startMs = ns; endMs = ne
-                    // The preview FOLLOWS the window the moment it moves:
-                    // seek the player onto the new window start and put
-                    // the playhead there with it — playing or paused.
-                    // (Before this, the player kept sounding from
-                    // wherever it happened to be: a window dragged ahead
-                    // of the playhead played out-of-window audio until
-                    // it drifted past the end, and the new trim point
-                    // only took effect after a manual pause→play cycle
-                    // — the user's report.) The poll loop above still
-                    // loops playback inside the window at its end.
-                    if (ready) { runCatching { player.seekTo(ns.toInt()) }; posMs = ns }
-                }
-                Spacer(Modifier.height(12.dp))
-                if (durationMs > 6000L) {
-                    val selLen = (endMs - startMs).coerceIn(1000L, durationMs)
-                    val maxLen = minOf(60000L, durationMs)
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Length", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelMedium)
-                        Slider(value = selLen.toFloat().coerceIn(5000f, maxLen.toFloat()), onValueChange = { nl ->
-                            val newLen = nl.toLong().coerceIn(5000L, maxLen)
-                            endMs = (startMs + newLen).coerceAtMost(durationMs)
-                            if (endMs - startMs < newLen) startMs = (endMs - newLen).coerceAtLeast(0L)
-                            // Same follow rule as the waveform: a length
-                            // change can move the window start, and the
-                            // preview/playhead goes with it immediately.
-                            if (ready) { runCatching { player.seekTo(startMs.toInt()) }; posMs = startMs }
-                        }, valueRange = 5000f..maxLen.toFloat(), modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
-                        colors = SliderDefaults.colors(thumbColor = IOS_BLUE, activeTrackColor = IOS_BLUE, inactiveTrackColor = Color.White.copy(alpha = 0.25f)))
-                        Text(fmtMs(selLen), color = Color.White, style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-                Text(fmtMs(startMs) + "  →  " + fmtMs(endMs) + "   •   drag edges to trim, swipe to move", color = Color.White.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 4.dp))
             }
         }
         if (manualOpen) ManualLyricsDialog(
             onDone = { lines ->
                 val base = lines.mapIndexed { i, s -> (i * 4000L) to s }
                 lyrics = base
-                // Manually entered Devanagari is romanized too (best effort, never blocks).
                 scope.launch { lyrics = romanizeLyricPairs(base) }
                 manualOpen = false
             },
-            onCancel = { manualOpen = false })
+            onCancel = { manualOpen = false },
+        )
     }
 }
 
