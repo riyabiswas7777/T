@@ -5756,12 +5756,13 @@ private fun MessageActionSheet(
         actions = actions,
         onDismiss = onDismiss,
         menuWidth = 238.dp,
-        topPill = if (m.deleted) null else ({ _ ->
+        showTopPill = !m.deleted,
+        topPill = { _ ->
             IosQuickReactionCapsule(
                 selectedEmoji = m.reaction,
                 onReact = onReact,
             )
-        }),
+        },
         preview = { _ ->
             Surface(color = spec.first, shape = spec.third, shadowElevation = 10.dp, modifier = Modifier.widthIn(max = 300.dp)) {
                 Column(Modifier.clip(spec.third)) {

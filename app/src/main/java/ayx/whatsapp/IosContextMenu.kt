@@ -421,7 +421,8 @@ fun IosContextOverlay(
     onDismiss: () -> Unit,
     menuWidth: Dp = 236.dp,
     horizontalPadding: Dp = 16.dp,
-    topPill: (@Composable (progress: Float) -> Unit)? = null,
+    showTopPill: Boolean = false,
+    topPill: @Composable (progress: Float) -> Unit = {},
     preview: @Composable (progress: Float) -> Unit,
 ) {
     val dark = isSystemInDarkTheme()
@@ -442,7 +443,7 @@ fun IosContextOverlay(
 
     val estRowH = 44
     val estHeaderH = if (!headerLabel.isNullOrBlank()) 34 else 0
-    var pillHPx by remember { mutableIntStateOf(with(density) { (if (topPill != null) 50 else 0).dp.roundToPx() }) }
+    var pillHPx by remember { mutableIntStateOf(with(density) { (if (showTopPill) 50 else 0).dp.roundToPx() }) }
     var previewHPx by remember { mutableIntStateOf(anchor?.height?.roundToInt() ?: with(density) { 64.dp.roundToPx() }) }
     var menuHPx by remember { mutableIntStateOf(with(density) { (estHeaderH + actions.size * estRowH).dp.roundToPx() }) }
     var rootWinTop by remember { mutableFloatStateOf(0f) }
@@ -455,8 +456,8 @@ fun IosContextOverlay(
 
     val topSpacerDp = if (anchored && anchor != null && viewportHPx > 0) {
         val anchorPreviewTop = anchor.top - rootWinTop
-        val desiredTop = anchorPreviewTop - (if (topPill != null) pillHPx + gapPx else 0f)
-        val totalH = (if (topPill != null) pillHPx + gapPx else 0f) + previewHPx + gapPx + menuHPx
+        val desiredTop = anchorPreviewTop - (if (showTopPill) pillHPx + gapPx else 0f)
+        val totalH = (if (showTopPill) pillHPx + gapPx else 0f) + previewHPx + gapPx + menuHPx
         val maxBottom = (viewportHPx - navBottomPx - with(density) { 12.dp.toPx() }).coerceAtLeast(minTopPx + 120f)
         val clampedPx = desiredTop.coerceAtMost(maxBottom - totalH).coerceAtLeast(minTopPx)
         with(density) { clampedPx.toDp() }
@@ -498,7 +499,7 @@ fun IosContextOverlay(
                     Spacer(Modifier.height(topSpacerDp))
                 }
 
-                if (topPill != null) {
+                if (showTopPill) {
                     Box(
                         Modifier
                             .onSizeChanged { pillHPx = it.height }

@@ -288,6 +288,7 @@ fun StatusThumbCircle(
  * WhatsApp-style "My status" sheet showing total uploaded statuses, live active uploads,
  * view count per status, and ⋮ quick actions (View viewers, Forward, Save, Delete).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MyStatusSheet(
     mine: List<GatewayClient.StatusItem>,
