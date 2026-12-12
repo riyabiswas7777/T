@@ -3193,8 +3193,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     }
                     val slotChatTitle by remember(slotChat) {
                         derivedStateOf {
-                            val base = chatHeaderTitle(slotChat, slotMessages, chats)
-                            if (slotChat.endsWith("@g.us")) GroupNameStore.display(slotChat, base) else base
+                            chatHeaderTitle(slotChat, slotMessages, chats)
                         }
                     }
                     val slotOptimistic by remember(slotChat) {
