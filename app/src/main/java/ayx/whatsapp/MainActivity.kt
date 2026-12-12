@@ -14241,25 +14241,25 @@ private fun SingleLineStatusProgress(
             drawPath(
                 wavePath,
                 Color.Black.copy(alpha = 0.32f),
-                style = Stroke(width = haloW, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                style = Stroke(width = haloW, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round),
             )
             drawPath(
                 wavePath,
                 Color.White.copy(alpha = 0.34f),
-                style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                style = Stroke(width = strokeW, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round),
             )
             if (loading) {
                 val x0 = (w * sweepFrac).coerceIn(0f, w)
                 val x1 = (w * (sweepFrac + 0.32f)).coerceIn(0f, w)
                 if (x1 > x0 + 1f) {
                     fillWavePath(x0, x1)
-                    drawPath(wavePath, Color.White, style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    drawPath(wavePath, Color.White, style = Stroke(width = strokeW, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
                 }
             } else {
                 val fillW = (w * animatedFrac).coerceIn(0f, w)
                 if (fillW > 1f) {
                     fillWavePath(0f, fillW)
-                    drawPath(wavePath, Color.White, style = Stroke(width = strokeW, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    drawPath(wavePath, Color.White, style = Stroke(width = strokeW, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
                 }
             }
         } else {
@@ -16722,9 +16722,25 @@ private fun AudioTrimmer(
     // Async cover artwork + picked status media background (never blocks UI thread)
     val songArtBmp by produceState<ImageBitmap?>(null, song.image, song.title, song.artist) {
         value = withContext(Dispatchers.IO) {
-            val url = song.image?.takeIf { it.isNotBlank() }
+            val artUrl = song.image?.takeIf { it.isNotBlank() }
                 ?: runCatching { MusicProviders.resolveCoverArt(song.title, song.artist) }.getOrNull()
-            if (!url.isNullOrBlank()) runCatching { loadCoverBitmap(url) }.getOrNull() else null
+            if (!artUrl.isNullOrBlank()) {
+                runCatching {
+                    val conn = (java.net.URL(artUrl).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 5000
+                        readTimeout = 8000
+                        setRequestProperty("User-Agent", "Mozilla/5.0")
+                    }
+                    try {
+                        if (conn.responseCode in 200..299) {
+                            val bytes = conn.inputStream.use { it.readBytes() }
+                            MediaTools.decodeDisplayBitmap(bytes, 1080)?.asImageBitmap()
+                        } else null
+                    } finally {
+                        conn.disconnect()
+                    }
+                }.getOrNull()
+            } else null
         }
     }
     val statusMediaBmp by produceState<ImageBitmap?>(null, backdropUri, backdropType, backdropBytes) {
