@@ -74,15 +74,15 @@ object LyricsStyleStore {
     data class Option(val id: Int, val label: String, val desc: String)
 
     val OPTIONS = listOf(
-        Option(REVEAL, "Default · Reveal", "Words appear one by one — the newest word stays grey"),
-        Option(BLUR, "Blur", "Each line melts in from a soft blur — Text Animation style"),
-        Option(SLIDE, "Slide Up", "Each line slides up into place — Text Animation style"),
-        Option(POP, "Pop", "Each line pops in with a grow — Text Animation style"),
-        Option(ROTATE, "Rotate", "Each line tilts in — Text Animation style"),
-        Option(FADE, "Fade", "Each line fades in"),
-        Option(PLAIN, "Plain", "Full line at once — no animation"),
-        Option(TEXT_MOTION, "Text Motion", "Letters glide in one by one with a bounce — Text Animation style"),
-        Option(LETTERS, "Letters", "Letters appear one by one as they're sung, gliding in — H, HE, HEL, HELLO — Text Animation style"),
+        Option(REVEAL, "Default · Reveal", "Words appear one by one — newest word highlights in accent"),
+        Option(BLUR, "Blur", "Each line melts cleanly from a soft blur"),
+        Option(SLIDE, "Slide Up", "Lines glide smoothly upward into place"),
+        Option(POP, "Pop", "Words pop in with a crisp spring scale"),
+        Option(ROTATE, "Rotate", "Each line tilts smoothly into place"),
+        Option(FADE, "Fade", "Soft crossfade between sung lines"),
+        Option(PLAIN, "Plain", "Clean static line with no motion"),
+        Option(TEXT_MOTION, "Text Motion", "Letters glide in one by one with bounce"),
+        Option(LETTERS, "Letters", "Letters reveal as sung — H, HE, HEL, HELLO"),
     )
 
     val style = mutableStateOf(REVEAL)

@@ -2095,8 +2095,11 @@ function applyPresence() {
 
 // v8.58: subscribe presence for one 1:1 jid (PN + its known LID twin).
 // Errors are captured for /diag instead of vanishing silently.
+// Note: even when Freeze Last Seen (settings.stayOffline) is ON, we only keep
+// OUR own presence 'unavailable' in applyPresence() — we still subscribe to
+// OTHER contacts' presence so their online / last seen always remains visible.
 async function subscribePresenceFor(jid) {
-  if (!sock || status.connection !== 'open' || settings.stayOffline) return
+  if (!sock || status.connection !== 'open') return
   const b = baseJid(jid)
   if (!b || b.endsWith('@g.us') || b === 'status@broadcast') return
   const now = Date.now()
@@ -2114,12 +2117,9 @@ async function subscribePresenceFor(jid) {
 }
 
 // v8.58: proactive presence subscription for the most recent 1:1 chats.
-// WhatsApp only pushes presence for subscribed contacts while we are
-// 'available'; relying on the app's /presence poll alone left the
-// online/last-seen/typing indicators blank after reconnects. Staggered
-// so the socket is not burst.
+// Subscribe regardless of stayOffline so contacts' online/last-seen stays visible.
 async function subscribeRecentPresence(limit = 40) {
-  if (!sock || status.connection !== 'open' || settings.stayOffline) return
+  if (!sock || status.connection !== 'open') return
   const targets = [...chatMap.values()]
     .filter(c => c && c.jid && (String(c.jid).endsWith('@s.whatsapp.net') || String(c.jid).endsWith('@lid')))
     .sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0))
@@ -2137,7 +2137,7 @@ async function subscribeRecentPresence(limit = 40) {
 // stale, so indicators recover on their own after drops/reconnects.
 setInterval(() => {
   try {
-    if (!sock || status.connection !== 'open' || settings.stayOffline) return
+    if (!sock || status.connection !== 'open') return
     if (!isForeground && !settings.alwaysOnline) return
     const now = Date.now()
     const targets = [...chatMap.values()]
@@ -3577,9 +3577,9 @@ app.post('/foreground', (req, res) => {
 app.get('/presence', async (req, res) => {
   const jid = String(req.query.jid || '')
   if (!jid || !sock) return res.json({ presence: 'unavailable', lastSeen: null })
-  // If the UI is polling /presence while the app is open, ensure foreground presence is active
-  // even if /foreground was missed during cold boot.
-  if (!isForeground && status.connection === 'open' && !settings.stayOffline) {
+  // If the UI is polling /presence while the app is open, ensure foreground presence is tracked
+  // even if /foreground was missed during cold boot. applyPresence() still enforces stayOffline.
+  if (!isForeground && status.connection === 'open') {
     isForeground = true
     presenceSubscribed.clear()
     applyPresence()
@@ -5252,6 +5252,7 @@ app.post('/settings', (req, res) => {
   if (typeof b.groupAiEnabled === 'boolean') settings.groupAiEnabled = b.groupAiEnabled
   if (typeof b.aiSystemPrompt === 'string') settings.aiSystemPrompt = b.aiSystemPrompt
   if (typeof b.saveMedia === 'boolean') settings.saveMedia = b.saveMedia
+  const prevStayOffline = settings.stayOffline
   if (typeof b.stayOffline === 'boolean') settings.stayOffline = b.stayOffline
   if (typeof b.aiPresenceFlow === 'boolean') settings.aiPresenceFlow = b.aiPresenceFlow
   if (Array.isArray(b.aiExcludeJids)) settings.aiExcludeJids = b.aiExcludeJids.map(x => String(x)).filter(Boolean)
@@ -5280,6 +5281,9 @@ app.post('/settings', (req, res) => {
   if (typeof b.ayxDownloadUrl === 'string' && b.ayxDownloadUrl.trim()) settings.ayxDownloadUrl = b.ayxDownloadUrl.trim()
   if (typeof b.ayxShareMsg === 'string' && b.ayxShareMsg.trim()) settings.ayxShareMsg = b.ayxShareMsg.trim()
   saveSettings(); applyPresence()
+  if (settings.stayOffline !== prevStayOffline) {
+    setTimeout(() => { subscribeRecentPresence(40).catch(() => {}) }, 250)
+  }
   res.json(redactedSettings())
 })
 

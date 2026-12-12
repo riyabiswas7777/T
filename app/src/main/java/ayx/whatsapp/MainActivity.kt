@@ -821,6 +821,7 @@ open class MainActivity : FragmentActivity() {
             ChatStyle.init(applicationContext)
             GlassBubblesStore.init(applicationContext)
             AyxHeaderSettings.init(applicationContext)
+            AyxNaviSettings.init(applicationContext)
             EmojiStore.init(applicationContext)
             LyricsStyleStore.init(applicationContext)
             IconStyleSettings.init(applicationContext)
@@ -1457,6 +1458,53 @@ private object AyxThumbCache {
     }
 }
 
+private object AyxStatusBitmapCache {
+    private val fullCache = android.util.LruCache<String, ImageBitmap>(18)
+    private val coverCache = android.util.LruCache<String, ImageBitmap>(64)
+    fun getFull(mediaName: String?): ImageBitmap? =
+        if (mediaName.isNullOrBlank()) null else fullCache.get(mediaName)
+    fun putFull(mediaName: String?, bmp: ImageBitmap?) {
+        if (!mediaName.isNullOrBlank() && bmp != null) fullCache.put(mediaName, bmp)
+    }
+    fun getCover(key: String?): ImageBitmap? =
+        if (key.isNullOrBlank()) null else coverCache.get(key)
+    fun putCover(key: String?, bmp: ImageBitmap?) {
+        if (!key.isNullOrBlank() && bmp != null) coverCache.put(key, bmp)
+    }
+}
+
+internal suspend fun preloadStatusMedia(ctx: Context, s: GatewayClient.StatusItem) {
+    withContext(Dispatchers.IO) {
+        val coverKey = s.mediaName ?: s.id
+        if (!coverKey.isNullOrBlank() && AyxStatusBitmapCache.getCover(coverKey) == null) {
+            decodeThumb(s.thumb)?.let { AyxStatusBitmapCache.putCover(coverKey, it) }
+        }
+        val name = s.mediaName ?: return@withContext
+        if (s.mediaType == "image") {
+            if (AyxStatusBitmapCache.getFull(name) == null) {
+                var full = StatusMediaCache.localBitmap(ctx, name)?.asImageBitmap()
+                if (full == null && !name.startsWith(AyxSync.AYX_MEDIA_PREFIX)) {
+                    val bytes = GatewayClient.mediaBytes(name)
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        runCatching {
+                            val target = StatusMediaCache.fileFor(ctx, name)
+                            val tmp = File(StatusMediaCache.dir(ctx), target.name + ".tmp")
+                            tmp.writeBytes(bytes)
+                            tmp.renameTo(target)
+                        }
+                        full = MediaTools.decodeDisplayBitmap(bytes, 2048)?.asImageBitmap()
+                    }
+                }
+                if (full != null) AyxStatusBitmapCache.putFull(name, full)
+            }
+        } else if (s.mediaType == "video") {
+            if (AyxStatusBitmapCache.getCover(name) == null) {
+                loadStatusCover(ctx, s)
+            }
+        }
+    }
+}
+
 private fun decodeThumb(b64: String?): ImageBitmap? {
     if (b64.isNullOrEmpty()) return null
     val key = "${b64.length}:${b64.hashCode()}"
@@ -1502,13 +1550,17 @@ private suspend fun loadPreview(ctx: Context, m: GatewayClient.Msg): ImageBitmap
 /** Small covers for both the status list and quoted replies. */
 internal suspend fun loadStatusCover(ctx: Context, s: GatewayClient.StatusItem): ImageBitmap? =
     withContext(Dispatchers.IO) {
-        decodeThumb(s.thumb)?.let { return@withContext it }
+        val coverKey = s.mediaName ?: s.id
+        AyxStatusBitmapCache.getCover(coverKey)?.let { return@withContext it }
+        decodeThumb(s.thumb)?.let {
+            AyxStatusBitmapCache.putCover(coverKey, it)
+            return@withContext it
+        }
         val name = s.mediaName ?: return@withContext null
         if (s.mediaType != "image" && s.mediaType != "video") return@withContext null
         val file = StatusMediaCache.fileFor(ctx, name)
         repeat(3) { attempt ->
             val cover = if (s.mediaType == "video") {
-                // A prefetch may finish between attempts. Prefer the on-device file.
                 val local = if (file.isFile) statusVideoFrame { setDataSource(file.absolutePath) } else null
                 local ?: statusVideoFrame {
                     val headers = mutableMapOf<String, String>()
@@ -1526,7 +1578,11 @@ internal suspend fun loadStatusCover(ctx: Context, s: GatewayClient.StatusItem):
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
                 }
             }
-            if (cover != null) return@withContext cover.asImageBitmap()
+            if (cover != null) {
+                val img = cover.asImageBitmap()
+                AyxStatusBitmapCache.putCover(coverKey, img)
+                return@withContext img
+            }
             if (attempt < 2) delay(1000L)
         }
         null
@@ -1934,17 +1990,20 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // an attachment staged in one chat must NEVER follow you into another chat → drop it whenever the open chat changes
     LaunchedEffect(openChat) { pendingMedia = null; sendViewOnce = false; pendingBatch = emptyList() }
     var chatsPage by remember { mutableStateOf(0) }
-    // Boot-quiet: the Status page stays uncomposed during the first 12s
-    // (beyondViewportPageCount 0) so its rows/thumbs/avatars do not
-    // compete with the chat list's first frames; it composes on first
-    // swipe, and stays composed after the window (count back to 1).
+    var lastStatusesFetchAt by remember { mutableStateOf(0L) }
+    // Pre-warm StatusScreen right before splash finishes (~550ms into boot) so an immediate
+    // left swipe right after splash exits hits an already composed page instead of inflating mid-swipe.
     var bootQuietDone by remember { mutableStateOf(!ayxBootQuiet()) }
-    LaunchedEffect(Unit) { if (!bootQuietDone) { delay(12_500L); bootQuietDone = true } }
-    // Home chat-list scroll state lives HERE (app level, never leaves the
-    // composition): the list unmounts while a chat is open, and a state
-    // remembered inside ChatList reset the scroll to the top on every
-    // back-press. Hoisted, the exact position survives chat open/back.
+    LaunchedEffect(introVisible) {
+        if (!bootQuietDone) {
+            if (introVisible) delay(550L)
+            bootQuietDone = true
+        }
+    }
+    // Home + Status scroll states live HERE (app level) so positions persist across chat/settings navigation
+    // and feed scroll-reactive header / navi pill compacting & motion blur.
     val homeChatListState = remember { LazyListState() }
+    val homeStatusListState = remember { LazyListState() }
     val chatTailMsgs = remember { mutableStateMapOf<String, GatewayClient.Msg>() }
     val tailSnapshot by remember { derivedStateOf { chatTailMsgs.toMap() } }
     val homeRows = rememberHomeRows(messages, chats, tailSnapshot)
@@ -3449,17 +3508,30 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         }
     }
 
+    val activeScrollBusy = isSessionActive && openChat == null && screen == "chats" &&
+        AyxNaviSettings.scrollMotion.value && !LookFeelStore.disableAnimations.value &&
+        ((chatsPage == 0 && homeChatListState.isScrollInProgress) ||
+         (chatsPage == 1 && homeStatusListState.isScrollInProgress))
+    val scrollCompactProgress by animateFloatAsState(
+        targetValue = if (activeScrollBusy) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
+        label = "homeChromeCompact",
+    )
+    val hdrMotionBlurDp = if (ayx.whatsapp.ui.UiAnimationSettings.motionBlurEnabled.value) (scrollCompactProgress * 2.2f).dp else 0.dp
+    val navMotionBlurDp = if (ayx.whatsapp.ui.UiAnimationSettings.motionBlurEnabled.value) (scrollCompactProgress * 3.0f).dp else 0.dp
+
     Scaffold(
-        // v306: NO contentWindowInsets override — the Scaffold default,
-        // exactly as v303. v304 set it to 0 as part of its header
-        // "overlap fix"; that whole cluster is reverted in this build
-        // (see the topBar below).
         floatingActionButton = {
             if (isSessionActive && openChat == null && screen == "chats") {
+                val fabScale = 1f - scrollCompactProgress * 0.06f
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(bottom = 0.dp),
+                    modifier = Modifier.padding(bottom = 0.dp).graphicsLayer {
+                        scaleX = fabScale
+                        scaleY = fabScale
+                        translationY = scrollCompactProgress * 3f
+                    },
                 ) {
                     AnimatedVisibility(
                         visible = chatsPage == 1,
@@ -3527,7 +3599,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             // behind the pill is tinted, not blur-sampled. A real
             // backdrop blur needs a new dependency (e.g. Haze); flagged
             // in the v307 report, not silently faked.
-            Box(Modifier.graphicsLayer { alpha = if (openChat == null) 1f else 0f }) {
+            Box(
+                Modifier.graphicsLayer {
+                    alpha = if (openChat == null) 1f else 0f
+                    if (screen == "chats") {
+                        val hs = 1f - scrollCompactProgress * 0.045f
+                        scaleX = hs
+                        scaleY = hs
+                        translationY = -scrollCompactProgress * 3f
+                    }
+                }.then(if (screen == "chats" && hdrMotionBlurDp > 0.35.dp) Modifier.blur(hdrMotionBlurDp) else Modifier),
+            ) {
             if (AyxHeaderSettings.floating.value) {
                 // v310: floating glass header — avatar | title pill | search + settings.
                 AyxFloatingHeader(
@@ -3810,13 +3892,18 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 }
                 else -> {
                     val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp
-                    // Top blur OFF while the intro is up: ayxTopBlur
-                    // re-records the full screen into two graphics layers
-                    // + a BlurEffect + two saveLayers EVERY frame. Running
-                    // that under the splash crossfade blew the 120Hz frame
-                    // budget and dropped frames at the end of the splash.
-                    // It switches on the frame the intro leaves.
-                    Box(Modifier.fillMaxSize().ayxTopBlur(homeTopBlurH, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp())) {
+                    val homeBotBlurH = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 92.dp
+                    // Top (Header) & Bottom (Navi button) independent progressive edge blurs in one clean pass.
+                    Box(
+                        Modifier.fillMaxSize().ayxEdgeBlurs(
+                            topStripHeight = homeTopBlurH,
+                            topEnabled = AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value && !introVisible,
+                            topMaxRadius = AyxHeaderSettings.radiusDp(),
+                            bottomStripHeight = homeBotBlurH,
+                            bottomEnabled = AyxNaviSettings.blurEnabled.value && AyxNaviSettings.radiusDp().value > 0f && !introVisible,
+                            bottomMaxRadius = AyxNaviSettings.radiusDp(),
+                        ),
+                    ) {
                     ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
                     ayxSnippet = ayxSnippet,
                     listPresence = listPresence,
@@ -3825,12 +3912,21 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     searchMode = searchMode,
                     onSearchQuery = { searchQuery = it },
                     chatListState = homeChatListState,
+                    statusListState = homeStatusListState,
                     updateBlur = updateBlur,
                     pickerOpen = statusPickerOpen,
                     onPageChange = { chatsPage = it },
                     onLoadStatuses = {
-                        AyxSync.foregroundSync(ctx)
-                        scope.launch { val fresh = GatewayClient.getStatuses(); statuses = if (fresh.isNotEmpty()) StatusData.merge(fresh) else StatusData.load(); StatusMediaCache.prefetch(ctx, statuses) }
+                        val now = System.currentTimeMillis()
+                        if (now - lastStatusesFetchAt >= 2800L) {
+                            lastStatusesFetchAt = now
+                            AyxSync.foregroundSync(ctx)
+                            scope.launch {
+                                val fresh = GatewayClient.getStatuses()
+                                statuses = if (fresh.isNotEmpty()) StatusData.merge(fresh) else StatusData.load()
+                                StatusMediaCache.prefetch(ctx, statuses)
+                            }
+                        }
                     },
                     onOpenStatus = { st ->
                         // v290: clear any status-reply preview target — a tap
@@ -3892,33 +3988,18 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             }
             }
         }
-            // Floating rounded glass Home/Status navigation — overlaid so the list scrolls behind it.
+            // Floating rounded glass Home/Status navigation — overlaid so the list scrolls behind it,
+            // with independent Navi blur & scroll-reactive compact + motion blur.
             var ytLoginOpen by remember { mutableStateOf(false) }
             if (isSessionActive && openChat == null && screen == "chats") {
-                val statusTabHaptics = LocalHapticFeedback.current
-                val selC = MaterialTheme.colorScheme.primary; val dimC = MaterialTheme.colorScheme.onSurfaceVariant
-                StyledSurface(shape = uiShapeFor(30), color = MaterialTheme.colorScheme.surface.copy(alpha = ayxGlassAlpha(0.92f, BlurElement.NAVIGATION)),
-                    tonalElevation = 0.dp, shadowElevation = 14.dp, border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
-                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp)) {
-                    Row(Modifier.padding(horizontal = 6.dp).height(60.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.width(104.dp).fillMaxHeight().clip(uiShapeFor(24)).clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { chatsPage = 0 }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                            AyxIcon(Icons.Filled.Home, "Home", tint = if (chatsPage == 0) selC else dimC, modifier = Modifier.size(22.dp))
-                            Spacer(Modifier.height(2.dp)); Text("Home", color = if (chatsPage == 0) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (chatsPage == 0) FontWeight.SemiBold else FontWeight.Normal)
-                        }
-                        Column(Modifier.width(104.dp).fillMaxHeight().clip(uiShapeFor(24)).pointerInput(Unit) {
-                            detectTapGestures(
-                                onTap = { chatsPage = 1 },
-                                onLongPress = {
-                                    statusTabHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    ytLoginOpen = true
-                                }
-                            )
-                        }, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                            AyxIcon(Icons.Filled.DonutLarge, "Status", tint = if (chatsPage == 1) selC else dimC, modifier = Modifier.size(22.dp))
-                            Spacer(Modifier.height(2.dp)); Text("Status", color = if (chatsPage == 1) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (chatsPage == 1) FontWeight.SemiBold else FontWeight.Normal)
-                        }
-                    }
-                }
+                AyxFloatingNaviBar(
+                    chatsPage = chatsPage,
+                    onSelectPage = { chatsPage = it },
+                    onStatusLongPress = { ytLoginOpen = true },
+                    compactProgress = scrollCompactProgress,
+                    motionBlurDp = navMotionBlurDp,
+                    modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp),
+                )
             }
             if (ytLoginOpen) {
                 YouTubeMusicLoginDialog(
@@ -7119,7 +7200,7 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
             "imageai" -> SettingsSubPage { ImageAiSettings(settings, onToggle, ctx) }
             "aimemory" -> AiMemoryScreen()   // has its OWN scroll — must NOT be wrapped in SettingsSubPage
             "voice" -> VoicePickerScreen(settings, onToggle, ctx)
-            "chat" -> SettingsSubPage { ChatSettings(onOpenWallpaper = { onPage("wallpaper") }, onOpenGlassBubbles = { onPage("glassbubbles") }) }
+            "chat" -> SettingsSubPage { ChatSettings(onOpenWallpaper = { onPage("wallpaper") }, onOpenGlassBubbles = { onPage("glassbubbles") }, onOpenAppearance = { onPage("appearance") }) }
             "wallpaper" -> SettingsSubPage { WallpaperSettings(ctx, wallpaperVersion, onPickWallpaper, onRemoveWallpaper) }
             "glassbubbles" -> SettingsSubPage { GlassBubblesSettingsPage() }
             "appearance" -> SettingsSubPage { AppearanceSettings(onOpenTextAnim = { onPage("textanim") }, onOpenMsgMotion = { onPage("msgmotion") }, onOpenIconStyle = { onPage("iconstyle") }, onOpenBlurAnim = { onPage("bluranim") }, onOpenFont = { onPage("font") }, onOpenEmoji = { onPage("emoji") }, onOpenLookFeel = { onPage("lookfeel") }) }
@@ -8644,7 +8725,7 @@ private fun WallpaperSettings(ctx: Context, version: Int, onPickWallpaper: () ->
 }
 
 @Composable
-private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> Unit) {
+private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> Unit, onOpenAppearance: () -> Unit = {}) {
     val dark = isSystemInDarkTheme()
 
     SettingsGroup("Wallpaper") {
@@ -8741,77 +8822,15 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
         Spacer(Modifier.height(4.dp))
     }
 
-    SettingsGroup("Header pill transparency (Chat & Home)") {
-        // Live preview of BOTH Chat header pill (Supriya) & Home header pill (WhatsAyX)
-        Box(Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF111B21))) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Hey, kya haal hai?", color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.bodyMedium)
-                Text("Kal 5 baje milte hain", color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodyMedium)
-                Text("Photo bhej diya maine", color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.bodyMedium)
-                Text("Ok, done", color = Color.White.copy(alpha = 0.45f), style = MaterialTheme.typography.bodyMedium)
-            }
-            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val pillAlpha = ChatStyle.headerAlpha()
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = pillAlpha)).border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp)).padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(30.dp).clip(CircleShape).background(Color(0xFF128C7E)), contentAlignment = Alignment.Center) {
-                        Text("S", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Supriya", color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                        Text(if (ChatStyle.headerBlurDp.value == 0) "Solid pill" else "Pill frost ${ChatStyle.headerBlurDp.value}dp", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
-                    }
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF4ADE80)))
-                }
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = pillAlpha)).border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp)).padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("WhatsAyX", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    Text("Home header", color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.labelSmall)
-                }
-            }
-        }
-        Text("Controls only the floating header pill (Supriya / WhatsAyX). Higher = more transparent.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
-        Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ChatStyle.blurSteps.chunked(4).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { dp ->
-                        FilterChip(selected = ChatStyle.headerBlurDp.value == dp, onClick = { ChatStyle.setHeaderBlur(dp) },
-                            label = { Text(if (dp == 0) "Off" else dp.toString() + "dp") }, modifier = Modifier.weight(1f))
-                    }
-                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
-                }
-            }
-        }
-    }
-
-    SettingsGroup("Top status bar & scroll blur") {
-        // Live preview of the notification bar + progressive blur over scrolled content
-        val previewRadius = if (ChatStyle.scrollBlurDp.value <= 0) 0.dp else (ChatStyle.scrollBlurDp.value + 6).dp
-        Box(Modifier.fillMaxWidth().padding(top = 10.dp).height(116.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF0E1621))) {
-            Box(Modifier.fillMaxSize().ayxTopBlur(54.dp, previewRadius.value > 0f, previewRadius)) {
-                Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Ki kori... 9:07 am", color = Color.White.copy(alpha = 0.92f), style = MaterialTheme.typography.bodyMedium)
-                    Text("Suye achi tui · 9:08 am", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodyMedium)
-                    Text("Bose achi · 9:08 am", color = Color.White.copy(alpha = 0.78f), style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-            // Simulated status bar icons on top
-            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("1:11", color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                Text(if (ChatStyle.scrollBlurDp.value == 0) "Blur Off" else "5G · ${ChatStyle.scrollBlurDp.value}dp", color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.labelSmall)
-            }
-        }
-        Text("Controls only the blur behind the status bar & top scroll area (Home, Chats, Status).", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, top = 6.dp))
-        Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ChatStyle.blurSteps.chunked(4).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { dp ->
-                        FilterChip(selected = ChatStyle.scrollBlurDp.value == dp, onClick = { ChatStyle.setScrollBlurDp(dp) },
-                            label = { Text(if (dp == 0) "Off" else dp.toString() + "dp") }, modifier = Modifier.weight(1f))
-                    }
-                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
-                }
-            }
-        }
+    SettingsGroup("Navigation & header") {
+        UiNavRow(
+            icon = Icons.Filled.BlurOn,
+            tint = Color(0xFF82AAFF),
+            title = "Navi button & header style",
+            desc = "Navigation pill style, separate Navi blur, scroll motion & floating header live in Appearance.",
+            value = if (AyxNaviSettings.naviStyle.value == "new") "New" else "Classic",
+            onClick = onOpenAppearance,
+        )
     }
 
     SettingsGroup("Chat input box transparency") {
@@ -8865,38 +8884,6 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
                 }
             }
         }
-    }
-
-    SettingsGroup("Header pill") {
-        UiToggleRow(
-            icon = Icons.Filled.BlurOn,
-            tint = Color(0xFF82AAFF),
-            title = "Rounded header pill",
-            desc = "Subtle dark glass pill behind the profile picture, name and menu. Applies instantly.",
-            checked = ChatStyle.headerPillEnabled.value,
-            onChange = { ChatStyle.setHeaderPillEnabled(it) },
-        )
-    }
-
-    SettingsGroup("Floating header") {
-        UiToggleRow(
-            icon = Icons.Filled.BlurOn,
-            tint = Color(0xFF82AAFF),
-            title = "Floating glass header",
-            desc = "Profile picture, a search pill and round + / settings buttons float on top (home, chat, settings). OFF = the old header.",
-            checked = AyxHeaderSettings.floating.value,
-            onChange = { AyxHeaderSettings.setFloating(it) },
-        )
-        UiToggleRow(
-            icon = Icons.Filled.BlurOn,
-            tint = Color(0xFF82AAFF),
-            title = "Blur content under header",
-            desc = "Chats and messages blur progressively as they scroll up under the header (Android 12+).",
-            checked = AyxHeaderSettings.scrollBlur.value,
-            onChange = { AyxHeaderSettings.setScrollBlur(it) },
-        )
-        Text("Blur strength follows \"Top status bar & scroll blur\" and header pill transparency follows \"Header pill transparency\" above.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 
     SettingsGroup("Message menu") {
@@ -9339,6 +9326,206 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         VoiceNoteStyleGrid()
+    }
+
+    // Settings → Appearance → Navi button (Style 1 = New default, Style 2 = Classic + separate Navi blur + Scroll motion)
+    SettingsGroup("Navi button") {
+        val navStyle by AyxNaviSettings.naviStyle
+        val navBlurOn by AyxNaviSettings.blurEnabled
+        val navBlurDp by AyxNaviSettings.blurDp
+        val navMotion by AyxNaviSettings.scrollMotion
+        val previewNavRadius = AyxNaviSettings.radiusDp()
+
+        // Live preview of bottom Navi bar over sample scrolled content with its own independent bottom blur
+        Box(
+            Modifier.fillMaxWidth().padding(top = 10.dp).height(148.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(Color(0xFF0D141C)),
+        ) {
+            Box(Modifier.fillMaxSize().ayxBottomBlur(88.dp, navBlurOn && previewNavRadius.value > 0f, previewNavRadius)) {
+                Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Riya Biswas · Seen your photo!", color = Color.White.copy(alpha = 0.88f), style = MaterialTheme.typography.bodyMedium)
+                    Text("Shatrudhan Kumar · Call me @ 8", color = Color.White.copy(alpha = 0.84f), style = MaterialTheme.typography.bodyMedium)
+                    Text("AyX · New build live now", color = Color.White.copy(alpha = 0.78f), style = MaterialTheme.typography.bodyMedium)
+                    Text("Kamakshi · Sent an audio note", color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)) {
+                AyxFloatingNaviBar(
+                    chatsPage = 0,
+                    onSelectPage = {},
+                    onStatusLongPress = {},
+                    compactProgress = 0f,
+                    motionBlurDp = 0.dp,
+                )
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text("Navi style", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            listOf(
+                Triple("new", "New (Default)", "Frosted glass + active glow pill"),
+                Triple("classic", "Classic", "Clean minimalist bar"),
+            ).forEach { (id, title, sub) ->
+                val sel = navStyle == id
+                StyledSurface(
+                    onClick = { AyxNaviSettings.setStyle(id) },
+                    shape = uiShapeFor(16),
+                    color = if (sel) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
+                    border = if (sel) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)) else null,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.size(9.dp).clip(CircleShape)
+                                    .background(if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                title,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.SemiBold,
+                                color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.height(3.dp))
+                        Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                    }
+                }
+            }
+        }
+        UiDivider()
+        UiToggleRow(
+            icon = Icons.Filled.BlurOn,
+            tint = Color(0xFF4DD0C4),
+            title = "Navi button blur",
+            desc = "Separate glass blur behind the bottom Home/Status pill (independent from Header blur).",
+            checked = navBlurOn,
+            onChange = { AyxNaviSettings.setBlurEnabled(it) },
+        )
+        Text(
+            "Navi blur strength (separate from Header): ${if (!navBlurOn || navBlurDp == 0) "Off" else "${navBlurDp}dp"}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+        )
+        Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AyxNaviSettings.blurSteps.chunked(4).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { dp ->
+                        FilterChip(
+                            selected = navBlurDp == dp,
+                            onClick = { AyxNaviSettings.setBlurDp(dp); if (dp > 0 && !navBlurOn) AyxNaviSettings.setBlurEnabled(true) },
+                            label = { Text(if (dp == 0) "Off" else "${dp}dp") },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+        UiDivider()
+        UiToggleRow(
+            icon = Icons.Filled.MotionPhotosOn,
+            tint = Color(0xFFE88BD0),
+            title = "Scroll compact & motion blur",
+            desc = "Navi bar and header subtly shrink with motion blur while scrolling.",
+            checked = navMotion,
+            onChange = { AyxNaviSettings.setScrollMotion(it) },
+        )
+    }
+
+    // Header settings positioned directly below Navi button as ordered
+    SettingsGroup("Header") {
+        UiToggleRow(
+            icon = Icons.Filled.BlurOn,
+            tint = Color(0xFF82AAFF),
+            title = "Floating glass header",
+            desc = "Profile picture, search pill and settings buttons float cleanly on top.",
+            checked = AyxHeaderSettings.floating.value,
+            onChange = { AyxHeaderSettings.setFloating(it) },
+        )
+        UiDivider()
+        UiToggleRow(
+            icon = Icons.Filled.BlurOn,
+            tint = Color(0xFF82AAFF),
+            title = "Rounded header pill",
+            desc = "Dark glass pill behind the avatar, title and menu in chats.",
+            checked = ChatStyle.headerPillEnabled.value,
+            onChange = { ChatStyle.setHeaderPillEnabled(it) },
+        )
+        UiDivider()
+        UiToggleRow(
+            icon = Icons.Filled.BlurOn,
+            tint = Color(0xFF82AAFF),
+            title = "Blur content under header",
+            desc = "Chats blur progressively as they scroll under the header (Android 12+).",
+            checked = AyxHeaderSettings.scrollBlur.value,
+            onChange = { AyxHeaderSettings.setScrollBlur(it) },
+        )
+        Spacer(Modifier.height(10.dp))
+        Text("Header pill transparency (Chat & Home)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        Box(Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF111B21))) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Hey, kya haal hai?", color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.bodyMedium)
+                Text("Kal 5 baje milte hain", color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodyMedium)
+            }
+            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val pillAlpha = ChatStyle.headerAlpha()
+                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = pillAlpha)).border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp)).padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(30.dp).clip(CircleShape).background(Color(0xFF128C7E)), contentAlignment = Alignment.Center) {
+                        Text("S", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Supriya", color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+                        Text(if (ChatStyle.headerBlurDp.value == 0) "Solid pill" else "Pill frost ${ChatStyle.headerBlurDp.value}dp", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
+                    }
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF4ADE80)))
+                }
+            }
+        }
+        Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChatStyle.blurSteps.chunked(4).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { dp ->
+                        FilterChip(selected = ChatStyle.headerBlurDp.value == dp, onClick = { ChatStyle.setHeaderBlur(dp) },
+                            label = { Text(if (dp == 0) "Off" else dp.toString() + "dp") }, modifier = Modifier.weight(1f))
+                    }
+                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+        val previewHeaderRadius = if (ChatStyle.scrollBlurDp.value <= 0) 0.dp else (ChatStyle.scrollBlurDp.value + 6).dp
+        Text("Header scroll blur strength", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        Box(Modifier.fillMaxWidth().padding(top = 8.dp).height(104.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF0E1621))) {
+            Box(Modifier.fillMaxSize().ayxTopBlur(50.dp, previewHeaderRadius.value > 0f, previewHeaderRadius)) {
+                Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Ki kori... 9:07 am", color = Color.White.copy(alpha = 0.92f), style = MaterialTheme.typography.bodyMedium)
+                    Text("Suye achi tui · 9:08 am", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("WhatsAyX", color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                Text(if (ChatStyle.scrollBlurDp.value == 0) "Blur Off" else "${ChatStyle.scrollBlurDp.value}dp", color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChatStyle.blurSteps.chunked(4).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { dp ->
+                        FilterChip(selected = ChatStyle.scrollBlurDp.value == dp, onClick = { ChatStyle.setScrollBlurDp(dp) },
+                            label = { Text(if (dp == 0) "Off" else dp.toString() + "dp") }, modifier = Modifier.weight(1f))
+                    }
+                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
     }
 
 }
@@ -11065,7 +11252,7 @@ private fun NewChatScreen(contacts: List<DeviceContact>, loading: Boolean, dpCac
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, pickerOpen: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}, listPresence: Map<String, GatewayClient.Presence> = emptyMap(), beyondViewport: Int = 1, paused: Boolean = false, onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}) {
+private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, pickerOpen: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}, listPresence: Map<String, GatewayClient.Presence> = emptyMap(), beyondViewport: Int = 1, paused: Boolean = false, onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}, statusListState: LazyListState = rememberLazyListState()) {
     val pager = rememberPagerState(initialPage = page) { 2 }
     // content scrolls BEHIND the glass header (topInset) and the floating bottom nav (bottom)
     val contentPad = androidx.compose.foundation.layout.PaddingValues(top = topInset + 6.dp, bottom = 118.dp)
@@ -11077,54 +11264,29 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
     LaunchedEffect(page) { if (pager.currentPage != page) pager.animateScrollToPage(page) }
     LaunchedEffect(pager.currentPage, paused) {
         onPageChange(pager.currentPage)
-        while (pager.currentPage == 1 && !paused) { onLoadStatuses(); delay(5000) }
+        if (pager.currentPage == 1 && !paused) {
+            // Let swipe-settle finish cleanly at 120Hz before kicking off network/IO sync
+            delay(280L)
+            while (pager.currentPage == 1 && !paused) { onLoadStatuses(); delay(5000) }
+        }
     }
     // v156: while the update dialog is up, blur ONLY this content pager
     // (chats + status pages). The floating glass header is a sibling overlay in
     // GatewayApp, outside this pager, so it stays perfectly sharp.
     val updateBlurDp by animateDpAsState(if (updateBlur) 18.dp else 0.dp, label = "updateblur")
-    // v178: BOTH pager pages stay composed (default beyondViewportPageCount
-    // is 0, which disposed the off-screen page). Disposing ChatList on every
-    // Chats<->Status swipe reset its entrance-cascade mount key, so the
-    // whole list replayed fade+slide over a list the user was scrolling —
-    // the scroll "lock" feel. Keeping 1 adjacent page composed preserves
-    // both lists' state across tab switches; content, order and poll
-    // frequency are unchanged.
-    // v268: same as ChatList — blur the pager ONLY while the update
-    // dialog is up (updateBlurDp > 0), never on a plain remount.
     HorizontalPager(state = pager, beyondViewportPageCount = beyondViewport, modifier = Modifier.fillMaxSize().then(if (updateBlurDp > 0.dp) Modifier.blur(updateBlurDp) else Modifier)) { pg ->
         val style = ayx.whatsapp.ui.UiAnimationSettings.animationStyle.value
         val animDisabled = style == ayx.whatsapp.ui.AnimationStyle.NONE || LookFeelStore.disableAnimations.value
+        // Keep pager swipe physics 100% pure 1:1 horizontally without extra vertical slide/scale bounce on settle.
         val pageBoxMod = if (animDisabled) {
             Modifier.fillMaxSize()
         } else {
             val isActive = pg == pager.currentPage
             val tabAlpha by animateFloatAsState(
-                targetValue = if (isActive) 1f else 0.72f,
-                animationSpec = tween(180, easing = AyxMotion.EaseOutStrong), label = "tabFade",
+                targetValue = if (isActive) 1f else 0.84f,
+                animationSpec = tween(160, easing = AyxMotion.EaseOutStrong), label = "tabFade",
             )
-            val tabScale by animateFloatAsState(
-                targetValue = if (isActive) 1f else when (style) {
-                    ayx.whatsapp.ui.AnimationStyle.ZOOM -> 0.96f
-                    ayx.whatsapp.ui.AnimationStyle.SCALE -> 0.92f
-                    ayx.whatsapp.ui.AnimationStyle.MD_FADE_SCALE -> 0.88f
-                    else -> 1f
-                },
-                animationSpec = tween(195, easing = AyxMotion.EaseOutStrong), label = "tabScale",
-            )
-            val tabOffsetY by animateFloatAsState(
-                targetValue = if (isActive) 0f else when (style) {
-                    ayx.whatsapp.ui.AnimationStyle.SLIDE_UP -> 64f
-                    ayx.whatsapp.ui.AnimationStyle.FADE_SLIDE -> 44f
-                    ayx.whatsapp.ui.AnimationStyle.MD_SLIDE_BOTTOM -> 64f
-                    ayx.whatsapp.ui.AnimationStyle.MD_FRAGMENT -> 44f
-                    else -> 0f
-                },
-                animationSpec = tween(195, easing = AyxMotion.EaseOutStrong), label = "tabSlide",
-            )
-            Modifier.fillMaxSize().graphicsLayer {
-                alpha = tabAlpha; scaleX = tabScale; scaleY = tabScale; translationY = tabOffsetY
-            }
+            Modifier.fillMaxSize().graphicsLayer { alpha = tabAlpha }
         }
         Box(pageBoxMod) {
             if (pg == 0) {
@@ -11185,7 +11347,7 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
                 // .blur(0.dp) still routes the list through the blur layer).
                 val pickerBlur = if (pickerOpen) 20.dp else 0.dp
                 Box(Modifier.fillMaxSize().then(if (pickerBlur > 0.dp) Modifier.blur(pickerBlur) else Modifier)) {
-                    StatusScreen(statuses, contentPad, onOpenStatus, dpCache, onToggleStatusReveal, onOpenMyStatusSheet, onAddStatus)
+                    StatusScreen(statuses, contentPad, onOpenStatus, dpCache, onToggleStatusReveal, onOpenMyStatusSheet, onAddStatus, statusListState)
                 }
             }
         }
@@ -11199,27 +11361,25 @@ private object StatusCascadeKey { val key: Long = System.nanoTime(); val at: Lon
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: androidx.compose.foundation.layout.PaddingValues, onOpen: (GatewayClient.StatusItem) -> Unit, dpCache: MutableMap<String, ImageBitmap?>, onToggleReveal: () -> Unit, onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}) {
+private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: androidx.compose.foundation.layout.PaddingValues, onOpen: (GatewayClient.StatusItem) -> Unit, dpCache: MutableMap<String, ImageBitmap?>, onToggleReveal: () -> Unit, onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}, listState: LazyListState = rememberLazyListState()) {
     val version = StatusData.seenVersion.value            // recompose + reorder the moment a status is viewed
     val uploads by GatewayClient.statusUploads.collectAsState()
     val pendingUploads = uploads.filter { it.state == "pending" }
-    // Same mount-keyed staggered cascade as the chat list (see
-    // HomeCascadeKey): the key is process-stable since v178, so the
-    // cascade plays once per process instead of replaying over a scrolled
-    // list on every Status tab re-entry. Poll/scroll-back never re-animated.
     val statusMountKey = StatusCascadeKey.key
-    val statusMountAt = StatusCascadeKey.at
-    fun statusStaggerMs(index: Int): Int =
-        if (ayx.whatsapp.ui.UiAnimationSettings.scrollAnimationEnabled.value && System.currentTimeMillis() - statusMountAt < 900) (index * 35).coerceAtMost(350) else 0
-    val mine = statuses.filter { it.mine }.sortedByDescending { it.ts }
-    val totalMyViews = mine.sumOf { it.viewCount }
-    val others = statuses.filter { !it.mine }
-    // group by sender, drop hidden (unless revealed, never hide official admin statuses), then bucket: unread on top, viewed below, muted at the bottom
-    val groups = others.groupBy { it.sender }.entries.filter { it.key == AyxSync.AYX_ADMIN_SENDER || StatusFlags.reveal || !StatusFlags.isHidden(it.key) }
-    val active = groups.filter { it.key == AyxSync.AYX_ADMIN_SENDER || !StatusFlags.isMuted(it.key) }
-    val unread = active.filter { !StatusData.groupSeen(it.value) }.sortedByDescending { e -> e.value.maxOf { it.ts } }
-    val read = active.filter { StatusData.groupSeen(it.value) }.sortedByDescending { e -> e.value.maxOf { it.ts } }
-    val muted = groups.filter { it.key != AyxSync.AYX_ADMIN_SENDER && StatusFlags.isMuted(it.key) }.sortedByDescending { e -> e.value.maxOf { it.ts } }
+    val revealStatus = StatusFlags.reveal
+    fun statusStaggerMs(@Suppress("UNUSED_PARAMETER") index: Int): Int = 0
+    val mine = remember(statuses) { statuses.filter { it.mine }.sortedByDescending { it.ts } }
+    val totalMyViews = remember(mine) { mine.sumOf { it.viewCount } }
+    val others = remember(statuses) { statuses.filter { !it.mine } }
+    val (unread, read, muted) = remember(others, version, revealStatus, StatusFlags.hidden.toMap(), StatusFlags.muted.toMap()) {
+        val groups = others.groupBy { it.sender }.entries.filter { it.key == AyxSync.AYX_ADMIN_SENDER || revealStatus || !StatusFlags.isHidden(it.key) }
+        val active = groups.filter { it.key == AyxSync.AYX_ADMIN_SENDER || !StatusFlags.isMuted(it.key) }
+        val u = active.filter { !StatusData.groupSeen(it.value) }.sortedByDescending { e -> e.value.maxOf { it.ts } }
+        val r = active.filter { StatusData.groupSeen(it.value) }.sortedByDescending { e -> e.value.maxOf { it.ts } }
+        val m = groups.filter { it.key != AyxSync.AYX_ADMIN_SENDER && StatusFlags.isMuted(it.key) }.sortedByDescending { e -> e.value.maxOf { it.ts } }
+        Triple(u, r, m)
+    }
+    val groups = unread + read + muted
 
     val statusHaptics = LocalHapticFeedback.current
     var menuSender by remember { mutableStateOf<String?>(null) }
@@ -11230,6 +11390,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
 
     LazyColumn(
         Modifier.fillMaxSize().then(if (statusBlurDp > 0.dp) Modifier.blur(statusBlurDp) else Modifier),
+        state = listState,
         contentPadding = contentPad,
     ) {
         item {
@@ -12928,59 +13089,14 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
     }
     if (pickAudience) AudienceSheet(contacts, dpCache, audience, selected) { a, sset -> audience = a; selected = sset; pickAudience = false }
     if (lyricsStyleOpen) {
-        AlertDialog(
-            onDismissRequest = { lyricsStyleOpen = false },
-            containerColor = dialogBg(),
-            shape = uiShapeFor(24),
-            title = { Text("Lyrics style") },
-            text = {
-                // v173: the dialog used to span nearly the full screen.
-                // It is now capped at ~62% of the screen height, the
-                // header line stays pinned, and the colour + style list
-                // scrolls inside — everything is reachable by scrolling.
-                val maxH = (LocalConfiguration.current.screenHeightDp * 0.62f).dp
-                Column(Modifier.heightIn(max = maxH)) {
-                    Text("Applied to the editor preview and baked into photo statuses when posted. Double-tap the preview anytime to reopen this.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                    Spacer(Modifier.height(8.dp))
-                    Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
-                        // v173 colour row: the custom colour the user
-                        // looks for on this dialog. The pick lives in
-                        // LyricsStyleStore beside the style and drives
-                        // the preview AND the photo bake; unpicked =
-                        // Default (the accent). A swatch tap applies
-                        // live and keeps the dialog open so a style can
-                        // be picked right after.
-                        val pickedColor = LyricsStyleStore.colorArgb.value
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Colour", fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                            Text(LyricsStyleStore.colorLabel(pickedColor), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-                        }
-                        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            LyricsStyleStore.COLOR_OPTIONS.forEach { opt ->
-                                val swatch = if (opt.argb == 0) Color(0xFFFF4848) else Color(opt.argb)
-                                Box(Modifier.size(38.dp).clip(CircleShape).background(swatch)
-                                    .border(if (pickedColor == opt.argb) 2.5.dp else 1.dp,
-                                        if (pickedColor == opt.argb) Color.White else Color.White.copy(alpha = 0.35f), CircleShape)
-                                    .clickable { LyricsStyleStore.setColor(opt.argb) })
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        LyricsStyleStore.OPTIONS.forEach { opt ->
-                            Row(Modifier.fillMaxWidth().clip(uiShapeFor(12)).clickable { LyricsStyleStore.setStyle(opt.id); lyricsStyleOpen = false }
-                                .background(if (animStyle == opt.id) AYX_GREEN.copy(alpha = 0.16f) else Color.Transparent)
-                                .padding(horizontal = 10.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(opt.label, fontWeight = if (animStyle == opt.id) FontWeight.Bold else FontWeight.Normal)
-                                    Text(opt.desc, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-                                }
-                                if (animStyle == opt.id) AyxIcon(Icons.Filled.Check, "selected", tint = AYX_GREEN)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { lyricsStyleOpen = false }) { Text("Close") } }
+        val sampleLyricLine = remember(songLyrics, previewPos) {
+            songLyrics.lastOrNull { it.first <= previewPos + 200L }?.second
+                ?: songLyrics.firstOrNull()?.second
+                ?: "Dil Ban Giaa Saolaa"
+        }
+        LyricsStyleChooserDialog(
+            sampleLine = sampleLyricLine,
+            onDismiss = { lyricsStyleOpen = false },
         )
     }
     if (musicOpen) MusicSearchSheet(initialQuery = songQuery, autoFocus = true, onQueryChange = { songQuery = it }, onSelect = { songToTrim = it; musicOpen = false }, onClose = { musicOpen = false })
@@ -13011,10 +13127,18 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
         onCancel = { cropOpen = false })
     if (showAiSettingsDlg) AiSettingsDialog(ctx, onClose = { showAiSettingsDlg = false })
     if (showGroqDlg) LyricsApiDialog(onClose = { showGroqDlg = false })
-    if (translateOpen) AiLyricsTranslateSheet(song?.title ?: "", songLyrics,
+    if (translateOpen) AiLyricsTranslateSheet(
+        songTitle = song?.title ?: "",
+        lyrics = songLyrics,
+        songArtist = song?.artist ?: "",
+        songImage = song?.image,
+        backdropUri = mediaUri,
+        backdropType = mediaType,
+        backdropBytes = editedBytes,
         onApply = { translatedLyrics = it; translatedActive = true; translateOpen = false },
         onCancel = { translateOpen = false },
-        onOpenApiSettings = { translateOpen = false; showGroqDlg = true })
+        onOpenApiSettings = { translateOpen = false; showGroqDlg = true },
+    )
     songToTrim?.let { sng ->
         AudioTrimmer(
             song = sng,
@@ -13141,14 +13265,316 @@ private fun PhotoCropDialog(ctx: android.content.Context, uri: android.net.Uri, 
 
 private val TRANSLATE_LANGS = listOf("English", "Hindi", "Spanish", "French", "German", "Portuguese", "Arabic", "Russian", "Punjabi", "Bengali", "Tamil", "Telugu", "Marathi", "Urdu")
 
+/** Shared async loader returning (songArtBitmap, mediaBackdropBitmap) off the UI thread. */
+@Composable
+private fun rememberMusicOrMediaBackdrops(
+    songImage: String?,
+    songTitle: String,
+    songArtist: String,
+    backdropUri: Uri?,
+    backdropType: String,
+    backdropBytes: ByteArray?,
+): Pair<ImageBitmap?, ImageBitmap?> {
+    val ctx = LocalContext.current
+    val songArtBmp by produceState<ImageBitmap?>(null, songImage, songTitle, songArtist) {
+        value = withContext(Dispatchers.IO) {
+            val artUrl = songImage?.takeIf { it.isNotBlank() }
+                ?: if (songTitle.isNotBlank()) runCatching { MusicProviders.resolveCoverArt(songTitle, songArtist) }.getOrNull() else null
+            if (!artUrl.isNullOrBlank()) {
+                runCatching {
+                    val conn = (java.net.URL(artUrl).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 5000
+                        readTimeout = 8000
+                        setRequestProperty("User-Agent", "Mozilla/5.0")
+                    }
+                    try {
+                        if (conn.responseCode in 200..299) {
+                            val bytes = conn.inputStream.use { it.readBytes() }
+                            MediaTools.decodeDisplayBitmap(bytes, 1080)?.asImageBitmap()
+                        } else null
+                    } finally {
+                        conn.disconnect()
+                    }
+                }.getOrNull()
+            } else null
+        }
+    }
+    val statusMediaBmp by produceState<ImageBitmap?>(null, backdropUri, backdropType, backdropBytes) {
+        value = withContext(Dispatchers.IO) {
+            when {
+                backdropBytes != null -> MediaTools.decodeDisplayBitmap(backdropBytes, 1080)?.asImageBitmap()
+                backdropUri != null && backdropType == "video" -> {
+                    val mmr = MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(ctx, backdropUri)
+                        mmr.getFrameAtTime(0)?.asImageBitmap()
+                    } catch (_: Exception) {
+                        null
+                    } finally {
+                        runCatching { mmr.release() }
+                    }
+                }
+                backdropUri != null -> MediaTools.decodeDisplayBitmap(ctx, backdropUri, 1080)?.asImageBitmap()
+                else -> null
+            }
+        }
+    }
+    return songArtBmp to statusMediaBmp
+}
+
+@Composable
+private fun LyricsStyleChooserDialog(
+    sampleLine: String,
+    onDismiss: () -> Unit,
+) {
+    val activeStyle by LyricsStyleStore.style
+    val pickedColor by LyricsStyleStore.colorArgb
+    val accentArgb = LyricsStyleStore.activeColorArgb()
+    val accentCol = Color(accentArgb)
+    val maxH = (LocalConfiguration.current.screenHeightDp * 0.80f).dp
+    val cfg = LocalView.current
+    DisposableEffect(cfg) {
+        (cfg.parent as? DialogWindowProvider)?.window?.setDimAmount(0.45f)
+        onDispose {}
+    }
+    var previewPosMs by remember(activeStyle, pickedColor) { mutableStateOf(0L) }
+    LaunchedEffect(activeStyle, pickedColor) {
+        previewPosMs = 0L
+        while (true) {
+            for (step in 0..26) {
+                previewPosMs = step * 80L
+                delay(75L)
+            }
+            delay(500L)
+            previewPosMs = 0L
+        }
+    }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(
+            Modifier.fillMaxSize()
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
+                .padding(horizontal = 14.dp, vertical = 20.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 420.dp)
+                    .heightIn(max = maxH)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+                shape = RoundedCornerShape(28.dp),
+                color = Color(0xFF0E1117).copy(alpha = 0.94f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                shadowElevation = 22.dp,
+            ) {
+                Column(Modifier.padding(18.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(38.dp).clip(CircleShape)
+                                .background(AYX_GREEN.copy(alpha = 0.16f))
+                                .border(1.dp, AYX_GREEN.copy(alpha = 0.45f), CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AyxIcon(Icons.Filled.AutoAwesome, null, tint = AYX_GREEN, modifier = Modifier.size(19.dp))
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Lyrics style", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text(
+                                "${LyricsStyleStore.label(activeStyle)} · ${LyricsStyleStore.colorLabel(pickedColor)}",
+                                color = Color.White.copy(alpha = 0.65f),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                        AyxDarkGlassCircle(onClick = onDismiss, size = 34.dp) {
+                            AyxIcon(Icons.Filled.Close, "Close", tint = Color.White, modifier = Modifier.size(17.dp))
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    // Live animated preview card
+                    val isDarkSwatch = pickedColor == 0xFF000000.toInt()
+                    val previewStageBg = if (isDarkSwatch) {
+                        Brush.linearGradient(listOf(Color(0xFFDFDFEA), Color(0xFFC2C6D4)))
+                    } else {
+                        Brush.radialGradient(
+                            listOf(accentCol.copy(alpha = 0.24f), Color(0xFF141822)),
+                        )
+                    }
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .height(74.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(previewStageBg)
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (activeStyle == LyricsStyleStore.REVEAL) {
+                            val words = remember(sampleLine) { sampleLine.trim().uppercase().split(Regex("\\s+")).filter { it.isNotEmpty() }.ifEmpty { listOf("DIL", "BAN", "GIAA") } }
+                            val ph = (previewPosMs / 1700f).coerceIn(0f, 1f)
+                            val shown = kotlin.math.ceil(ph * words.size).toInt().coerceIn(1, words.size)
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                for (i in 0 until shown) {
+                                    Text(
+                                        words[i],
+                                        color = if (i == shown - 1) accentCol else if (isDarkSwatch) Color(0xFF181A20) else Color.White,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Black,
+                                    )
+                                }
+                            }
+                        } else {
+                            key(activeStyle, previewPosMs < 80L) {
+                                StyledLyricLine(
+                                    text = sampleLine,
+                                    lineStart = 0L,
+                                    posMs = previewPosMs,
+                                    style = activeStyle,
+                                    scale = 0.68f,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    lineEndMs = 2000L,
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Highlight color", color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text(LyricsStyleStore.colorLabel(pickedColor), color = Color.White.copy(alpha = 0.62f), style = MaterialTheme.typography.labelSmall)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        LyricsStyleStore.COLOR_OPTIONS.forEach { opt ->
+                            val isSel = pickedColor == opt.argb
+                            val swCol = if (opt.argb == 0) Color(0xFFFF4848) else Color(opt.argb)
+                            val bright = (0.299f * swCol.red + 0.587f * swCol.green + 0.114f * swCol.blue) > 0.62f
+                            val scale by animateFloatAsState(if (isSel) 1.12f else 1f, spring(stiffness = Spring.StiffnessMedium), label = "swScale")
+                            Box(
+                                Modifier
+                                    .size(38.dp)
+                                    .graphicsLayer { scaleX = scale; scaleY = scale }
+                                    .clip(CircleShape)
+                                    .background(swCol)
+                                    .border(
+                                        width = if (isSel) 2.5.dp else 1.2.dp,
+                                        color = if (isSel) Color.White else Color.White.copy(alpha = 0.42f),
+                                        shape = CircleShape,
+                                    )
+                                    .clickable { LyricsStyleStore.setColor(opt.argb) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (isSel) {
+                                    AyxIcon(Icons.Filled.Check, opt.label, tint = if (bright) Color.Black else Color.White, modifier = Modifier.size(18.dp))
+                                } else if (opt.argb == 0) {
+                                    Text("A", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    Text("Animation style", color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(8.dp))
+
+                    Column(
+                        Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        LyricsStyleStore.OPTIONS.chunked(2).forEach { pair ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                pair.forEach { opt ->
+                                    val sel = activeStyle == opt.id
+                                    Surface(
+                                        modifier = Modifier.weight(1f)
+                                            .clip(RoundedCornerShape(18.dp))
+                                            .clickable { LyricsStyleStore.setStyle(opt.id) },
+                                        shape = RoundedCornerShape(18.dp),
+                                        color = if (sel) AYX_GREEN.copy(alpha = 0.18f) else Color.White.copy(alpha = 0.06f),
+                                        border = BorderStroke(
+                                            if (sel) 1.5.dp else 1.dp,
+                                            if (sel) AYX_GREEN.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.10f),
+                                        ),
+                                    ) {
+                                        Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                                Text(
+                                                    opt.label,
+                                                    color = if (sel) Color.White else Color.White.copy(alpha = 0.92f),
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    fontWeight = if (sel) FontWeight.Bold else FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                if (sel) {
+                                                    Box(
+                                                        Modifier.size(18.dp).clip(CircleShape).background(AYX_GREEN),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        AyxIcon(Icons.Filled.Check, null, tint = Color.Black, modifier = Modifier.size(12.dp))
+                                                    }
+                                                }
+                                            }
+                                            Spacer(Modifier.height(3.dp))
+                                            Text(
+                                                opt.desc,
+                                                color = Color.White.copy(alpha = 0.62f),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (pair.size == 1) Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(14.dp))
+                    Button(
+                        onClick = onDismiss,
+                        modifier = Modifier.fillMaxWidth().height(46.dp),
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN, contentColor = Color.Black),
+                    ) {
+                        Text("Done", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
 /**
  * AI Lyrics Translate — REAL backend ([GatewayClient.translateLinesEx] → Node /translatelines).
- * The user picks a target language (never auto-assumed). Shows original lyrics
- * (or a manual-input box when none were found), loading / error / retry states,
- * and the translated lines beside the original before applying.
+ * Shows soft-blurred artwork / status media behind a frosted glass center stage so lyrics stay
+ * crisp, centered and readable in Hindi / English / other languages.
  */
 @Composable
-private fun AiLyricsTranslateSheet(songTitle: String, lyrics: List<Pair<Long, String>>, onApply: (List<Pair<Long, String>>) -> Unit, onCancel: () -> Unit, onOpenApiSettings: () -> Unit) {
+private fun AiLyricsTranslateSheet(
+    songTitle: String,
+    lyrics: List<Pair<Long, String>>,
+    songArtist: String = "",
+    songImage: String? = null,
+    backdropUri: Uri? = null,
+    backdropType: String = "",
+    backdropBytes: ByteArray? = null,
+    onApply: (List<Pair<Long, String>>) -> Unit,
+    onCancel: () -> Unit,
+    onOpenApiSettings: () -> Unit,
+) {
     val scope = rememberCoroutineScope()
     val hasLyrics = lyrics.isNotEmpty()
     var lang by remember { mutableStateOf("English") }
@@ -13158,9 +13584,16 @@ private fun AiLyricsTranslateSheet(songTitle: String, lyrics: List<Pair<Long, St
     var translated by remember { mutableStateOf<List<String>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var needKey by remember { mutableStateOf(false) }
+    val (songArtBmp, statusMediaBmp) = rememberMusicOrMediaBackdrops(
+        songImage = songImage,
+        songTitle = songTitle,
+        songArtist = songArtist,
+        backdropUri = backdropUri,
+        backdropType = backdropType,
+        backdropBytes = backdropBytes,
+    )
+    val bgBitmap = statusMediaBmp ?: songArtBmp
     // Original lyrics are ALWAYS shown romanized (Roman letters), like everywhere else in the app.
-    // If fetch-time romanization is still in-flight when the sheet opens, show the raw lines first
-    // and swap in the romanized ones when ready — no endless spinner, no fake text.
     var romanOrig by remember(lyrics) { mutableStateOf<List<String>?>(null) }
     LaunchedEffect(lyrics) {
         romanOrig = null
@@ -13182,96 +13615,266 @@ private fun AiLyricsTranslateSheet(songTitle: String, lyrics: List<Pair<Long, St
                 err != null -> error = "Translation failed: ${err.take(140)}"
                 out.size != srcLines.size || out.zip(srcLines).all { (a, b) -> a == b } ->
                     error = "Translation unavailable — the backend returned no usable translation."
-                else -> translated = romanizeStrings(out)   // Devanagari translation output → Roman letters (English untouched)
+                else -> translated = romanizeStrings(out)
             }
         }
     }
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        // Subtle dark teal → charcoal gradient so the sheet doesn't look flat pure-black.
-        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF0E2A28), Color(0xFF101418), Color(0xFF08090B))))) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().displayCutoutPadding().navigationBarsPadding().padding(16.dp)) {
+        Box(Modifier.fillMaxSize().background(Color(0xFF090B0F))) {
+            // Soft-blurred status media / album cover artwork behind centered frosted lyrics stage
+            if (bgBitmap != null) {
+                Image(
+                    bitmap = bgBitmap,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alpha = 0.56f,
+                    modifier = Modifier.fillMaxSize().blur(18.dp),
+                )
+            }
+            Box(
+                Modifier.fillMaxSize().background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0xFF0A0E14).copy(alpha = 0.62f),
+                            Color(0xFF080B10).copy(alpha = if (bgBitmap != null) 0.44f else 0.78f),
+                            Color(0xFF07090D).copy(alpha = 0.92f),
+                        )
+                    )
+                )
+            )
+            Column(
+                Modifier.fillMaxSize()
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
                 AyxDarkModalHeader(
                     title = "AI Lyrics Translate",
                     subtitle = songTitle,
                     onLeading = onCancel,
                     leadingIcon = { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "Cancel", tint = Color.White) },
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(12.dp))
+                val tr = translated
                 if (hasLyrics) {
-                    Text("Original lyrics:", color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.labelMedium)
-                    Spacer(Modifier.height(4.dp))
-                    Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
-                        shownOrig.forEach { line -> Text(line, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 2.dp)) }
+                    // Centered frosted-glass original lyrics card
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color(0xFF0D1118).copy(alpha = 0.58f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    ) {
+                        Column(
+                            Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.10f),
+                            ) {
+                                Text(
+                                    "ORIGINAL LYRICS",
+                                    color = Color.White.copy(alpha = 0.78f),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Column(
+                                Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                shownOrig.forEach { line ->
+                                    Text(
+                                        line,
+                                        color = Color.White.copy(alpha = 0.92f),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 } else {
-                    Text("No lyrics found for this song.", color = Color(0xFFFFB84D), style = MaterialTheme.typography.bodyMedium)
-                    Text("Paste or type the lyrics below, then translate them — nothing is invented.", color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall)
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(manual, { manual = it; translated = null }, placeholder = { Text("Type or paste lyrics…", color = Color.White.copy(alpha = 0.45f)) },
-                        minLines = 5, maxLines = 10,
-                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White,
-                            focusedBorderColor = Color.White.copy(alpha = 0.4f), unfocusedBorderColor = Color.White.copy(alpha = 0.2f)),
-                        modifier = Modifier.fillMaxWidth().weight(1f))
-                }
-                Spacer(Modifier.height(10.dp))
-                // quick-select chips for the two most-used languages
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Hindi", "English").forEach { l ->
-                        val sel = lang == l
-                        TextButton(onClick = { lang = l; translated = null },
-                            modifier = Modifier.border(1.dp, if (sel) Color.White else Color.White.copy(alpha = 0.3f), uiShapeFor(16))
-                                .background(if (sel) Color.White.copy(alpha = 0.15f) else Color.Transparent, uiShapeFor(16))) {
-                            Text(l, color = Color.White, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color(0xFF0D1118).copy(alpha = 0.58f),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    ) {
+                        Column(
+                            Modifier.fillMaxSize().padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text("No synced lyrics found", color = Color(0xFFFFB84D), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "Paste or type lyrics below to translate accurately.",
+                                color = Color.White.copy(alpha = 0.65f),
+                                style = MaterialTheme.typography.labelSmall,
+                                textAlign = TextAlign.Center,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = manual,
+                                onValueChange = { manual = it; translated = null },
+                                placeholder = { Text("Type or paste lyrics…", color = Color.White.copy(alpha = 0.45f)) },
+                                minLines = 5,
+                                maxLines = 12,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = Color.White,
+                                    unfocusedTextColor = Color.White,
+                                    cursorColor = Color.White,
+                                    focusedBorderColor = Color.White.copy(alpha = 0.4f),
+                                    unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
+                                ),
+                                modifier = Modifier.fillMaxWidth().weight(1f),
+                            )
                         }
                     }
                 }
-                Spacer(Modifier.height(6.dp))
-                // language picker (simple, no experimental API)
-                Box {
-                    TextButton(onClick = { langOpen = !langOpen }) { Text("🌐 $lang ▾", color = Color.White) }
-                    if (langOpen) {
-                        Surface(shape = uiShapeFor(12), color = Color(0xFF1C1C1C), shadowElevation = 8.dp, modifier = Modifier.padding(top = 40.dp)) {
-                            Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
-                                TRANSLATE_LANGS.forEach { l ->
-                                    Row(Modifier.fillMaxWidth().clickable { lang = l; langOpen = false; translated = null }.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                                        Text(l, color = if (l == lang) IOS_BLUE else Color.White)
-                                    }
+                if (tr != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        shape = RoundedCornerShape(24.dp),
+                        color = Color(0xFF0B1C16).copy(alpha = 0.66f),
+                        border = BorderStroke(1.dp, Color(0xFF7ED957).copy(alpha = 0.45f)),
+                    ) {
+                        Column(
+                            Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xFF7ED957).copy(alpha = 0.18f),
+                            ) {
+                                Text(
+                                    "TRANSLATED · ${lang.uppercase()}",
+                                    color = Color(0xFF7ED957),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                )
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Column(
+                                Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                tr.forEach { line ->
+                                    Text(
+                                        line,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
+                                    )
                                 }
                             }
                         }
                     }
                 }
-                Spacer(Modifier.height(6.dp))
-                Button(onClick = { runTranslate() }, enabled = !translating, modifier = Modifier.fillMaxWidth()) {
-                    if (translating) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White); Spacer(Modifier.size(8.dp)); Text("Translating…") }
-                    else Text("Translate to $lang")
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf("Hindi", "English").forEach { l ->
+                        val sel = lang == l
+                        Surface(
+                            shape = CircleShape,
+                            color = if (sel) Color.White.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.08f),
+                            border = BorderStroke(1.dp, if (sel) Color.White.copy(alpha = 0.85f) else Color.White.copy(alpha = 0.22f)),
+                            modifier = Modifier.clip(CircleShape).clickable { lang = l; translated = null },
+                        ) {
+                            Text(
+                                l,
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                    Box {
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.White.copy(alpha = 0.10f),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                            modifier = Modifier.clip(CircleShape).clickable { langOpen = !langOpen },
+                        ) {
+                            Text(
+                                "🌐 $lang ▾",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            )
+                        }
+                        DropdownMenu(expanded = langOpen, onDismissRequest = { langOpen = false }) {
+                            TRANSLATE_LANGS.forEach { l ->
+                                DropdownMenuItem(
+                                    text = { Text(l, fontWeight = if (l == lang) FontWeight.Bold else FontWeight.Normal) },
+                                    onClick = { lang = l; langOpen = false; translated = null },
+                                )
+                            }
+                        }
+                    }
                 }
                 if (needKey) {
-                    Spacer(Modifier.height(6.dp))
-                    Text("Add a provider in Settings → AI Assistant → API configuration.", color = Color(0xFFFFB84D), style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(8.dp))
+                    Text("Add a provider in Settings → AI Assistant → API configuration.", color = Color(0xFFFFB84D), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
                     TextButton(onClick = onOpenApiSettings) { Text("Open API settings", color = Color.White) }
                 }
                 if (error != null) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(error!!, color = Color(0xFFFF8A80), style = MaterialTheme.typography.bodySmall)
+                    Spacer(Modifier.height(8.dp))
+                    Text(error!!, color = Color(0xFFFF8A80), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
                     TextButton(onClick = { runTranslate() }, enabled = !translating) { Text("Retry", color = Color.White) }
                 }
-                val tr = translated
+                Spacer(Modifier.height(10.dp))
                 if (tr != null) {
-                    Spacer(Modifier.height(8.dp))
-                    Text("Translated ($lang) — original kept:", color = Color(0xFF7ED957), style = MaterialTheme.typography.labelMedium)
-                    Spacer(Modifier.height(4.dp))
-                    Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())) {
-                        tr.forEach { line -> Text(line, color = Color.White, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 2.dp)) }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(
+                            onClick = { translated = null },
+                            shape = RoundedCornerShape(24.dp),
+                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                            modifier = Modifier.weight(0.9f).height(48.dp),
+                        ) { Text("Discard", color = Color.White) }
+                        Button(
+                            onClick = {
+                                val applied = if (hasLyrics) lyrics.mapIndexed { i, pr -> pr.first to tr[i] }
+                                else tr.mapIndexed { i, s -> (i * 4000L) to s }
+                                onApply(applied)
+                            },
+                            shape = RoundedCornerShape(24.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN, contentColor = Color.Black),
+                            modifier = Modifier.weight(1.4f).height(48.dp),
+                        ) { Text("Apply translation", fontWeight = FontWeight.Bold) }
                     }
-                    Spacer(Modifier.height(8.dp))
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = {
-                            val applied = if (hasLyrics) lyrics.mapIndexed { i, pr -> pr.first to tr[i] }
-                            else tr.mapIndexed { i, s -> (i * 4000L) to s }
-                            onApply(applied)
-                        }, modifier = Modifier.weight(1f)) { Text("Apply translation") }
-                        TextButton(onClick = { translated = null }) { Text("Discard", color = Color.White.copy(alpha = 0.7f)) }
+                } else {
+                    Button(
+                        onClick = { runTranslate() },
+                        enabled = !translating,
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) {
+                        if (translating) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.Black)
+                            Spacer(Modifier.size(8.dp))
+                            Text("Translating…", fontWeight = FontWeight.Bold)
+                        } else {
+                            Text("Translate to $lang", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -14193,7 +14796,7 @@ private fun SingleLineStatusProgress(
     }
     val animatedFrac by animateFloatAsState(
         targetValue = rawTarget,
-        animationSpec = tween(durationMillis = 80, easing = LinearEasing),
+        animationSpec = tween(durationMillis = 120, easing = LinearEasing),
         label = "singleStatusLine",
     )
     val isWave = style == "wavy" || style == "squiggly"
@@ -14303,6 +14906,149 @@ private fun SingleLineStatusProgress(
                         size = androidx.compose.ui.geometry.Size(end - start, barH),
                         cornerRadius = barRadius,
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusUserPeekCard(
+    sender: String,
+    items: List<GatewayClient.StatusItem>,
+    idx: Int,
+    dpCache: MutableMap<String, ImageBitmap?>,
+    modifier: Modifier = Modifier,
+) {
+    val st = items.getOrNull(idx) ?: return
+    val ctx = LocalContext.current
+    val initialBmp = remember(st.mediaName, st.thumb, st.id) {
+        AyxStatusBitmapCache.getFull(st.mediaName)
+            ?: AyxStatusBitmapCache.getCover(st.mediaName ?: st.id)
+            ?: decodeThumb(st.thumb)
+    }
+    var peekBmp by remember(st.mediaName, st.id) { mutableStateOf(initialBmp) }
+    LaunchedEffect(st.mediaName, st.id) {
+        if (peekBmp == null && st.mediaName != null) {
+            preloadStatusMedia(ctx, st)
+            peekBmp = AyxStatusBitmapCache.getFull(st.mediaName)
+                ?: AyxStatusBitmapCache.getCover(st.mediaName ?: st.id)
+                ?: decodeThumb(st.thumb)
+        }
+    }
+    val myMine = items.first().mine
+    val isAdmin = sender == AyxSync.AYX_ADMIN_SENDER
+    val viewerHeaderName = when {
+        myMine -> "My Status"
+        isAdmin -> "AyX"
+        else -> ContactStore.nameFor(sender) ?: items.first().name.ifBlank { "Status" }
+    }
+    val timeLabel = statusTimeLabel(st.ts)
+    Surface(modifier = modifier, color = Color.Black) {
+        Box(Modifier.fillMaxSize()) {
+            when {
+                peekBmp != null -> Image(peekBmp!!, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                st.mediaType == "audio" && st.mediaName != null -> {
+                    Box(Modifier.fillMaxSize().background(Color(0xFF0E1117)), contentAlignment = Alignment.Center) {
+                        AyxIcon(Icons.Filled.GraphicEq, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(48.dp))
+                    }
+                }
+                st.mediaType == null && st.mediaName == null -> {
+                    val tbg = st.bg?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() } ?: Color(0xFF128C7E)
+                    Box(Modifier.fillMaxSize().background(tbg), contentAlignment = Alignment.Center) {
+                        Text(
+                            st.text.ifBlank { " " },
+                            color = Color.White,
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(28.dp),
+                        )
+                    }
+                }
+                else -> Box(Modifier.fillMaxSize().background(Color(0xFF0E1117)))
+            }
+            Column(Modifier.fillMaxWidth().background(Color.Black).statusBarsPadding().displayCutoutPadding().padding(horizontal = 10.dp, vertical = 8.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SingleLineStatusProgress(
+                        total = items.size,
+                        currentIndex = idx,
+                        currentFrac = 0f,
+                        loading = st.mediaType == "audio",
+                        style = ThemeStore.statusProgressStyle.value,
+                        modifier = Modifier.weight(1f).height(11.dp),
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.42f),
+                        border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.22f)),
+                    ) {
+                        Text(
+                            text = "${idx + 1}/${items.size}",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (AyxHeaderSettings.floating.value) {
+                        AyxDarkGlassCircle(onClick = {}, size = 38.dp) {
+                            AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = Color.White, modifier = Modifier.size(19.dp))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Row(
+                            Modifier.weight(1f).height(42.dp).ayxDarkGlass(RoundedCornerShape(24.dp)).padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Avatar(sender, sender.substringBefore("@"), dpCache, 32.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(viewerHeaderName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (timeLabel.isNotBlank()) Text(timeLabel, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                    if (st.deleted) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color(0xFFE53935).copy(alpha = 0.24f),
+                                            border = BorderStroke(0.75.dp, Color(0xFFFF6B6B).copy(alpha = 0.72f)),
+                                        ) {
+                                            Text("Deleted", color = Color(0xFFFF8A80), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        AyxDarkGlassCircle(onClick = {}, size = 38.dp) {
+                            AyxIcon(Icons.Filled.MoreVert, "menu", tint = Color.White, modifier = Modifier.size(19.dp))
+                        }
+                    } else {
+                        IconButton(onClick = {}) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = Color.White) }
+                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(sender, sender.substringBefore("@"), dpCache, 32.dp)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(viewerHeaderName, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    if (timeLabel.isNotBlank()) Text(timeLabel, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                    if (st.deleted) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = Color(0xFFE53935).copy(alpha = 0.24f),
+                                            border = BorderStroke(0.75.dp, Color(0xFFFF6B6B).copy(alpha = 0.72f)),
+                                        ) {
+                                            Text("Deleted", color = Color(0xFFFF8A80), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        IconButton(onClick = {}) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = Color.White) }
+                    }
                 }
             }
         }
@@ -14431,15 +15177,19 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
     // viewers sheet open → blur the status behind it (like the rest of the UI) and freeze playback
     val statusBlur by animateDpAsState(if (showViewers && st.mediaType != "video") 18.dp else 0.dp, label = "statusblur")
 
-    var bmp by remember(st.mediaName, currentKey) { mutableStateOf<ImageBitmap?>(null) }
-    var imgLoading by remember(st.mediaName, currentKey) { mutableStateOf(st.mediaName != null && st.mediaType != "video") }
+    val initialFullBmp = remember(st.mediaName, currentKey) { AyxStatusBitmapCache.getFull(st.mediaName) }
+    val initialCoverBmp = remember(st.mediaName, st.thumb, currentKey) {
+        AyxStatusBitmapCache.getCover(st.mediaName ?: st.id) ?: decodeThumb(st.thumb)
+    }
+    var bmp by remember(st.mediaName, currentKey) { mutableStateOf(initialFullBmp ?: initialCoverBmp) }
+    var fullLoaded by remember(st.mediaName, currentKey) { mutableStateOf(initialFullBmp != null) }
+    var imgLoading by remember(st.mediaName, currentKey) { mutableStateOf(st.mediaName != null && st.mediaType != "video" && initialFullBmp == null) }
     var reloadKey by remember(st.mediaName, currentKey) { mutableStateOf(0) }
-    var fullLoaded by remember(st.mediaName, currentKey) { mutableStateOf(false) }
     val viewerScope = rememberCoroutineScope()
     var videoError by remember(st.mediaName, currentKey, reloadKey) { mutableStateOf(false) }
     var captionExpanded by remember(currentKey) { mutableStateOf(false) }
     var captionOverflow by remember(currentKey) { mutableStateOf(false) }
-    // Snapshot locked when Repost icon is tapped so background status updates/switches can never swap it.
+    //Snapshot locked when Repost icon is tapped so background status updates/switches can never swap it.
     var repostTarget by remember { mutableStateOf<RepostTarget?>(null) }
     var repostCaption by remember { mutableStateOf("") }
     var repostBusy by remember { mutableStateOf(false) }
@@ -14450,30 +15200,64 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
         if (uri != null) adminMediaUri = uri
     }
     // v144: pinch-zoom for this status's image/video (fresh per item).
-    // The tap zones below consult it so zooming never navigates.
     val zoom = remember(currentKey) { ViewerZoom() }
     LaunchedEffect(st.mediaName, currentKey, reloadKey) {
         val name = st.mediaName
         if (name != null && st.mediaType != "video") {
-            // show thumbnail instantly so the viewer is never blank/"…"
-            if (bmp == null) bmp = decodeThumb(st.thumb)
+            AyxStatusBitmapCache.getFull(name)?.let {
+                bmp = it
+                fullLoaded = true
+                imgLoading = false
+                return@LaunchedEffect
+            }
+            if (bmp == null) {
+                bmp = AyxStatusBitmapCache.getCover(name) ?: decodeThumb(st.thumb)
+            }
             imgLoading = true
-            // v259: deleted statuses play from the local prefetch cache —
-            // the gateway copy is gone after a revoke, so the local file
-            // is the only copy left. Fall back to the gateway for live
-            // statuses whose media was never prefetched.
             var full: ImageBitmap? = StatusMediaCache.localBitmap(ctx, name)?.asImageBitmap()
-            // full media may still be downloading on the gateway (it re-downloads from the raw msg) — retry a few times
             var tries = 0
             while (full == null && tries < 5) {
                 val bytes = GatewayClient.mediaBytes(name)
-                full = bytes?.let { withContext(Dispatchers.Default) { MediaTools.decodeDisplayBitmap(it, 2048)?.asImageBitmap() } }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    if (!name.startsWith(AyxSync.AYX_MEDIA_PREFIX)) {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                val tf = StatusMediaCache.fileFor(ctx, name)
+                                val tmp = File(StatusMediaCache.dir(ctx), tf.name + ".tmp")
+                                tmp.writeBytes(bytes)
+                                tmp.renameTo(tf)
+                            }
+                        }
+                    }
+                    full = withContext(Dispatchers.Default) { MediaTools.decodeDisplayBitmap(bytes, 2048)?.asImageBitmap() }
+                }
                 if (full == null) delay(700)
                 tries++
             }
-            if (full != null) { bmp = full; fullLoaded = true }
+            if (full != null) {
+                AyxStatusBitmapCache.putFull(name, full)
+                bmp = full
+                fullLoaded = true
+            }
             imgLoading = false
         } else { bmp = null; imgLoading = false }
+    }
+    // Proactively decode neighbor statuses into RAM so Next taps & left/right user swipes render with zero black frame.
+    LaunchedEffect(currentKey, si, ii, groups.size) {
+        withContext(Dispatchers.IO) {
+            val nextInUser = items.getOrNull(ii + 1)
+            val prevInUser = items.getOrNull(ii - 1)
+            val nextNextInUser = items.getOrNull(ii + 2)
+            val nextUserFirst = groups.getOrNull(si + 1)?.second?.let { grp ->
+                grp.firstOrNull { it.id != null && !StatusData.isSeen(it.id) } ?: grp.firstOrNull()
+            }
+            val prevUserFirst = groups.getOrNull(si - 1)?.second?.let { grp ->
+                grp.firstOrNull { it.id != null && !StatusData.isSeen(it.id) } ?: grp.firstOrNull()
+            }
+            listOfNotNull(nextInUser, nextUserFirst, prevUserFirst, prevInUser, nextNextInUser).forEach { cand ->
+                runCatching { preloadStatusMedia(ctx, cand) }
+            }
+        }
     }
     var swiping by remember { mutableStateOf(false) }
     val editing = replyFocused || imeVisible || replySending || replyText.isNotBlank()
@@ -14532,192 +15316,296 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
     val zoomLive by rememberUpdatedState(zoom)
     val currentKeyLive by rememberUpdatedState(currentKey)
     val hasPrevUser by rememberUpdatedState(si > 0)
+    val hasNextUser by rememberUpdatedState(si + 1 < groups.size)
     val swipeDragX = remember { Animatable(0f) }
     val swipeScope = rememberCoroutineScope()
-    var draggingKey by remember { mutableStateOf<Pair<String, String>?>(null) }
-    Box(Modifier.fullscreenOverlay().pointerInput(Unit) {
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            if (!canSwipe || zoomLive.blocksNav()) return@awaitEachGesture
-            val slop = viewConfiguration.touchSlop
-            val thresholdPx = 56.dp.toPx()
-            var axis = 0
-            var totalDx = 0f
-            var vx = 0f
-            var lastX = down.position.x
-            var lastT = down.uptimeMillis
-            val activeKey = currentKeyLive
-            try {
-                while (true) {
-                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                    val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull() ?: break
-                    if (event.changes.size > 1) {
-                        if (axis == 1) {
-                            axis = 2
-                            swiping = false
-                            swipeScope.launch { swipeDragX.animateTo(0f, tween(160)) }
-                        }
-                        break
-                    }
-                    val dx = change.position.x - down.position.x
-                    val dy = change.position.y - down.position.y
-                    if (axis == 0) {
-                        if (kotlin.math.abs(dy) > slop && kotlin.math.abs(dy) >= kotlin.math.abs(dx)) {
-                            axis = 2
-                            break
-                        }
-                        if (kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.15f) {
-                            if (!canSwipe || zoomLive.blocksNav()) break
-                            axis = 1
-                            swiping = true
-                            held = false
-                            draggingKey = activeKey
-                        }
-                    }
-                    if (axis == 1) {
-                        change.consume()
-                        val dt = (change.uptimeMillis - lastT).coerceAtLeast(1L)
-                        vx = (change.position.x - lastX) * 1000f / dt
-                        lastX = change.position.x
-                        lastT = change.uptimeMillis
-                        totalDx = dx
-                        val visualDx = if (dx > 0f && !hasPrevUser) dx * 0.25f else dx
-                        swipeScope.launch { swipeDragX.snapTo(visualDx) }
-                    }
-                    if (!change.pressed) break
-                }
-                if (axis == 1) {
-                    val fastLeft = vx < -650f && totalDx < -slop
-                    val fastRight = vx > 650f && totalDx > slop
-                    val commitForward = totalDx <= -thresholdPx || fastLeft
-                    val commitBackward = (totalDx >= thresholdPx || fastRight) && hasPrevUser
-                    if (canSwipe && !zoomLive.blocksNav() && (commitForward || commitBackward)) {
-                        swipeLive(commitForward)
-                        swipeScope.launch { swipeDragX.snapTo(0f) }
-                    } else {
-                        swipeScope.launch {
-                            swipeDragX.animateTo(0f, spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow))
-                        }
-                    }
-                }
-            } finally {
-                swiping = false
-                if (axis != 1 && draggingKey == activeKey && swipeDragX.value != 0f) {
-                    swipeScope.launch { swipeDragX.snapTo(0f) }
-                }
+    var committingSwipe by remember { mutableStateOf(false) }
+    var skipUserTransition by remember { mutableStateOf(false) }
+    LaunchedEffect(group.first) { skipUserTransition = false }
+    // Item-switch motion blur envelope (media + text metadata crossfade cleanly without vertical bounce)
+    val itemBlurAnim = remember { Animatable(0f) }
+    var prevBlurKey by remember { mutableStateOf(currentKey) }
+    LaunchedEffect(currentKey) {
+        if (prevBlurKey != currentKey) {
+            prevBlurKey = currentKey
+            if (UiAnimationSettings.motionBlurEnabled.value && !LookFeelStore.disableAnimations.value) {
+                itemBlurAnim.snapTo(6.5f)
+                itemBlurAnim.animateTo(0f, tween(185, easing = AyxMotion.EaseOutStrong))
             }
         }
-    }) {
-        ayx.whatsapp.ui.StatusPageTransition(currentKey, swipeDirection) {
-        val statusBackdrop = rememberStatusBackdropState()
-        Surface(
-            Modifier.fillMaxSize().graphicsLayer {
-                val tx = if (draggingKey == currentKey) swipeDragX.value else 0f
-                translationX = tx
-                if (tx != 0f) alpha = (1f - kotlin.math.abs(tx) / 1400f).coerceIn(0.72f, 1f)
-            },
-            color = Color.Black,
-        ) {
-            Box(Modifier.fillMaxSize().then(if (statusBlur > 0.dp) Modifier.blur(statusBlur) else Modifier).pointerInput(myMine, zoom, editing) {
-                if (editing) return@pointerInput
-                var dyAcc = 0f
-                detectVerticalDragGestures(onDragStart = { dyAcc = 0f }, onDragEnd = {
-                    if (dyAcc < -80f && myMine && !zoom.zoomed) showViewers = true
-                    else if (dyAcc > 100f && !zoom.zoomed) onCloseLive()
-                    dyAcc = 0f
-                }) { _, dy -> if (!swiping) dyAcc += dy }
-            }) {
-                // v146: a deleted status is NO LONGER a dead tombstone
-                // screen. The media was downloaded to this device when
-                // the status arrived (and StatusData.merge preserves its
-                // linkage onto the tombstone), so deleted items render
-                // through the SAME chain as live ones below — the header
-                // keeps the "· Status Deleted" label next to the time.
-                // The empty placeholder screen is gone from this path.
-                Box(Modifier.fillMaxSize().ayxRecordMediaBackdrop(statusBackdrop, st.mediaType != "video" && st.text.isNotBlank())) {
-                if (st.mediaType == "audio" && st.mediaName != null) {
-                    // voice status → same bubble/glass style & waveform player as chat voice notes
-                    val darkSt = isSystemInDarkTheme()
-                    val stSpec = bubbleSpec(st.mine, darkSt)
-                    val stGlass = GlassBubblesStore.isActiveFor(st.mine)
-                    val stShape = stSpec.third
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
-                            AyxIcon(Icons.Filled.GraphicEq, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(48.dp))
-                            Spacer(Modifier.height(16.dp))
-                            Surface(
-                                color = if (stGlass) Color.Transparent else stSpec.first,
-                                shape = stShape,
-                                modifier = Modifier.widthIn(min = 240.dp, max = 300.dp).then(
-                                    if (stGlass) Modifier.ayxGlassBubble(stShape, stSpec.first, st.mine, darkSt, MaterialTheme.colorScheme.primary)
-                                    else Modifier
-                                ),
-                            ) {
-                                Box(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                                    AudioPlayer(StatusMediaCache.localUri(ctx, st.mediaName) ?: GatewayClient.mediaUrl(st.mediaName!!), if (stGlass) Color.White else stSpec.second, holdPause = paused, autoPlay = true)
+    }
+    val itemMotionBlurDp = itemBlurAnim.value.dp
+    val itemTextMotionBlurDp = (itemBlurAnim.value * 0.55f).dp
+    val nextUserGroup = groups.getOrNull(si + 1)
+    val prevUserGroup = groups.getOrNull(si - 1)
+    val nextPeekIdx = remember(nextUserGroup) {
+        val lst = nextUserGroup?.second ?: return@remember 0
+        lst.indexOfFirst { it.id != null && !StatusData.isSeen(it.id) }.takeIf { it >= 0 } ?: 0
+    }
+    val prevPeekIdx = remember(prevUserGroup) {
+        val lst = prevUserGroup?.second ?: return@remember 0
+        lst.indexOfFirst { it.id != null && !StatusData.isSeen(it.id) }.takeIf { it >= 0 } ?: 0
+    }
+    BoxWithConstraints(Modifier.fullscreenOverlay()) {
+        val screenW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val screenWLive by rememberUpdatedState(screenW)
+        Box(Modifier.fillMaxSize().pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                if (committingSwipe || !canSwipe || zoomLive.blocksNav()) return@awaitEachGesture
+                val slop = viewConfiguration.touchSlop
+                val thresholdPx = 56.dp.toPx()
+                var axis = 0
+                var totalDx = 0f
+                var vx = 0f
+                var lastX = down.position.x
+                var lastT = down.uptimeMillis
+                try {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull() ?: break
+                        if (event.changes.size > 1) {
+                            if (axis == 1) {
+                                axis = 2
+                                swiping = false
+                                swipeScope.launch { swipeDragX.animateTo(0f, tween(160)) }
+                            }
+                            break
+                        }
+                        val dx = change.position.x - down.position.x
+                        val dy = change.position.y - down.position.y
+                        if (axis == 0) {
+                            if (kotlin.math.abs(dy) > slop && kotlin.math.abs(dy) >= kotlin.math.abs(dx)) {
+                                axis = 2
+                                break
+                            }
+                            if (kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.15f) {
+                                if (!canSwipe || zoomLive.blocksNav()) break
+                                axis = 1
+                                swiping = true
+                                held = false
+                            }
+                        }
+                        if (axis == 1) {
+                            change.consume()
+                            val dt = (change.uptimeMillis - lastT).coerceAtLeast(1L)
+                            vx = (change.position.x - lastX) * 1000f / dt
+                            lastX = change.position.x
+                            lastT = change.uptimeMillis
+                            totalDx = dx
+                            val visualDx = if (dx > 0f && !hasPrevUser) dx * 0.25f else dx
+                            swipeScope.launch { swipeDragX.snapTo(visualDx) }
+                        }
+                        if (!change.pressed) break
+                    }
+                    if (axis == 1) {
+                        val fastLeft = vx < -650f && totalDx < -slop
+                        val fastRight = vx > 650f && totalDx > slop
+                        val commitForward = totalDx <= -thresholdPx || fastLeft
+                        val commitBackward = (totalDx >= thresholdPx || fastRight) && hasPrevUser
+                        if (canSwipe && !zoomLive.blocksNav() && (commitForward || commitBackward)) {
+                            swipeScope.launch {
+                                committingSwipe = true
+                                val w = screenWLive
+                                if (commitForward) {
+                                    swipeDragX.animateTo(-w, tween(170, easing = AyxMotion.EaseOutStrong))
+                                    if (hasNextUser) {
+                                        skipUserTransition = true
+                                        swipeLive(true)
+                                        swipeDragX.snapTo(0f)
+                                    } else {
+                                        onCloseLive()
+                                    }
+                                } else {
+                                    swipeDragX.animateTo(w, tween(170, easing = AyxMotion.EaseOutStrong))
+                                    skipUserTransition = true
+                                    swipeLive(false)
+                                    swipeDragX.snapTo(0f)
+                                }
+                                committingSwipe = false
+                            }
+                        } else {
+                            swipeScope.launch {
+                                swipeDragX.animateTo(0f, spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow))
+                            }
+                        }
+                    }
+                } finally {
+                    swiping = false
+                    if (axis != 1 && !committingSwipe && swipeDragX.value != 0f) {
+                        swipeScope.launch { swipeDragX.snapTo(0f) }
+                    }
+                }
+            }
+        }) {
+            val dragX = swipeDragX.value
+            val swipeMotionBlurDp = if (UiAnimationSettings.motionBlurEnabled.value && kotlin.math.abs(dragX) > 6f) {
+                (kotlin.math.abs(dragX) / screenW * 3.8f).coerceIn(0f, 3.2f).dp
+            } else 0.dp
+            // Adjacent incoming user status rendered live beside the active card (zero black gap during swipe!)
+            if (dragX < -0.5f && nextUserGroup != null) {
+                StatusUserPeekCard(
+                    sender = nextUserGroup.first,
+                    items = nextUserGroup.second,
+                    idx = nextPeekIdx,
+                    dpCache = dpCache,
+                    modifier = Modifier.fillMaxSize().graphicsLayer { translationX = screenW + dragX }
+                        .then(if (swipeMotionBlurDp > 0.4.dp) Modifier.blur(swipeMotionBlurDp) else Modifier),
+                )
+            } else if (dragX > 0.5f && prevUserGroup != null) {
+                StatusUserPeekCard(
+                    sender = prevUserGroup.first,
+                    items = prevUserGroup.second,
+                    idx = prevPeekIdx,
+                    dpCache = dpCache,
+                    modifier = Modifier.fillMaxSize().graphicsLayer { translationX = -screenW + dragX }
+                        .then(if (swipeMotionBlurDp > 0.4.dp) Modifier.blur(swipeMotionBlurDp) else Modifier),
+                )
+            }
+            @Composable
+            fun UserCardHost(body: @Composable () -> Unit) {
+                if (skipUserTransition) body()
+                else ayx.whatsapp.ui.StatusPageTransition(group.first, swipeDirection) { body() }
+            }
+            UserCardHost {
+            val statusBackdrop = rememberStatusBackdropState()
+            Surface(
+                Modifier.fillMaxSize().graphicsLayer { translationX = dragX }
+                    .then(if (swipeMotionBlurDp > 0.4.dp) Modifier.blur(swipeMotionBlurDp) else Modifier),
+                color = Color.Black,
+            ) {
+                Box(Modifier.fillMaxSize().then(if (statusBlur > 0.dp) Modifier.blur(statusBlur) else Modifier).pointerInput(myMine, zoom, editing) {
+                    if (editing) return@pointerInput
+                    var dyAcc = 0f
+                    detectVerticalDragGestures(onDragStart = { dyAcc = 0f }, onDragEnd = {
+                        if (dyAcc < -80f && myMine && !zoom.zoomed) showViewers = true
+                        else if (dyAcc > 100f && !zoom.zoomed) onCloseLive()
+                        dyAcc = 0f
+                    }) { _, dy -> if (!swiping) dyAcc += dy }
+                }) {
+                    // Media stage: smooth crossfade + optional motion blur across items (no chrome bounce, no black loading flash!)
+                    Box(Modifier.fillMaxSize().ayxRecordMediaBackdrop(statusBackdrop, st.mediaType != "video" && st.text.isNotBlank())) {
+                        AnimatedContent(
+                            targetState = Triple(currentKey, st, items),
+                            contentKey = { it.first },
+                            transitionSpec = {
+                                fadeIn(tween(185, easing = AyxMotion.EaseOutStrong)) togetherWith fadeOut(tween(165))
+                            },
+                            label = "statusMediaXfade",
+                        ) { (slotKey, slotItem, slotGroupItems) ->
+                            val isLiveSlot = slotKey == currentKey
+                            val mediaMod = Modifier.fillMaxSize()
+                                .then(if (isLiveSlot && itemMotionBlurDp > 0.4.dp) Modifier.blur(itemMotionBlurDp) else Modifier)
+                            Box(mediaMod) {
+                                if (slotItem.mediaType == "audio" && slotItem.mediaName != null) {
+                                    val darkSt = isSystemInDarkTheme()
+                                    val stSpec = bubbleSpec(slotItem.mine, darkSt)
+                                    val stGlass = GlassBubblesStore.isActiveFor(slotItem.mine)
+                                    val stShape = stSpec.third
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
+                                            AyxIcon(Icons.Filled.GraphicEq, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(48.dp))
+                                            Spacer(Modifier.height(16.dp))
+                                            Surface(
+                                                color = if (stGlass) Color.Transparent else stSpec.first,
+                                                shape = stShape,
+                                                modifier = Modifier.widthIn(min = 240.dp, max = 300.dp).then(
+                                                    if (stGlass) Modifier.ayxGlassBubble(stShape, stSpec.first, slotItem.mine, darkSt, MaterialTheme.colorScheme.primary)
+                                                    else Modifier
+                                                ),
+                                            ) {
+                                                Box(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                                                    if (isLiveSlot) {
+                                                        AudioPlayer(StatusMediaCache.localUri(ctx, slotItem.mediaName) ?: GatewayClient.mediaUrl(slotItem.mediaName!!), if (stGlass) Color.White else stSpec.second, holdPause = paused, autoPlay = true)
+                                                    } else {
+                                                        Spacer(Modifier.height(36.dp))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else if (slotItem.mediaType == "video" && slotItem.mediaName != null) {
+                                    val vCover by produceState<ImageBitmap?>(
+                                        AyxStatusBitmapCache.getCover(slotItem.mediaName ?: slotItem.id) ?: decodeThumb(slotItem.thumb),
+                                        slotItem.mediaName, slotItem.thumb,
+                                    ) {
+                                        if (value == null) value = loadStatusCover(ctx, slotItem)
+                                    }
+                                    if (isLiveSlot) {
+                                        key(slotKey, slotItem.mediaName, reloadKey) {
+                                            if (!videoError) {
+                                                Box(Modifier.fillMaxSize().viewerGestures(zoom, doubleTap = false)) {
+                                                    ExoVideoPlayer(
+                                                        uri = Uri.parse(StatusMediaCache.localUri(ctx, slotItem.mediaName) ?: GatewayClient.mediaUrl(slotItem.mediaName!!)),
+                                                        headers = buildMap { GatewayAuth.token()?.let { put("X-Api-Token", it) } },
+                                                        modifier = Modifier.fillMaxSize(),
+                                                        autoPlay = false,
+                                                        onPlayer = { exoPlayer = it },
+                                                        onReady = { videoReady = true; videoError = false },
+                                                        onCompletion = { videoEnded = true },
+                                                        onError = { videoError = true },
+                                                    )
+                                                }
+                                            }
+                                            val showVideoSpin by produceState(false, slotKey, videoReady) {
+                                                value = false
+                                                if (!videoReady) { delay(320L); value = true }
+                                            }
+                                            if (!videoReady && !videoError) {
+                                                if (vCover != null) {
+                                                    Image(vCover!!, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit, alpha = 0.94f)
+                                                }
+                                                if (showVideoSpin) {
+                                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                        CircularProgressIndicator(color = Color.White.copy(alpha = 0.72f), strokeWidth = 2.5.dp, modifier = Modifier.size(30.dp))
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else if (vCover != null) {
+                                        Image(vCover!!, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                                    }
+                                } else {
+                                    val slotBmp = if (isLiveSlot) bmp else (
+                                        AyxStatusBitmapCache.getFull(slotItem.mediaName)
+                                            ?: AyxStatusBitmapCache.getCover(slotItem.mediaName ?: slotItem.id)
+                                            ?: decodeThumb(slotItem.thumb)
+                                    )
+                                    if (slotBmp != null) {
+                                        Image(slotBmp, null, Modifier.fillMaxSize().then(if (isLiveSlot) Modifier.viewerGestures(zoom, doubleTap = false) else Modifier), contentScale = ContentScale.Fit)
+                                        if (isLiveSlot && !imgLoading && !fullLoaded && slotItem.mediaName != null && !slotItem.deleted && !held) {
+                                            Box(Modifier.align(Alignment.Center).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
+                                                .clickable { reloadKey++ }.padding(horizontal = 18.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    AyxIcon(Icons.Filled.Download, null, tint = Color.White); Spacer(Modifier.width(8.dp)); Text("Tap to load", color = Color.White)
+                                                }
+                                            }
+                                        }
+                                    } else if (isLiveSlot && imgLoading) {
+                                        val showImgSpin by produceState(false, slotKey, imgLoading) {
+                                            value = false
+                                            if (imgLoading) { delay(220L); value = true }
+                                        }
+                                        if (showImgSpin) {
+                                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                CircularProgressIndicator(color = Color.White.copy(alpha = 0.78f), strokeWidth = 2.5.dp, modifier = Modifier.size(32.dp))
+                                            }
+                                        }
+                                    } else if (isLiveSlot && slotItem.mediaName != null && slotItem.mediaType != "video") {
+                                        Box(Modifier.fillMaxSize().clickable { reloadKey++ }, contentAlignment = Alignment.Center) {
+                                            if (!held) Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                AyxIcon(Icons.Filled.Download, null, tint = Color.White, modifier = Modifier.size(44.dp))
+                                                Spacer(Modifier.height(8.dp)); Text("Tap to download", color = Color.White)
+                                            }
+                                        }
+                                    } else {
+                                        val tbg = slotItem.bg?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() } ?: Color(0xFF128C7E)
+                                        Box(Modifier.fillMaxSize().background(tbg))
+                                    }
                                 }
                             }
                         }
                     }
-                } else if (st.mediaType == "video" && st.mediaName != null) {
-                    key(currentKey, st.mediaName, reloadKey) {
-                        val vThumb = remember(st.thumb) { decodeThumb(st.thumb) }
-                        if (!videoError) {
-                            Box(Modifier.fillMaxSize().viewerGestures(zoom, doubleTap = false)) {
-                                ExoVideoPlayer(
-                                    uri = Uri.parse(StatusMediaCache.localUri(ctx, st.mediaName) ?: GatewayClient.mediaUrl(st.mediaName!!)),
-                                    headers = buildMap { GatewayAuth.token()?.let { put("X-Api-Token", it) } },
-                                    modifier = Modifier.fillMaxSize(),
-                                    autoPlay = false,
-                                    onPlayer = { exoPlayer = it },
-                                    onReady = { videoReady = true; videoError = false },
-                                    onCompletion = { videoEnded = true },
-                                    onError = { videoError = true },
-                                )
-                            }
-                        }
-                        if (!videoReady && !videoError) {
-                            if (vThumb != null) {
-                                Image(vThumb, null, Modifier.fillMaxSize().blur(12.dp), contentScale = ContentScale.Fit, alpha = 0.65f)
-                            }
-                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(color = Color.White.copy(alpha = 0.7f))
-                            }
-                        }
-                    }
-                } else if (bmp != null) {
-                    Image(bmp!!, null, Modifier.fillMaxSize().viewerGestures(zoom, doubleTap = false), contentScale = ContentScale.Fit)
-                    if (imgLoading) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White.copy(alpha = 0.7f))
-                    // only a blurry thumbnail loaded (full media was deleted) → tap to re-download, like chat media.
-                    // v146: not offered for a deleted status (the local copy on screen IS the copy — re-download
-                    // can't bring back what the sender revoked) and never while the user is holding (chrome hidden).
-                    else if (!fullLoaded && st.mediaName != null && !st.deleted && !held) {
-                        Box(Modifier.align(Alignment.Center).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
-                            .clickable { reloadKey++ }.padding(horizontal = 18.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                AyxIcon(Icons.Filled.Download, null, tint = Color.White); Spacer(Modifier.width(8.dp)); Text("Tap to load", color = Color.White)
-                            }
-                        }
-                    }
-                } else if (imgLoading) {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color.White) }
-                } else if (st.mediaName != null && st.mediaType != "video") {
-                    // media missing (not downloaded yet) → tap to download instead of a blank screen
-                    Box(Modifier.fillMaxSize().clickable { reloadKey++ }, contentAlignment = Alignment.Center) {
-                        if (!held) Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            AyxIcon(Icons.Filled.Download, null, tint = Color.White, modifier = Modifier.size(44.dp))
-                            Spacer(Modifier.height(8.dp)); Text("Tap to download", color = Color.White)
-                        }
-                    }
-                } else {
-                    // text status → its chosen background colour fills the
-                    // screen (WhatsApp-style); the TEXT itself renders in
-                    // the overlay layer above the tap zones (StatusLinkText)
-                    // so links in it stay tappable and holds register.
-                    val tbg = st.bg?.let { runCatching { Color(android.graphics.Color.parseColor(it)) }.getOrNull() } ?: Color(0xFF128C7E)
-                    Box(Modifier.fillMaxSize().background(tbg))
-                }
-                }
                 // BUG2b: while the reply keyboard is up, a tap on the status
                 // dismisses ONLY the keyboard — it must not also navigate.
                 // v144: while the media is zoomed (or a pinch/pan just
@@ -14848,15 +15736,22 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
                             shape = CircleShape,
                             color = Color.Black.copy(alpha = 0.42f),
                             border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.22f)),
+                            modifier = Modifier.then(if (itemTextMotionBlurDp > 0.3.dp) Modifier.blur(itemTextMotionBlurDp) else Modifier),
                         ) {
-                            Text(
-                                text = "${ii + 1}/${items.size}",
-                                color = Color.White,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                            )
+                            AnimatedContent(
+                                targetState = "${ii + 1}/${items.size}",
+                                transitionSpec = { fadeIn(tween(170)) togetherWith fadeOut(tween(130)) },
+                                label = "statusCounterBlur",
+                            ) { counterLabel ->
+                                Text(
+                                    text = counterLabel,
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                )
+                            }
                         }
                     }
                     Spacer(Modifier.height(8.dp))
@@ -14905,22 +15800,29 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
                                         maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                     )
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (timeLabel.isNotBlank()) Text(timeLabel, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall, maxLines = 1)
-                                        if (st.deleted) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = Color(0xFFE53935).copy(alpha = 0.24f),
-                                                border = androidx.compose.foundation.BorderStroke(0.75.dp, Color(0xFFFF6B6B).copy(alpha = 0.72f)),
-                                            ) {
-                                                Text(
-                                                    "Deleted",
-                                                    color = Color(0xFFFF8A80),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
-                                                )
+                                    AnimatedContent(
+                                        targetState = timeLabel to st.deleted,
+                                        transitionSpec = { fadeIn(tween(175)) togetherWith fadeOut(tween(135)) },
+                                        label = "statusMetaBlurFloat",
+                                        modifier = Modifier.then(if (itemTextMotionBlurDp > 0.3.dp) Modifier.blur(itemTextMotionBlurDp) else Modifier),
+                                    ) { (tl, isDel) ->
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (tl.isNotBlank()) Text(tl, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                            if (isDel) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = Color(0xFFE53935).copy(alpha = 0.24f),
+                                                    border = androidx.compose.foundation.BorderStroke(0.75.dp, Color(0xFFFF6B6B).copy(alpha = 0.72f)),
+                                                ) {
+                                                    Text(
+                                                        "Deleted",
+                                                        color = Color(0xFFFF8A80),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -14957,22 +15859,29 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
                                         maxLines = 1,
                                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                     )
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        if (timeLabel.isNotBlank()) Text(timeLabel, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium, maxLines = 1)
-                                        if (st.deleted) {
-                                            Surface(
-                                                shape = CircleShape,
-                                                color = Color(0xFFE53935).copy(alpha = 0.24f),
-                                                border = androidx.compose.foundation.BorderStroke(0.75.dp, Color(0xFFFF6B6B).copy(alpha = 0.72f)),
-                                            ) {
-                                                Text(
-                                                    "Deleted",
-                                                    color = Color(0xFFFF8A80),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
-                                                )
+                                    AnimatedContent(
+                                        targetState = timeLabel to st.deleted,
+                                        transitionSpec = { fadeIn(tween(175)) togetherWith fadeOut(tween(135)) },
+                                        label = "statusMetaBlurFlat",
+                                        modifier = Modifier.then(if (itemTextMotionBlurDp > 0.3.dp) Modifier.blur(itemTextMotionBlurDp) else Modifier),
+                                    ) { (tl, isDel) ->
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            if (tl.isNotBlank()) Text(tl, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                                            if (isDel) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = Color(0xFFE53935).copy(alpha = 0.24f),
+                                                    border = androidx.compose.foundation.BorderStroke(0.75.dp, Color(0xFFFF6B6B).copy(alpha = 0.72f)),
+                                                ) {
+                                                    Text(
+                                                        "Deleted",
+                                                        color = Color(0xFFFF8A80),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp),
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -15522,8 +16431,9 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
                     }
                 }
                 if (showViewers) StatusViewersSheet(listOfNotNull(st.id).ifEmpty { items.filter { it.mine }.mapNotNull { it.id } }, dpCache, onClose = { showViewers = false })
+                }
             }
-        }
+            }
         }
     }
 }
@@ -16719,50 +17629,15 @@ private fun AudioTrimmer(
     var lyricsFetchDurSec by remember { mutableStateOf(song.durationSec) }
     var manualOpen by remember { mutableStateOf(false) }
 
-    // Async cover artwork + picked status media background (never blocks UI thread)
-    val songArtBmp by produceState<ImageBitmap?>(null, song.image, song.title, song.artist) {
-        value = withContext(Dispatchers.IO) {
-            val artUrl = song.image?.takeIf { it.isNotBlank() }
-                ?: runCatching { MusicProviders.resolveCoverArt(song.title, song.artist) }.getOrNull()
-            if (!artUrl.isNullOrBlank()) {
-                runCatching {
-                    val conn = (java.net.URL(artUrl).openConnection() as java.net.HttpURLConnection).apply {
-                        connectTimeout = 5000
-                        readTimeout = 8000
-                        setRequestProperty("User-Agent", "Mozilla/5.0")
-                    }
-                    try {
-                        if (conn.responseCode in 200..299) {
-                            val bytes = conn.inputStream.use { it.readBytes() }
-                            MediaTools.decodeDisplayBitmap(bytes, 1080)?.asImageBitmap()
-                        } else null
-                    } finally {
-                        conn.disconnect()
-                    }
-                }.getOrNull()
-            } else null
-        }
-    }
-    val statusMediaBmp by produceState<ImageBitmap?>(null, backdropUri, backdropType, backdropBytes) {
-        value = withContext(Dispatchers.IO) {
-            when {
-                backdropBytes != null -> MediaTools.decodeDisplayBitmap(backdropBytes, 1080)?.asImageBitmap()
-                backdropUri != null && backdropType == "video" -> {
-                    val mmr = MediaMetadataRetriever()
-                    try {
-                        mmr.setDataSource(ctx, backdropUri)
-                        mmr.getFrameAtTime(0)?.asImageBitmap()
-                    } catch (_: Exception) {
-                        null
-                    } finally {
-                        runCatching { mmr.release() }
-                    }
-                }
-                backdropUri != null -> MediaTools.decodeDisplayBitmap(ctx, backdropUri, 1080)?.asImageBitmap()
-                else -> null
-            }
-        }
-    }
+    // Async cover artwork + picked status media background (shared helper, off UI thread)
+    val (songArtBmp, statusMediaBmp) = rememberMusicOrMediaBackdrops(
+        songImage = song.image,
+        songTitle = song.title,
+        songArtist = song.artist,
+        backdropUri = backdropUri,
+        backdropType = backdropType,
+        backdropBytes = backdropBytes,
+    )
     val bgBitmap = statusMediaBmp ?: songArtBmp
 
     val fakeBars = remember(song.url) { val r = java.util.Random(song.url.hashCode().toLong()); FloatArray(64) { 0.22f + r.nextFloat() * 0.78f } }

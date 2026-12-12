@@ -2,10 +2,15 @@ package ayx.whatsapp
 
 import android.content.Context
 import android.os.Build
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,15 +19,22 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DonutLarge
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -33,6 +45,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
@@ -48,11 +61,15 @@ import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -73,7 +90,7 @@ import androidx.compose.ui.unit.dp
 object AyxHeaderSettings {
     val floating = mutableStateOf(true)      // new floating header on home + chat
     val scrollBlur = mutableStateOf(true)    // blur content under the header
-    /** Top status-bar & scroll blur radius follows Settings -> Chat Settings -> "Top status bar & scroll blur" (independent from header pill). */
+    /** Top status-bar & scroll blur radius follows Settings -> Appearance -> Header -> "Top status bar & scroll blur". */
     fun radiusDp(): Dp { val v = ChatStyle.scrollBlurDp.value; return if (v <= 0) 0.dp else (v + 6).dp }
     private var prefs: android.content.SharedPreferences? = null
 
@@ -85,6 +102,72 @@ object AyxHeaderSettings {
     }
     fun setFloating(on: Boolean) { floating.value = on; prefs?.edit()?.putBoolean("floating", on)?.apply() }
     fun setScrollBlur(on: Boolean) { scrollBlur.value = on; prefs?.edit()?.putBoolean("scrollBlur", on)?.apply() }
+}
+
+/**
+ * Independent settings for the floating Home / Status Navi button bar
+ * (Settings -> Appearance -> Navi button).
+ * Style 1 ("new", default) = redesigned floating glass capsule with animated active indicator;
+ * Style 2 ("classic") = minimal wide floating glass bar.
+ * Navi blur radius & toggle are completely independent from Header blur.
+ */
+object AyxNaviSettings {
+    val naviStyle = mutableStateOf("new")      // "new" (1 · Default) | "classic" (2)
+    val blurEnabled = mutableStateOf(true)     // progressive blur under bottom Navi button
+    val blurDp = mutableStateOf(16)            // 0 | 6 | 12 | 16 | 22 | 30 | 40
+    val scrollMotion = mutableStateOf(true)    // gentle shrink + motion blur while scrolling
+
+    val styles: List<Pair<String, String>> = listOf(
+        "new" to "New (Default)",
+        "classic" to "Classic Pill",
+    )
+    val blurSteps: List<Int> = listOf(0, 6, 12, 16, 22, 30, 40)
+
+    private var prefs: android.content.SharedPreferences? = null
+
+    fun init(ctx: Context) {
+        if (prefs != null) return
+        prefs = ctx.getSharedPreferences("ayxnavi", Context.MODE_PRIVATE)
+        naviStyle.value = prefs!!.getString("naviStyle", "new")?.let {
+            if (it == "classic") "classic" else "new"
+        } ?: "new"
+        blurEnabled.value = prefs!!.getBoolean("blurEnabled", true)
+        blurDp.value = prefs!!.getInt("blurDp", 16)
+        scrollMotion.value = prefs!!.getBoolean("scrollMotion", true)
+    }
+
+    fun setStyle(s: String) {
+        val v = if (s == "classic") "classic" else "new"
+        naviStyle.value = v
+        prefs?.edit()?.putString("naviStyle", v)?.apply()
+    }
+
+    fun setBlurEnabled(on: Boolean) {
+        blurEnabled.value = on
+        prefs?.edit()?.putBoolean("blurEnabled", on)?.apply()
+    }
+
+    fun setBlurDp(dp: Int) {
+        blurDp.value = dp
+        prefs?.edit()?.putInt("blurDp", dp)?.apply()
+    }
+
+    fun setScrollMotion(on: Boolean) {
+        scrollMotion.value = on
+        prefs?.edit()?.putBoolean("scrollMotion", on)?.apply()
+    }
+
+    fun radiusDp(): Dp = if (!blurEnabled.value || blurDp.value <= 0) 0.dp else (blurDp.value + 4).dp
+
+    fun pillAlpha(): Float = when {
+        !blurEnabled.value || blurDp.value == 0 -> 0.96f
+        blurDp.value <= 6 -> 0.86f
+        blurDp.value <= 12 -> 0.76f
+        blurDp.value <= 16 -> 0.66f
+        blurDp.value <= 22 -> 0.56f
+        blurDp.value <= 30 -> 0.44f
+        else -> 0.34f
+    }
 }
 
 /**
@@ -247,9 +330,10 @@ fun AyxFloatingHeader(
     center: @Composable () -> Unit,
     trailing: @Composable RowScope.() -> Unit,
     transparent: Boolean = false,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        Modifier.fillMaxWidth().statusBarsPadding().displayCutoutPadding().padding(horizontal = 10.dp, vertical = 8.dp),
+        modifier.fillMaxWidth().statusBarsPadding().displayCutoutPadding().padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading()
@@ -259,83 +343,327 @@ fun AyxFloatingHeader(
 }
 
 /**
- * Progressive blur of everything drawn by this node inside the top
- * [stripHeight]. v311: a true CROSSFADE (strong blur -> soft blur -> sharp) —
- * the sharp content is NOT drawn under the blur any more, which is what made
- * bright avatars / emoji "glow" in v310. Place it on the container that holds
- * the scrolling content. Android 12+ only (RenderEffect); older = plain content.
- */
-/**
- * Alight Motion style progressive Gaussian blur inside the top [stripHeight].
- * True complementary cross-fade (sharp content fades out at the top while
- * a single clean Gaussian BlurEffect fades in) — ZERO double-layer glow light,
- * ZERO scrim haze, and ZERO sharp text bleeding behind notification icons.
- * Android 12+ only (RenderEffect); older devices get plain content.
+ * Single-pass top + bottom progressive Gaussian edge blur (`Android 12+ RenderEffect`).
+ * Records child content ONCE per frame, then applies independent Gaussian blur radii and
+ * complementary gradient crossfade masks to the top (Header) and bottom (Navi button) strips.
  */
 @Composable
-fun Modifier.ayxTopBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Modifier {
-    if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S || maxRadius.value <= 0f) return this
+fun Modifier.ayxEdgeBlurs(
+    topStripHeight: Dp,
+    topEnabled: Boolean,
+    topMaxRadius: Dp,
+    bottomStripHeight: Dp = 0.dp,
+    bottomEnabled: Boolean = false,
+    bottomMaxRadius: Dp = 0.dp,
+): Modifier {
+    val activeTop = topEnabled && topMaxRadius.value > 0f && topStripHeight.value > 0f
+    val activeBot = bottomEnabled && bottomMaxRadius.value > 0f && bottomStripHeight.value > 0f
+    if ((!activeTop && !activeBot) || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
     val content = rememberGraphicsLayer()
-    val blurred = rememberGraphicsLayer()
-    val cachedPaint1 = remember { Paint() }
-    val cachedPaint2 = remember { Paint() }
-    val cachedEffect = remember(maxRadius) { arrayOfNulls<BlurEffect>(1) }
+    val topBlurred = rememberGraphicsLayer()
+    val botBlurred = rememberGraphicsLayer()
+    val p1 = remember { Paint() }
+    val p2 = remember { Paint() }
+    val p3 = remember { Paint() }
+    val p4 = remember { Paint() }
+    val topEffRef = remember(topMaxRadius) { arrayOfNulls<BlurEffect>(1) }
+    val botEffRef = remember(bottomMaxRadius) { arrayOfNulls<BlurEffect>(1) }
     return this.drawWithCache {
-        val h = stripHeight.toPx().coerceIn(0f, size.height)
         val w = size.width
-        val r = maxRadius.toPx().coerceAtLeast(10f)
+        val totalH = size.height
+        val tH = if (activeTop) topStripHeight.toPx().coerceIn(0f, totalH * 0.45f) else 0f
+        val bH = if (activeBot) bottomStripHeight.toPx().coerceIn(0f, (totalH - tH).coerceAtLeast(0f)) else 0f
         val intW = w.toInt().coerceAtLeast(1)
-        val intH = h.toInt().coerceAtLeast(1)
-        val effect = cachedEffect[0] ?: BlurEffect(r, r, TileMode.Clamp).also { cachedEffect[0] = it }
-        blurred.renderEffect = effect
-        val belowRect = Rect(0f, h, w, size.height)
-        val stripRect = Rect(0f, 0f, w, h)
-        val stripSize = androidx.compose.ui.geometry.Size(w, h + 2f)
-        val sharpMask = Brush.verticalGradient(
-            0f to Color.Black,
-            0.38f to Color.Black,
-            0.72f to Color.Black.copy(alpha = 0.45f),
-            1f to Color.Transparent,
-            startY = 0f,
-            endY = h,
+        val tIntH = tH.toInt().coerceAtLeast(1)
+        val bIntH = bH.toInt().coerceAtLeast(1)
+        val topEffect = if (activeTop) {
+            val r = topMaxRadius.toPx().coerceAtLeast(10f)
+            topEffRef[0] ?: BlurEffect(r, r, TileMode.Clamp).also { topEffRef[0] = it }
+        } else null
+        val botEffect = if (activeBot) {
+            val r = bottomMaxRadius.toPx().coerceAtLeast(10f)
+            botEffRef[0] ?: BlurEffect(r, r, TileMode.Clamp).also { botEffRef[0] = it }
+        } else null
+        if (topEffect != null) topBlurred.renderEffect = topEffect
+        if (botEffect != null) botBlurred.renderEffect = botEffect
+
+        val midTop = tH
+        val midBot = (totalH - bH).coerceAtLeast(midTop)
+        val midRect = Rect(0f, midTop, w, midBot)
+        val topRect = Rect(0f, 0f, w, tH)
+        val topSize = androidx.compose.ui.geometry.Size(w, tH + 2f)
+        val topSharpMask = Brush.verticalGradient(
+            0f to Color.Black, 0.38f to Color.Black, 0.72f to Color.Black.copy(alpha = 0.45f), 1f to Color.Transparent,
+            startY = 0f, endY = tH.coerceAtLeast(1f),
         )
-        val blurMask = Brush.verticalGradient(
-            0f to Color.Black,
-            0.38f to Color.Black,
-            0.72f to Color.Black.copy(alpha = 0.55f),
-            1f to Color.Transparent,
-            startY = 0f,
-            endY = h,
+        val topBlurMask = Brush.verticalGradient(
+            0f to Color.Black, 0.38f to Color.Black, 0.72f to Color.Black.copy(alpha = 0.55f), 1f to Color.Transparent,
+            startY = 0f, endY = tH.coerceAtLeast(1f),
         )
+
+        val botStartY = midBot
+        val botRect = Rect(0f, botStartY, w, totalH)
+        val botLocalRect = Rect(0f, 0f, w, bH)
+        val botSize = androidx.compose.ui.geometry.Size(w, bH + 2f)
+        val botSharpMask = Brush.verticalGradient(
+            0f to Color.Transparent, 0.28f to Color.Black.copy(alpha = 0.45f), 0.62f to Color.Black, 1f to Color.Black,
+            startY = 0f, endY = bH.coerceAtLeast(1f),
+        )
+        val botBlurMask = Brush.verticalGradient(
+            0f to Color.Transparent, 0.28f to Color.Black.copy(alpha = 0.55f), 0.62f to Color.Black, 1f to Color.Black,
+            startY = 0f, endY = bH.coerceAtLeast(1f),
+        )
+
         onDrawWithContent {
             content.record { this@onDrawWithContent.drawContent() }
-            if (h <= 1f) {
-                drawLayer(content)
-                return@onDrawWithContent
+            if (midBot > midTop) {
+                drawIntoCanvas { canvas ->
+                    canvas.save()
+                    canvas.clipRect(midRect)
+                    drawLayer(content)
+                    canvas.restore()
+                }
             }
-            blurred.record(this, layoutDirection, IntSize(intW, intH)) { drawLayer(content) }
-            if (blurred.renderEffect !== effect) blurred.renderEffect = effect
+            if (tH > 1f && topEffect != null) {
+                topBlurred.record(this, layoutDirection, IntSize(intW, tIntH)) { drawLayer(content) }
+                if (topBlurred.renderEffect !== topEffect) topBlurred.renderEffect = topEffect
+                drawIntoCanvas { canvas ->
+                    canvas.saveLayer(topRect, p1)
+                    drawLayer(content)
+                    drawRect(topSharpMask, size = topSize, blendMode = BlendMode.DstOut)
+                    canvas.restore()
+                }
+                drawIntoCanvas { canvas ->
+                    canvas.saveLayer(topRect, p2)
+                    drawLayer(topBlurred)
+                    drawRect(topBlurMask, size = topSize, blendMode = BlendMode.DstIn)
+                    canvas.restore()
+                }
+            } else if (tH > 0f) {
+                drawIntoCanvas { canvas -> canvas.save(); canvas.clipRect(topRect); drawLayer(content); canvas.restore() }
+            }
+            if (bH > 1f && botEffect != null) {
+                botBlurred.record(this, layoutDirection, IntSize(intW, bIntH)) {
+                    translate(top = -botStartY) { drawLayer(content) }
+                }
+                if (botBlurred.renderEffect !== botEffect) botBlurred.renderEffect = botEffect
+                drawIntoCanvas { canvas ->
+                    canvas.saveLayer(botRect, p3)
+                    drawLayer(content)
+                    translate(top = botStartY) {
+                        drawRect(botSharpMask, size = botSize, blendMode = BlendMode.DstOut)
+                    }
+                    canvas.restore()
+                }
+                drawIntoCanvas { canvas ->
+                    canvas.saveLayer(botRect, p4)
+                    translate(top = botStartY) {
+                        drawLayer(botBlurred)
+                        drawRect(botBlurMask, size = botSize, blendMode = BlendMode.DstIn)
+                    }
+                    canvas.restore()
+                }
+            } else if (bH > 0f) {
+                drawIntoCanvas { canvas -> canvas.save(); canvas.clipRect(botRect); drawLayer(content); canvas.restore() }
+            }
+        }
+    }
+}
 
-            // 0. Sharp content below the strip: plain clipped layer draw, no saveLayer at all.
-            drawIntoCanvas { canvas ->
-                canvas.save()
-                canvas.clipRect(belowRect)
-                drawLayer(content)
-                canvas.restore()
+@Composable
+fun Modifier.ayxTopBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Modifier =
+    ayxEdgeBlurs(topStripHeight = stripHeight, topEnabled = enabled, topMaxRadius = maxRadius)
+
+@Composable
+fun Modifier.ayxBottomBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Modifier =
+    ayxEdgeBlurs(topStripHeight = 0.dp, topEnabled = false, topMaxRadius = 0.dp, bottomStripHeight = stripHeight, bottomEnabled = enabled, bottomMaxRadius = maxRadius)
+
+/**
+ * Floating bottom navigation pill shared by Home screen and Settings preview.
+ * Style 1 ("new", default): sleek frosted glass capsule with animated sliding active pill highlight.
+ * Style 2 ("classic"): minimalist wide floating glass pill.
+ * Compacts gently with subtle motion blur while scrolling ([compactProgress], [motionBlurDp]).
+ */
+@Composable
+fun AyxFloatingNaviBar(
+    chatsPage: Int,
+    onSelectPage: (Int) -> Unit,
+    onStatusLongPress: () -> Unit,
+    compactProgress: Float = 0f,
+    motionBlurDp: Dp = 0.dp,
+    modifier: Modifier = Modifier,
+) {
+    val navStyle by AyxNaviSettings.naviStyle
+    val navHaptics = LocalHapticFeedback.current
+    val selC = MaterialTheme.colorScheme.primary
+    val dimC = MaterialTheme.colorScheme.onSurfaceVariant
+    val pillAlpha = AyxNaviSettings.pillAlpha()
+    val scale = 1f - compactProgress.coerceIn(0f, 1f) * 0.085f
+    val shiftY = compactProgress.coerceIn(0f, 1f) * 4f
+    val motionMod = modifier
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+            translationY = shiftY
+        }
+        .then(if (motionBlurDp > 0.35.dp) Modifier.blur(motionBlurDp) else Modifier)
+
+    if (navStyle == "new") {
+        val indicatorOffset by animateDpAsState(
+            targetValue = if (chatsPage == 0) 0.dp else 112.dp,
+            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+            label = "naviPillSlide",
+        )
+        val homeScale by animateFloatAsState(if (chatsPage == 0) 1.08f else 0.96f, spring(stiffness = Spring.StiffnessMedium), label = "homeTabPop")
+        val statusScale by animateFloatAsState(if (chatsPage == 1) 1.08f else 0.96f, spring(stiffness = Spring.StiffnessMedium), label = "statusTabPop")
+        Surface(
+            modifier = motionMod,
+            shape = RoundedCornerShape(32.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = pillAlpha),
+            tonalElevation = 0.dp,
+            shadowElevation = 18.dp,
+            border = BorderStroke(
+                1.dp,
+                Brush.linearGradient(
+                    listOf(
+                        Color.White.copy(alpha = 0.28f),
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                    ),
+                ),
+            ),
+        ) {
+            Box(
+                Modifier
+                    .width(236.dp)
+                    .height(64.dp)
+                    .background(
+                        Brush.linearGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.10f),
+                                Color.Transparent,
+                                Color.White.copy(alpha = 0.03f),
+                            ),
+                        ),
+                    )
+                    .padding(6.dp),
+            ) {
+                // Animated active indicator capsule
+                Box(
+                    Modifier
+                        .offset(x = indicatorOffset)
+                        .width(112.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(26.dp))
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    selC.copy(alpha = 0.22f),
+                                    selC.copy(alpha = 0.11f),
+                                ),
+                            ),
+                        )
+                        .border(1.dp, selC.copy(alpha = 0.34f), RoundedCornerShape(26.dp)),
+                )
+                Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(
+                        Modifier
+                            .width(112.dp)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(26.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { onSelectPage(0) },
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        AyxIcon(
+                            Icons.Filled.Home,
+                            "Home",
+                            tint = if (chatsPage == 0) selC else dimC,
+                            modifier = Modifier.size(22.dp).graphicsLayer { scaleX = homeScale; scaleY = homeScale },
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "Home",
+                            color = if (chatsPage == 0) selC else dimC,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (chatsPage == 0) FontWeight.Bold else FontWeight.Medium,
+                        )
+                    }
+                    Column(
+                        Modifier
+                            .width(112.dp)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(26.dp))
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onTap = { onSelectPage(1) },
+                                    onLongPress = {
+                                        navHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onStatusLongPress()
+                                    },
+                                )
+                            },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        AyxIcon(
+                            Icons.Filled.DonutLarge,
+                            "Status",
+                            tint = if (chatsPage == 1) selC else dimC,
+                            modifier = Modifier.size(22.dp).graphicsLayer { scaleX = statusScale; scaleY = statusScale },
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "Status",
+                            color = if (chatsPage == 1) selC else dimC,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (chatsPage == 1) FontWeight.Bold else FontWeight.Medium,
+                        )
+                    }
+                }
             }
-            // 1. Sharp content in the strip: crossfade mask
-            drawIntoCanvas { canvas ->
-                canvas.saveLayer(stripRect, cachedPaint1)
-                drawLayer(content)
-                drawRect(sharpMask, size = stripSize, blendMode = BlendMode.DstOut)
-                canvas.restore()
-            }
-            // 2. Blurred top strip fading smoothly into sharp content
-            drawIntoCanvas { canvas ->
-                canvas.saveLayer(stripRect, cachedPaint2)
-                drawLayer(blurred)
-                drawRect(blurMask, size = stripSize, blendMode = BlendMode.DstIn)
-                canvas.restore()
+        }
+    } else {
+        Surface(
+            modifier = motionMod,
+            shape = RoundedCornerShape(29.dp),
+            color = MaterialTheme.colorScheme.surface.copy(alpha = pillAlpha),
+            tonalElevation = 0.dp,
+            shadowElevation = 14.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+        ) {
+            Row(Modifier.padding(horizontal = 6.dp).height(58.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(
+                    Modifier.width(104.dp).fillMaxHeight().clip(RoundedCornerShape(24.dp))
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSelectPage(0) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    AyxIcon(Icons.Filled.Home, "Home", tint = if (chatsPage == 0) selC else dimC, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.height(2.dp))
+                    Text("Home", color = if (chatsPage == 0) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (chatsPage == 0) FontWeight.SemiBold else FontWeight.Normal)
+                }
+                Column(
+                    Modifier.width(104.dp).fillMaxHeight().clip(RoundedCornerShape(24.dp))
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onTap = { onSelectPage(1) },
+                                onLongPress = {
+                                    navHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onStatusLongPress()
+                                },
+                            )
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    AyxIcon(Icons.Filled.DonutLarge, "Status", tint = if (chatsPage == 1) selC else dimC, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.height(2.dp))
+                    Text("Status", color = if (chatsPage == 1) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (chatsPage == 1) FontWeight.SemiBold else FontWeight.Normal)
+                }
             }
         }
     }
