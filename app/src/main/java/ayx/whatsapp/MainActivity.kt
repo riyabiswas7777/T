@@ -13322,6 +13322,7 @@ private fun rememberMusicOrMediaBackdrops(
     return songArtBmp to statusMediaBmp
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LyricsStyleChooserDialog(
     sampleLine: String,

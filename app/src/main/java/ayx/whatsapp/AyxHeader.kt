@@ -403,7 +403,6 @@ fun Modifier.ayxEdgeBlurs(
 
         val botStartY = midBot
         val botRect = Rect(0f, botStartY, w, totalH)
-        val botLocalRect = Rect(0f, 0f, w, bH)
         val botSize = androidx.compose.ui.geometry.Size(w, bH + 2f)
         val botSharpMask = Brush.verticalGradient(
             0f to Color.Transparent, 0.28f to Color.Black.copy(alpha = 0.45f), 0.62f to Color.Black, 1f to Color.Black,
