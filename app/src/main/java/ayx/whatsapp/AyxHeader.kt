@@ -122,10 +122,6 @@ fun ayxLongPressBlurRadiusDp(): Dp =
 /** Legacy alias: header background strength. */
 fun ayxHeaderBlurRadiusDp(): Dp = ayxHeaderBackgroundBlurRadiusDp()
 
-/** D. Long-press context menu background radius (independent). */
-fun ayxLongPressBlurRadiusDp(): Dp =
-    ayxHardBlurRadiusDp(ChatStyle.longPressBlurDp.value)
-
 /** Legacy alias: header background strength. */
 fun ayxHomeChromeBlurRadiusDp(): Dp = ayxHeaderBackgroundBlurRadiusDp()
 
