@@ -160,6 +160,13 @@ let settings = {
   aiSystemPrompt: '',
   saveMedia: false,
   hideStatusRead: true,
+  // Single tick mode: senders only ever see ONE tick (sent) on their
+  // messages — no delivered receipt, no read receipt, in ANY case (chat
+  // opened, replied to, online). Presence/typing stay normal. The Baileys
+  // auto-delivery receipt is suppressed in patch-baileys.js via the
+  // globalThis.__ayxOneTickMode flag; manual read receipts are guarded by
+  // readReceipts() below. Persistent until the user turns it off.
+  oneTickMode: false,
   stayOffline: false,
   aiPresenceFlow: false, // appear offline; for each AI reply: mark read → go online + typing → reply → go offline
   aiExcludeJids: [],   // chats where NO auto-reply / AI reply is sent ("reply nothing to this person")
@@ -817,6 +824,17 @@ const delay = (ms) => new Promise(r => setTimeout(r, ms))
 
 function loadSettings() {
   try { settings = Object.assign(settings, JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'))) } catch (_) {}
+  syncOneTickFlag()
+}
+// Single tick mode flag read by the patched Baileys messages-recv handler
+// (patch-baileys.js) to suppress the automatic delivered receipt.
+function syncOneTickFlag() { globalThis.__ayxOneTickMode = !!settings.oneTickMode }
+// Manual read receipts (auto-read, AI presence flow, group AI, /markread)
+// all go through here so single tick mode blocks every one of them.
+// Status-view receipts (/status/read) are separate — hideStatusRead owns those.
+async function readReceipts(keys) {
+  if (settings.oneTickMode || !sock || !keys || !keys.length) return
+  await sock.readMessages(keys)
 }
 function saveSettings() {
   try {
@@ -2169,7 +2187,7 @@ setInterval(() => {
 // Human-like presence for AI replies: come online, read, "type", then go back offline after sending.
 async function presenceBefore(jid, key) {
   if (!settings.aiPresenceFlow || !sock) return
-  try { if (key) await sock.readMessages([key]) } catch (_) {}
+  try { if (key) await readReceipts([key]) } catch (_) {}
   try { await sock.sendPresenceUpdate('available') } catch (_) {}
   try { await sock.sendPresenceUpdate('composing', jid) } catch (_) {}
 }
@@ -2712,7 +2730,7 @@ async function handleMessagesBatch({ messages, type }) {
       const isPersonal = from.endsWith('@s.whatsapp.net') || from.endsWith('@lid')
       if (!fromMe && isPersonal) {
         if (settings.autoRead) {
-          try { await sock.readMessages([msg.key]); log('auto-read ok') }
+          try { await readReceipts([msg.key]); log('auto-read ok') }
           catch (e) { log('auto-read err', e?.message) }
         }
         if (!(await aiExcludedMsg(msg))) {   // excluded chats: reply nothing (no keyword, no AI, no voice/image)
@@ -2918,7 +2936,7 @@ if (settings.templatesEnabled && settings.templateMain && !templateSentChats.has
           }
         }
         if (explicit || auto) {
-          try { await sock.readMessages([msg.key]) } catch (_) {}
+          try { await readReceipts([msg.key]) } catch (_) {}
           const reply = await groupAiReply(from, explicit)
           if (reply) {
             try { await sock.sendMessage(from, { text: reply }); pushHistory(from, 'assistant', reply); if (auto) incGroupDaily(from); log('group ai sent (' + (explicit ? 'cmd' : 'auto ' + groupDailyCount(from) + '/10') + ')') }
@@ -5299,6 +5317,7 @@ app.post('/settings', (req, res) => {
   if (typeof b.alwaysOnline === 'boolean') settings.alwaysOnline = b.alwaysOnline
   if (typeof b.autoRead === 'boolean') settings.autoRead = b.autoRead
   if (typeof b.hideStatusRead === 'boolean') settings.hideStatusRead = b.hideStatusRead
+  if (typeof b.oneTickMode === 'boolean') { settings.oneTickMode = b.oneTickMode; syncOneTickFlag() }
   if (typeof b.autoReplyEnabled === 'boolean') settings.autoReplyEnabled = b.autoReplyEnabled
   if (typeof b.templatesEnabled === 'boolean') settings.templatesEnabled = b.templatesEnabled
   if (typeof b.templateMain === 'string') settings.templateMain = b.templateMain
@@ -5440,7 +5459,7 @@ app.post('/markread', async (req, res) => {
         const raw = rawStore.get(m.id)
         if (raw && raw.key) keys.push(raw.key)
       }
-      if (keys.length) await sock.readMessages(keys)
+      if (keys.length) await readReceipts(keys)
     } catch (_) {}
     res.json({ ok: true })
   } catch (e) { res.json({ ok: false, error: e?.message }) }

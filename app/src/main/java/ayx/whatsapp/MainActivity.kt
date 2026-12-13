@@ -6615,6 +6615,7 @@ private fun EditMessageDialog(m: GatewayClient.Msg, onDismiss: () -> Unit, onSav
 private fun MessageInfoDialog(m: GatewayClient.Msg, onDismiss: () -> Unit) {
     val statusText = when {
         !m.fromMe -> "Received"
+        ChatStyle.oneTickMode.value && m.status >= 2 -> "Sent"
         m.status >= 4 -> "Read"
         m.status == 3 -> "Delivered"
         m.status == 2 -> "Sent"
@@ -7352,10 +7353,13 @@ private fun ViewerTopBar(
 @Composable
 private fun MsgTicks(status: Int, base: Color) {
     val c = base.copy(alpha = 0.75f)
+    // Single tick mode: my outgoing ticks never pass one, even if a
+    // delivered/read receipt still arrives (e.g. from another device).
+    val s = if (ChatStyle.oneTickMode.value && status > 2) 2 else status
     when {
-        status <= 1 -> AyxIcon(Icons.Filled.Schedule, "sending", modifier = Modifier.size(12.dp), tint = base.copy(alpha = 0.55f))
-        status == 2 -> AyxIcon(Icons.Filled.Done, "sent", modifier = Modifier.size(15.dp), tint = c)
-        status == 3 -> AyxIcon(Icons.Filled.DoneAll, "delivered", modifier = Modifier.size(15.dp), tint = c)
+        s <= 1 -> AyxIcon(Icons.Filled.Schedule, "sending", modifier = Modifier.size(12.dp), tint = base.copy(alpha = 0.55f))
+        s == 2 -> AyxIcon(Icons.Filled.Done, "sent", modifier = Modifier.size(15.dp), tint = c)
+        s == 3 -> AyxIcon(Icons.Filled.DoneAll, "delivered", modifier = Modifier.size(15.dp), tint = c)
         else -> AyxIcon(Icons.Filled.DoneAll, "read", modifier = Modifier.size(15.dp), tint = Color(0xFF34B7F1))
     }
 }
@@ -8302,6 +8306,10 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         SettingRow(Icons.Filled.CloudOff, Color(0xFFFF7EB6), "Freeze last seen", "Never broadcast online (overrides Always online)", settings.stayOffline) { onToggle(JSONObject().put("stayOffline", it)) }
         SettingRow(Icons.Filled.Bolt, Color(0xFF4DD0C4), "Human-like presence", "For each AI reply: read it, come online + type, reply, then go back offline", settings.aiPresenceFlow) { onToggle(JSONObject().put("aiPresenceFlow", it)) }
         SettingRow(Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), "Hide status view", "Don't show senders you saw their status", settings.hideStatusRead) { onToggle(JSONObject().put("hideStatusRead", it)) }
+        // Single tick mode: gateway stops every delivered/read receipt (even
+        // after opening/replying); local mirror caps my own ticks at one.
+        LaunchedEffect(settings.oneTickMode) { ChatStyle.setOneTickMode(settings.oneTickMode) }
+        SettingRow(Icons.Filled.Done, Color(0xFF4DD0C4), "Single tick mode", "Everyone sees only one tick — no delivered or read ticks, even after you reply. You stay online as normal", settings.oneTickMode) { ChatStyle.setOneTickMode(it); onToggle(JSONObject().put("oneTickMode", it)) }
     }
     SettingsGroup("Messages & Media") {
         SettingRow(Icons.Filled.DoneAll, CAT_WALLPAPER, "Auto-read messages", "Mark incoming chats as read", settings.autoRead) { onToggle(JSONObject().put("autoRead", it)) }

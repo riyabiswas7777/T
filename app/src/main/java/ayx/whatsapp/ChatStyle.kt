@@ -45,6 +45,10 @@ object ChatStyle {
     val recvColor = mutableStateOf(0)   // left side (their messages)
     // show the "Forwarded" tag on forwarded messages (UI-only, default on)
     val showForwardTag = mutableStateOf(true)
+    // Single tick mode mirror (gateway settings.oneTickMode owns the receipt
+    // suppression; this local copy caps MY outgoing ticks at one instantly,
+    // even before the gateway round-trip / while offline)
+    val oneTickMode = mutableStateOf(false)
     // keep the gateway alive in background via a foreground service (shows a silent notification)
     val runBackground = mutableStateOf(true)
     private var prefs: android.content.SharedPreferences? = null
@@ -146,6 +150,7 @@ object ChatStyle {
         sentColor.value = prefs!!.getInt("sentColor", 0)
         recvColor.value = prefs!!.getInt("recvColor", 0)
         showForwardTag.value = prefs!!.getBoolean("showForwardTag", true)
+        oneTickMode.value = prefs!!.getBoolean("oneTickMode", false)
         runBackground.value = prefs!!.getBoolean("runBackground", true)
     }
 
@@ -250,6 +255,7 @@ object ChatStyle {
     fun setSentColor(c: Int) { sentColor.value = c; prefs?.edit()?.putInt("sentColor", c)?.apply() }
     fun setRecvColor(c: Int) { recvColor.value = c; prefs?.edit()?.putInt("recvColor", c)?.apply() }
     fun setShowForwardTag(b: Boolean) { showForwardTag.value = b; prefs?.edit()?.putBoolean("showForwardTag", b)?.apply() }
+    fun setOneTickMode(b: Boolean) { oneTickMode.value = b; prefs?.edit()?.putBoolean("oneTickMode", b)?.apply() }
     fun setRunBackground(b: Boolean) { runBackground.value = b; prefs?.edit()?.putBoolean("runBackground", b)?.apply() }
 
     fun bubbleLabel(key: String): String = bubbleStyles.firstOrNull { it.first == key }?.second ?: "iOS"

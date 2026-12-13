@@ -28,7 +28,42 @@ function patchFile(relPath, replacements) {
 
 patchFile(path.join('Socket', 'messages-recv.js'), [
   {
+    // Single tick mode (gateway settings.oneTickMode, mirrored to
+    // globalThis.__ayxOneTickMode): suppress Baileys' AUTOMATIC delivered
+    // receipt so senders only ever see one tick — even after the chat is
+    // opened or replied to. Status receipts stay (hideStatusRead owns
+    // those). Runs before the status-ack patch below; on installs where
+    // that patch already landed, this target still matches its output.
+    name: 'single tick mode: suppress auto delivered receipt',
+    marker: '__ayxOneTickMode',
+    target:
+      '                        acked = true;\n' +
+      '                        await sendReceipt(msg.key.remoteJid, participant, [msg.key.id], type);',
+    replace:
+      '                        acked = true;\n' +
+      "                        if (!(globalThis.__ayxOneTickMode && node.tag !== 'status')) {\n" +
+      '                            await sendReceipt(msg.key.remoteJid, participant, [msg.key.id], type);\n' +
+      '                        }'
+  },
+  {
     name: 'status receipt + class=status ack',
+    marker: "if (node.tag === 'status') {\n                            await sendMessageAck(node)",
+    target:
+      '                        acked = true;\n' +
+      "                        if (!(globalThis.__ayxOneTickMode && node.tag !== 'status')) {\n" +
+      '                            await sendReceipt(msg.key.remoteJid, participant, [msg.key.id], type);\n' +
+      '                        }',
+    replace:
+      '                        acked = true;\n' +
+      "                        if (!(globalThis.__ayxOneTickMode && node.tag !== 'status')) {\n" +
+      '                            await sendReceipt(msg.key.remoteJid, participant, [msg.key.id], type);\n' +
+      '                        }\n' +
+      "                        if (node.tag === 'status') {\n" +
+      "                            await sendMessageAck(node).catch(ackErr => logger.debug({ ackErr }, 'status ack optional err'));\n" +
+      '                        }'
+  },
+  {
+    name: 'status receipt + class=status ack (legacy anchor)',
     marker: "if (node.tag === 'status') {\n                            await sendMessageAck(node)",
     target:
       '                        acked = true;\n' +
