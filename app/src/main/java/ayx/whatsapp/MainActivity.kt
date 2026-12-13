@@ -4782,7 +4782,8 @@ private fun AyxDockFab(
 internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBitmap?>, size: androidx.compose.ui.unit.Dp, shape: Shape = CircleShape, retry: Boolean = false) {
     if (jid == AyxSync.AYX_ADMIN_SENDER) {
         val navCtx = LocalContext.current
-        val adminBmp = remember(navCtx) { AyxSync.adminAvatarImageBitmap(navCtx) }
+        val cfgVer = AyxSync.configVersion.value
+        val adminBmp = remember(navCtx, cfgVer) { AyxSync.adminAvatarImageBitmap(navCtx) }
         Box(Modifier.size(size).clip(shape).background(Color.Black), contentAlignment = Alignment.Center) {
             if (adminBmp != null) {
                 Image(adminBmp, "AyX", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -7855,7 +7856,8 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
             "textanim" -> SettingsSubPage { TextAnimationSettings() }
             "msgmotion" -> SettingsSubPage { MessageMotionSettingsPage() }
             "iconstyle" -> SettingsSubPage { IconStyleSettingsPage() }
-            "feedback" -> SettingsSubPage { FeedbackTicketScreen(onTicketCreated = onOpenAyxChat, onOpenExistingChat = onOpenAyxChat) }
+            "feedback" -> if (AyxSync.feedbackEnabled(ctx)) SettingsSubPage { FeedbackTicketScreen(onTicketCreated = onOpenAyxChat, onOpenExistingChat = onOpenAyxChat) }
+                else SettingsHome(status) { onPage(it) }
             "about" -> SettingsSubPage { AboutSettings(ctx, onLogout) }
             "sync" -> SettingsSubPage { DriveBackupSection() }
             "support" -> SettingsSubPage { SupportSettings(ctx) }
@@ -7927,8 +7929,10 @@ private fun SettingsHome(
                     UiDivider()
                     SettingsHomeRow(Icons.Filled.Share, CAT_AUTOREPLY, "Broadcast", "Send bulk messages via JSON with timer") { onOpen("broadcast") }
                     UiDivider()
-                    SettingsHomeRow(Icons.Filled.BugReport, CAT_SUPPORT, "Feedback", "Upload screenshot and report an issue to AyX") { onOpen("feedback") }
-                    UiDivider()
+                    if (AyxSync.configVersion.value >= 0 && AyxSync.feedbackEnabled(androidx.compose.ui.platform.LocalContext.current)) {
+                        SettingsHomeRow(Icons.Filled.BugReport, CAT_SUPPORT, "Feedback", "Upload screenshot and report an issue to AyX") { onOpen("feedback") }
+                        UiDivider()
+                    }
                     SettingsHomeRow(Icons.Filled.Info, CAT_ABOUT, "About", "App information and reset") { onOpen("about") }
                     UiDivider()
                     SettingsHomeRow(Icons.Filled.Favorite, CAT_SUPPORT, "Support Development", "Donate via UPI or crypto to support AyX") { onOpen("support") }
@@ -11163,6 +11167,44 @@ private fun SupportSettings(ctx: Context) {
     val clip = LocalClipboardManager.current
     fun copy(v: String) { clip.setText(AnnotatedString(v)); Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show() }
 
+    // Backend-driven support details (app_config.support); when the backend
+    // has not sent any, the bundled fallback below is used unchanged.
+    val cfgVer = AyxSync.configVersion.value
+    val backendSupport = remember(cfgVer) { AyxSync.appConfig(ctx)?.support }
+    if (backendSupport != null && (backendSupport.upiId.isNotEmpty() || backendSupport.crypto.isNotEmpty())) {
+        Text(backendSupport.note.ifEmpty { "Your support keeps AyX free and updated ❤️" },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
+        if (backendSupport.upiId.isNotEmpty()) {
+            Text("SUPPORT · INDIA (UPI)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
+            val upiUri = "upi://pay?pa=${backendSupport.upiId}&pn=${android.net.Uri.encode(backendSupport.upiName.ifEmpty { "AyX" })}&cu=INR"
+            val qrBmp = remember(cfgVer) { AyxSync.configImageBitmap(ctx, "qr") }
+            if (qrBmp != null) {
+                PayCard("UPI", "India — scan or tap to pay", upiUri, backendSupport.upiId,
+                    actionLabel = "Open UPI App", onAction = { openUrl(ctx, upiUri) },
+                    onCopy = { copy(backendSupport.upiId) }, qrOverride = qrBmp)
+            } else {
+                PayCard("UPI", "India — scan or tap to pay", upiUri, backendSupport.upiId,
+                    actionLabel = "Open UPI App", onAction = { openUrl(ctx, upiUri) },
+                    onCopy = { copy(backendSupport.upiId) })
+            }
+        }
+        if (backendSupport.crypto.isNotEmpty()) {
+            Text("SUPPORT · OTHER COUNTRIES", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
+            backendSupport.crypto.forEach { c ->
+                PayCard(c.label, "Tap copy to copy the address", c.address, c.address, onCopy = { copy(c.address) })
+            }
+        }
+        if (backendSupport.email.isNotEmpty()) {
+            LinkRow(Icons.Filled.Email, IOS_BLUE, backendSupport.email, "Email") { openMail(ctx, backendSupport.email) }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(AyxHere.builtBy,
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+        return
+    }
+
     val bep20  = AyxHere.bep20
     val trc20  = AyxHere.trc20
     val erc20  = AyxHere.erc20
@@ -11204,8 +11246,9 @@ private fun SupportSettings(ctx: Context) {
 
 @Composable
 private fun PayCard(title: String, subtitle: String, qrContent: String, address: String,
-                    actionLabel: String? = null, onAction: (() -> Unit)? = null, onCopy: () -> Unit) {
-    val qr = remember(qrContent) { QrGen.make(qrContent) }
+                    actionLabel: String? = null, onAction: (() -> Unit)? = null, onCopy: () -> Unit,
+                    qrOverride: ImageBitmap? = null) {
+    val qr = qrOverride ?: remember(qrContent) { QrGen.make(qrContent) }
     StyledSurface(shape = uiShapeFor(22), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -11307,8 +11350,10 @@ private fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
     val ver = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "" }
     var confirm by remember { mutableStateOf(false) }
     var showPrivacy by remember { mutableStateOf(false) }
+    val cfgVer = AyxSync.configVersion.value
+    val backendArt = remember(cfgVer) { AyxSync.configImageBitmap(ctx, "about") }
     val artId = remember { ctx.resources.getIdentifier("about_art", "drawable", ctx.packageName) }
-    val art = remember(artId) { if (artId != 0) runCatching { BitmapFactory.decodeResource(ctx.resources, artId)?.asImageBitmap() }.getOrNull() else null }
+    val art = backendArt ?: remember(artId) { if (artId != 0) runCatching { BitmapFactory.decodeResource(ctx.resources, artId)?.asImageBitmap() }.getOrNull() else null }
 
     StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -16935,6 +16980,40 @@ private fun StatusUserPage(
                                 AyxIcon(Icons.Filled.Close, "Remove", tint = Color.White.copy(alpha = 0.75f), modifier = Modifier.size(16.dp).clickable { adminMediaUri = null })
                             }
                         }
+                    }
+                    if (st.buttons.isNotEmpty()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            st.buttons.forEach { btn ->
+                                Button(
+                                    onClick = {
+                                        if (btn.type == "url") {
+                                            runCatching {
+                                                ctx.startActivity(
+                                                    android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(btn.value))
+                                                        .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                )
+                                            }
+                                        } else {
+                                            AyxSync.pendingChatDraft.value = btn.value
+                                            onOpenAyxChat()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(50),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 22.dp, vertical = 10.dp),
+                                ) {
+                                    Text(btn.label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Surface(

@@ -376,6 +376,14 @@ fun AyxSupportChatScreen(
     val localFiles = remember { mutableStateMapOf<String, File>() }
 
     var draft by remember { mutableStateOf("") }
+    // Status message-button prefill: auto-type, user presses send.
+    val pendingDraft = AyxSync.pendingChatDraft.value
+    LaunchedEffect(pendingDraft) {
+        if (!pendingDraft.isNullOrEmpty()) {
+            draft = pendingDraft
+            AyxSync.pendingChatDraft.value = null
+        }
+    }
     var attachedUri by remember { mutableStateOf<Uri?>(null) }
     var sending by remember { mutableStateOf(false) }
     var previewMedia by remember { mutableStateOf<Pair<File, Boolean>?>(null) }

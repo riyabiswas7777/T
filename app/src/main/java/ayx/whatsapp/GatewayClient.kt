@@ -1235,6 +1235,9 @@ object GatewayClient {
         GroupNameStore.countFor(jid)
     }
 
+    /** Backend-driven CTA on an AyX admin status: type "url" opens the
+     *  browser, type "message" opens the AyX chat with [value] pre-typed. */
+    data class StatusButton(val label: String, val type: String, val value: String)
     data class StatusItem(val sender: String, val name: String, val text: String,
         val mediaName: String? = null, val mediaType: String? = null, val thumb: String? = null, val ts: Long = 0L, val mine: Boolean = false, val id: String? = null, val bg: String? = null,
         // SD2: tombstone — this status was deleted on WhatsApp (gateway sends
@@ -1246,6 +1249,8 @@ object GatewayClient {
         val viewCount: Int = 0,
         val likedByMe: Boolean = false,
         val myReaction: String = "",
+        // Backend CTA buttons (admin statuses only, max 3); empty = none.
+        val buttons: List<StatusButton> = emptyList(),
     )
     suspend fun reactStatus(id: String, sender: String, reaction: String): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         try {

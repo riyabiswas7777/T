@@ -38,6 +38,10 @@ object AyxSync {
     const val AYX_MEDIA_PREFIX = "ayx_media_"
 
     val statusesVersion = mutableStateOf(0)
+    /** Bumps whenever backend app_config (DP/about/support/feedback) changes. */
+    val configVersion = mutableStateOf(0)
+    /** Message-button prefill: status viewer sets it, AyX chat consumes it. */
+    val pendingChatDraft = mutableStateOf<String?>(null)
     val announcementsVersion = mutableStateOf(0)
     val messagesVersion = mutableStateOf(0)
 
@@ -116,6 +120,24 @@ object AyxSync {
         return synchronized(avatarLock) {
             cachedAdminBmp?.let { if (!it.isRecycled) return it }
             val appCtx = ctx.applicationContext
+            // Backend DP (app_config.dp_url) wins; bundled artwork is the fallback.
+            val backendDp = configImageFileOrNull(appCtx, "dp")?.let { f ->
+                runCatching {
+                    val raw = BitmapFactory.decodeFile(f.absolutePath) ?: return@runCatching null
+                    val side = minOf(raw.width, raw.height).coerceAtLeast(1)
+                    val left = ((raw.width - side) / 2).coerceAtLeast(0)
+                    val top = ((raw.height - side) / 2).coerceAtLeast(0)
+                    val sq = Bitmap.createBitmap(raw, left, top, side, side)
+                    val scaled = if (side != 256) Bitmap.createScaledBitmap(sq, 256, 256, true) else sq
+                    if (sq !== raw && sq !== scaled) sq.recycle()
+                    if (raw !== scaled) raw.recycle()
+                    scaled
+                }.getOrNull()
+            }
+            if (backendDp != null) {
+                cachedAdminBmp = backendDp
+                return backendDp
+            }
             val artId = appCtx.resources.getIdentifier("about_art", "drawable", appCtx.packageName)
             val cropped = if (artId != 0) {
                 runCatching {
@@ -142,6 +164,160 @@ object AyxSync {
         cachedAdminImgBmp?.let { return it }
         val bmp = adminAvatarBitmap(ctx) ?: return null
         return bmp.asImageBitmap().also { cachedAdminImgBmp = it }
+    }
+
+    // ---- Backend app_config (DP / about photo / support / feedback) ----
+    // Persisted in filesDir so it survives app updates; only a backend
+    // change replaces it. Images are cached on-device and re-downloaded
+    // only when their URL changes.
+    data class SupportCrypto(val label: String, val address: String)
+    data class SupportConfig(
+        val upiId: String, val upiName: String, val qrUrl: String,
+        val crypto: List<SupportCrypto>, val email: String, val note: String,
+    )
+    data class AppConfig(
+        val dpUrl: String, val aboutUrl: String, val feedbackEnabled: Boolean,
+        val support: SupportConfig?, val version: String,
+    )
+
+    private fun appConfigFile(ctx: Context): File = File(storeDir(ctx), "app_config.json")
+    private fun configImageFile(ctx: Context, name: String): File = File(storeDir(ctx), "config_$name.img")
+
+    /** Last backend app_config, or null if the backend never sent one. */
+    fun appConfig(ctx: Context): AppConfig? {
+        val f = appConfigFile(ctx.applicationContext)
+        if (!f.exists()) return null
+        return try {
+            val root = JSONObject(f.readText())
+            val o = root.optJSONObject("config") ?: return null
+            parseAppConfig(o)
+        } catch (_: Exception) { null }
+    }
+
+    private fun parseAppConfig(o: JSONObject): AppConfig {
+        val sup = o.optJSONObject("support")
+        val crypto = ArrayList<SupportCrypto>()
+        val cArr = sup?.optJSONArray("crypto")
+        if (cArr != null) for (i in 0 until cArr.length()) {
+            val c = cArr.optJSONObject(i) ?: continue
+            val addr = cleanStr(c, "address")
+            if (addr.isNotEmpty()) crypto.add(SupportCrypto(cleanStr(c, "label").ifEmpty { "Crypto" }, addr))
+        }
+        return AppConfig(
+            dpUrl = cleanStr(o, "dp_url"),
+            aboutUrl = cleanStr(o, "about_url"),
+            feedbackEnabled = if (o.has("feedback_enabled") && !o.isNull("feedback_enabled"))
+                o.optBoolean("feedback_enabled", true) else true,
+            support = sup?.let {
+                SupportConfig(
+                    upiId = cleanStr(it, "upi_id"), upiName = cleanStr(it, "upi_name"),
+                    qrUrl = cleanStr(it, "qr_url"), crypto = crypto,
+                    email = cleanStr(it, "email"), note = cleanStr(it, "note"),
+                )
+            },
+            version = cleanStr(o, "version"),
+        )
+    }
+
+    fun feedbackEnabled(ctx: Context): Boolean = appConfig(ctx)?.feedbackEnabled ?: true
+
+    /** Cached backend image file ("dp" / "about" / "qr"), null if not downloaded yet. */
+    fun configImageFileOrNull(ctx: Context, name: String): File? {
+        val f = configImageFile(ctx.applicationContext, name)
+        return if (f.exists() && f.length() > 0L) f else null
+    }
+
+    fun configImageBitmap(ctx: Context, name: String): ImageBitmap? {
+        val f = configImageFileOrNull(ctx, name) ?: return null
+        return runCatching { BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() }.getOrNull()
+    }
+
+    /**
+     * Save app_config from a sync/bootstrap response and refresh cached
+     * images whose URL changed. Call off main thread. Never throws; a
+     * missing app_config leaves the previous config untouched.
+     */
+    private fun applyAppConfig(ctx: Context, token: String, root: JSONObject) {
+        try {
+            val o = root.optJSONObject("app_config") ?: return
+            val cfg = parseAppConfig(o)
+            val f = appConfigFile(ctx)
+            val prev = if (f.exists()) runCatching { JSONObject(f.readText()) }.getOrNull() else null
+            val prevCfg = prev?.optJSONObject("config")?.let { parseAppConfig(it) }
+            val cachedUrls = prev?.optJSONObject("cached_urls") ?: JSONObject()
+            val changed = prevCfg != cfg
+            var imagesChanged = false
+            fun ensureImage(name: String, url: String) {
+                if (url.isEmpty()) return
+                val dest = configImageFile(ctx, name)
+                if (cachedUrls.optString(name) == url && dest.exists() && dest.length() > 0L) return
+                if (downloadConfigImage(ctx, token, url, dest)) {
+                    cachedUrls.put(name, url)
+                    imagesChanged = true
+                }
+            }
+            ensureImage("dp", cfg.dpUrl)
+            ensureImage("about", cfg.aboutUrl)
+            ensureImage("qr", cfg.support?.qrUrl ?: "")
+            val wrapper = JSONObject().apply {
+                put("config", o)
+                put("cached_urls", cachedUrls)
+            }
+            val tmp = File(f.parentFile, f.name + ".tmp")
+            tmp.writeText(wrapper.toString())
+            if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+            if (changed || imagesChanged) {
+                synchronized(avatarLock) { cachedAdminBmp = null; cachedAdminImgBmp = null }
+                bumpVersion(configVersion)
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun downloadConfigImage(ctx: Context, token: String, url: String, dest: File): Boolean {
+        val ok = try {
+            val mediaPath = mediaPathOf(url)
+            when {
+                mediaPath != null -> ayxInstallDownload(mediaPath, token, dest, MAX_MEDIA_BYTES)
+                url.startsWith("https://") -> {
+                    val conn = (java.net.URL(url).openConnection() as javax.net.ssl.HttpsURLConnection).apply {
+                        requestMethod = "GET"; connectTimeout = 10000; readTimeout = 20000
+                    }
+                    try {
+                        if (conn.responseCode !in 200..299) false else {
+                            dest.parentFile?.mkdirs()
+                            val tmp = File(dest.parentFile, dest.name + ".tmp")
+                            var total = 0L
+                            conn.inputStream.use { input ->
+                                tmp.outputStream().use { out ->
+                                    val buf = ByteArray(64 * 1024)
+                                    while (true) {
+                                        val n = input.read(buf)
+                                        if (n < 0) break
+                                        total += n
+                                        if (total > MAX_MEDIA_BYTES) break
+                                        out.write(buf, 0, n)
+                                    }
+                                }
+                            }
+                            if (total in 1..MAX_MEDIA_BYTES) {
+                                if (!tmp.renameTo(dest)) { dest.delete(); tmp.renameTo(dest) } else true
+                            } else { tmp.delete(); false }
+                        }
+                    } finally { runCatching { conn.disconnect() } }
+                }
+                else -> false
+            }
+        } catch (_: Exception) { false }
+        if (!ok) return false
+        // Reject non-image payloads so a bad URL never replaces a good cache.
+        val valid = runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(dest.absolutePath, opts)
+            opts.outWidth > 0 && opts.outHeight > 0
+        }.getOrDefault(false)
+        if (!valid) runCatching { dest.delete() }
+        return valid
     }
 
     private fun storeDir(ctx: Context): File = File(ctx.filesDir, "ayx_group").apply { mkdirs() }
@@ -235,6 +411,16 @@ object AyxSync {
             val createdMs = parseIsoOrEpoch(o.opt("published_at")).takeIf { it > 0L }
                 ?: parseIsoOrEpoch(o.opt("created_at")).takeIf { it > 0L }
                 ?: now
+            val buttons = ArrayList<GatewayClient.StatusButton>()
+            val bArr = o.optJSONArray("buttons")
+            if (bArr != null) for (bi in 0 until minOf(bArr.length(), 3)) {
+                val bo = bArr.optJSONObject(bi) ?: continue
+                val label = cleanStr(bo, "label")
+                val type = cleanStr(bo, "type").lowercase(Locale.US)
+                val value = cleanStr(bo, "value")
+                if (label.isNotEmpty() && value.isNotEmpty() && (type == "url" || type == "message"))
+                    buttons.add(GatewayClient.StatusButton(label, type, value))
+            }
             val mediaKey = "$AYX_MEDIA_PREFIX$rawId"
             val hasMedia = kind == "image" || kind == "video"
             if (!hasMedia && text.isBlank()) continue
@@ -253,6 +439,7 @@ object AyxSync {
                     deleted = false,
                     songTitle = "",
                     songArtist = "",
+                    buttons = buttons,
                 )
             )
         }
@@ -704,6 +891,7 @@ object AyxSync {
         }
         writeJsonObjects(announcementsFile(ctx), anns)
         writeJsonObjects(statusesFile(ctx), sts)
+        applyAppConfig(ctx, token, root)
 
         val notified = (prefs.getStringSet(KEY_NOTIFIED_ANN, emptySet()) ?: emptySet()).toMutableSet()
         for (a in anns) {
@@ -734,6 +922,7 @@ object AyxSync {
         if (code != 200 || body == null) return false
         val root = JSONObject(body)
         val next = root.optString("cursor").toLongOrNull() ?: root.optLong("cursor", cursor)
+        applyAppConfig(ctx, token, root)
 
         val annObj = root.optJSONObject("announcements")
         val annUpsert = filterJsonObjects(annObj?.optJSONArray("upsert"))
