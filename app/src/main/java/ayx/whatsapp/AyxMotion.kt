@@ -33,9 +33,9 @@ object AyxMotion {
     const val EXIT_MS = 140
 
     /** Default touch settle: critically damped, no overshoot. */
-    fun <T> settle() = spring<T>(dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow)
+    fun <T> settle() = spring<T>(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
     /** Only after a flick/throw (momentum): a little bounce. */
-    fun <T> bounce() = spring<T>(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)
+    fun <T> bounce() = spring<T>(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium)
 
     @Volatile private var cachedReducedMotion: Boolean? = null
     fun isReducedMotion(ctx: android.content.Context): Boolean {
