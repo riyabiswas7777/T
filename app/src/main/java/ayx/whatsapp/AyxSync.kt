@@ -4,8 +4,12 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import org.json.JSONArray
@@ -36,6 +40,20 @@ object AyxSync {
     val statusesVersion = mutableStateOf(0)
     val announcementsVersion = mutableStateOf(0)
     val messagesVersion = mutableStateOf(0)
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    internal fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post { Snapshot.withMutableSnapshot { block() } }
+        }
+    }
+
+    private fun bumpVersion(state: MutableState<Int>) {
+        runOnMain { state.value++ }
+    }
 
     data class AdminAnnouncement(
         val id: String,
@@ -330,7 +348,7 @@ object AyxSync {
             val sorted = rows.sortedBy { parseIsoOrEpoch(it.opt("created_at")) }
             writeJsonObjects(messagesFile(ctx), sorted)
             notifyUnseenReplies(ctx, prefs, sorted, notifyNew = notifyNew)
-            messagesVersion.value++
+            bumpVersion(messagesVersion)
             true
         } catch (_: Exception) {
             false
@@ -352,7 +370,7 @@ object AyxSync {
             .maxOfOrNull { it.createdAt } ?: 0L
         val mark = maxOf(System.currentTimeMillis(), maxReply)
         ayxInstallPrefs(appCtx, PREFS).edit().putLong(KEY_LAST_READ_REPLY_MS, mark).apply()
-        messagesVersion.value++
+        bumpVersion(messagesVersion)
     }
 
     /**
@@ -465,7 +483,7 @@ object AyxSync {
                 val merged = mergeById(existing, listOf(entry), emptySet())
                     .sortedBy { parseIsoOrEpoch(it.opt("created_at")) }
                 writeJsonObjects(messagesFile(appCtx), merged)
-                messagesVersion.value++
+                bumpVersion(messagesVersion)
             }
             true to "Sent to AyX"
         } catch (e: Exception) {
@@ -705,8 +723,8 @@ object AyxSync {
             .putBoolean(KEY_BOOTSTRAPPED_V2, true)
             .putStringSet(KEY_NOTIFIED_ANN, notified)
             .apply()
-        statusesVersion.value++
-        announcementsVersion.value++
+        bumpVersion(statusesVersion)
+        bumpVersion(announcementsVersion)
         return true
     }
 
@@ -763,7 +781,7 @@ object AyxSync {
                 .sortedBy { parseIsoOrEpoch(it.opt("created_at")) }
             writeJsonObjects(messagesFile(ctx), mergedMsgs)
             notifyUnseenReplies(ctx, prefs, msgUpsert, notifyNew = true)
-            messagesVersion.value++
+            bumpVersion(messagesVersion)
         }
 
         val liveIds = liveSts.mapNotNull { it.optString("id").takeIf { s -> s.isNotBlank() } }.toSet()
@@ -774,9 +792,9 @@ object AyxSync {
         if (next > cursor) ed.putLong(KEY_CURSOR, next)
         ed.apply()
 
-        if (annUpsert.isNotEmpty() || annDel.isNotEmpty()) announcementsVersion.value++
+        if (annUpsert.isNotEmpty() || annDel.isNotEmpty()) bumpVersion(announcementsVersion)
         if (stUpsert.isNotEmpty() || stDel.isNotEmpty() || liveSts.size != oldSts.size || downloadedAny) {
-            statusesVersion.value++
+            bumpVersion(statusesVersion)
         }
         return true
     }

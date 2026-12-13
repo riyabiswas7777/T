@@ -177,7 +177,9 @@ object YouTubeMusicClient {
     @Volatile private var cachedTrending: List<GatewayClient.Song> = emptyList()
     @Volatile private var trendingFetchedAt: Long = 0L
 
-    private val libraryMutex = Mutex()
+    private val likedMutex = Mutex()
+    private val historyMutex = Mutex()
+    private val playlistsMutex = Mutex()
     @Volatile private var cachedLikedSongs: List<GatewayClient.Song> = emptyList()
     @Volatile private var likedFetchedAt: Long = 0L
     @Volatile private var cachedHistorySongs: List<GatewayClient.Song> = emptyList()
@@ -490,17 +492,17 @@ object YouTubeMusicClient {
             if (!forceRefresh && cachedLikedSongs.isNotEmpty() && now - likedFetchedAt < LIBRARY_TTL_MS) {
                 return@withContext cachedLikedSongs to ""
             }
-            libraryMutex.withLock {
+            likedMutex.withLock {
                 val recheck = System.currentTimeMillis()
                 if (!forceRefresh && cachedLikedSongs.isNotEmpty() && recheck - likedFetchedAt < LIBRARY_TTL_MS) {
                     return@withLock cachedLikedSongs to ""
                 }
-                val res = runCatching { browsePagedSongs("FEmusic_liked_videos", maxPages = 25) }
+                val res = runCatching { browsePagedSongs("FEmusic_liked_videos", maxPages = 5) }
                 val primaryList = res.getOrDefault(emptyList())
                 val finalList = if (primaryList.isNotEmpty()) {
                     primaryList
                 } else {
-                    runCatching { browsePagedSongs("VLLM", maxPages = 25) }.getOrDefault(emptyList())
+                    runCatching { browsePagedSongs("VLLM", maxPages = 5) }.getOrDefault(emptyList())
                 }
                 if (finalList.isNotEmpty()) {
                     cachedLikedSongs = finalList
@@ -527,7 +529,7 @@ object YouTubeMusicClient {
             if (!forceRefresh && cachedHistorySongs.isNotEmpty() && now - historyFetchedAt < LIBRARY_TTL_MS) {
                 return@withContext cachedHistorySongs to ""
             }
-            libraryMutex.withLock {
+            historyMutex.withLock {
                 val recheck = System.currentTimeMillis()
                 if (!forceRefresh && cachedHistorySongs.isNotEmpty() && recheck - historyFetchedAt < LIBRARY_TTL_MS) {
                     return@withLock cachedHistorySongs to ""
@@ -570,7 +572,7 @@ object YouTubeMusicClient {
             if (!forceRefresh && cachedPlaylists.isNotEmpty() && now - playlistsFetchedAt < LIBRARY_TTL_MS) {
                 return@withContext cachedPlaylists to ""
             }
-            libraryMutex.withLock {
+            playlistsMutex.withLock {
                 val recheck = System.currentTimeMillis()
                 if (!forceRefresh && cachedPlaylists.isNotEmpty() && recheck - playlistsFetchedAt < LIBRARY_TTL_MS) {
                     return@withLock cachedPlaylists to ""
@@ -621,7 +623,7 @@ object YouTubeMusicClient {
         if (!forceRefresh) {
             playlistTracksCache[normId]?.takeIf { it.isNotEmpty() }?.let { return@withContext it to "" }
         }
-        val res = runCatching { browsePagedSongs(normId, maxPages = 25) }
+        val res = runCatching { browsePagedSongs(normId, maxPages = 6) }
         if (res.isSuccess) {
             val tracks = res.getOrDefault(emptyList())
             if (tracks.isNotEmpty()) playlistTracksCache[normId] = tracks

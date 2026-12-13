@@ -167,9 +167,11 @@ class BroadcastService : Service() {
                         val ok = GatewayClient.sendToJid(jid, item.message)
                         if (ok) {
                             s++
-                            // Hide from chat list (same as the old screen loop).
-                            ChatFlags.hidden[jid] = true
-                            ChatFlags.prefs?.edit()?.putStringSet("hidden", ChatFlags.hidden.keys.toSet())?.apply()
+                            // Hide from chat list on main thread so Compose snapshot state stays consistent.
+                            AyxSync.runOnMain {
+                                ChatFlags.hidden[jid] = true
+                                ChatFlags.prefs?.edit()?.putStringSet("hidden", ChatFlags.hidden.keys.toSet())?.apply()
+                            }
                         } else f++
                     } catch (e: Exception) {
                         Log.w(TAG, "broadcast send failed: ${e.message}")

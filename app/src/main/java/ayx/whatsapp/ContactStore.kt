@@ -51,26 +51,30 @@ object ContactStore {
     fun put(key: String, name: String) {
         val clean = usableWa(name) ?: return
         if (key.isBlank()) return
-        val e = prefs?.edit()
-        if (map[key] != clean) { map[key] = clean; e?.putString(key, clean) }
-        if (!key.endsWith("@lid") && !key.endsWith("@g.us") && !key.endsWith("@broadcast")) {
-            val digits = key.substringBefore("@").substringBefore(":").filter { it.isDigit() }
-            if (digits.isNotBlank() && digits.length <= 13 && map[digits] != clean) { map[digits] = clean; e?.putString(digits, clean) }
+        val digits = if (!key.endsWith("@lid") && !key.endsWith("@g.us") && !key.endsWith("@broadcast")) {
+            key.substringBefore("@").substringBefore(":").filter { it.isDigit() }.takeIf { it.isNotBlank() && it.length <= 13 }
+        } else null
+        AyxSync.runOnMain {
+            val e = prefs?.edit()
+            if (map[key] != clean) { map[key] = clean; e?.putString(key, clean) }
+            if (digits != null && map[digits] != clean) { map[digits] = clean; e?.putString(digits, clean) }
+            e?.apply()
         }
-        e?.apply()
     }
 
     /** Device-phonebook name — stored in the device layer only, so a
      *  later WhatsApp sync ([put]) can never overwrite it. */
     fun putDevice(key: String, name: String) {
         if (key.isBlank() || name.isBlank()) return
-        val e = devicePrefs?.edit()
-        if (deviceMap[key] != name) { deviceMap[key] = name; e?.putString(key, name) }
-        if (!key.endsWith("@lid") && !key.endsWith("@g.us") && !key.endsWith("@broadcast")) {
-            val digits = key.substringBefore("@").substringBefore(":").filter { it.isDigit() }
-            if (digits.isNotBlank() && digits.length <= 13 && deviceMap[digits] != name) { deviceMap[digits] = name; e?.putString(digits, name) }
+        val digits = if (!key.endsWith("@lid") && !key.endsWith("@g.us") && !key.endsWith("@broadcast")) {
+            key.substringBefore("@").substringBefore(":").filter { it.isDigit() }.takeIf { it.isNotBlank() && it.length <= 13 }
+        } else null
+        AyxSync.runOnMain {
+            val e = devicePrefs?.edit()
+            if (deviceMap[key] != name) { deviceMap[key] = name; e?.putString(key, name) }
+            if (digits != null && deviceMap[digits] != name) { deviceMap[digits] = name; e?.putString(digits, name) }
+            e?.apply()
         }
-        e?.apply()
     }
 
     fun putAll(pairs: List<Pair<String, String>>) { pairs.forEach { put(it.first, it.second) } }

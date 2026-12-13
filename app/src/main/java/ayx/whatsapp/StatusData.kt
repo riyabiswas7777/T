@@ -60,7 +60,7 @@ object StatusData {
         if (id.isNullOrBlank()) return
         if (seen.add(id)) {
             prefs?.edit()?.putStringSet("seen_ids", HashSet(seen))?.apply()
-            seenVersion.value++
+            AyxSync.runOnMain { seenVersion.value++ }
         }
     }
 

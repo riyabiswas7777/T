@@ -363,9 +363,7 @@ fun Modifier.ayxEdgeBlurs(
     val content = rememberGraphicsLayer()
     val topBlurred = rememberGraphicsLayer()
     val botBlurred = rememberGraphicsLayer()
-    val p1 = remember { Paint() }
     val p2 = remember { Paint() }
-    val p3 = remember { Paint() }
     val p4 = remember { Paint() }
     val topEffRef = remember(topMaxRadius) { arrayOfNulls<BlurEffect>(1) }
     val botEffRef = remember(bottomMaxRadius) { arrayOfNulls<BlurEffect>(1) }
@@ -388,73 +386,39 @@ fun Modifier.ayxEdgeBlurs(
         if (topEffect != null) topBlurred.renderEffect = topEffect
         if (botEffect != null) botBlurred.renderEffect = botEffect
 
-        val midTop = tH
-        val midBot = (totalH - bH).coerceAtLeast(midTop)
-        val midRect = Rect(0f, midTop, w, midBot)
         val topRect = Rect(0f, 0f, w, tH)
         val topSize = androidx.compose.ui.geometry.Size(w, tH + 2f)
-        val topSharpMask = Brush.verticalGradient(
-            0f to Color.Black, 0.38f to Color.Black, 0.72f to Color.Black.copy(alpha = 0.45f), 1f to Color.Transparent,
-            startY = 0f, endY = tH.coerceAtLeast(1f),
-        )
         val topBlurMask = Brush.verticalGradient(
-            0f to Color.Black, 0.38f to Color.Black, 0.72f to Color.Black.copy(alpha = 0.55f), 1f to Color.Transparent,
+            0f to Color.Black, 0.48f to Color.Black.copy(alpha = 0.92f), 0.78f to Color.Black.copy(alpha = 0.42f), 1f to Color.Transparent,
             startY = 0f, endY = tH.coerceAtLeast(1f),
         )
 
-        val botStartY = midBot
+        val botStartY = (totalH - bH).coerceAtLeast(tH)
         val botRect = Rect(0f, botStartY, w, totalH)
         val botSize = androidx.compose.ui.geometry.Size(w, bH + 2f)
-        val botSharpMask = Brush.verticalGradient(
-            0f to Color.Transparent, 0.28f to Color.Black.copy(alpha = 0.45f), 0.62f to Color.Black, 1f to Color.Black,
-            startY = 0f, endY = bH.coerceAtLeast(1f),
-        )
         val botBlurMask = Brush.verticalGradient(
-            0f to Color.Transparent, 0.28f to Color.Black.copy(alpha = 0.55f), 0.62f to Color.Black, 1f to Color.Black,
+            0f to Color.Transparent, 0.22f to Color.Black.copy(alpha = 0.42f), 0.52f to Color.Black.copy(alpha = 0.92f), 1f to Color.Black,
             startY = 0f, endY = bH.coerceAtLeast(1f),
         )
 
         onDrawWithContent {
             content.record { this@onDrawWithContent.drawContent() }
-            if (midBot > midTop) {
-                drawIntoCanvas { canvas ->
-                    canvas.save()
-                    canvas.clipRect(midRect)
-                    drawLayer(content)
-                    canvas.restore()
-                }
-            }
+            drawLayer(content)
             if (tH > 1f && topEffect != null) {
                 topBlurred.record(this, layoutDirection, IntSize(intW, tIntH)) { drawLayer(content) }
                 if (topBlurred.renderEffect !== topEffect) topBlurred.renderEffect = topEffect
-                drawIntoCanvas { canvas ->
-                    canvas.saveLayer(topRect, p1)
-                    drawLayer(content)
-                    drawRect(topSharpMask, size = topSize, blendMode = BlendMode.DstOut)
-                    canvas.restore()
-                }
                 drawIntoCanvas { canvas ->
                     canvas.saveLayer(topRect, p2)
                     drawLayer(topBlurred)
                     drawRect(topBlurMask, size = topSize, blendMode = BlendMode.DstIn)
                     canvas.restore()
                 }
-            } else if (tH > 0f) {
-                drawIntoCanvas { canvas -> canvas.save(); canvas.clipRect(topRect); drawLayer(content); canvas.restore() }
             }
             if (bH > 1f && botEffect != null) {
                 botBlurred.record(this, layoutDirection, IntSize(intW, bIntH)) {
                     translate(top = -botStartY) { drawLayer(content) }
                 }
                 if (botBlurred.renderEffect !== botEffect) botBlurred.renderEffect = botEffect
-                drawIntoCanvas { canvas ->
-                    canvas.saveLayer(botRect, p3)
-                    drawLayer(content)
-                    translate(top = botStartY) {
-                        drawRect(botSharpMask, size = botSize, blendMode = BlendMode.DstOut)
-                    }
-                    canvas.restore()
-                }
                 drawIntoCanvas { canvas ->
                     canvas.saveLayer(botRect, p4)
                     translate(top = botStartY) {
@@ -463,8 +427,6 @@ fun Modifier.ayxEdgeBlurs(
                     }
                     canvas.restore()
                 }
-            } else if (bH > 0f) {
-                drawIntoCanvas { canvas -> canvas.save(); canvas.clipRect(botRect); drawLayer(content); canvas.restore() }
             }
         }
     }
@@ -483,7 +445,7 @@ fun Modifier.ayxBottomBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Mo
  * Style 1 ("new", default): sleek 3-tab frosted glass capsule (Home · Status · Settings) with
  * animated sliding active highlight pill and razor-sharp foreground text/icons.
  * Style 2 ("classic"): minimal 2-tab floating glass pill (Home · Status).
- * Compacts gently while scrolling ([compactProgress]) without ever blurring its own icons/labels.
+ * Compacts gently while scrolling ([compactProgress]) without recomposing or blurring foreground icons.
  */
 @Composable
 fun AyxFloatingNaviBar(
@@ -492,7 +454,7 @@ fun AyxFloatingNaviBar(
     onStatusLongPress: () -> Unit,
     onOpenSettings: () -> Unit = {},
     selectedTab: Int = chatsPage,
-    compactProgress: Float = 0f,
+    compactProgress: () -> Float = { 0f },
     modifier: Modifier = Modifier,
 ) {
     val navStyle by AyxNaviSettings.naviStyle
@@ -500,12 +462,12 @@ fun AyxFloatingNaviBar(
     val selC = MaterialTheme.colorScheme.primary
     val dimC = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.74f)
     val pillAlpha = AyxNaviSettings.pillAlpha()
-    val scale = 1f - compactProgress.coerceIn(0f, 1f) * 0.08f
-    val shiftY = compactProgress.coerceIn(0f, 1f) * 4f
     val motionMod = modifier.graphicsLayer {
+        val p = compactProgress().coerceIn(0f, 1f)
+        val scale = 1f - p * 0.08f
         scaleX = scale
         scaleY = scale
-        translationY = shiftY
+        translationY = p * 4f
     }
 
     if (navStyle == "new") {

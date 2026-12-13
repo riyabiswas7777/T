@@ -44,6 +44,7 @@ fun ExoVideoPlayer(
     showController: Boolean = false,
     onPlayer: (ExoPlayer) -> Unit = {},
     onReady: () -> Unit = {},
+    onFirstFrame: () -> Unit = {},
     onCompletion: () -> Unit = {},
     onError: (String) -> Unit = {},
 ) {
@@ -72,6 +73,9 @@ fun ExoVideoPlayer(
                     override fun onPlaybackStateChanged(state: Int) {
                         if (state == Player.STATE_READY) onReady()
                         if (state == Player.STATE_ENDED) onCompletion()
+                    }
+                    override fun onRenderedFirstFrame() {
+                        onFirstFrame()
                     }
                     override fun onPlayerError(error: PlaybackException) {
                         onError(error.message ?: "playback error")
