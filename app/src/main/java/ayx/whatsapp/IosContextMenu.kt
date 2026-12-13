@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -461,6 +462,11 @@ fun IosContextOverlay(
 
     val statusTopPx = WindowInsets.statusBars.getTop(density).toFloat()
     val navBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+    // Bottom chrome sits above whichever is taller: nav bar (home capsule /
+    // composer) or the keyboard (composer rides on top of the IME). The
+    // clear zone below must cover both, or the type box dims when the
+    // keyboard is open.
+    val bottomInsetPx = maxOf(navBottomPx, WindowInsets.ime.getBottom(density).toFloat())
     val gapPx = with(density) { 10.dp.toPx() }
     val minTopPx = statusTopPx + with(density) { 8.dp.toPx() }
 
@@ -468,7 +474,7 @@ fun IosContextOverlay(
         val anchorPreviewTop = anchor.top - rootWinTop
         val desiredTop = anchorPreviewTop - (if (showTopPill) pillHPx + gapPx else 0f)
         val totalH = (if (showTopPill) pillHPx + gapPx else 0f) + previewHPx + gapPx + menuHPx
-        val maxBottom = (viewportHPx - navBottomPx - with(density) { 12.dp.toPx() }).coerceAtLeast(minTopPx + 120f)
+        val maxBottom = (viewportHPx - bottomInsetPx - with(density) { 12.dp.toPx() }).coerceAtLeast(minTopPx + 120f)
         val clampedPx = desiredTop.coerceAtMost(maxBottom - totalH).coerceAtLeast(minTopPx)
         with(density) { clampedPx.toDp() }
     } else 0.dp
@@ -496,13 +502,16 @@ fun IosContextOverlay(
             Modifier
                 .fillMaxSize()
                 .drawBehind {
-                    // Soft dim that fades out across the header zone
-                    // (status bar + pill) and the nav zone, so no shadow
-                    // band sits over the header — focused item + menu pop
-                    // against a gently dimmed content area only.
-                    val headerZone = statusTopPx + 72.dp.toPx()
-                    val ramp = 72.dp.toPx()
-                    val navZoneTop = size.height - navBottomPx - 72.dp.toPx()
+                    // Chrome stays OUTSIDE the dim, natural and clear:
+                    // header pill + name on top, navigation capsule (home)
+                    // or chat type box (chat) at the bottom. Only the
+                    // middle content dims. Zones measured from real chrome:
+                    // header pill bottom = status+57 (chat) / +52 (home),
+                    // nav capsule top = nav+74, composer top = inset+70 —
+                    // clear zones carry margin past each, then a soft ramp.
+                    val headerZone = statusTopPx + 84.dp.toPx()
+                    val ramp = 56.dp.toPx()
+                    val navZoneTop = size.height - bottomInsetPx - 88.dp.toPx()
                     val fHeader = (headerZone / size.height).coerceIn(0f, 1f)
                     val fDimTop = ((headerZone + ramp) / size.height).coerceIn(fHeader, 1f)
                     val fDimBottom = ((navZoneTop - ramp) / size.height).coerceIn(fDimTop, 1f)
