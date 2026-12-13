@@ -1837,6 +1837,12 @@ private val ayxChatsFirstLoadDone = mutableStateOf(false)
 // data fetch is coalesced inside it. Nothing is removed — it all still
 // runs, just not on top of the first interaction frames.
 private val ayxProcessStartMs = android.os.SystemClock.elapsedRealtime()
+/** True while the Home/Status/Settings pager is moving. Non-urgent network
+ * image loads wait for settle instead of competing with the swipe. */
+private object AyxInteractionGate {
+    @Volatile var pagerScrolling: Boolean = false
+}
+
 private fun ayxBootQuiet(): Boolean =
     android.os.SystemClock.elapsedRealtime() - ayxProcessStartMs < 12_000L
 
@@ -2055,6 +2061,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // Pre-warm StatusScreen right before splash finishes (~550ms into boot) so an immediate
     // left swipe right after splash exits hits an already composed page instead of inflating mid-swipe.
     var bootQuietDone by remember { mutableStateOf(!ayxBootQuiet()) }
+    var homePagerScrolling by remember { mutableStateOf(false) }
+    var chatTransitionUntil by remember { mutableStateOf(0L) }
+    LaunchedEffect(openChat) {
+        // Keep the 1s data poll from landing a full list recomposition in
+        // the middle of the chat open/close slide.
+        chatTransitionUntil = System.currentTimeMillis() + 320L
+    }
     LaunchedEffect(introVisible) {
         if (!bootQuietDone) {
             if (introVisible) delay(550L)
@@ -2470,6 +2483,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 .entries.sortedByDescending { it.value }.take(40).map { it.key }
             for (jid in targets) {
                 if (openChat != null) break
+                while (homePagerScrolling && openChat == null) delay(120L)
+                if (openChat != null) break
                 runCatching { listPresence[jid] = GatewayClient.getPresence(jid) }
                 delay(1500)
             }
@@ -2724,8 +2739,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 // on top of Node/Baileys CPU. Inside the first 12s, fetch
                 // data at most once per 2.5s (latest rev is picked up next
                 // cycle; nothing is lost, messages land <=2.5s later).
-                val fetchDue = !ayxBootQuiet() || chats.isEmpty() || messages.isEmpty() ||
-                    System.currentTimeMillis() - lastDataFetchAt >= 2_500L
+                val interactionBusy = homePagerScrolling ||
+                    System.currentTimeMillis() < chatTransitionUntil
+                val fetchDue = !interactionBusy &&
+                    (!ayxBootQuiet() || chats.isEmpty() || messages.isEmpty() ||
+                    System.currentTimeMillis() - lastDataFetchAt >= 2_500L)
                 if (fetchDue && (status.dataRev == 0 || status.dataRev != lastFetchedDataRev || chats.isEmpty() || messages.isEmpty())) {
                     lastDataFetchAt = System.currentTimeMillis()
                     val msgDeferred = async(Dispatchers.IO) { GatewayClient.getMessagesOrNull() }
@@ -3359,14 +3377,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     AnimatedContent(
         targetState = activeOverlayChat,
         transitionSpec = {
-            val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(225, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
+            val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(185, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
             val tx = if (LookFeelStore.disableAnimations.value) {
                 EnterTransition.None togetherWith ExitTransition.None
             } else if (targetState != null && initialState == null) {
                 // Full-width opaque push slide over live Home screen (zero semi-transparent ghosting/black gap)
                 slideInHorizontally(slideSpec) { it } togetherWith ExitTransition.None
             } else if (targetState == null && initialState != null) {
-                EnterTransition.None togetherWith slideOutHorizontally(tween(205, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it }
+                EnterTransition.None togetherWith slideOutHorizontally(tween(175, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it }
             } else {
                 slideInHorizontally(slideSpec) { it } togetherWith slideOutHorizontally(tween(190)) { -it / 3 }
             }
@@ -3627,7 +3645,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     }
     val scrollCompactState = animateFloatAsState(
         targetValue = if (activeScrollBusy) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium),
         label = "homeChromeCompact",
     )
 
@@ -4047,16 +4065,23 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 else -> {
                     val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
                     val homeBotBlurH = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 98.dp
-                    // Fixed cached blur radii during scroll so GPU RenderEffect never recompiles at 120fps.
+                    val headerPillBlurDp = if (ChatStyle.headerBlurDp.value > 0) (ChatStyle.headerBlurDp.value + 6).dp else 0.dp
+                    val homeTopRadius = maxOf(
+                        if (AyxHeaderSettings.scrollBlur.value) AyxHeaderSettings.radiusDp() else 0.dp,
+                        headerPillBlurDp,
+                    )
+                    // One shared half-res strip per edge feeds every glass
+                    // pill; no progressive overlay copy over sharp rows.
                     Box(
                         Modifier.fillMaxSize().ayxEdgeBlurs(
                             topStripHeight = homeTopBlurH,
-                            topEnabled = chatsPage < 2 && AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value && !introVisible,
-                            topMaxRadius = AyxHeaderSettings.radiusDp(),
+                            topEnabled = openChat == null && chatsPage < 2 && AyxHeaderSettings.floating.value && homeTopRadius.value > 0f && !introVisible,
+                            topMaxRadius = homeTopRadius,
                             bottomStripHeight = homeBotBlurH,
-                            bottomEnabled = chatsPage < 2 && AyxNaviSettings.blurEnabled.value && AyxNaviSettings.radiusDp().value > 0f && !introVisible,
+                            bottomEnabled = openChat == null && chatsPage < 2 && AyxNaviSettings.blurEnabled.value && AyxNaviSettings.radiusDp().value > 0f && !introVisible,
                             bottomMaxRadius = AyxNaviSettings.radiusDp(),
-                            backdropState = if (chatsPage < 2 && !introVisible) homeBackdrop else null,
+                            backdropState = if (openChat == null && chatsPage < 2 && !introVisible) homeBackdrop else null,
+                            overlayEdgeBlur = false,
                         ),
                     ) {
                     ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
@@ -4070,6 +4095,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     listPresence = listPresence,
                     beyondViewport = if (bootQuietDone || chatsPage == 1) 1 else 0,
                     paused = openChat != null,
+                    onPagerScrollingChange = { homePagerScrolling = it },
                     searchMode = searchMode,
                     onSearchQuery = { searchQuery = it },
                     chatListState = homeChatListState,
@@ -4422,7 +4448,7 @@ internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBi
                 // the placeholder shows meanwhile.
                 val disk = withContext(Dispatchers.IO) { ChatPhotos.read(port, normJid) }
                 val bytes = disk ?: run {
-                    while (ayxBootQuiet()) delay(1000L)
+                    while (ayxBootQuiet() || AyxInteractionGate.pagerScrolling) delay(120L)
                     GatewayClient.dpBytesOn(port, normJid)
                 } ?: return null
                 return withContext(Dispatchers.Default) { ChatPhotos.decode(port, normJid, bytes, epoch) }
@@ -5562,7 +5588,11 @@ private fun ChatDetail(
     }
 
     Box(Modifier.fillMaxSize()) {
-      Box(Modifier.fillMaxSize().ayxTopBlur(topClear, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp(), backdropState = LocalAyxChromeBackdrop.current).then(if (menuBlur > 0.dp) Modifier.blur(menuBlur) else Modifier)) {
+      val chatHeaderRadius = maxOf(
+          if (AyxHeaderSettings.scrollBlur.value) AyxHeaderSettings.radiusDp() else 0.dp,
+          if (ChatStyle.headerBlurDp.value > 0) (ChatStyle.headerBlurDp.value + 6).dp else 0.dp,
+      )
+      Box(Modifier.fillMaxSize().ayxTopBlur(topClear, AyxHeaderSettings.floating.value && chatHeaderRadius.value > 0f, chatHeaderRadius, backdropState = LocalAyxChromeBackdrop.current, overlayEdgeBlur = false).then(if (menuBlur > 0.dp) Modifier.blur(menuBlur) else Modifier)) {
         wallpaper?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         // full-bleed column; only bottom (nav bar + keyboard) is inset, top stays under the floating header
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
@@ -6975,7 +7005,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
             if (existing != null) {
                 fetchedPreview = existing
             } else {
-                delay(90L)
+                delay(240L)
                 val loaded = loadPreview(ctx, m)
                 if (loaded != null) {
                     previewCache[name] = loaded
@@ -7245,8 +7275,19 @@ private fun AlbumCell(
 ) {
     val ctx = LocalContext.current
     val name = item.mediaName
-    LaunchedEffect(name) { if (name != null && !previewCache.containsKey(name)) previewCache[name] = loadPreview(ctx, item) }
-    val preview = (name?.let { previewCache[it] }) ?: remember(item.thumb) { decodeThumb(item.thumb) }
+    LaunchedEffect(name) {
+        if (name != null && !previewCache.containsKey(name)) {
+            delay(240L) // let the chat-open slide land before media work
+            previewCache[name] = loadPreview(ctx, item)
+        }
+    }
+    val thumbCached = remember(item.thumb) { AyxThumbCache.peek(item.thumb) }
+    val thumbDecoded by produceState(thumbCached, item.thumb) {
+        if (value == null && !item.thumb.isNullOrEmpty()) {
+            value = AyxThumbCache.decodeAsync(item.thumb)
+        }
+    }
+    val preview = (name?.let { previewCache[it] }) ?: thumbDecoded
     Box(modifier.clip(uiShapeFor(8)).background(Color.Black.copy(alpha = 0.25f))
         .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick, onLongClick = onLongClick),
         contentAlignment = Alignment.Center) {
@@ -11463,7 +11504,7 @@ private fun NewChatScreen(contacts: List<DeviceContact>, loading: Boolean, dpCac
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, pickerOpen: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}, listPresence: Map<String, GatewayClient.Presence> = emptyMap(), beyondViewport: Int = 1, paused: Boolean = false, onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}, statusListState: LazyListState = rememberLazyListState(), navStyle: String = "classic", settingsStatus: GatewayClient.Status = GatewayClient.Status(), onOpenSettingsPage: (String) -> Unit = {}) {
+private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, pickerOpen: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}, listPresence: Map<String, GatewayClient.Presence> = emptyMap(), beyondViewport: Int = 1, paused: Boolean = false, onPagerScrollingChange: (Boolean) -> Unit = {}, onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}, statusListState: LazyListState = rememberLazyListState(), navStyle: String = "classic", settingsStatus: GatewayClient.Status = GatewayClient.Status(), onOpenSettingsPage: (String) -> Unit = {}) {
     val pageCount = if (navStyle == "new") 3 else 2
     val clampedPage = page.coerceIn(0, pageCount - 1)
     val pager = rememberPagerState(initialPage = clampedPage) { pageCount }
@@ -11476,6 +11517,21 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
     // bottom-nav tap (page) ↔ swipe (pager) stay in sync without canceling user fling mid-swipe.
     val latestClamped by rememberUpdatedState(clampedPage)
     val latestOnPageChange by rememberUpdatedState(onPageChange)
+    val latestOnPagerScrollingChange by rememberUpdatedState(onPagerScrollingChange)
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling ->
+                AyxInteractionGate.pagerScrolling = scrolling
+                latestOnPagerScrollingChange(scrolling)
+            }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            AyxInteractionGate.pagerScrolling = false
+            latestOnPagerScrollingChange(false)
+        }
+    }
     LaunchedEffect(pager) {
         snapshotFlow { if (!pager.isScrollInProgress) pager.currentPage else -1 }
             .filter { it >= 0 }
@@ -11490,7 +11546,7 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
         } else if (!pager.isScrollInProgress && pager.currentPage != clampedPage) {
             pager.animateScrollToPage(
                 page = clampedPage,
-                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
             )
         }
     }
@@ -11515,7 +11571,7 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
     val homePagerFling = PagerDefaults.flingBehavior(
         state = pager,
         pagerSnapDistance = PagerSnapDistance.atMost(1),
-        snapAnimationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        snapAnimationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
     )
     HorizontalPager(
         state = pager,
