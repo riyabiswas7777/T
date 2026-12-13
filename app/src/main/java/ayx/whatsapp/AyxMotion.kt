@@ -1,6 +1,7 @@
 package ayx.whatsapp
 
 import android.provider.Settings
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -10,6 +11,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -96,6 +98,32 @@ fun Modifier.ayxPressClick(
     val src = remember { MutableInteractionSource() }
     this.ayxPress(src, pressedScale, pressedAlpha)
         .combinedClickable(interactionSource = src, indication = null, onClick = onClick, onLongClick = onLongClick)
+}
+
+/**
+ * Tasteful first-appearance motion for chrome/settings surfaces.
+ * GraphicsLayer-only (alpha + tiny rise + scale): no relayout, no blur,
+ * no delayed visibility. Honors both animation-off settings.
+ */
+fun Modifier.ayxAppear(
+    risePx: Float = 18f,
+    initialScale: Float = 0.99f,
+): Modifier = composed {
+    val ctx = LocalContext.current
+    val reduced = AyxMotion.isReducedMotion(ctx) || LookFeelStore.disableAnimations.value
+    if (reduced) return@composed this
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        progress.animateTo(1f, tween(190, easing = AyxMotion.EaseOutStrong))
+    }
+    graphicsLayer {
+        val t = progress.value
+        alpha = t
+        translationY = (1f - t) * risePx
+        val s = initialScale + (1f - initialScale) * t
+        scaleX = s
+        scaleY = s
+    }
 }
 
 /** v308: FAB with iOS-style press-down scale (0.92 small / 0.95 regular). */
