@@ -3,7 +3,6 @@ package ayx.whatsapp
 import android.os.Build
 import android.view.Gravity
 import android.view.WindowManager
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -71,7 +70,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -308,7 +306,7 @@ fun MyStatusSheet(
     var menuStatus by remember { mutableStateOf<GatewayClient.StatusItem?>(null) }
     var menuAnchor by remember { mutableStateOf<Rect?>(null) }
     val sheetHaptics = LocalHapticFeedback.current
-    val sheetBlurDp by animateDpAsState(if (menuStatus != null) 18.dp else 0.dp, label = "myStatusMenuBlur")
+    // Long-press background = progressive focus blur (AyxLongPressBlur).
 
     LaunchedEffect(Unit) {
         runCatching { GatewayClient.syncStatusUploadsFromGateway() }
@@ -361,7 +359,6 @@ fun MyStatusSheet(
                 LazyColumn(
                     Modifier
                         .fillMaxSize()
-                        .then(if (sheetBlurDp > 0.dp) Modifier.blur(sheetBlurDp) else Modifier)
                         .ayxChromeBlur(
                             anchors = sheetAnchors,
                             topEnabled = blurEnabled,

@@ -24,6 +24,10 @@ object ChatStyle {
     // C. Full-width header background blur (Home + individual chat +
     //    status-bar area + shared pager header), ending at the pill centre.
     val headerBackgroundBlurDp = mutableStateOf(32)
+    // D. Long-press context menu background: progressive blur of the
+    //    content behind the focused item/menu (halka near the item,
+    //    deep away; header/nav/composer stay sharp). 0 = off.
+    val longPressBlurDp = mutableStateOf(32)
     val headerBackgroundEnabled = mutableStateOf(true)
     // Legacy mirrors, kept only so older call sites / persisted values
     // keep working. blurDp mirrors the rounded-box strength (the old
@@ -143,6 +147,9 @@ object ChatStyle {
         } else {
             legacyEffective(legacyNavStored)
         }
+        longPressBlurDp.value = if (prefs!!.contains("longPressBlurDp")) {
+            normalizeStyleBlurDp(prefs!!.getInt("longPressBlurDp", 32))
+        } else 32
         syncLegacyBlurMirrors()
         persistStyleBlur()
         inputBarAlphaPct.value = prefs!!.getInt("inputBarAlphaPct", 35).coerceIn(10, 100)
@@ -184,6 +191,7 @@ object ChatStyle {
             ?.putInt("navigationBlurDp", navigationBlurDp.value)
             ?.putInt("roundedBoxBlurDp", roundedBoxBlurDp.value)
             ?.putInt("headerBackgroundBlurDp", headerBackgroundBlurDp.value)
+            ?.putInt("longPressBlurDp", longPressBlurDp.value)
             ?.putInt("blurDp", roundedBoxBlurDp.value)
             ?.putInt("headerBlur", roundedBoxBlurDp.value)
             ?.putInt("scrollBlurDp", roundedBoxBlurDp.value)
@@ -219,11 +227,18 @@ object ChatStyle {
         persistStyleBlur()
     }
 
-    /** Reset all three Style Blur strengths to the 32dp frost default. */
+    /** Long Press Blur: context-menu background only. */
+    fun setLongPressBlurDp(dp: Int) {
+        longPressBlurDp.value = normalizeStyleBlurDp(dp)
+        persistStyleBlur()
+    }
+
+    /** Reset all Style Blur strengths to the 32dp frost default. */
     fun resetStyleBlur() {
         navigationBlurDp.value = 32
         roundedBoxBlurDp.value = 32
         headerBackgroundBlurDp.value = 32
+        longPressBlurDp.value = 32
         syncLegacyBlurMirrors()
         persistStyleBlur()
     }

@@ -441,11 +441,23 @@ fun IosContextOverlay(
 
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shown = true }
+    // Long-press background blur: the REAL content behind this dialog
+    // progressive-blurs (AyxLongPressBlur -> ayxChromeBlur), same
+    // cross-fade as the header blur — halka near the focused item,
+    // deep away, starting at the header/nav text centre lines.
+    // Header name, type box and navigation are siblings above the
+    // content, so they stay sharp; this dialog only floats the
+    // preview copy + menu over the blurred content.
+    androidx.compose.runtime.DisposableEffect(anchor) {
+        if (anchor != null) AyxLongPressBlur.show(anchor.center.y)
+        onDispose { AyxLongPressBlur.hide() }
+    }
     val pop by animateFloatAsState(
         targetValue = if (shown) 1f else 0f,
         animationSpec = spring(dampingRatio = 0.85f, stiffness = 460f),
         label = "iosCtxPop",
     )
+    SideEffect { AyxLongPressBlur.progress = pop.coerceIn(0f, 1f) }
     fun stag(start: Float, end: Float): Float = ((pop - start) / (end - start)).coerceIn(0f, 1f)
     val pillP = stag(0f, 0.58f)
     val copyP = stag(0.08f, 0.78f)
@@ -490,14 +502,18 @@ fun IosContextOverlay(
                 w.setDimAmount(0f)
                 // No FLAG_BLUR_BEHIND: window blur covers the whole window
                 // including status bar + header, which read as a dark band
-                // over the header. The gradient scrim below dims only the
-                // content area and leaves header/nav zones natural.
+                // over the header. The background blur is the progressive
+                // focus blur on the real content (AyxLongPressBlur); the
+                // light scrim below only adds focus dim in the middle.
                 if (Build.VERSION.SDK_INT >= 31) {
                     w.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                 }
             }
         }
-        val scrimMax = (if (anchored) 0.38f else 0.44f) * pop.coerceIn(0f, 1f)
+        // Light focus dim only — the asal background effect is the
+        // progressive blur; when Long Press Blur is Off this still
+        // separates the menu from the sharp content.
+        val scrimMax = (if (anchored) 0.16f else 0.22f) * pop.coerceIn(0f, 1f)
         Box(
             Modifier
                 .fillMaxSize()
