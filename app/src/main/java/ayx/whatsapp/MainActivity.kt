@@ -11396,8 +11396,8 @@ private fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(backendCfg?.about?.title?.ifEmpty { APP_NAME } ?: APP_NAME, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             Text(backendCfg?.about?.subtitle?.ifEmpty { "Version $ver" } ?: "Version $ver", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(backendCfg?.about?.body?.ifEmpty { "The WhatsApp gateway runs on your phone. See Privacy Policy below for the data AyX and optional services receive." }
-                ?: "The WhatsApp gateway runs on your phone. See Privacy Policy below for the data AyX and optional services receive.",
+            // Body stays original in-app (backend about.body ignored on purpose).
+            Text("The WhatsApp gateway runs on your phone. See Privacy Policy below for the data AyX and optional services receive.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -11406,7 +11406,7 @@ private fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
 
     StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(AyxHere.aboutHey, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text(backendCfg?.about?.greeting?.ifEmpty { AyxHere.aboutHey } ?: AyxHere.aboutHey, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         }
     }
 

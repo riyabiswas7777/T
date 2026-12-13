@@ -186,7 +186,7 @@ object AyxSync {
         val website: String = "", val privacyPolicy: String = "",
     )
     data class AboutConfig(
-        val title: String = "", val subtitle: String = "", val body: String = "",
+        val title: String = "", val subtitle: String = "", val body: String = "", val greeting: String = "",
     )
     data class AppConfig(
         val dpUrl: String, val aboutUrl: String, val feedbackEnabled: Boolean,
@@ -256,6 +256,7 @@ object AyxSync {
                     title = cleanStr(it, "title"),
                     subtitle = cleanStr(it, "subtitle"),
                     body = cleanStr(it, "body"),
+                    greeting = cleanStr(it, "greeting"),
                 )
             },
         )
