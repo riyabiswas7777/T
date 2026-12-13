@@ -2049,6 +2049,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // an attachment staged in one chat must NEVER follow you into another chat → drop it whenever the open chat changes
     LaunchedEffect(openChat) { pendingMedia = null; sendViewOnce = false; pendingBatch = emptyList() }
     var chatsPage by remember { mutableStateOf(0) }
+    // Continuous pager position for the floating Navi. ChatsWithStatus
+    // writes currentPage + offsetFraction here; the Navi reads it only in
+    // layout/draw phase, so swipe tracking does not recompose the app.
+    val homePagerPosition = remember { mutableFloatStateOf(0f) }
     var preSettingsTab by remember { mutableStateOf(0) }
     val activeNaviStyle = AyxNaviSettings.naviStyle.value
     LaunchedEffect(activeNaviStyle) {
@@ -3381,12 +3385,18 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             val tx = if (LookFeelStore.disableAnimations.value) {
                 EnterTransition.None togetherWith ExitTransition.None
             } else if (targetState != null && initialState == null) {
-                // Full-width opaque push slide over live Home screen (zero semi-transparent ghosting/black gap)
-                slideInHorizontally(slideSpec) { it } togetherWith ExitTransition.None
+                // Full-width opaque push slide over live Home screen, with
+                // only a whisper of scale depth (no fade/ghosting).
+                (slideInHorizontally(slideSpec) { it } +
+                    scaleIn(tween(185, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), initialScale = 0.992f)) togetherWith ExitTransition.None
             } else if (targetState == null && initialState != null) {
-                EnterTransition.None togetherWith slideOutHorizontally(tween(175, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it }
+                EnterTransition.None togetherWith
+                    (slideOutHorizontally(tween(175, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it } +
+                        scaleOut(tween(175, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), targetScale = 0.992f))
             } else {
-                slideInHorizontally(slideSpec) { it } togetherWith slideOutHorizontally(tween(190)) { -it / 3 }
+                (slideInHorizontally(slideSpec) { it } +
+                    scaleIn(tween(185, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), initialScale = 0.992f)) togetherWith
+                    slideOutHorizontally(tween(190)) { -it / 3 }
             }
             tx.using(SizeTransform(clip = false) { _, _ -> snap() })
         },
@@ -3766,7 +3776,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
                             }
                         else if (isSessionActive && myJid != null)
-                            Box(Modifier.size(44.dp).clip(CircleShape).clickable { screen = "profile" }) { Avatar(myJid!!, "Me", dpCache, 44.dp, retry = true) }
+                            Box(Modifier.size(44.dp).clip(CircleShape).ayxPressClick(pressedScale = 0.93f, onClick = { screen = "profile" })) { Avatar(myJid!!, "Me", dpCache, 44.dp, retry = true) }
                         else Spacer(Modifier.size(1.dp))
                     },
                     center = {
@@ -3906,7 +3916,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
                         }
                     else if (isSessionActive && myJid != null)
-                        Box(Modifier.padding(start = 10.dp).clip(CircleShape).clickable { screen = "profile" }) { Avatar(myJid!!, "Me", dpCache, 34.dp) }
+                        Box(Modifier.padding(start = 10.dp).clip(CircleShape).ayxPressClick(pressedScale = 0.93f, onClick = { screen = "profile" })) { Avatar(myJid!!, "Me", dpCache, 34.dp) }
                 },
                 actions = {
                     if (isSessionActive && screen == "chats" && !(AyxNaviSettings.naviStyle.value == "new" && chatsPage == 2)) {
@@ -4065,23 +4075,23 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 else -> {
                     val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
                     val homeBotBlurH = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 98.dp
-                    val headerPillBlurDp = if (ChatStyle.headerBlurDp.value > 0) (ChatStyle.headerBlurDp.value + 6).dp else 0.dp
-                    val homeTopRadius = maxOf(
-                        if (AyxHeaderSettings.scrollBlur.value) AyxHeaderSettings.radiusDp() else 0.dp,
-                        headerPillBlurDp,
-                    )
-                    // One shared half-res strip per edge feeds every glass
-                    // pill; no progressive overlay copy over sharp rows.
+                    // Original blur: top progressive strip uses the scroll
+                    // radius, bottom strip + Navi capsule use the Navi
+                    // radius, and header pills keep their own radius.
+                    // Recording pauses while a chat covers Home.
                     Box(
                         Modifier.fillMaxSize().ayxEdgeBlurs(
                             topStripHeight = homeTopBlurH,
-                            topEnabled = openChat == null && chatsPage < 2 && AyxHeaderSettings.floating.value && homeTopRadius.value > 0f && !introVisible,
-                            topMaxRadius = homeTopRadius,
+                            topEnabled = openChat == null && chatsPage < 2 && AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value && !introVisible,
+                            topMaxRadius = AyxHeaderSettings.radiusDp(),
                             bottomStripHeight = homeBotBlurH,
                             bottomEnabled = openChat == null && chatsPage < 2 && AyxNaviSettings.blurEnabled.value && AyxNaviSettings.radiusDp().value > 0f && !introVisible,
                             bottomMaxRadius = AyxNaviSettings.radiusDp(),
                             backdropState = if (openChat == null && chatsPage < 2 && !introVisible) homeBackdrop else null,
-                            overlayEdgeBlur = false,
+                            backdropCaptureEnabled = openChat == null && chatsPage < 2 && !introVisible && (
+                                (AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value && ChatStyle.headerBlurDp.value > 0) ||
+                                    (AyxNaviSettings.blurEnabled.value && AyxNaviSettings.radiusDp().value > 0f)
+                                ),
                         ),
                     ) {
                     ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
@@ -4096,6 +4106,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     beyondViewport = if (bootQuietDone || chatsPage == 1) 1 else 0,
                     paused = openChat != null,
                     onPagerScrollingChange = { homePagerScrolling = it },
+                    onPagerPositionChange = { homePagerPosition.floatValue = it },
                     searchMode = searchMode,
                     onSearchQuery = { searchQuery = it },
                     chatListState = homeChatListState,
@@ -4199,6 +4210,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         },
                         onStatusLongPress = { ytLoginOpen = true },
                         compactProgress = { if (screen == "chats" && chatsPage < 2) scrollCompactState.value else 0f },
+                        pagerPositionState = homePagerPosition,
                     )
                 }
             }
@@ -4738,12 +4750,14 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
             // but nothing ever waits before appearing.
             AyxFadeInListItem(key = "$homeMountKey:${entry.jid}", index = itemIndex, delayMs = 0) {
             val rowCoords = remember(entry.jid) { arrayOfNulls<LayoutCoordinates>(1) }
+            val rowPressSource = remember(entry.jid) { MutableInteractionSource() }
             Row(
                 Modifier.fillMaxWidth()
                     .onGloballyPositioned { rowCoords[0] = it }
                     .then(rowCard)
+                    .ayxPress(rowPressSource, pressedScale = 0.985f)
                     .combinedClickable(
-                        interactionSource = remember { MutableInteractionSource() },
+                        interactionSource = rowPressSource,
                         indication = null,
                         onClick = { onOpen(entry.jid) },
                         onLongClick = {
@@ -5588,11 +5602,16 @@ private fun ChatDetail(
     }
 
     Box(Modifier.fillMaxSize()) {
-      val chatHeaderRadius = maxOf(
-          if (AyxHeaderSettings.scrollBlur.value) AyxHeaderSettings.radiusDp() else 0.dp,
-          if (ChatStyle.headerBlurDp.value > 0) (ChatStyle.headerBlurDp.value + 6).dp else 0.dp,
-      )
-      Box(Modifier.fillMaxSize().ayxTopBlur(topClear, AyxHeaderSettings.floating.value && chatHeaderRadius.value > 0f, chatHeaderRadius, backdropState = LocalAyxChromeBackdrop.current, overlayEdgeBlur = false).then(if (menuBlur > 0.dp) Modifier.blur(menuBlur) else Modifier)) {
+      Box(
+          Modifier.fillMaxSize().ayxTopBlur(
+              topClear,
+              AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value,
+              AyxHeaderSettings.radiusDp(),
+              backdropState = LocalAyxChromeBackdrop.current,
+              backdropCaptureEnabled = AyxHeaderSettings.floating.value &&
+                  AyxHeaderSettings.scrollBlur.value && ChatStyle.headerBlurDp.value > 0,
+          ).then(if (menuBlur > 0.dp) Modifier.blur(menuBlur) else Modifier),
+      ) {
         wallpaper?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         // full-bleed column; only bottom (nav bar + keyboard) is inset, top stays under the floating header
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
@@ -7478,7 +7497,7 @@ private fun SettingsHome(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "hdr") {
-            Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.ayxAppear(risePx = 14f).fillMaxWidth().padding(start = 8.dp, top = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(72.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
                     AyxIcon(Icons.Filled.Settings, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
                 }
@@ -7490,11 +7509,11 @@ private fun SettingsHome(
             }
         }
         item(key = "status") {
-            StatusCard(status)
+            Box(Modifier.ayxAppear(risePx = 16f)) { StatusCard(status) }
         }
         item(key = "rows") {
             Spacer(Modifier.height(2.dp))
-            StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+            StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.ayxAppear(risePx = 18f).fillMaxWidth()) {
                 Column(Modifier.padding(vertical = 4.dp, horizontal = 12.dp)) {
                     SettingsHomeRow(Icons.Filled.Tune, CAT_GENERAL, "General", "Online, privacy and messages") { onOpen("general") }
                     UiDivider()
@@ -7679,7 +7698,10 @@ internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() ->
     // title in titleSmall semibold (not uppercase) in the accent tone.
     // One edit here upgrades every settings page at once.
     val compact = LookFeelStore.compactMode.value
-    Column(verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 6.dp)) {
+    Column(
+        modifier = Modifier.ayxAppear(risePx = 16f),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 6.dp),
+    ) {
         Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp))
         StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
@@ -11504,7 +11526,7 @@ private fun NewChatScreen(contacts: List<DeviceContact>, loading: Boolean, dpCac
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, pickerOpen: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}, listPresence: Map<String, GatewayClient.Presence> = emptyMap(), beyondViewport: Int = 1, paused: Boolean = false, onPagerScrollingChange: (Boolean) -> Unit = {}, onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}, statusListState: LazyListState = rememberLazyListState(), navStyle: String = "classic", settingsStatus: GatewayClient.Status = GatewayClient.Status(), onOpenSettingsPage: (String) -> Unit = {}) {
+private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, pickerOpen: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}, listPresence: Map<String, GatewayClient.Presence> = emptyMap(), beyondViewport: Int = 1, paused: Boolean = false, onPagerScrollingChange: (Boolean) -> Unit = {}, onPagerPositionChange: (Float) -> Unit = {}, onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}, statusListState: LazyListState = rememberLazyListState(), navStyle: String = "classic", settingsStatus: GatewayClient.Status = GatewayClient.Status(), onOpenSettingsPage: (String) -> Unit = {}) {
     val pageCount = if (navStyle == "new") 3 else 2
     val clampedPage = page.coerceIn(0, pageCount - 1)
     val pager = rememberPagerState(initialPage = clampedPage) { pageCount }
@@ -11518,6 +11540,16 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
     val latestClamped by rememberUpdatedState(clampedPage)
     val latestOnPageChange by rememberUpdatedState(onPageChange)
     val latestOnPagerScrollingChange by rememberUpdatedState(onPagerScrollingChange)
+    val latestOnPagerPositionChange by rememberUpdatedState(onPagerPositionChange)
+    LaunchedEffect(pager, pageCount) {
+        // Continuous position for the floating Navi indicator. This is
+        // deliberately separate from the settled-page callback below:
+        // the indicator must track the finger, not jump after settle.
+        snapshotFlow {
+            (pager.currentPage + pager.currentPageOffsetFraction)
+                .coerceIn(0f, (pageCount - 1).coerceAtLeast(0).toFloat())
+        }.collect { position -> latestOnPagerPositionChange(position) }
+    }
     LaunchedEffect(pager) {
         snapshotFlow { pager.isScrollInProgress }
             .distinctUntilChanged()
@@ -11958,11 +11990,13 @@ private fun StatusRow(
     val latest = list.maxByOrNull { it.ts } ?: list.first()
     val isAdmin = sender == AyxSync.AYX_ADMIN_SENDER
     val rowCoords = remember(sender) { arrayOfNulls<LayoutCoordinates>(1) }
+    val rowPressSource = remember(sender) { MutableInteractionSource() }
     Row(
         Modifier.fillMaxWidth()
             .onGloballyPositioned { rowCoords[0] = it }
+            .ayxPress(rowPressSource, pressedScale = 0.985f)
             .combinedClickable(
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = rowPressSource,
                 indication = null,
                 onClick = { onOpen(latest) },
                 onLongClick = if (isAdmin) null else ({ onLongPress(sender, rowCoords[0]?.takeIf { c -> c.isAttached }?.boundsInWindow()) }),
