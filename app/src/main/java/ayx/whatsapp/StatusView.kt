@@ -61,6 +61,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -351,6 +352,7 @@ fun MyStatusSheet(
         val dividerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
         val subtitleText = "${sorted.size} uploaded · $totalViews ${if (totalViews == 1) "view" else "views"}"
 
+        val sheetAnchors = rememberAyxBlurAnchors()
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
@@ -360,7 +362,12 @@ fun MyStatusSheet(
                     Modifier
                         .fillMaxSize()
                         .then(if (sheetBlurDp > 0.dp) Modifier.blur(sheetBlurDp) else Modifier)
-                        .ayxTopBlur(headerHeight, blurEnabled, ayxHeaderBackgroundBlurRadiusDp(), centerFromTop = statusTopPad + 30.dp, backdropBackground = MaterialTheme.colorScheme.background),
+                        .ayxChromeBlur(
+                            anchors = sheetAnchors,
+                            topEnabled = blurEnabled,
+                            topRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                            backdropBackground = MaterialTheme.colorScheme.background,
+                        ),
                     contentPadding = PaddingValues(
                         top = headerHeight + 8.dp,
                         bottom = navBottomPad + 24.dp,
@@ -639,6 +646,7 @@ fun MyStatusSheet(
 
                 // Floating glass header matching MainActivity's app header style
                 if (floatingHdr) {
+                    CompositionLocalProvider(LocalAyxBlurAnchors provides sheetAnchors) {
                     AyxFloatingHeader(
                         leading = {
                             AyxGlassCircle(onClick = onClose) {
@@ -672,6 +680,7 @@ fun MyStatusSheet(
                             }
                         },
                     )
+                    }
                 } else {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.85f),

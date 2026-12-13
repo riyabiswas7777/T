@@ -260,6 +260,7 @@ fun AyxSupportChatHeader(
                     Modifier
                         .weight(1f)
                         .height(44.dp)
+                        .then(LocalAyxBlurAnchors.current?.let { Modifier.ayxTopAnchor(it) } ?: Modifier)
                         .ayxGlass(RoundedCornerShape(24.dp))
                         .padding(horizontal = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -458,30 +459,18 @@ fun AyxSupportChatScreen(
     BackHandler(onBack = onBack)
 
     val topClear = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp
-    // Composer bottom-blur anchor (same geometry as ChatDetail): 64dp
-    // card + 6dp padding over the ime/nav inset → message text center
-    // line at inset+38dp, card bottom edge 32dp below it.
-    val composerBottomInset = WindowInsets.ime.union(WindowInsets.navigationBars)
-        .asPaddingValues().calculateBottomPadding()
     val accentColor = MaterialTheme.colorScheme.primary
     val glareLambda: () -> Float = { listState.firstVisibleItemIndex * 0.35f + listState.firstVisibleItemScrollOffset * 0.004f }
 
     Box(Modifier.fillMaxSize()) {
         Box(
-            Modifier.fillMaxSize().ayxEdgeBlurs(
-                topStripHeight = topClear,
+            Modifier.fillMaxSize().ayxChromeBlur(
+                anchors = LocalAyxBlurAnchors.current ?: rememberAyxBlurAnchors(),
                 topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
-                topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
-                // Header text center line: header Box top padding 8 +
-                // Row vertical padding 5 + 44dp pill/2 = status+35.
-                topCenterFromTop = WindowInsets.statusBars.asPaddingValues()
-                    .calculateTopPadding() + 35.dp,
-                // Composer bottom gradient, same as ChatDetail/Navi.
-                bottomStripHeight = composerBottomInset + 98.dp,
+                topRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                // Composer bottom zone mirrors the Navi bar.
                 bottomEnabled = ChatStyle.navigationBlurDp.value > 0,
-                bottomMaxRadius = ayxNavigationBlurRadiusDp(),
-                bottomCenterFromBottom = composerBottomInset + 38.dp,
-                bottomBoxEdgeOffset = 32.dp,
+                bottomRadius = ayxNavigationBlurRadiusDp(),
                 backdropState = LocalAyxChromeBackdrop.current,
                 backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 ||
                     ChatStyle.roundedBoxBlurDp.value > 0 ||
@@ -571,6 +560,13 @@ fun AyxSupportChatScreen(
                         ) { AyxIcon(Icons.Filled.KeyboardArrowDown, "jump to latest") }
                     }
 
+                }
+            }
+        }
+
+        // Composer sibling above the progressive-blur container
+        // (never inside it) so the type box stays sharp.
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
                     // Bottom floating composer matching ChatDetail identically.
                     // Feedback OFF (live backend config) -> unavailable bar.
                     if (AyxSync.feedbackUnavailable.value) {
@@ -642,7 +638,9 @@ fun AyxSupportChatScreen(
                             }
                         }
                         val composerTextStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 19.sp)
-                        val textField: @Composable (Modifier) -> Unit = { mod ->
+                        val composerAnchors = LocalAyxBlurAnchors.current
+                        val textField: @Composable (Modifier) -> Unit = { rawMod ->
+                            val mod = if (composerAnchors != null) rawMod.ayxBottomAnchor(composerAnchors) else rawMod
                             if (TextAnimSettings.enabled.value) {
                                 AnimatedComposerField(
                                     value = draft,
@@ -727,8 +725,6 @@ fun AyxSupportChatScreen(
                             }
                         }
                     }
-                }
-            }
         }
 
         AyxSupportChatHeader(

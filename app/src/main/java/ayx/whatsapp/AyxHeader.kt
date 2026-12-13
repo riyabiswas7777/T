@@ -56,15 +56,12 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -89,11 +86,11 @@ import kotlin.math.roundToInt
  * the scroll blur under it, from the user's Revolut reference video. All
  * original code. Settings: Settings -> Chat style -> "Floating header".
  *
- * Scroll blur technique (no library): the screen content is recorded once
- * into a GraphicsLayer, drawn normally, then drawn again through a blur
- * RenderEffect only inside the strip under the header and faded out with a
- * gradient mask (two passes, soft + strong, so it reads as progressive).
- * Needs API 31+ (RenderEffect); older devices just get the normal content.
+ * Edge blur: AyxProgressiveBlur.kt (progressive, anchored on the pill /
+ * nav-label text centre lines, BlendMode.Plus cross-fade, no glow).
+ * This file keeps the glass pieces, their Rounded Box backdrop frost
+ * and the ayxChromeBlur wiring. Needs API 31+ (RenderEffect); older
+ * devices just get the normal sharp content.
  */
 /** Default Style Blur strength: the established hard-frost reference. */
 const val AYX_HARD_BLUR_DP = 32
@@ -211,88 +208,46 @@ object AyxNaviSettings {
  */
 class AyxChromeBackdropState {
     /**
-     * Bumped when the bound layers/geometry change. The Home header lives in
-     * the Scaffold topBar and can draw BEFORE the content below it records
+     * Bumped when the bound layer changes. The Home header lives in the
+     * Scaffold topBar and can draw BEFORE the content below it records
      * and binds this backdrop; without an observable version it kept the
-     * first (empty) backdrop and the sharp list showed through the pill —
-     * the Status screenshot bug. Pill draw reads this in the draw phase, so
-     * the first real bind invalidates the pill and it redraws hard-blurred.
+     * first (empty) backdrop and the sharp list showed through the pill.
+     * Pill draw reads this in the draw phase, so the first real bind
+     * invalidates the pill and it redraws frosted.
      */
     val version = mutableIntStateOf(0)
     var contentLayer: GraphicsLayer? = null
-    // Original progressive edge-blur strips, recorded at half resolution.
-    // A pill may sample a strip only when its requested radius is exactly
-    // the strip radius; otherwise it records its own half-resolution slice
-    // at the original per-pill radius. This preserves the pre-#131 look
-    // while avoiding duplicate work where the result is visually identical.
-    var topBlurLayer: GraphicsLayer? = null
-    var bottomBlurLayer: GraphicsLayer? = null
     var originX: Float = 0f
     var originY: Float = 0f
-    var topStripHeightPx: Float = 0f
-    var bottomStartYPx: Float = 0f
-    var topBlurRadiusDp: Float = 0f
-    var bottomBlurRadiusDp: Float = 0f
-    // Record scale of each strip layer (0.25 / 0.5); pills scale back up
-    // by 1/scale when sampling a pre-blurred strip.
-    var topStripScale: Float = 0.5f
-    var bottomStripScale: Float = 0.5f
     // Bumped on every content re-record; a pill's own backdrop slice is
     // only re-recorded when this (or its relative position) changes.
     var contentGeneration: Int = 0
     var ready: Boolean = false
 
-    fun bind(
-        layer: GraphicsLayer?,
-        topBlur: GraphicsLayer? = null,
-        bottomBlur: GraphicsLayer? = null,
-        topStripHeightPx: Float = 0f,
-        bottomStartYPx: Float = 0f,
-        topBlurRadiusDp: Float = 0f,
-        bottomBlurRadiusDp: Float = 0f,
-        topStripScale: Float = 0.5f,
-        bottomStripScale: Float = 0.5f,
-    ) {
-        val changed = contentLayer !== layer ||
-            topBlurLayer !== topBlur ||
-            bottomBlurLayer !== bottomBlur ||
-            this.topStripHeightPx != topStripHeightPx ||
-            this.bottomStartYPx != bottomStartYPx ||
-            this.topBlurRadiusDp != topBlurRadiusDp ||
-            this.bottomBlurRadiusDp != bottomBlurRadiusDp ||
-            this.topStripScale != topStripScale ||
-            this.bottomStripScale != bottomStripScale ||
-            ready != (layer != null)
+    fun bind(layer: GraphicsLayer?) {
+        val changed = contentLayer !== layer || ready != (layer != null)
         contentLayer = layer
-        topBlurLayer = topBlur
-        bottomBlurLayer = bottomBlur
-        this.topStripHeightPx = topStripHeightPx
-        this.bottomStartYPx = bottomStartYPx
-        this.topBlurRadiusDp = topBlurRadiusDp
-        this.bottomBlurRadiusDp = bottomBlurRadiusDp
-        this.topStripScale = topStripScale
-        this.bottomStripScale = bottomStripScale
         ready = layer != null
         if (changed) version.intValue++
     }
 
     fun clear() {
-        val changed = ready || contentLayer != null || topBlurLayer != null || bottomBlurLayer != null
+        val changed = ready || contentLayer != null
         ready = false
         contentLayer = null
-        topBlurLayer = null
-        bottomBlurLayer = null
-        topStripHeightPx = 0f
-        bottomStartYPx = 0f
-        topBlurRadiusDp = 0f
-        bottomBlurRadiusDp = 0f
-        topStripScale = 0.5f
-        bottomStripScale = 0.5f
         if (changed) version.intValue++
     }
 }
 
 val LocalAyxChromeBackdrop = compositionLocalOf<AyxChromeBackdropState?> { null }
+
+/**
+ * Progressive-blur anchors for the current screen (header pill centre +
+ * nav label / composer text centre). Provided alongside the backdrop
+ * state; AyxGlassPill and the Navi label register themselves, chat
+ * headers/composers register explicitly.
+ */
+val LocalAyxBlurAnchors = compositionLocalOf<AyxBlurAnchors?> { null }
 
 @Composable
 fun rememberAyxChromeBackdropState(): AyxChromeBackdropState = remember { AyxChromeBackdropState() }
@@ -372,89 +327,52 @@ fun Modifier.ayxGlassBackdrop(
             runCatching {
                 // Pill bounds relative to the backdrop capture origin.
                 val relTop = myPos[1] - state.originY
-                val relBottom = relTop + h
-                val topStrip = state.topBlurLayer
-                val bottomStrip = state.bottomBlurLayer
-                when {
-                    // A pre-blurred edge strip may be reused ONLY when the
-                    // radius matches exactly AND the recorded strip covers
-                    // the pill's entire height. A different rounded-box
-                    // strength records its own cropped slice from the
-                    // original backdrop — never a reused strip blurred at
-                    // another radius, never double blur.
-                    topStrip != null &&
-                        abs(state.topBlurRadiusDp - blurRadiusDp.value) < 0.01f &&
-                        relTop >= -1f && relBottom <= state.topStripHeightPx + 1f -> {
-                        clipRect(0f, 0f, w, h) {
-                            translate(left = state.originX - myPos[0], top = state.originY - myPos[1]) {
-                                val up = 1f / state.topStripScale
-                                scale(up, up, Offset.Zero) { drawLayer(topStrip) }
-                            }
-                        }
-                    }
-                    bottomStrip != null &&
-                        abs(state.bottomBlurRadiusDp - blurRadiusDp.value) < 0.01f &&
-                        relTop >= state.bottomStartYPx - 1f -> {
-                        clipRect(0f, 0f, w, h) {
+                val src = state.contentLayer ?: return@runCatching
+                if (blurLayer.renderEffect !== effect) blurLayer.renderEffect = effect
+                // Record with a sampling margin around the pill so the
+                // RenderEffect samples real neighbouring content at the
+                // capsule edges instead of clamping the slice edge.
+                // Margin is capped; the layer is still pill-sized,
+                // never full-screen.
+                val margin = blurRadiusDp.toPx().coerceIn(0f, 72.dp.toPx())
+                val recW = ((w + margin * 2f) * recScale).toInt().coerceAtLeast(1)
+                val recH = ((h + margin * 2f) * recScale).toInt().coerceAtLeast(1)
+                // Re-record only when the captured content or the pill's
+                // position relative to it actually changed; a pill-only
+                // redraw (press, bind version) reuses the recorded slice.
+                // During the chat slide the pill and content move
+                // together, so the relative position is stable.
+                val relLeft = myPos[0] - state.originX
+                val cacheHit = sliceCache.generation == state.contentGeneration &&
+                    sliceCache.src === src &&
+                    sliceCache.relLeft == relLeft &&
+                    sliceCache.relTop == relTop &&
+                    sliceCache.width == w &&
+                    sliceCache.height == h &&
+                    sliceCache.radiusDp == blurRadiusDp.value
+                if (!cacheHit) {
+                    blurLayer.record(this, layoutDirection, IntSize(recW, recH)) {
+                        scale(recScale, recScale, Offset.Zero) {
                             translate(
-                                left = state.originX - myPos[0],
-                                top = state.originY + state.bottomStartYPx - myPos[1],
+                                left = state.originX - myPos[0] + margin,
+                                top = state.originY - myPos[1] + margin,
                             ) {
-                                val up = 1f / state.bottomStripScale
-                                scale(up, up, Offset.Zero) { drawLayer(bottomStrip) }
+                                drawLayer(src)
                             }
                         }
                     }
-                    else -> {
-                        val src = state.contentLayer ?: return@runCatching
-                        if (blurLayer.renderEffect !== effect) blurLayer.renderEffect = effect
-                        // Record with a sampling margin around the pill so
-                        // the RenderEffect samples real neighbouring
-                        // content at the capsule edges instead of clamping
-                        // the slice edge. Margin is capped; the layer is
-                        // still pill-sized, never full-screen.
-                        val margin = blurRadiusDp.toPx().coerceIn(0f, 72.dp.toPx())
-                        val recW = ((w + margin * 2f) * recScale).toInt().coerceAtLeast(1)
-                        val recH = ((h + margin * 2f) * recScale).toInt().coerceAtLeast(1)
-                        // Re-record only when the captured content or the
-                        // pill's position relative to it actually changed;
-                        // a pill-only redraw (press, bind version) reuses
-                        // the recorded slice. During the chat slide the
-                        // pill and content move together, so the relative
-                        // position is stable frame to frame.
-                        val relLeft = myPos[0] - state.originX
-                        val cacheHit = sliceCache.generation == state.contentGeneration &&
-                            sliceCache.src === src &&
-                            sliceCache.relLeft == relLeft &&
-                            sliceCache.relTop == relTop &&
-                            sliceCache.width == w &&
-                            sliceCache.height == h &&
-                            sliceCache.radiusDp == blurRadiusDp.value
-                        if (!cacheHit) {
-                            blurLayer.record(this, layoutDirection, IntSize(recW, recH)) {
-                                scale(recScale, recScale, Offset.Zero) {
-                                    translate(
-                                        left = state.originX - myPos[0] + margin,
-                                        top = state.originY - myPos[1] + margin,
-                                    ) {
-                                        drawLayer(src)
-                                    }
-                                }
-                            }
-                            sliceCache.generation = state.contentGeneration
-                            sliceCache.src = src
-                            sliceCache.relLeft = relLeft
-                            sliceCache.relTop = relTop
-                            sliceCache.width = w
-                            sliceCache.height = h
-                            sliceCache.radiusDp = blurRadiusDp.value
-                        }
-                        clipRect(0f, 0f, w, h) {
-                            translate(left = -margin, top = -margin) {
-                                val up = 1f / recScale
-                                scale(up, up, Offset.Zero) { drawLayer(blurLayer) }
-                            }
-                        }
+                    sliceCache.generation = state.contentGeneration
+                    sliceCache.src = src
+                    sliceCache.relLeft = relLeft
+                    sliceCache.relTop = relTop
+                    sliceCache.width = w
+                    sliceCache.height = h
+                    sliceCache.radiusDp = blurRadiusDp.value
+                }
+                clipRect(0f, 0f, w, h) {
+                    translate(left = -margin, top = -margin) {
+                        val up = 1f / recScale
+                        scale(up, up, Offset.Zero) { drawLayer(blurLayer) }
                     }
                 }
             }
@@ -519,8 +437,11 @@ fun AyxGlassCircle(onClick: () -> Unit, modifier: Modifier = Modifier, transpare
 /** Glass pill that holds the title / search field (centre of the header). */
 @Composable
 fun AyxGlassPill(modifier: Modifier = Modifier, transparent: Boolean = false, homeChrome: Boolean = false, content: @Composable () -> Unit) {
+    val anchors = LocalAyxBlurAnchors.current
     Box(
-        modifier.height(44.dp).ayxGlass(RoundedCornerShape(24.dp), transparent, homeChrome),
+        modifier.height(44.dp)
+            .then(if (anchors != null) Modifier.ayxTopAnchor(anchors) else Modifier)
+            .ayxGlass(RoundedCornerShape(24.dp), transparent, homeChrome),
         contentAlignment = Alignment.CenterStart,
     ) { content() }
 }
@@ -665,332 +586,88 @@ fun AyxFloatingHeader(
     }
 }
 
-/** Manual effect/mask cache for [ayxEdgeBlurs], keyed by size + radii. */
-private class AyxEdgeBlurCache {
-    var width = -1f
-    var height = -1f
-    var density = -1f
-    var topH = -1f
-    var bottomH = -1f
-    var topRadiusDp = -1f
-    var bottomRadiusDp = -1f
-    var topCenterPx = -1f
-    var bottomCenterPx = -1f
-    var topEdgePx = -1f
-    var bottomEdgePx = -1f
-    var topEffect: BlurEffect? = null
-    var bottomEffect: BlurEffect? = null
-    var topMask: Brush? = null
-    var bottomMask: Brush? = null
-}
-
 /**
- * Single-pass top + bottom progressive Gaussian edge blur
- * (`Android 12+ RenderEffect`). Records child content ONCE per frame, then
- * crossfades blurred top (Header) and bottom (Navi) strips over the sharp
- * content. The blur always runs — it is never paused for transitions.
- *
- * Gradient design (user, red-line marked): the anchor is the TEXT
- * center line of the round box / navigation bar. Header: alpha 0 AT
- * that center line and everywhere below it, light (~0.30) at the round
- * box's top edge, deepening upward to full strength at the
- * notification/status bar. Navigation/composer: mirrored — alpha 0 at
- * the text center line and everywhere above it, light at the box's
- * bottom edge, full strength at the screen bottom.
- *
- * Strips record at reduced resolution (see ayxBlurRecordScale: quarter
- * res at the default 32dp radius), radius scaled by the same factor, so
- * the frost is identical at a fraction of the raster cost.
+ * Records the scrolling content ONCE per frame and binds it to [state]
+ * so the floating glass pills (Rounded Box Blur) can sample a blurred
+ * slice of what is behind them. Draws the recorded content sharp.
+ * [background] is the opaque page colour already behind the content:
+ * recorded under it so neither the pill slice nor the progressive
+ * zones stay semi-transparent and let sharp content bleed through
+ * (the Home header bug; chat never showed it, its wallpaper is inside
+ * the recording). API < 31: plain content, no capture.
  */
 @Composable
-fun Modifier.ayxEdgeBlurs(
-    topStripHeight: Dp,
-    topEnabled: Boolean,
-    topMaxRadius: Dp,
-    bottomStripHeight: Dp = 0.dp,
-    bottomEnabled: Boolean = false,
-    bottomMaxRadius: Dp = 0.dp,
-    // TEXT center-line positions anchoring the gradients. Defaults match
-    // the real chrome geometry: header pill is 44dp tall at status+8dp,
-    // so its text center is status+30dp (48dp above the strip bottom,
-    // strip = status + 78dp). Navi capsule (new style) is 62dp tall at
-    // nav+12dp; icon 21dp + 2dp + label line 16dp centered in the 50dp
-    // inner box puts the label text center 42.5dp below the capsule top
-    // = nav+31.5dp above the bottom (strip = nav + 98dp).
-    topCenterFromTop: Dp? = null,
-    bottomCenterFromBottom: Dp? = null,
-    // Distance from the text center line to the box edge where the
-    // gradient is light (~0.30): header pill half-height 22dp; Navi
-    // label center to capsule bottom edge 19.5dp (62 - 42.5). Composer
-    // passes 32dp (64dp card, text center = card center).
-    topBoxEdgeOffset: Dp = 22.dp,
-    bottomBoxEdgeOffset: Dp = 19.5.dp,
-    backdropState: AyxChromeBackdropState? = null,
-    backdropCaptureEnabled: Boolean = false,
-    overlayEdgeBlur: Boolean = true,
-    // Opaque page background recorded UNDER the content before blurring.
-    // The Home Scaffold background is drawn OUTSIDE this recording, so
-    // without it the recorded list sits on transparent pixels: the
-    // blurred strip/pill slice stays semi-transparent and the sharp
-    // names/messages/DPs underneath bleed straight through (the Home
-    // header bug). The chat screen never showed it because its opaque
-    // wallpaper is inside the recording. Callers pass the exact colour
-    // already behind the content, so the sharp draw is unchanged.
-    backdropBackground: Color = Color.Transparent,
+fun Modifier.ayxBackdropCapture(
+    state: AyxChromeBackdropState?,
+    enabled: Boolean,
+    background: Color = Color.Transparent,
 ): Modifier {
-    val activeTop = topEnabled && topMaxRadius.value > 0f && topStripHeight.value > 0f
-    val activeBot = bottomEnabled && bottomMaxRadius.value > 0f && bottomStripHeight.value > 0f
-    // Capture for an active original edge strip, or for an active pill
-    // backdrop when the edge radius itself is zero. A non-null
-    // backdropState alone must not force a full-screen record every frame
-    // when every blur setting is off.
-    val needRecord = (activeTop || activeBot || (backdropState != null && backdropCaptureEnabled))
-    if (!needRecord || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
-    if (backdropState != null) {
-        DisposableEffect(backdropState) {
-            onDispose { backdropState.clear() }
+    if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
+    if (state != null) {
+        DisposableEffect(state) {
+            onDispose { state.clear() }
         }
     }
     val content = rememberGraphicsLayer()
-    val topBlurred = rememberGraphicsLayer()
-    val botBlurred = rememberGraphicsLayer()
-    val p2 = remember { Paint() }
-    val p4 = remember { Paint() }
-    val cache = remember { AyxEdgeBlurCache() }
-    val rootMod = if (backdropState != null) {
-        this.onGloballyPositioned { coords ->
-            val p = coords.positionInRoot()
-            backdropState.originX = p.x
-            backdropState.originY = p.y
+    return this
+        .onGloballyPositioned { coords ->
+            val pos = coords.positionInRoot()
+            state?.originX = pos.x
+            state?.originY = pos.y
         }
-    } else this
-    // drawWithContent + manual cache (not drawWithCache): drawWithCache only
-    // re-runs its block on size change, so a blur-setting change kept the
-    // stale radius/mask captured on first composition. Here the current
-    // radii are read every draw and effects/masks rebuild only when the
-    // size or radius actually changes — same look, no per-frame allocation.
-    return rootMod.drawWithContent {
-        val w = size.width
-        val totalH = size.height
-        val tH = if (activeTop) topStripHeight.toPx().coerceIn(0f, totalH * 0.45f) else 0f
-        val bH = if (activeBot) bottomStripHeight.toPx().coerceIn(0f, (totalH - tH).coerceAtLeast(0f)) else 0f
-        // Bottom strip bleed: record/overlay starts above the nominal
-        // strip top with a fully transparent mask. The old hard strip
-        // boundary drew a full-width horizontal line above the Navi bar
-        // (user image 3); the bleed removes that seam without changing
-        // the Navi pill design or the hard-frost style.
-        val botBleed = if (activeBot) {
-            minOf(56.dp.toPx(), (totalH - tH - bH).coerceAtLeast(0f))
-        } else 0f
-        val bRecordH = bH + botBleed
-        // Round-box centers anchoring the gradients (see parameter doc).
-        val topCenterPx = if (activeTop) {
-            (topCenterFromTop?.toPx() ?: (tH - 48.dp.toPx())).coerceIn(1f, tH)
-        } else 0f
-        val botCenterFromBottomPx = if (activeBot) {
-            (bottomCenterFromBottom?.toPx() ?: (bH - 66.5.dp.toPx())).coerceIn(1f, bH)
-        } else 0f
-        val topEdgePx = if (activeTop) topBoxEdgeOffset.toPx() else 0f
-        val botEdgePx = if (activeBot) bottomBoxEdgeOffset.toPx() else 0f
-        // Center height inside the recorded bottom layer (bleed included).
-        val botCenterPx = if (activeBot) bRecordH - botCenterFromBottomPx else 0f
-        val topScale = ayxBlurRecordScale(topMaxRadius.value)
-        val botScale = ayxBlurRecordScale(bottomMaxRadius.value)
-        if (cache.width != w || cache.height != totalH || cache.density != density ||
-            cache.topH != tH || cache.bottomH != bRecordH ||
-            cache.topRadiusDp != topMaxRadius.value || cache.bottomRadiusDp != bottomMaxRadius.value ||
-            cache.topCenterPx != topCenterPx || cache.bottomCenterPx != botCenterPx ||
-            cache.topEdgePx != topEdgePx || cache.bottomEdgePx != botEdgePx
-        ) {
-            cache.width = w
-            cache.height = totalH
-            cache.density = density
-            cache.topH = tH
-            cache.bottomH = bRecordH
-            cache.topRadiusDp = topMaxRadius.value
-            cache.bottomRadiusDp = bottomMaxRadius.value
-            cache.topCenterPx = topCenterPx
-            cache.bottomCenterPx = botCenterPx
-            cache.topEdgePx = topEdgePx
-            cache.bottomEdgePx = botEdgePx
-            cache.topEffect = if (activeTop) {
-                val r = (topMaxRadius.toPx() * topScale).coerceAtLeast(0.5f)
-                BlurEffect(r, r, TileMode.Clamp)
-            } else null
-            cache.bottomEffect = if (activeBot) {
-                val r = (bottomMaxRadius.toPx() * botScale).coerceAtLeast(0.5f)
-                BlurEffect(r, r, TileMode.Clamp)
-            } else null
-            // Header gradient: full strength at the notification bar
-            // (y=0), light (0.30) at the round box's top edge, alpha 0
-            // AT the text center line and everywhere below it.
-            cache.topMask = if (activeTop) {
-                val c = (topCenterPx / tH.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f)
-                val edge = ((topCenterPx - topEdgePx) / tH.coerceAtLeast(1f))
-                    .coerceIn(0f, c)
-                Brush.verticalGradient(
-                    0f to Color.Black,
-                    (edge * 0.5f) to Color.Black.copy(alpha = 0.68f),
-                    edge to Color.Black.copy(alpha = 0.30f),
-                    c to Color.Transparent,
-                    1f to Color.Transparent,
-                    startY = 0f,
-                    endY = tH.coerceAtLeast(1f),
-                )
-            } else null
-            // Navigation/composer gradient (mirror): alpha 0 above and
-            // AT the text center line, light (0.30) at the box's bottom
-            // edge, full strength at the screen bottom.
-            cache.bottomMask = if (activeBot) {
-                val c = (botCenterPx / bRecordH.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f)
-                val edge = ((botCenterPx + botEdgePx) / bRecordH.coerceAtLeast(1f))
-                    .coerceIn(c, 1f)
-                Brush.verticalGradient(
-                    0f to Color.Transparent,
-                    c to Color.Transparent,
-                    edge to Color.Black.copy(alpha = 0.30f),
-                    ((edge + 1f) * 0.5f) to Color.Black.copy(alpha = 0.68f),
-                    1f to Color.Black,
-                    startY = 0f,
-                    endY = bRecordH.coerceAtLeast(1f),
-                )
-            } else null
-            topBlurred.renderEffect = cache.topEffect
-            botBlurred.renderEffect = cache.bottomEffect
-        }
-        val topEffect = cache.topEffect
-        val botEffect = cache.bottomEffect
-        val topBlurMask = cache.topMask
-        val botBlurMask = cache.bottomMask
-        // Reduced-resolution strips (quarter res at 32dp): blur hides
-        // the downscale, raster cost drops ~4x vs the old half-res, and
-        // pills/overlay scale the result back up by 1/scale.
-        val tIntW = (w * topScale).toInt().coerceAtLeast(1)
-        val bIntW = (w * botScale).toInt().coerceAtLeast(1)
-        val tIntH = (tH * topScale).toInt().coerceAtLeast(1)
-        val bIntH = (bRecordH * botScale).toInt().coerceAtLeast(1)
-        // Overlay saveLayers only cover where the mask is non-zero:
-        // header above the text center line, bottom below it.
-        val topOverlayH = if (activeTop) topCenterPx.coerceIn(0f, tH) else 0f
-        val topRect = Rect(0f, 0f, w, topOverlayH)
-        val topSize = androidx.compose.ui.geometry.Size(w, tH + 2f)
-        val botStartY = (totalH - bH).coerceAtLeast(tH)
-        val botLayerStartY = (botStartY - botBleed).coerceAtLeast(tH)
-        val botOverlayStartY = if (activeBot) {
-            (botLayerStartY + botCenterPx).coerceIn(botLayerStartY, totalH)
-        } else totalH
-        val botRect = Rect(0f, botOverlayStartY, w, totalH)
-        val botSize = androidx.compose.ui.geometry.Size(w, bRecordH + 2f)
-
-        content.record {
-            if (backdropBackground.alpha > 0f) drawRect(backdropBackground)
-            this@drawWithContent.drawContent()
-        }
-        backdropState?.let { it.contentGeneration++ }
-        val hasTop = tH > 1f && topEffect != null
-        val hasBot = bH > 1f && botEffect != null
-        if (hasTop) {
-            topBlurred.record(this, layoutDirection, IntSize(tIntW, tIntH)) {
-                scale(topScale, topScale, Offset.Zero) { drawLayer(content) }
+        .drawWithContent {
+            content.record {
+                if (background.alpha > 0f) drawRect(background)
+                this@drawWithContent.drawContent()
             }
-            if (topBlurred.renderEffect !== topEffect) topBlurred.renderEffect = topEffect
-        }
-        if (hasBot) {
-            botBlurred.record(this, layoutDirection, IntSize(bIntW, bIntH)) {
-                scale(botScale, botScale, Offset.Zero) {
-                    translate(top = -botLayerStartY) { drawLayer(content) }
-                }
+            state?.let {
+                it.contentGeneration++
+                it.bind(content)
             }
-            if (botBlurred.renderEffect !== botEffect) botBlurred.renderEffect = botEffect
+            drawLayer(content)
         }
-        // Bind AFTER recording the strips so sibling header/Navi pills
-        // drawn later in this same frame sample current-frame blur; pills
-        // drawn earlier (Scaffold topBar) redraw via the version bump.
-        backdropState?.bind(
-            layer = content,
-            topBlur = if (hasTop) topBlurred else null,
-            bottomBlur = if (hasBot) botBlurred else null,
-            topStripHeightPx = if (hasTop) tH else 0f,
-            // Layer top includes the transparent bleed above the nominal
-            // strip, so the Navi pill samples the correct slice.
-            bottomStartYPx = if (hasBot) botLayerStartY else 0f,
-            topBlurRadiusDp = if (hasTop) topMaxRadius.value else 0f,
-            bottomBlurRadiusDp = if (hasBot) bottomMaxRadius.value else 0f,
-            topStripScale = topScale,
-            bottomStripScale = botScale,
-        )
-        drawLayer(content)
-        if (overlayEdgeBlur && hasTop && topBlurMask != null) {
-            drawIntoCanvas { canvas ->
-                canvas.saveLayer(topRect, p2)
-                val up = 1f / topScale
-                scale(up, up, Offset.Zero) { drawLayer(topBlurred) }
-                drawRect(topBlurMask, size = topSize, blendMode = BlendMode.DstIn)
-                canvas.restore()
-            }
-        }
-        if (overlayEdgeBlur && hasBot && botBlurMask != null) {
-            drawIntoCanvas { canvas ->
-                canvas.saveLayer(botRect, p4)
-                translate(top = botLayerStartY) {
-                    val up = 1f / botScale
-                    scale(up, up, Offset.Zero) { drawLayer(botBlurred) }
-                    drawRect(botBlurMask, size = botSize, blendMode = BlendMode.DstIn)
-                }
-                canvas.restore()
-            }
-        }
-    }
 }
 
+/**
+ * The ONE chrome blur for a screen's scrolling content: progressive
+ * edge blur (AyxProgressiveBlur.kt — header zone from the pill text
+ * centre up to the status bar, bottom zone from the nav-label /
+ * composer text centre down to the screen edge) over a backdrop
+ * capture that feeds the Rounded Box pill frost. The header and nav
+ * bar are siblings ABOVE this container and register their centres in
+ * [anchors]; they are never inside it, so they stay sharp.
+ *
+ * Capture runs when any visible effect needs it (a progressive zone
+ * or the pill frost); each setting can be Off independently.
+ */
 @Composable
-fun Modifier.ayxTopBlur(
-    stripHeight: Dp,
-    enabled: Boolean,
-    maxRadius: Dp,
-    centerFromTop: Dp? = null,
-    boxEdgeOffset: Dp = 22.dp,
+fun Modifier.ayxChromeBlur(
+    anchors: AyxBlurAnchors,
+    topEnabled: Boolean,
+    topRadius: Dp,
+    bottomEnabled: Boolean = false,
+    bottomRadius: Dp = 0.dp,
     backdropState: AyxChromeBackdropState? = null,
     backdropCaptureEnabled: Boolean = false,
-    overlayEdgeBlur: Boolean = true,
     backdropBackground: Color = Color.Transparent,
-): Modifier = ayxEdgeBlurs(
-    topStripHeight = stripHeight,
-    topEnabled = enabled,
-    topMaxRadius = maxRadius,
-    topCenterFromTop = centerFromTop,
-    topBoxEdgeOffset = boxEdgeOffset,
-    backdropState = backdropState,
-    backdropCaptureEnabled = backdropCaptureEnabled,
-    overlayEdgeBlur = overlayEdgeBlur,
-    backdropBackground = backdropBackground,
-)
-
-@Composable
-fun Modifier.ayxBottomBlur(
-    stripHeight: Dp,
-    enabled: Boolean,
-    maxRadius: Dp,
-    centerFromBottom: Dp? = null,
-    boxEdgeOffset: Dp = 19.5.dp,
-    backdropState: AyxChromeBackdropState? = null,
-    backdropCaptureEnabled: Boolean = false,
-    overlayEdgeBlur: Boolean = true,
-    backdropBackground: Color = Color.Transparent,
-): Modifier = ayxEdgeBlurs(
-    topStripHeight = 0.dp,
-    topEnabled = false,
-    topMaxRadius = 0.dp,
-    bottomStripHeight = stripHeight,
-    bottomEnabled = enabled,
-    bottomMaxRadius = maxRadius,
-    bottomCenterFromBottom = centerFromBottom,
-    bottomBoxEdgeOffset = boxEdgeOffset,
-    backdropState = backdropState,
-    backdropCaptureEnabled = backdropCaptureEnabled,
-    overlayEdgeBlur = overlayEdgeBlur,
-    backdropBackground = backdropBackground,
-)
+): Modifier {
+    val progressive = (topEnabled && topRadius.value > 0f) ||
+        (bottomEnabled && bottomRadius.value > 0f)
+    return this
+        .ayxProgressiveBlur(
+            anchors = anchors,
+            maxRadius = if (topEnabled) topRadius else 0.dp,
+            bottomMaxRadius = if (bottomEnabled) bottomRadius else 0.dp,
+            enabled = progressive,
+            top = topEnabled,
+            bottom = bottomEnabled,
+        )
+        .ayxBackdropCapture(
+            state = backdropState,
+            enabled = backdropCaptureEnabled || progressive,
+            background = backdropBackground,
+        )
+}
 
 /**
  * Floating bottom navigation pill shared by Home screen and Settings preview.
@@ -1016,6 +693,7 @@ fun AyxFloatingNaviBar(
     val dimC = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.74f)
     val pillAlpha = AyxNaviSettings.pillAlpha()
     val backdrop = LocalAyxChromeBackdrop.current
+    val blurAnchors = LocalAyxBlurAnchors.current
     val navBlurRadius = ayxNavigationBlurRadiusDp()
     val navBlurSettingOn = ChatStyle.navigationBlurDp.value > 0
     val navBlurActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
@@ -1112,6 +790,7 @@ fun AyxFloatingNaviBar(
                         Spacer(Modifier.height(2.dp))
                         Text(
                             "Home",
+                            modifier = if (blurAnchors != null) Modifier.ayxBottomAnchor(blurAnchors) else Modifier,
                             color = if (activeIdx == 0) selC else dimC,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = if (activeIdx == 0) FontWeight.Bold else FontWeight.Medium,
@@ -1211,7 +890,7 @@ fun AyxFloatingNaviBar(
                         scaleY = s
                     })
                     Spacer(Modifier.height(2.dp))
-                    Text("Home", color = if (classicActiveIdx == 0) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (classicActiveIdx == 0) FontWeight.SemiBold else FontWeight.Normal)
+                    Text("Home", modifier = if (blurAnchors != null) Modifier.ayxBottomAnchor(blurAnchors) else Modifier, color = if (classicActiveIdx == 0) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (classicActiveIdx == 0) FontWeight.SemiBold else FontWeight.Normal)
                 }
                 Column(
                     Modifier.width(104.dp).fillMaxHeight().clip(RoundedCornerShape(24.dp))
