@@ -552,7 +552,7 @@ fun MyStatusSheet(
                             ) {
                                 Column(Modifier.padding(vertical = 4.dp)) {
                                     sorted.forEachIndexed { idx, st ->
-                                        var rowBounds by remember(st.id ?: st.ts) { mutableStateOf<Rect?>(null) }
+                                        val rowCoords = remember(st.id ?: st.ts) { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
                                         val typeBadge = when {
                                             st.mediaType == "video" -> "Video"
                                             st.mediaType == "audio" -> "Voice"
@@ -562,7 +562,7 @@ fun MyStatusSheet(
                                         Row(
                                             Modifier
                                                 .fillMaxWidth()
-                                                .onGloballyPositioned { rowBounds = it.boundsInWindow() }
+                                                .onGloballyPositioned { rowCoords[0] = it }
                                                 .combinedClickable(
                                                     interactionSource = remember { MutableInteractionSource() },
                                                     indication = null,
@@ -572,7 +572,7 @@ fun MyStatusSheet(
                                                     },
                                                     onLongClick = {
                                                         sheetHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                        menuAnchor = rowBounds
+                                                        menuAnchor = rowCoords[0]?.takeIf { c -> c.isAttached }?.boundsInWindow()
                                                         menuStatus = st
                                                     },
                                                 )

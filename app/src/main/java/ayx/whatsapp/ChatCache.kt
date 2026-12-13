@@ -1,6 +1,7 @@
 package ayx.whatsapp
 
 import android.content.Context
+import android.util.LruCache
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
@@ -24,17 +25,78 @@ object ChatCache {
     private const val DIR = "chat-cache"
     private const val MSGS_FILE = "messages.json"
     private const val CHATS_FILE = "chats.json"
+    private const val PER_CHAT_DIR = "per-chat"
     // The cache is for the FIRST frame, not the whole history — caps keep
     // the splash-time read fast even on a slow phone.
     private const val MAX_MSGS = 2000
     private const val MAX_CHATS = 500
+    private const val MAX_PER_CHAT_MSGS = 200
     // The poll calls save() every second; write at most once per 10s.
     private const val SAVE_THROTTLE_MS = 15_000L
     @Volatile private var lastSaveMs = 0L
+    private val perChatMem = object : LruCache<String, List<GatewayClient.Msg>>(48) {}
 
     private fun dir(ctx: Context, accountId: String) = File(File(ctx.filesDir, DIR), accountId)
     private fun msgsFile(ctx: Context, accountId: String) = File(dir(ctx, accountId), MSGS_FILE)
     private fun chatsFile(ctx: Context, accountId: String) = File(dir(ctx, accountId), CHATS_FILE)
+    private fun perChatFile(ctx: Context, accountId: String, jid: String): File {
+        val safe = Integer.toHexString(jid.hashCode()) + "_" + jid.length
+        return File(File(dir(ctx, accountId), PER_CHAT_DIR), "$safe.json")
+    }
+
+    /** Instant Frame-0 memory peek of cached messages for [jid] (safe on main thread). */
+    fun peekChatMemory(accountId: String, jid: String): List<GatewayClient.Msg> =
+        synchronized(perChatMem) { perChatMem.get("$accountId:$jid") } ?: emptyList()
+
+    fun putChatMemory(accountId: String, jid: String, msgs: List<GatewayClient.Msg>) {
+        if (msgs.isEmpty()) return
+        synchronized(perChatMem) {
+            perChatMem.put("$accountId:$jid", msgs.take(MAX_PER_CHAT_MSGS))
+        }
+    }
+
+    fun seedMemoryFromGlobal(accountId: String, messages: List<GatewayClient.Msg>) {
+        if (messages.isEmpty()) return
+        val grouped = messages.groupBy { it.chat }
+        synchronized(perChatMem) {
+            for ((jid, list) in grouped) {
+                if (jid == "status@broadcast" || list.isEmpty()) continue
+                val key = "$accountId:$jid"
+                val cur = perChatMem.get(key)
+                if (cur == null || list.size > cur.size) {
+                    perChatMem.put(key, list.sortedByDescending { it.ts }.take(MAX_PER_CHAT_MSGS))
+                }
+            }
+        }
+    }
+
+    /** Background disk load of per-chat cached messages (call from Dispatchers.IO). */
+    fun loadChatDisk(ctx: Context, accountId: String, jid: String): List<GatewayClient.Msg> {
+        val list = runCatching {
+            val f = perChatFile(ctx, accountId, jid)
+            if (!f.isFile) return@runCatching emptyList<GatewayClient.Msg>()
+            GatewayClient.parseMsgs(JSONObject(f.readText()))
+        }.getOrDefault(emptyList())
+        if (list.isNotEmpty()) putChatMemory(accountId, jid, list)
+        return list
+    }
+
+    /** Fire-and-forget persist of per-chat newest messages for instant reopen next launch. */
+    fun saveChatDisk(ctx: Context, accountId: String, jid: String, msgs: List<GatewayClient.Msg>) {
+        if (msgs.isEmpty()) return
+        val slice = msgs.take(MAX_PER_CHAT_MSGS)
+        putChatMemory(accountId, jid, slice)
+        val appCtx = ctx.applicationContext
+        Thread {
+            runCatching {
+                val f = perChatFile(appCtx, accountId, jid)
+                f.parentFile?.let { if (!it.exists()) it.mkdirs() }
+                writeAtomically(f, JSONObject().put("items", JSONArray().apply {
+                    for (m in slice) put(m.toJson())
+                }).toString())
+            }
+        }.start()
+    }
 
     /** Read the cache (call on a background thread — file IO). Returns
      *  empty lists when there is no cache yet or it is corrupt. */
@@ -93,6 +155,7 @@ object ChatCache {
     /** Clear the cache (logout / unlink / full reset only — never on a
      *  plain restart). Clears every account's cache. */
     fun clear(ctx: Context) {
+        synchronized(perChatMem) { perChatMem.evictAll() }
         ChatPhotos.clear(ctx)
         runCatching { File(ctx.filesDir, DIR).deleteRecursively() }
         lastSaveMs = 0L

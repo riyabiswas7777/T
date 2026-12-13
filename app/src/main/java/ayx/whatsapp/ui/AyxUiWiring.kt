@@ -7,6 +7,8 @@ import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -92,8 +94,9 @@ fun <T> AyxAnimatedScreen(
     AnimatedContent(
         targetState = targetState,
         transitionSpec = {
-            if (disabled || instantWhenTarget(targetState)) EnterTransition.None togetherWith ExitTransition.None
+            val base = if (disabled || instantWhenTarget(targetState)) EnterTransition.None togetherWith ExitTransition.None
             else ayxTransitionFor(if (isChat) AnimationStyle.FADE else style)
+            base.using(SizeTransform(clip = false) { _, _ -> snap() })
         },
         label = "ayxScreen",
     ) { slotState ->

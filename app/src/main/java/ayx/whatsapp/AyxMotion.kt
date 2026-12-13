@@ -36,6 +36,20 @@ object AyxMotion {
     fun <T> settle() = spring<T>(dampingRatio = 1f, stiffness = Spring.StiffnessMediumLow)
     /** Only after a flick/throw (momentum): a little bounce. */
     fun <T> bounce() = spring<T>(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)
+
+    @Volatile private var cachedReducedMotion: Boolean? = null
+    fun isReducedMotion(ctx: android.content.Context): Boolean {
+        cachedReducedMotion?.let { return it }
+        val r = runCatching {
+            Settings.Global.getFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+        cachedReducedMotion = r
+        return r
+    }
+    fun refreshReducedMotion(ctx: android.content.Context) {
+        cachedReducedMotion = null
+        isReducedMotion(ctx)
+    }
 }
 
 /**
@@ -51,22 +65,24 @@ fun Modifier.ayxPress(
     pressedAlpha: Float = 1f,
 ): Modifier = composed {
     val ctx = LocalContext.current
-    val reduced = remember {
-        runCatching { Settings.Global.getFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }
-            .getOrDefault(false)
-    }
+    val reduced = AyxMotion.isReducedMotion(ctx) || LookFeelStore.disableAnimations.value
+    if (reduced) return@composed this
     val pressed by source.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
-        targetValue = if (pressed && !reduced) pressedScale else 1f,
+        targetValue = if (pressed) pressedScale else 1f,
         animationSpec = if (pressed) tween(AyxMotion.PRESS_MS, easing = AyxMotion.EaseOutStrong) else AyxMotion.settle(),
         label = "ayxPressScale",
     )
-    val pressAlpha by animateFloatAsState(
-        targetValue = if (pressed && !reduced) pressedAlpha else 1f,
-        animationSpec = tween(AyxMotion.PRESS_MS, easing = AyxMotion.EaseOutStrong),
-        label = "ayxPressAlpha",
-    )
-    graphicsLayer { scaleX = pressScale; scaleY = pressScale; alpha = pressAlpha }
+    if (pressedAlpha >= 0.999f) {
+        graphicsLayer { scaleX = pressScale; scaleY = pressScale }
+    } else {
+        val pressAlpha by animateFloatAsState(
+            targetValue = if (pressed) pressedAlpha else 1f,
+            animationSpec = tween(AyxMotion.PRESS_MS, easing = AyxMotion.EaseOutStrong),
+            label = "ayxPressAlpha",
+        )
+        graphicsLayer { scaleX = pressScale; scaleY = pressScale; alpha = pressAlpha }
+    }
 }
 
 /** iOS-style clickable: no ripple, press-down scale, optional long-click. */

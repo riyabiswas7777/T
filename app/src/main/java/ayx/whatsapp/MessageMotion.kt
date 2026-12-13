@@ -159,9 +159,9 @@ object MessageMotionTracker {
 
     private val none = Plan(MessageMotionSettings.OFF, 1f, 0)
 
-    private const val CASCADE_LIMIT = 12
-    private const val CASCADE_STEP_MS = 35
-    private const val CASCADE_WINDOW_MS = 1500L
+    private const val CASCADE_LIMIT = 8
+    private const val CASCADE_STEP_MS = 22
+    private const val CASCADE_WINDOW_MS = 900L
     private const val ECHO_GUARD_MS = 20_000L
 
     private val seenByChat = ConcurrentHashMap<String, MutableSet<String>>()

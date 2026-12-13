@@ -38,6 +38,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -51,6 +54,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.BlurEffect
@@ -172,18 +176,103 @@ object AyxNaviSettings {
 }
 
 /**
+ * Shared real-time backdrop capture state for floating top Header & bottom Navi capsules.
+ * [originX] and [originY] are plain Float fields (never Compose state) so layout updates
+ * never trigger recomposition during scroll.
+ */
+class AyxChromeBackdropState {
+    var contentLayer: GraphicsLayer? = null
+    var originX: Float = 0f
+    var originY: Float = 0f
+
+    fun bind(layer: GraphicsLayer?) {
+        contentLayer = layer
+    }
+
+    fun clear() {
+        contentLayer = null
+    }
+}
+
+val LocalAyxChromeBackdrop = compositionLocalOf<AyxChromeBackdropState?> { null }
+
+@Composable
+fun rememberAyxChromeBackdropState(): AyxChromeBackdropState = remember { AyxChromeBackdropState() }
+
+/**
+ * Clips & draws a real hardware Gaussian-blurred slice of [state] (`Android 12+ RenderEffect`)
+ * behind a glass pill or circle. Caller should apply `.clip(shape)` before this modifier.
+ */
+@Composable
+fun Modifier.ayxGlassBackdrop(
+    state: AyxChromeBackdropState?,
+    blurRadiusDp: Dp,
+    enabled: Boolean = true,
+): Modifier {
+    if (!enabled || state == null || blurRadiusDp.value <= 0f || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+        return this
+    }
+    val blurLayer = rememberGraphicsLayer()
+    val myPos = remember { FloatArray(2) }
+    val effRef = remember(blurRadiusDp) { arrayOfNulls<BlurEffect>(1) }
+    return this
+        .onGloballyPositioned { coords ->
+            val p = coords.positionInRoot()
+            myPos[0] = p.x
+            myPos[1] = p.y
+        }
+        .drawWithCache {
+            val w = size.width
+            val h = size.height
+            val intW = w.toInt().coerceAtLeast(1)
+            val intH = h.toInt().coerceAtLeast(1)
+            val r = blurRadiusDp.toPx().coerceAtLeast(10f)
+            val effect = effRef[0] ?: BlurEffect(r, r, TileMode.Clamp).also { effRef[0] = it }
+            blurLayer.renderEffect = effect
+            onDrawBehind {
+                val src = state.contentLayer ?: return@onDrawBehind
+                if (w <= 1f || h <= 1f || src.size.width <= 0 || src.size.height <= 0) return@onDrawBehind
+                runCatching {
+                    if (blurLayer.renderEffect !== effect) blurLayer.renderEffect = effect
+                    blurLayer.record(this, layoutDirection, IntSize(intW, intH)) {
+                        translate(left = state.originX - myPos[0], top = state.originY - myPos[1]) {
+                            drawLayer(src)
+                        }
+                    }
+                    clipRect(0f, 0f, w, h) {
+                        drawLayer(blurLayer)
+                    }
+                }
+            }
+        }
+}
+
+/**
  * Glass look shared by every header piece. v311: NO sheen / light glow any more.
- * The tint follows "Chat header blur" (higher = more see-through); on settings
- * and sub-screens ([transparent]) it is even lighter. Only a thin outline stays.
+ * When a live [AyxChromeBackdropState] is provided and header blur is active (>0dp),
+ * renders real Android 12+ RenderEffect Gaussian blur inside the pill/circle under the tint.
  */
 @Composable
 fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false): Modifier {
+    val backdrop = if (transparent) null else LocalAyxChromeBackdrop.current
+    val blurOn = !transparent &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        backdrop != null &&
+        AyxHeaderSettings.floating.value &&
+        AyxHeaderSettings.scrollBlur.value &&
+        ChatStyle.headerBlurDp.value > 0
+    val headerBlurDp = if (ChatStyle.headerBlurDp.value > 0) (ChatStyle.headerBlurDp.value + 6).dp else 0.dp
     val raw = ChatStyle.headerAlpha()
-    val a = if (transparent) minOf(raw, 0.24f) else raw
+    val a = when {
+        transparent -> minOf(raw, 0.24f)
+        blurOn -> minOf(raw, 0.54f)
+        else -> raw
+    }
     val tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = a)
-    val borderAlpha = if (ChatStyle.headerBlurDp.value == 0 && !transparent) 0.14f else 0.12f
+    val borderAlpha = if (ChatStyle.headerBlurDp.value == 0 && !transparent) 0.14f else 0.18f
     return this
         .clip(shape)
+        .ayxGlassBackdrop(state = backdrop, blurRadiusDp = headerBlurDp, enabled = blurOn)
         .background(tint)
         .border(BorderStroke(1.dp, Color.White.copy(alpha = borderAlpha)), shape)
 }
@@ -356,10 +445,17 @@ fun Modifier.ayxEdgeBlurs(
     bottomStripHeight: Dp = 0.dp,
     bottomEnabled: Boolean = false,
     bottomMaxRadius: Dp = 0.dp,
+    backdropState: AyxChromeBackdropState? = null,
 ): Modifier {
     val activeTop = topEnabled && topMaxRadius.value > 0f && topStripHeight.value > 0f
     val activeBot = bottomEnabled && bottomMaxRadius.value > 0f && bottomStripHeight.value > 0f
-    if ((!activeTop && !activeBot) || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
+    val needRecord = backdropState != null || activeTop || activeBot
+    if (!needRecord || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
+    if (backdropState != null) {
+        DisposableEffect(backdropState) {
+            onDispose { backdropState.clear() }
+        }
+    }
     val content = rememberGraphicsLayer()
     val topBlurred = rememberGraphicsLayer()
     val botBlurred = rememberGraphicsLayer()
@@ -367,7 +463,14 @@ fun Modifier.ayxEdgeBlurs(
     val p4 = remember { Paint() }
     val topEffRef = remember(topMaxRadius) { arrayOfNulls<BlurEffect>(1) }
     val botEffRef = remember(bottomMaxRadius) { arrayOfNulls<BlurEffect>(1) }
-    return this.drawWithCache {
+    val rootMod = if (backdropState != null) {
+        this.onGloballyPositioned { coords ->
+            val p = coords.positionInRoot()
+            backdropState.originX = p.x
+            backdropState.originY = p.y
+        }
+    } else this
+    return rootMod.drawWithCache {
         val w = size.width
         val totalH = size.height
         val tH = if (activeTop) topStripHeight.toPx().coerceIn(0f, totalH * 0.45f) else 0f
@@ -389,7 +492,7 @@ fun Modifier.ayxEdgeBlurs(
         val topRect = Rect(0f, 0f, w, tH)
         val topSize = androidx.compose.ui.geometry.Size(w, tH + 2f)
         val topBlurMask = Brush.verticalGradient(
-            0f to Color.Black, 0.48f to Color.Black.copy(alpha = 0.92f), 0.78f to Color.Black.copy(alpha = 0.42f), 1f to Color.Transparent,
+            0f to Color.Black, 0.62f to Color.Black, 0.86f to Color.Black.copy(alpha = 0.62f), 1f to Color.Transparent,
             startY = 0f, endY = tH.coerceAtLeast(1f),
         )
 
@@ -397,12 +500,13 @@ fun Modifier.ayxEdgeBlurs(
         val botRect = Rect(0f, botStartY, w, totalH)
         val botSize = androidx.compose.ui.geometry.Size(w, bH + 2f)
         val botBlurMask = Brush.verticalGradient(
-            0f to Color.Transparent, 0.22f to Color.Black.copy(alpha = 0.42f), 0.52f to Color.Black.copy(alpha = 0.92f), 1f to Color.Black,
+            0f to Color.Transparent, 0.14f to Color.Black.copy(alpha = 0.62f), 0.38f to Color.Black, 1f to Color.Black,
             startY = 0f, endY = bH.coerceAtLeast(1f),
         )
 
         onDrawWithContent {
             content.record { this@onDrawWithContent.drawContent() }
+            backdropState?.bind(content)
             drawLayer(content)
             if (tH > 1f && topEffect != null) {
                 topBlurred.record(this, layoutDirection, IntSize(intW, tIntH)) { drawLayer(content) }
@@ -433,12 +537,12 @@ fun Modifier.ayxEdgeBlurs(
 }
 
 @Composable
-fun Modifier.ayxTopBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Modifier =
-    ayxEdgeBlurs(topStripHeight = stripHeight, topEnabled = enabled, topMaxRadius = maxRadius)
+fun Modifier.ayxTopBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp, backdropState: AyxChromeBackdropState? = null): Modifier =
+    ayxEdgeBlurs(topStripHeight = stripHeight, topEnabled = enabled, topMaxRadius = maxRadius, backdropState = backdropState)
 
 @Composable
-fun Modifier.ayxBottomBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Modifier =
-    ayxEdgeBlurs(topStripHeight = 0.dp, topEnabled = false, topMaxRadius = 0.dp, bottomStripHeight = stripHeight, bottomEnabled = enabled, bottomMaxRadius = maxRadius)
+fun Modifier.ayxBottomBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp, backdropState: AyxChromeBackdropState? = null): Modifier =
+    ayxEdgeBlurs(topStripHeight = 0.dp, topEnabled = false, topMaxRadius = 0.dp, bottomStripHeight = stripHeight, bottomEnabled = enabled, bottomMaxRadius = maxRadius, backdropState = backdropState)
 
 /**
  * Floating bottom navigation pill shared by Home screen and Settings preview.
@@ -462,6 +566,12 @@ fun AyxFloatingNaviBar(
     val selC = MaterialTheme.colorScheme.primary
     val dimC = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.74f)
     val pillAlpha = AyxNaviSettings.pillAlpha()
+    val backdrop = LocalAyxChromeBackdrop.current
+    val navBlurRadius = AyxNaviSettings.radiusDp()
+    val navBlurActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        backdrop != null &&
+        AyxNaviSettings.blurEnabled.value &&
+        navBlurRadius.value > 0f
     val motionMod = modifier.graphicsLayer {
         val p = compactProgress().coerceIn(0f, 1f)
         val scale = 1f - p * 0.08f
@@ -480,21 +590,26 @@ fun AyxFloatingNaviBar(
         val tab0Scale by animateFloatAsState(if (activeIdx == 0) 1.08f else 0.96f, spring(stiffness = Spring.StiffnessMedium), label = "navTab0Pop")
         val tab1Scale by animateFloatAsState(if (activeIdx == 1) 1.08f else 0.96f, spring(stiffness = Spring.StiffnessMedium), label = "navTab1Pop")
         val tab2Scale by animateFloatAsState(if (activeIdx == 2) 1.08f else 0.96f, spring(stiffness = Spring.StiffnessMedium), label = "navTab2Pop")
-        Surface(
-            modifier = motionMod,
-            shape = RoundedCornerShape(31.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = pillAlpha),
-            tonalElevation = 0.dp,
-            shadowElevation = 18.dp,
-            border = BorderStroke(
-                1.dp,
-                Brush.linearGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.28f),
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
+        val capsuleShape = RoundedCornerShape(31.dp)
+        val tintAlpha = if (navBlurActive) minOf(pillAlpha, 0.56f) else pillAlpha
+        Box(
+            motionMod
+                .shadow(18.dp, capsuleShape, clip = false)
+                .clip(capsuleShape)
+                .ayxGlassBackdrop(backdrop, navBlurRadius, enabled = navBlurActive)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = tintAlpha))
+                .border(
+                    BorderStroke(
+                        1.dp,
+                        Brush.linearGradient(
+                            listOf(
+                                Color.White.copy(alpha = 0.28f),
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
+                            ),
+                        ),
                     ),
+                    capsuleShape,
                 ),
-            ),
         ) {
             Box(
                 Modifier
@@ -620,13 +735,15 @@ fun AyxFloatingNaviBar(
             }
         }
     } else {
-        Surface(
-            modifier = motionMod,
-            shape = RoundedCornerShape(29.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = pillAlpha),
-            tonalElevation = 0.dp,
-            shadowElevation = 14.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+        val classicShape = RoundedCornerShape(29.dp)
+        val classicAlpha = if (navBlurActive) minOf(pillAlpha, 0.58f) else pillAlpha
+        Box(
+            motionMod
+                .shadow(14.dp, classicShape, clip = false)
+                .clip(classicShape)
+                .ayxGlassBackdrop(backdrop, navBlurRadius, enabled = navBlurActive)
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = classicAlpha))
+                .border(BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)), classicShape),
         ) {
             Row(Modifier.padding(horizontal = 6.dp).height(58.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(

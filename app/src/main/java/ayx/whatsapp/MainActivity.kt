@@ -69,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -79,29 +80,37 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.graphics.StrokeCap
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withTimeout
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.PagerSnapDistance
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.calculatePan
@@ -654,6 +663,7 @@ open class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        AyxMotion.refreshReducedMotion(this)
         if (startupReady) {
             if (locked && contentOpened && !waitingForUnlock) {
                 waitingForUnlock = true
@@ -869,6 +879,7 @@ open class MainActivity : FragmentActivity() {
             withTimeoutOrNull(950L) { lettersDone.await() }
         }
         val (msgs, chats) = cacheDeferred.await()
+        ChatCache.seedMemoryFromGlobal(AccountStore.activeId(), msgs)
         ayxCachedMessages.value = msgs
         ayxCachedChats.value = chats
         if (msgs.isNotEmpty() || chats.isNotEmpty()) ayxChatsFirstLoadDone.value = true
@@ -2740,7 +2751,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     val freshMsgs = msgDeferred.await()
                     val freshChats = chatsDeferred.await()
                     val freshStatuses = statusesDeferred?.await()
-                    if (freshMsgs != null && (freshMsgs.isNotEmpty() || messages.isEmpty()) && freshMsgs != messages) messages = freshMsgs
+                    if (freshMsgs != null && (freshMsgs.isNotEmpty() || messages.isEmpty()) && freshMsgs != messages) {
+                        messages = freshMsgs
+                        ChatCache.seedMemoryFromGlobal(AccountStore.activeId(), freshMsgs)
+                    }
                     if (freshChats != null && (freshChats.isNotEmpty() || chats.isEmpty()) && freshChats != chats) chats = freshChats
                     if (freshStatuses != null) {
                         val mergedStatuses = if (freshStatuses.isNotEmpty()) StatusData.merge(freshStatuses) else StatusData.load()
@@ -3165,7 +3179,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         targetState = storyView,
         transitionSpec = {
             val ease = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
-            if (LookFeelStore.disableAnimations.value) {
+            val tx = if (LookFeelStore.disableAnimations.value) {
                 EnterTransition.None togetherWith ExitTransition.None
             } else if (targetState != null && initialState == null) {
                 // Opaque quick zoom-in (no fade-in ghosting Home|Status through the video)
@@ -3175,10 +3189,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             } else {
                 EnterTransition.None togetherWith ExitTransition.None
             }
+            tx.using(SizeTransform(clip = false) { _, _ -> snap() })
         },
         label = "storyViewerOverlay",
     ) { shownSender ->
-        shownSender?.let { sender ->
+        if (shownSender == null) {
+            Box(Modifier.fillMaxSize())
+        } else {
+            val sender = shownSender
             StatusViewer(
                 onNotify = ::notify,
                 statuses = allStatuses,
@@ -3337,12 +3355,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // Persistent Home + instant chat overlay (zIndex 25f: above Scaffold at 0f, below Info/Story/Media viewers at 50f+).
     // Keeping Scaffold (Home + ChatsWithStatus + Settings) mounted behind openChat eliminates the full Home
     // teardown/re-inflation stutter on every chat open and Back press.
+    val homeBackdrop = rememberAyxChromeBackdropState()
+    val chatBackdrop = rememberAyxChromeBackdropState()
     val activeOverlayChat = openChat?.takeIf { it == AyxSync.AYX_ADMIN_SENDER || isSessionActive }
     AnimatedContent(
         targetState = activeOverlayChat,
         transitionSpec = {
             val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(225, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
-            if (LookFeelStore.disableAnimations.value) {
+            val tx = if (LookFeelStore.disableAnimations.value) {
                 EnterTransition.None togetherWith ExitTransition.None
             } else if (targetState != null && initialState == null) {
                 // Full-width opaque push slide over live Home screen (zero semi-transparent ghosting/black gap)
@@ -3352,11 +3372,15 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             } else {
                 slideInHorizontally(slideSpec) { it } togetherWith slideOutHorizontally(tween(190)) { -it / 3 }
             }
+            tx.using(SizeTransform(clip = false) { _, _ -> snap() })
         },
         modifier = Modifier.fillMaxSize().zIndex(25f),
         label = "openChatOverlay",
     ) { slotChat ->
-        if (slotChat != null) {
+        if (slotChat == null) {
+            Box(Modifier.fillMaxSize())
+        } else {
+            CompositionLocalProvider(LocalAyxChromeBackdrop provides chatBackdrop) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                 Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {})
                 if (slotChat == AyxSync.AYX_ADMIN_SENDER) {
@@ -3591,6 +3615,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     )
                 }
             }
+            }
         }
     }
 
@@ -3701,6 +3726,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             ) {
             if (AyxHeaderSettings.floating.value) {
                 // v310: floating glass header — avatar | title pill | search + settings.
+                val hdrBackdrop = if (isSessionActive && openChat == null && screen == "chats" && chatsPage < 2 && !introVisible) homeBackdrop else null
+                CompositionLocalProvider(LocalAyxChromeBackdrop provides hdrBackdrop) {
                 AyxFloatingHeader(
                     leading = {
                         if (inSettingsTab || screen == "newchat" || screen == "profile" || screen == "ayxupdates")
@@ -3809,6 +3836,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     },
                     transparent = inSettingsTab || screen != "chats",
                 )
+                }
             } else {
             Surface(color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.50f), shadowElevation = 6.dp, tonalElevation = 0.dp,
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
@@ -4019,8 +4047,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     )
                 }
                 else -> {
-                    val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp
-                    val homeBotBlurH = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 92.dp
+                    val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
+                    val homeBotBlurH = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 98.dp
                     // Fixed cached blur radii during scroll so GPU RenderEffect never recompiles at 120fps.
                     Box(
                         Modifier.fillMaxSize().ayxEdgeBlurs(
@@ -4030,6 +4058,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             bottomStripHeight = homeBotBlurH,
                             bottomEnabled = chatsPage < 2 && AyxNaviSettings.blurEnabled.value && AyxNaviSettings.radiusDp().value > 0f && !introVisible,
                             bottomMaxRadius = AyxNaviSettings.radiusDp(),
+                            backdropState = if (chatsPage < 2 && !introVisible) homeBackdrop else null,
                         ),
                     ) {
                     ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
@@ -4134,18 +4163,20 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 2 },
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp),
             ) {
-                AyxFloatingNaviBar(
-                    chatsPage = chatsPage,
-                    selectedTab = chatsPage.coerceIn(0, 2),
-                    onSelectPage = { p -> chatsPage = p; screen = "chats" },
-                    onOpenSettings = {
-                        preSettingsTab = chatsPage.coerceIn(0, 1)
-                        chatsPage = 2
-                        screen = "chats"
-                    },
-                    onStatusLongPress = { ytLoginOpen = true },
-                    compactProgress = { if (screen == "chats" && chatsPage < 2) scrollCompactState.value else 0f },
-                )
+                CompositionLocalProvider(LocalAyxChromeBackdrop provides (if (chatsPage < 2 && !introVisible) homeBackdrop else null)) {
+                    AyxFloatingNaviBar(
+                        chatsPage = chatsPage,
+                        selectedTab = chatsPage.coerceIn(0, 2),
+                        onSelectPage = { p -> chatsPage = p; screen = "chats" },
+                        onOpenSettings = {
+                            preSettingsTab = chatsPage.coerceIn(0, 1)
+                            chatsPage = 2
+                            screen = "chats"
+                        },
+                        onStatusLongPress = { ytLoginOpen = true },
+                        compactProgress = { if (screen == "chats" && chatsPage < 2) scrollCompactState.value else 0f },
+                    )
+                }
             }
             if (ytLoginOpen) {
                 YouTubeMusicLoginDialog(
@@ -4657,7 +4688,7 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
     // An unconditional .blur(0.dp) still routes the scrolling list
     // through the blur render path on every remount — cheap insurance
     // against the remount scroll stutter/lock after Settings/Profile back.
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().then(if (blurDp > 0.dp) Modifier.blur(blurDp) else Modifier), contentPadding = contentPad) {
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().clipToBounds().then(if (blurDp > 0.dp) Modifier.blur(blurDp) else Modifier), contentPadding = contentPad) {
         // v296: show "No chats yet" ONLY after the first chats fetch has
         // completed (ayxChatsFirstLoadDone). During restore / first load
         // groups is empty because nothing has loaded yet — the empty text
@@ -4682,10 +4713,10 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
             // appearance still fades in (graphicsLayer-only, seen-set),
             // but nothing ever waits before appearing.
             AyxFadeInListItem(key = "$homeMountKey:${entry.jid}", index = itemIndex, delayMs = 0) {
-            var rowBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+            val rowCoords = remember(entry.jid) { arrayOfNulls<LayoutCoordinates>(1) }
             Row(
                 Modifier.fillMaxWidth()
-                    .onGloballyPositioned { rowBounds = it.boundsInWindow() }
+                    .onGloballyPositioned { rowCoords[0] = it }
                     .then(rowCard)
                     .combinedClickable(
                         interactionSource = remember { MutableInteractionSource() },
@@ -4693,7 +4724,7 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
                         onClick = { onOpen(entry.jid) },
                         onLongClick = {
                             homeHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            menuChatAnchor = rowBounds
+                            menuChatAnchor = rowCoords[0]?.takeIf { c -> c.isAttached }?.boundsInWindow()
                             menuChat = entry.jid
                         },
                     )
@@ -5185,11 +5216,10 @@ private fun ChatDetail(
             TranslateStore.chooseLang(lang); askTransFor = null; runTranslate(m)
         })
     }
-    // Per-chat paged history (BUG FIX: rows used to come ONLY from the
-    // global 200-message poll feed — scrolling up hit a hard end and
-    // "stopped" because older messages were never loaded. The open chat
-    // now pages its own history from the gateway, 200 at a time).
-    var pagedMsgs by remember(chat) { mutableStateOf<List<GatewayClient.Msg>>(emptyList()) }
+    // Per-chat paged history + instant memory/disk cache: opening any chat
+    // renders cached bubbles on Frame 0 instead of staring at a blank wallpaper.
+    val acctId = remember(chat) { AccountStore.activeId() }
+    var pagedMsgs by remember(chat) { mutableStateOf(ChatCache.peekChatMemory(acctId, chat)) }
     var deletedIds by remember(chat) { mutableStateOf<Set<String>>(emptySet()) }
     val doDeleteMsg: (GatewayClient.Msg, Boolean) -> Unit = { m, everyone ->
         DeletedMsgs.remove(ctx, m.chat, m.id, m.ts, m.text)
@@ -5232,12 +5262,23 @@ private fun ChatDetail(
     var loadingOlder by remember(chat) { mutableStateOf(false) }
     // v203: gates the open-at-last-seen scroll — it must resolve against the
     // full initial window, not the poll-only rows of the first composition.
-    var initialPageDone by remember(chat) { mutableStateOf(false) }
-    // Initial page: newest 200 of THIS chat. If the gateway has nothing
-    // (offline / old build), the global poll feed still shows what it has.
+    var initialPageDone by remember(chat) { mutableStateOf(pagedMsgs.isNotEmpty()) }
+    // Initial page: seed immediately from disk cache on IO if memory missed,
+    // wait for the open slide to land cleanly, then refresh newest 200 from gateway.
     LaunchedEffect(chat) {
+        if (pagedMsgs.isEmpty()) {
+            val disk = withContext(Dispatchers.IO) { ChatCache.loadChatDisk(ctx, acctId, chat) }
+            if (disk.isNotEmpty()) {
+                pagedMsgs = disk.filterNot { it.id != null && it.id in deletedIds }
+                hasMoreHistory = disk.size >= 200
+                disk.maxByOrNull { it.ts }?.let(onLatestMsg)
+                initialPageDone = true
+            }
+        }
+        delay(150L)
         val fresh = GatewayClient.getChatMessages(chat, limit = 200)
         if (fresh.isNotEmpty()) {
+            ChatCache.saveChatDisk(ctx, acctId, chat, fresh)
             pagedMsgs = fresh.filterNot { it.id != null && it.id in deletedIds }
             hasMoreHistory = fresh.size >= 200
             fresh.maxByOrNull { it.ts }?.let(onLatestMsg)
@@ -5523,7 +5564,7 @@ private fun ChatDetail(
     }
 
     Box(Modifier.fillMaxSize()) {
-      Box(Modifier.fillMaxSize().ayxTopBlur(topClear, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp()).then(if (menuBlur > 0.dp) Modifier.blur(menuBlur) else Modifier)) {
+      Box(Modifier.fillMaxSize().ayxTopBlur(topClear, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp(), backdropState = LocalAyxChromeBackdrop.current).then(if (menuBlur > 0.dp) Modifier.blur(menuBlur) else Modifier)) {
         wallpaper?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         // full-bleed column; only bottom (nav bar + keyboard) is inset, top stays under the floating header
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
@@ -5562,6 +5603,11 @@ private fun ChatDetail(
         // floating scroll date pill can float cleanly over the list without
         // recomposing ChatDetail or message bubbles during scroll.
         Box(Modifier.weight(1f).fillMaxWidth()) {
+        if (rows.isEmpty() && !initialPageDone) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(color = AYX_GREEN, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
+            }
+        }
         LazyColumn(state = listState, reverseLayout = true, modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
             contentPadding = PaddingValues(top = if (searchOpen) 8.dp else topClear, bottom = 80.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -7381,53 +7427,60 @@ private fun SettingsHome(
     contentPadding: androidx.compose.foundation.layout.PaddingValues = androidx.compose.foundation.layout.PaddingValues(0.dp),
     onOpen: (String) -> Unit,
 ) {
-    // v271 Orion-style home: AyxAnimatedScreen handles page transitions cleanly without nested entrance Animatables.
-    Column(
-        Modifier.fillMaxSize()
-            .padding(top = contentPadding.calculateTopPadding())
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp),
+    // Lazy-composed Orion Settings home so opening tab/sub-screen never inflates all sections synchronously.
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().clipToBounds(),
+        contentPadding = PaddingValues(
+            top = contentPadding.calculateTopPadding() + 4.dp,
+            bottom = contentPadding.calculateBottomPadding().coerceAtLeast(16.dp),
+            start = 16.dp,
+            end = 16.dp,
+        ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Spacer(Modifier.height(4.dp))
-        Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(72.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
-                AyxIcon(Icons.Filled.Settings, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
-            }
-            Spacer(Modifier.width(16.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Settings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                Text("Everything about AyX, in one place", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        StatusCard(status)
-        Spacer(Modifier.height(2.dp))
-        StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(vertical = 4.dp, horizontal = 12.dp)) {
-                SettingsHomeRow(Icons.Filled.Tune, CAT_GENERAL, "General", "Online, privacy and messages") { onOpen("general") }
-                UiDivider()
-                SettingsHomeRow(Icons.Filled.QuestionAnswer, CAT_AUTOREPLY, "Auto-reply", "Keyword rules and automatic replies") { onOpen("autoreply") }
-                UiDivider()
-                SettingsHomeRow(Icons.Filled.AutoAwesome, CAT_AI, "AI Assistant", "AI replies, groups and language") { onOpen("ai") }
-                UiDivider()
-                SettingsHomeRow(Icons.Filled.GraphicEq, Color(0xFF4DD0C4), "AI Voice", "Voice reply, voice notes & voice artists") { onOpen("voice") }
-                UiDivider()
-                SettingsHomeRow(Icons.Filled.Chat, CAT_WALLPAPER, "Chat", "Wallpaper, bubble style and header") { onOpen("chat") }
-                UiDivider()
-                SettingsHomeRow(Icons.Filled.Palette, CAT_APPEARANCE, "Appearance", "Theme, palette and font") { onOpen("appearance") }
-                UiDivider()
-                SettingsHomeRow(Icons.Filled.Sync, CAT_AI, "Sync", "Drive backup of API keys & prompts") { onOpen("sync") }
-                UiDivider()
-                SettingsHomeRow(Icons.Filled.Share, CAT_AUTOREPLY, "Broadcast", "Send bulk messages via JSON with timer") { onOpen("broadcast") }
-                UiDivider()
-                SettingsHomeRow(Icons.Filled.BugReport, CAT_SUPPORT, "Feedback", "Upload screenshot and report an issue to AyX") { onOpen("feedback") }
-                UiDivider()
-                SettingsHomeRow(Icons.Filled.Info, CAT_ABOUT, "About", "App information and reset") { onOpen("about") }
-                UiDivider()
-                SettingsHomeRow(Icons.Filled.Favorite, CAT_SUPPORT, "Support Development", "Donate via UPI or crypto to support AyX") { onOpen("support") }
+        item(key = "hdr") {
+            Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(72.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                    AyxIcon(Icons.Filled.Settings, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
+                }
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Settings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text("Everything about AyX, in one place", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             }
         }
-        Spacer(Modifier.height(contentPadding.calculateBottomPadding().coerceAtLeast(16.dp)))
+        item(key = "status") {
+            StatusCard(status)
+        }
+        item(key = "rows") {
+            Spacer(Modifier.height(2.dp))
+            StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(vertical = 4.dp, horizontal = 12.dp)) {
+                    SettingsHomeRow(Icons.Filled.Tune, CAT_GENERAL, "General", "Online, privacy and messages") { onOpen("general") }
+                    UiDivider()
+                    SettingsHomeRow(Icons.Filled.QuestionAnswer, CAT_AUTOREPLY, "Auto-reply", "Keyword rules and automatic replies") { onOpen("autoreply") }
+                    UiDivider()
+                    SettingsHomeRow(Icons.Filled.AutoAwesome, CAT_AI, "AI Assistant", "AI replies, groups and language") { onOpen("ai") }
+                    UiDivider()
+                    SettingsHomeRow(Icons.Filled.GraphicEq, Color(0xFF4DD0C4), "AI Voice", "Voice reply, voice notes & voice artists") { onOpen("voice") }
+                    UiDivider()
+                    SettingsHomeRow(Icons.Filled.Chat, CAT_WALLPAPER, "Chat", "Wallpaper, bubble style and header") { onOpen("chat") }
+                    UiDivider()
+                    SettingsHomeRow(Icons.Filled.Palette, CAT_APPEARANCE, "Appearance", "Theme, palette and font") { onOpen("appearance") }
+                    UiDivider()
+                    SettingsHomeRow(Icons.Filled.Sync, CAT_AI, "Sync", "Drive backup of API keys & prompts") { onOpen("sync") }
+                    UiDivider()
+                    SettingsHomeRow(Icons.Filled.Share, CAT_AUTOREPLY, "Broadcast", "Send bulk messages via JSON with timer") { onOpen("broadcast") }
+                    UiDivider()
+                    SettingsHomeRow(Icons.Filled.BugReport, CAT_SUPPORT, "Feedback", "Upload screenshot and report an issue to AyX") { onOpen("feedback") }
+                    UiDivider()
+                    SettingsHomeRow(Icons.Filled.Info, CAT_ABOUT, "About", "App information and reset") { onOpen("about") }
+                    UiDivider()
+                    SettingsHomeRow(Icons.Filled.Favorite, CAT_SUPPORT, "Support Development", "Donate via UPI or crypto to support AyX") { onOpen("support") }
+                }
+            }
+        }
     }
 }
 
@@ -9492,13 +9545,14 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         val navMotion by AyxNaviSettings.scrollMotion
         val previewNavRadius = AyxNaviSettings.radiusDp()
 
+        val previewBackdrop = rememberAyxChromeBackdropState()
         // Live preview of bottom Navi bar over sample scrolled content with its own independent bottom blur
         Box(
             Modifier.fillMaxWidth().padding(top = 10.dp).height(148.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(Color(0xFF0D141C)),
         ) {
-            Box(Modifier.fillMaxSize().ayxBottomBlur(88.dp, navBlurOn && previewNavRadius.value > 0f, previewNavRadius)) {
+            Box(Modifier.fillMaxSize().ayxBottomBlur(88.dp, navBlurOn && previewNavRadius.value > 0f, previewNavRadius, backdropState = previewBackdrop)) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Riya Biswas · Seen your photo!", color = Color.White.copy(alpha = 0.88f), style = MaterialTheme.typography.bodyMedium)
                     Text("Shatrudhan Kumar · Call me @ 8", color = Color.White.copy(alpha = 0.84f), style = MaterialTheme.typography.bodyMedium)
@@ -9507,14 +9561,16 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
                 }
             }
             Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)) {
-                AyxFloatingNaviBar(
-                    chatsPage = 0,
-                    selectedTab = 0,
-                    onSelectPage = {},
-                    onOpenSettings = {},
-                    onStatusLongPress = {},
-                    compactProgress = { 0f },
-                )
+                CompositionLocalProvider(LocalAyxChromeBackdrop provides previewBackdrop) {
+                    AyxFloatingNaviBar(
+                        chatsPage = 0,
+                        selectedTab = 0,
+                        onSelectPage = {},
+                        onOpenSettings = {},
+                        onStatusLongPress = {},
+                        compactProgress = { 0f },
+                    )
+                }
             }
         }
         Spacer(Modifier.height(10.dp))
@@ -11419,25 +11475,58 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
     // the unchanged glass header) instead of replacing the header title.
     val homeSearchFocus = remember { FocusRequester() }
     LaunchedEffect(searchMode) { if (searchMode) { delay(350); runCatching { homeSearchFocus.requestFocus() } } }
-    // bottom-nav tap (page) ↔ swipe (pager) stay in sync
-    LaunchedEffect(clampedPage, pageCount) {
-        if (pager.currentPage >= pageCount) pager.scrollToPage(pageCount - 1)
-        if (pager.currentPage != clampedPage) pager.animateScrollToPage(clampedPage)
+    // bottom-nav tap (page) ↔ swipe (pager) stay in sync without canceling user fling mid-swipe.
+    val latestClamped by rememberUpdatedState(clampedPage)
+    val latestOnPageChange by rememberUpdatedState(onPageChange)
+    LaunchedEffect(pager) {
+        snapshotFlow { if (!pager.isScrollInProgress) pager.currentPage else -1 }
+            .filter { it >= 0 }
+            .distinctUntilChanged()
+            .collect { settled ->
+                if (settled != latestClamped) latestOnPageChange(settled)
+            }
     }
-    LaunchedEffect(pager.currentPage, paused) {
-        onPageChange(pager.currentPage)
-        if (pager.currentPage == 1 && !paused) {
-            // Let swipe-settle finish cleanly at 120Hz before kicking off network/IO sync
-            delay(280L)
-            while (pager.currentPage == 1 && !paused) { onLoadStatuses(); delay(5000) }
+    LaunchedEffect(clampedPage, pageCount) {
+        if (pager.currentPage >= pageCount) {
+            pager.scrollToPage(pageCount - 1)
+        } else if (!pager.isScrollInProgress && pager.currentPage != clampedPage) {
+            pager.animateScrollToPage(
+                page = clampedPage,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+            )
         }
+    }
+    LaunchedEffect(pager, paused) {
+        snapshotFlow { (pager.settledPage == 1 && !pager.isScrollInProgress && !paused) }
+            .distinctUntilChanged()
+            .collect { active ->
+                if (active) {
+                    // Let swipe-settle finish cleanly at 120Hz before kicking off network/IO sync.
+                    delay(300L)
+                    while (pager.settledPage == 1 && !pager.isScrollInProgress && !paused) {
+                        onLoadStatuses()
+                        delay(5000)
+                    }
+                }
+            }
     }
     // v156: while the update dialog is up, blur ONLY this content pager
     // (chats + status pages). The floating glass header is a sibling overlay in
     // GatewayApp, outside this pager, so it stays perfectly sharp.
     val updateBlurDp by animateDpAsState(if (updateBlur) 18.dp else 0.dp, label = "updateblur")
-    HorizontalPager(state = pager, beyondViewportPageCount = beyondViewport, modifier = Modifier.fillMaxSize().then(if (updateBlurDp > 0.dp) Modifier.blur(updateBlurDp) else Modifier)) { pg ->
-        Box(Modifier.fillMaxSize()) {
+    val homePagerFling = PagerDefaults.flingBehavior(
+        state = pager,
+        pagerSnapDistance = PagerSnapDistance.atMost(1),
+        snapAnimationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        snapPositionalThreshold = 0.28f,
+    )
+    HorizontalPager(
+        state = pager,
+        beyondViewportPageCount = beyondViewport,
+        flingBehavior = homePagerFling,
+        modifier = Modifier.fillMaxSize().clipToBounds().then(if (updateBlurDp > 0.dp) Modifier.blur(updateBlurDp) else Modifier),
+    ) { pg ->
+        Box(Modifier.fillMaxSize().clipToBounds()) {
             if (pg == 0) {
                 if (searchMode) {
                     Column(Modifier.fillMaxSize()) {
@@ -11544,7 +11633,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
     val statusBlurDp by animateDpAsState(if (menuSender != null || showMyStatusMenu) 18.dp else 0.dp, label = "statusblur")
 
     LazyColumn(
-        Modifier.fillMaxSize().then(if (statusBlurDp > 0.dp) Modifier.blur(statusBlurDp) else Modifier),
+        Modifier.fillMaxSize().clipToBounds().then(if (statusBlurDp > 0.dp) Modifier.blur(statusBlurDp) else Modifier),
         state = listState,
         contentPadding = contentPad,
     ) {
@@ -11575,18 +11664,18 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
             } else {
                 val st = mine.firstOrNull()
                 val activeUp = pendingUploads.firstOrNull()
-                var myRowBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+                val myRowCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .onGloballyPositioned { myRowBounds = it.boundsInWindow() }
+                        .onGloballyPositioned { myRowCoords[0] = it }
                         .combinedClickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
                             onClick = { onOpenMyStatusSheet() },
                             onLongClick = {
                                 statusHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                myStatusMenuAnchor = myRowBounds
+                                myStatusMenuAnchor = myRowCoords[0]?.takeIf { c -> c.isAttached }?.boundsInWindow()
                                 showMyStatusMenu = true
                             },
                         )
@@ -11815,15 +11904,15 @@ private fun StatusRow(
 ) {
     val latest = list.maxByOrNull { it.ts } ?: list.first()
     val isAdmin = sender == AyxSync.AYX_ADMIN_SENDER
-    var rowBounds by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    val rowCoords = remember(sender) { arrayOfNulls<LayoutCoordinates>(1) }
     Row(
         Modifier.fillMaxWidth()
-            .onGloballyPositioned { rowBounds = it.boundsInWindow() }
+            .onGloballyPositioned { rowCoords[0] = it }
             .combinedClickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = { onOpen(latest) },
-                onLongClick = if (isAdmin) null else ({ onLongPress(sender, rowBounds) }),
+                onLongClick = if (isAdmin) null else ({ onLongPress(sender, rowCoords[0]?.takeIf { c -> c.isAttached }?.boundsInWindow()) }),
             )
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,

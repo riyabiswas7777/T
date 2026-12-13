@@ -39,7 +39,9 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FlashOn
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Image as FilledImage
 import androidx.compose.material.icons.filled.Info
@@ -66,6 +68,7 @@ import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RemoveRedEye
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
@@ -75,6 +78,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
@@ -82,8 +86,15 @@ import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.filled.ZoomIn
+import androidx.compose.material.icons.outlined.Favorite as OutlinedFavorite
+import androidx.compose.material.icons.outlined.FavoriteBorder as OutlinedFavoriteBorder
+import androidx.compose.material.icons.outlined.Repeat as OutlinedRepeat
+import androidx.compose.material.icons.outlined.VolumeOff as OutlinedVolumeOff
+import androidx.compose.material.icons.outlined.VolumeUp as OutlinedVolumeUp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
@@ -98,6 +109,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Icon Style — Settings → Appearance → Icon Style.
@@ -293,7 +305,18 @@ private object GlyphSlotMap {
         Icons.Filled.Crop to "crop",
         Icons.Filled.Language to "language",
         Icons.Filled.Person to "person",
-        Icons.Filled.Favorite to "heart",
+        Icons.Filled.Favorite to "heart_filled",
+        Icons.Outlined.Favorite to "heart_filled",
+        Icons.Filled.FavoriteBorder to "heart",
+        Icons.Outlined.FavoriteBorder to "heart",
+        Icons.Filled.Repeat to "repost",
+        Icons.Outlined.Repeat to "repost",
+        Icons.Filled.VolumeUp to "volume_on",
+        Icons.Outlined.VolumeUp to "volume_on",
+        Icons.Filled.VolumeOff to "mute",
+        Icons.Outlined.VolumeOff to "mute",
+        Icons.Filled.Sync to "refresh",
+        Icons.Filled.GraphicEq to "music",
         Icons.Filled.AutoAwesome to "sparkle",
         Icons.Filled.Palette to "palette",
         Icons.Filled.Tune to "tune",
@@ -319,36 +342,48 @@ private object GlyphSlotMap {
         Icons.Filled.MusicNote to "music",
     )
 
+    private val FALLBACKS: Map<String, List<String>> = mapOf(
+        "repost" to listOf("refresh", "forward"),
+        "volume_on" to listOf("notify"),
+        "heart_filled" to listOf("heart"),
+    )
+
     fun glyphFor(vector: ImageVector): String? = MAP[vector]
+    fun fallbacksFor(slot: String): List<String> = FALLBACKS[slot] ?: emptyList()
 }
 
-/** Decodes the embedded base64 glyphs once and caches the bitmaps + Compose ImageBitmaps. */
+/** Decodes the embedded base64 glyphs once and caches the bitmaps + Compose ImageBitmaps lock-free. */
 object PackGlyphStore {
-    private val cache = HashMap<String, Bitmap?>()
-    private val imgCache = HashMap<String, ImageBitmap?>()
+    private val MISSING = Any()
+    private val cache = ConcurrentHashMap<String, Any>()
+    private val imgCache = ConcurrentHashMap<String, Any>()
 
     fun bitmap(pack: IconPackStyle, slot: String): Bitmap? {
         val key = "${pack.id}:$slot"
-        synchronized(cache) {
-            if (cache.containsKey(key)) return cache[key]
-            val decoded = runCatching {
-                val b64 = pack.glyphs[slot] ?: return@runCatching null
-                val bytes = Base64.decode(b64, Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            }.getOrNull()
-            cache[key] = decoded
-            return decoded
-        }
+        cache[key]?.let { return if (it === MISSING) null else it as Bitmap }
+        val decoded = runCatching {
+            val b64 = pack.glyphs[slot] ?: return@runCatching null
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }.getOrNull()
+        cache[key] = decoded ?: MISSING
+        return decoded
     }
 
     fun imageBitmap(pack: IconPackStyle, slot: String): ImageBitmap? {
         val key = "${pack.id}:$slot"
-        synchronized(imgCache) {
-            if (imgCache.containsKey(key)) return imgCache[key]
-            val img = bitmap(pack, slot)?.asImageBitmap()
-            imgCache[key] = img
-            return img
+        imgCache[key]?.let { return if (it === MISSING) null else it as ImageBitmap }
+        val img = bitmap(pack, slot)?.asImageBitmap()
+        imgCache[key] = img ?: MISSING
+        return img
+    }
+
+    fun resolve(pack: IconPackStyle, primarySlot: String, fallbacks: List<String>): Pair<String, ImageBitmap>? {
+        imageBitmap(pack, primarySlot)?.let { return primarySlot to it }
+        for (alt in fallbacks) {
+            imageBitmap(pack, alt)?.let { return alt to it }
         }
+        return null
     }
 }
 
@@ -431,13 +466,21 @@ fun AyxIcon(
     val styleId = IconStyleSettings.style.value
     val pack = IconPackRegistry.pack(styleId)
     val slot = if (pack != null) GlyphSlotMap.glyphFor(imageVector) else null
-    val bmp = remember(styleId, slot) {
-        if (pack != null && slot != null) PackGlyphStore.imageBitmap(pack, slot) else null
+    val resolved = remember(styleId, slot) {
+        if (pack != null && slot != null) PackGlyphStore.resolve(pack, slot, GlyphSlotMap.fallbacksFor(slot)) else null
     }
-    if (pack == null || slot == null || bmp == null) {
+    if (pack == null || slot == null || resolved == null) {
         Icon(imageVector, contentDescription, modifier, tint)
     } else {
-        val cf = remember(pack.renderMode, tint) { colorFilterFor(pack.renderMode, tint) }
+        val (resolvedSlot, bmp) = resolved
+        // On non-Nothing packs where FavoriteBorder & Favorite both map to a single "heart" glyph,
+        // dim unliked FavoriteBorder gently so liked vs unliked stays unmistakable at a glance.
+        val effectiveTint = if (
+            (imageVector == Icons.Filled.FavoriteBorder || imageVector == Icons.Outlined.FavoriteBorder) &&
+            pack.id != IconStyleSettings.NOTHING &&
+            resolvedSlot == "heart"
+        ) tint.copy(alpha = (tint.alpha * 0.62f).coerceAtLeast(0.45f)) else tint
+        val cf = remember(pack.renderMode, effectiveTint) { colorFilterFor(pack.renderMode, effectiveTint) }
         Image(
             bitmap = bmp,
             contentDescription = contentDescription,
