@@ -5182,7 +5182,8 @@ function parseNumberedLines(text, count) {
     if (m && m[2] != null && String(m[2]).trim()) map[parseInt(m[1], 10) - 1] = m[2].trim()
   })
   if (Object.keys(map).length >= count) return map
-  const plain = clean.split('\n').map(l => l.trim()).filter(Boolean)
+  let plain = clean.split('\n').map(l => l.trim()).filter(Boolean)
+  if (plain.length === count + 1 && Object.keys(map).length === 0) plain = plain.slice(1)
   if (plain.length === count && Object.keys(map).length === 0) {
     const m2 = {}
     plain.forEach((l, i) => { m2[i] = l })
@@ -5232,20 +5233,28 @@ app.post('/translatelines', async (req, res) => {
     if (!customAI.active && !lyricApi) return res.json({ ok: false, error: 'no AI key' })
     const sys = 'You translate song lyrics into ' + lang + '. Input is numbered lines "N| text". Return EXACTLY one line per input as "N| <translation>" — same numbers, same order, same count, no extra lines, no commentary.'
     const numbered = lines.map((l, i) => (i + 1) + '| ' + l).join('\n')
-    let rr = await completeLyrics([{ role: 'system', content: sys }, { role: 'user', content: numbered }], { temperature: 0.2 })
-    if (!rr.text) return res.json({ ok: false, error: rr.error || 'failed' })
-    let map = parseNumberedLines(rr.text, lines.length)
-    if (!map || Object.keys(map).length < lines.length) {
-      // One retry with a stricter reminder - models sometimes drop the
-      // numbers or merge lines, which used to surface as "no usable
-      // translation" in the app even though the API call succeeded.
-      const sys2 = sys + ' You MUST keep the "N|" number prefix on every single line. Never merge two lines into one. Output exactly ' + lines.length + ' numbered lines and nothing else.'
-      const rr2 = await completeLyrics([{ role: 'system', content: sys2 }, { role: 'user', content: numbered }], { temperature: 0.1 })
-      const map2 = parseNumberedLines(rr2.text, lines.length)
-      if (map2 && (!map || Object.keys(map2).length > Object.keys(map).length)) map = map2
+    // Translate in batches of 10 lines: one big call makes models merge
+    // or drop lines, which broke the numbered-format parse on long songs.
+    const BATCH = 10
+    const result = lines.slice()
+    let anyOk = false
+    let lastErr = null
+    for (let start = 0; start < lines.length; start += BATCH) {
+      const batch = lines.slice(start, start + BATCH)
+      const numberedBatch = batch.map((l, i) => (i + 1) + '| ' + l).join('\n')
+      let rr = await completeLyrics([{ role: 'system', content: sys }, { role: 'user', content: numberedBatch }], { temperature: 0.2 })
+      if (!rr.text) { lastErr = rr.error || 'failed'; continue }
+      let map = parseNumberedLines(rr.text, batch.length)
+      if (!map || Object.keys(map).length < batch.length) {
+        const sys2 = sys + ' You MUST keep the "N|" number prefix on every single line. Never merge two lines into one. Output exactly ' + batch.length + ' numbered lines and nothing else.'
+        const rr2 = await completeLyrics([{ role: 'system', content: sys2 }, { role: 'user', content: numberedBatch }], { temperature: 0.1 })
+        const map2 = parseNumberedLines(rr2.text, batch.length)
+        if (map2 && (!map || Object.keys(map2).length > Object.keys(map).length)) map = map2
+      }
+      if (!map) { lastErr = 'unusable translation format'; continue }
+      batch.forEach((l, i) => { if (map[i] != null && String(map[i]).trim()) { result[start + i] = map[i]; anyOk = true } })
     }
-    if (!map) return res.json({ ok: false, error: 'unusable translation format' })
-    const result = lines.map((l, i) => (map[i] != null && String(map[i]).trim() ? map[i] : l))
+    if (!anyOk) return res.json({ ok: false, error: lastErr || 'failed' })
     return res.json({ ok: true, lines: result })
   } catch (e) { res.json({ ok: false, error: e && e.message ? e.message : 'error' }) }
 })
