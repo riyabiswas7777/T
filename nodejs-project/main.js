@@ -1410,7 +1410,7 @@ async function chatComplete(model, messages) {
 // Single-attempt chat completion against an EXPLICIT OpenAI-compatible endpoint
 // ({url, key}). Returns { text } on success, { error, status } on failure.
 // No internal retries — the caller (Kotlin AI-Lyrics failover) decides what to try next.
-async function chatCompleteApi(api, model, messages) {
+async function chatCompleteApi(api, model, messages, opts = {}) {
   await aiSlot()
   try {
     let res
@@ -1418,7 +1418,7 @@ async function chatCompleteApi(api, model, messages) {
       res = await fetch(api.url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + api.key },
-        body: JSON.stringify({ model, messages, temperature: 0.7 }),
+        body: JSON.stringify({ model, messages, temperature: opts.temperature ?? 0.7, max_tokens: opts.maxTokens ?? 8192 }),
       })
     } catch (e) { return { error: 'network error' } }
     if (res.ok) {
@@ -5169,6 +5169,27 @@ function gurmukhiToLatin(s) {
   }
   return out
 }
+
+// Parse a numbered-line AI reply ("N| text") into an index->text map.
+// Fallback: if the model dropped the numbers but returned exactly one
+// plain line per input, take them in order. Returns null when unusable.
+function parseNumberedLines(text, count) {
+  const clean = String(text || '').replace(/```[a-z]*\n?/gi, '').trim()
+  if (!clean) return null
+  const map = {}
+  clean.split('\n').forEach(line => {
+    const m = line.match(/^\s*(\d+)\s*[|.)\:\-]\s*(.*)$/)
+    if (m && m[2] != null && String(m[2]).trim()) map[parseInt(m[1], 10) - 1] = m[2].trim()
+  })
+  if (Object.keys(map).length >= count) return map
+  const plain = clean.split('\n').map(l => l.trim()).filter(Boolean)
+  if (plain.length === count && Object.keys(map).length === 0) {
+    const m2 = {}
+    plain.forEach((l, i) => { m2[i] = l })
+    return m2
+  }
+  return Object.keys(map).length ? map : null
+}
 app.post('/translatelines', async (req, res) => {
   try {
     const lines = Array.isArray(req.body && req.body.lines) ? req.body.lines.map(x => String(x)) : []
@@ -5182,9 +5203,9 @@ app.post('/translatelines', async (req, res) => {
     const ovModel = (ov && ov.model && String(ov.model).trim()) ? String(ov.model).trim() : null
     const lyricApi = ovApi || ((settings.aiApiUrl && settings.aiApiKey) ? { url: settings.aiApiUrl, key: settings.aiApiKey } : null)
     const lyricModel = ovModel || (settings.aiModel || 'openai/gpt-oss-20b')
-    async function completeLyrics(messages) {
+    async function completeLyrics(messages, opts) {
       if (customAI.active) return { text: await customAI.chat(messages) }
-      return chatCompleteApi(lyricApi, lyricModel, messages)
+      return chatCompleteApi(lyricApi, lyricModel, messages, opts)
     }
     const NATIVE = /[ऀ-ൿ]/        // any native Indic script
     const DEVA = /[ऀ-ॿ]/ // Devanagari (Hindi/Marathi)
@@ -5200,14 +5221,9 @@ app.post('/translatelines', async (req, res) => {
       if (remain.length && (customAI.active || lyricApi)) {
         const sys = 'You transliterate song lyrics into English (Latin) letters, keeping the SAME language and words — do NOT translate the meaning. Any word already in English/Latin letters MUST stay EXACTLY as-is. Input is numbered lines "N| text". Return EXACTLY one line per input as "N| <result>" — same numbers, order and count, no commentary.'
         const numbered = remain.map(i => (i + 1) + '| ' + work[i]).join('\n')
-        const rr = await completeLyrics([{ role: 'system', content: sys }, { role: 'user', content: numbered }])
-        let out = rr.text || null
-        if (out) {
-          out = out.replace(/```[a-z]*\n?/gi, '').trim()
-          const map = {}
-          out.split('\n').forEach(line => { const m = line.match(/^\s*(\d+)\s*[|.)\:\-]\s*(.*)$/); if (m && m[2] != null) map[parseInt(m[1], 10) - 1] = m[2].trim() })
-          work = work.map((l, i) => (map[i] != null && String(map[i]).trim() ? map[i] : l))
-        }
+        const rr = await completeLyrics([{ role: 'system', content: sys }, { role: 'user', content: numbered }], { temperature: 0.2 })
+        const map = parseNumberedLines(rr.text, remain.length)
+        if (map) work = work.map((l, i) => { const j = remain.indexOf(i); return (j >= 0 && map[j] != null && String(map[j]).trim()) ? map[j] : l })
       }
       return res.json({ ok: true, lines: work })
     }
@@ -5216,11 +5232,19 @@ app.post('/translatelines', async (req, res) => {
     if (!customAI.active && !lyricApi) return res.json({ ok: false, error: 'no AI key' })
     const sys = 'You translate song lyrics into ' + lang + '. Input is numbered lines "N| text". Return EXACTLY one line per input as "N| <translation>" — same numbers, same order, same count, no extra lines, no commentary.'
     const numbered = lines.map((l, i) => (i + 1) + '| ' + l).join('\n')
-    const rr = await completeLyrics([{ role: 'system', content: sys }, { role: 'user', content: numbered }])
+    let rr = await completeLyrics([{ role: 'system', content: sys }, { role: 'user', content: numbered }], { temperature: 0.2 })
     if (!rr.text) return res.json({ ok: false, error: rr.error || 'failed' })
-    let out = rr.text.replace(/```[a-z]*\n?/gi, '').trim()
-    const map = {}
-    out.split('\n').forEach(line => { const m = line.match(/^\s*(\d+)\s*[|.)\:\-]\s*(.*)$/); if (m && m[2] != null) map[parseInt(m[1], 10) - 1] = m[2].trim() })
+    let map = parseNumberedLines(rr.text, lines.length)
+    if (!map || Object.keys(map).length < lines.length) {
+      // One retry with a stricter reminder - models sometimes drop the
+      // numbers or merge lines, which used to surface as "no usable
+      // translation" in the app even though the API call succeeded.
+      const sys2 = sys + ' You MUST keep the "N|" number prefix on every single line. Never merge two lines into one. Output exactly ' + lines.length + ' numbered lines and nothing else.'
+      const rr2 = await completeLyrics([{ role: 'system', content: sys2 }, { role: 'user', content: numbered }], { temperature: 0.1 })
+      const map2 = parseNumberedLines(rr2.text, lines.length)
+      if (map2 && (!map || Object.keys(map2).length > Object.keys(map).length)) map = map2
+    }
+    if (!map) return res.json({ ok: false, error: 'unusable translation format' })
     const result = lines.map((l, i) => (map[i] != null && String(map[i]).trim() ? map[i] : l))
     return res.json({ ok: true, lines: result })
   } catch (e) { res.json({ ok: false, error: e && e.message ? e.message : 'error' }) }
