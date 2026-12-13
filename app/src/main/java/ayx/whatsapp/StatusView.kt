@@ -346,7 +346,7 @@ fun MyStatusSheet(
         val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val floatingHdr = AyxHeaderSettings.floating.value
         val headerHeight = statusTopPad + if (floatingHdr) 72.dp else 64.dp
-        val blurEnabled = floatingHdr && AyxHeaderSettings.scrollBlur.value
+        val blurEnabled = floatingHdr && ChatStyle.headerBackgroundBlurDp.value > 0
         val accentGreen = Color(0xFF25D366)
         val dividerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
         val subtitleText = "${sorted.size} uploaded · $totalViews ${if (totalViews == 1) "view" else "views"}"
@@ -360,7 +360,7 @@ fun MyStatusSheet(
                     Modifier
                         .fillMaxSize()
                         .then(if (sheetBlurDp > 0.dp) Modifier.blur(sheetBlurDp) else Modifier)
-                        .ayxTopBlur(headerHeight, blurEnabled, AyxHeaderSettings.radiusDp()),
+                        .ayxTopBlur(headerHeight, blurEnabled, ayxHeaderBackgroundBlurRadiusDp(), backdropBackground = MaterialTheme.colorScheme.background),
                     contentPadding = PaddingValues(
                         top = headerHeight + 8.dp,
                         bottom = navBottomPad + 24.dp,

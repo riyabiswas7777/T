@@ -260,6 +260,7 @@ fun AyxSupportChatHeader(
                     Modifier
                         .weight(1f)
                         .height(44.dp)
+                        .ayxMeasureHeaderPill()
                         .ayxGlass(RoundedCornerShape(24.dp))
                         .padding(horizontal = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -451,10 +452,12 @@ fun AyxSupportChatScreen(
         Box(
             Modifier.fillMaxSize().ayxTopBlur(
                 topClear,
-                ChatStyle.blurDp.value > 0,
-                AyxHeaderSettings.radiusDp(),
+                ChatStyle.headerBackgroundBlurDp.value > 0,
+                ayxHeaderBackgroundBlurRadiusDp(),
                 backdropState = LocalAyxChromeBackdrop.current,
-                backdropCaptureEnabled = ChatStyle.blurDp.value > 0,
+                backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                    ChatStyle.roundedBoxBlurDp.value > 0,
+                backdropBackground = MaterialTheme.colorScheme.background,
             ),
         ) {
             wallpaper?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }

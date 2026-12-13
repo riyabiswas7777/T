@@ -11,23 +11,30 @@ import androidx.compose.ui.graphics.Color
 object ChatStyle {
     // ios | whatsapp | material | rounded | compact | gb
     val bubbleStyle = mutableStateOf("ios")
-    // Individual chat-screen header blur (independent setting). 0 = off;
-    // any positive value is floored to the hard frost radius in
-    // AyxHeader.kt. Home header + navigation use homeChromeBlurDp below.
-    val blurDp = mutableStateOf(10)
+    // Three INDEPENDENT Style Blur strengths (Settings -> Appearance ->
+    // Style Blur). The stored value IS the effective full-resolution
+    // blur radius in dp (0 = off); there is no hidden minimum floor, so
+    // every step is a genuinely different softness. Defaults keep the
+    // established 32dp hard-frost look.
+    // A. Bottom navigation capsule + bottom edge blur (New + Classic).
+    val navigationBlurDp = mutableStateOf(32)
+    // B. Rounded glass boxes: Home WhatsAyX pill, individual chat
+    //    username pill, matching floating header pieces, Settings pill.
+    val roundedBoxBlurDp = mutableStateOf(32)
+    // C. Full-width header background blur (Home + individual chat +
+    //    status-bar area + shared pager header), ending at the pill centre.
+    val headerBackgroundBlurDp = mutableStateOf(32)
+    val headerBackgroundEnabled = mutableStateOf(true)
+    // Legacy mirrors, kept only so older call sites / persisted values
+    // keep working. blurDp mirrors the rounded-box strength (the old
+    // chat-header value), navBlurDp mirrors navigation, and
+    // homeChromeBlurDp mirrors the header-background strength.
+    val blurDp = mutableStateOf(32)
     val blurEnabled = mutableStateOf(true)
     val headerBlurDp = blurDp
     val scrollBlurDp = blurDp
-    // Legacy navigation-only value, kept only to migrate existing users
-    // into homeChromeBlurDp below.
-    val navBlurDp = mutableStateOf(10)
+    val navBlurDp = mutableStateOf(32)
     val navBlurEnabled = mutableStateOf(true)
-    // Home Header & Navigation Blur (Settings -> Appearance): ONE setting
-    // drives the Home/Status/Settings floating header AND the bottom
-    // navigation bar (New + Classic), with the exact same real frosted
-    // backdrop blur as the individual chat header. The stored value IS
-    // the blur radius in dp: 0 = off, else 32 / 36 / 46. Default 32dp
-    // matches the chat header's default effective radius.
     val homeChromeBlurDp = mutableStateOf(32)
     // chat input (type) box opacity in percent: 10..100 (default 35% = transparent glass)
     val inputBarAlphaPct = mutableStateOf(35)
@@ -56,6 +63,9 @@ object ChatStyle {
     )
     val blurSteps: List<Int> = listOf(0, 5, 10, 15, 20, 30, 40)
     val homeChromeBlurSteps: List<Int> = listOf(0, 32, 36, 46)
+    // Genuine Style Blur strengths: the number is the effective radius.
+    val styleBlurSteps: List<Int> =
+        listOf(0, 5, 10, 15, 20, 25, 30, 32, 36, 40, 46, 50)
 
     // swatch palette for the sent/received color pickers (0 = default/auto)
     val bubblePalette: List<Int> = listOf(
@@ -82,43 +92,55 @@ object ChatStyle {
         headerPrefs = ctx.getSharedPreferences("ayxheader", Context.MODE_PRIVATE)
         naviPrefs = ctx.getSharedPreferences("ayxnavi", Context.MODE_PRIVATE)
         bubbleStyle.value = prefs!!.getString("bubble", "ios") ?: "ios"
-        // Header migration: the strongest enabled old header/chat value
-        // wins so the chat-header hard frost the user pointed at applies
-        // to Home/Status/Settings headers too. Navigation keeps its own
-        // persisted value below; changing one never overwrites the other.
-        val migratedBlur = if (prefs!!.contains("blurDp")) {
-            prefs!!.getInt("blurDp", 10)
-        } else {
-            val candidates = mutableListOf<Int>()
-            val oldHeaderBlur = prefs!!.getInt("headerBlur", 10)
-            if (oldHeaderBlur > 0) candidates += oldHeaderBlur
-            val oldScrollBlur = prefs!!.getInt("scrollBlurDp", oldHeaderBlur)
-            if (headerPrefs!!.getBoolean("scrollBlur", true) && oldScrollBlur > 0) candidates += oldScrollBlur
-            val oldNaviBlur = naviPrefs!!.getInt("blurDp", 16)
-            if (candidates.isEmpty() && naviPrefs!!.getBoolean("blurEnabled", true) && oldNaviBlur > 0) {
-                candidates += oldNaviBlur
+        // Style Blur migration (one-time, safe): prefer the new
+        // independent keys whenever present. Otherwise derive each
+        // strength from the most relevant previous EFFECTIVE value —
+        // the old formula floored any enabled value at 32dp
+        // (maxOf(value + 6, 32)), so migrating the raw stored number
+        // would silently weaken the established frost. Explicit Off
+        // (stored 0) is preserved.
+        fun legacyEffective(stored: Int): Int =
+            if (stored <= 0) 0 else normalizeStyleBlurDp(maxOf(stored + 6, 32))
+        val legacyChatStored = when {
+            prefs!!.contains("blurDp") -> prefs!!.getInt("blurDp", 10)
+            else -> {
+                val candidates = mutableListOf<Int>()
+                val oldHeaderBlur = prefs!!.getInt("headerBlur", 10)
+                if (oldHeaderBlur > 0) candidates += oldHeaderBlur
+                val oldScrollBlur = prefs!!.getInt("scrollBlurDp", oldHeaderBlur)
+                if (headerPrefs!!.getBoolean("scrollBlur", true) && oldScrollBlur > 0) {
+                    candidates += oldScrollBlur
+                }
+                candidates.maxOrNull() ?: 0
             }
-            candidates.maxOrNull() ?: 0
         }
-        blurDp.value = normalizeBlurDp(migratedBlur)
-        blurEnabled.value = blurDp.value > 0
-        navBlurDp.value = if (naviPrefs!!.getBoolean("blurEnabled", true)) {
-            normalizeBlurDp(naviPrefs!!.getInt("blurDp", blurDp.value))
+        val legacyHomeChrome = if (prefs!!.contains("homeChromeBlurDp")) {
+            prefs!!.getInt("homeChromeBlurDp", 32)
+        } else null
+        val legacyNavStored = if (naviPrefs!!.getBoolean("blurEnabled", true)) {
+            naviPrefs!!.getInt("blurDp", 16)
         } else 0
-        navBlurEnabled.value = navBlurDp.value > 0
-        persistHeaderBlur()
-        persistNavBlur()
-        // Home Header & Navigation Blur: load the dedicated value, or
-        // migrate once from the previous header/navigation strengths so
-        // existing users keep (at least) the chat-header frost quality.
-        homeChromeBlurDp.value = if (prefs!!.contains("homeChromeBlurDp")) {
-            normalizeHomeChromeBlurDp(prefs!!.getInt("homeChromeBlurDp", 32))
+        roundedBoxBlurDp.value = if (prefs!!.contains("roundedBoxBlurDp")) {
+            normalizeStyleBlurDp(prefs!!.getInt("roundedBoxBlurDp", 32))
         } else {
-            val strongest = maxOf(blurDp.value, navBlurDp.value)
-            if (strongest <= 0) 0
-            else normalizeHomeChromeBlurDp(maxOf(strongest + 6, 32))
+            legacyEffective(legacyChatStored)
         }
-        persistHomeChromeBlur()
+        headerBackgroundBlurDp.value = if (prefs!!.contains("headerBackgroundBlurDp")) {
+            normalizeStyleBlurDp(prefs!!.getInt("headerBackgroundBlurDp", 32))
+        } else if (legacyHomeChrome != null) {
+            normalizeStyleBlurDp(legacyHomeChrome)
+        } else {
+            legacyEffective(legacyChatStored)
+        }
+        navigationBlurDp.value = if (prefs!!.contains("navigationBlurDp")) {
+            normalizeStyleBlurDp(prefs!!.getInt("navigationBlurDp", 32))
+        } else if (legacyHomeChrome != null) {
+            normalizeStyleBlurDp(legacyHomeChrome)
+        } else {
+            legacyEffective(legacyNavStored)
+        }
+        syncLegacyBlurMirrors()
+        persistStyleBlur()
         inputBarAlphaPct.value = prefs!!.getInt("inputBarAlphaPct", 35).coerceIn(10, 100)
         headerPillEnabled.value = prefs!!.getBoolean("headerPill", true)
         sentColor.value = prefs!!.getInt("sentColor", 0)
@@ -129,84 +151,99 @@ object ChatStyle {
 
     fun setBubble(s: String) { bubbleStyle.value = s; prefs?.edit()?.putString("bubble", s)?.apply() }
 
-    private fun normalizeHomeChromeBlurDp(dp: Int): Int {
+    fun normalizeStyleBlurDp(dp: Int): Int {
         if (dp <= 0) return 0
-        return homeChromeBlurSteps.filter { it > 0 }
+        return styleBlurSteps.filter { it > 0 }
             .minByOrNull { kotlin.math.abs(it - dp) } ?: 32
     }
 
-    private fun persistHomeChromeBlur() {
-        prefs?.edit()?.putInt("homeChromeBlurDp", homeChromeBlurDp.value)?.apply()
+    private fun normalizeHomeChromeBlurDp(dp: Int): Int = normalizeStyleBlurDp(dp)
+
+    private fun normalizeBlurDp(dp: Int): Int = normalizeStyleBlurDp(dp)
+
+    /** Keep legacy mirrors in step without letting them drive anything. */
+    private fun syncLegacyBlurMirrors() {
+        blurDp.value = roundedBoxBlurDp.value
+        blurEnabled.value = roundedBoxBlurDp.value > 0
+        navBlurDp.value = navigationBlurDp.value
+        navBlurEnabled.value = navigationBlurDp.value > 0
+        homeChromeBlurDp.value = headerBackgroundBlurDp.value
+        headerBackgroundEnabled.value = headerBackgroundBlurDp.value > 0
     }
 
-    /** Home Header & Navigation Blur: applies immediately, persisted. */
-    fun setHomeChromeBlurDp(dp: Int) {
-        homeChromeBlurDp.value = normalizeHomeChromeBlurDp(dp)
-        persistHomeChromeBlur()
-    }
-
-    private fun normalizeBlurDp(dp: Int): Int {
-        if (dp <= 0) return 0
-        return blurSteps.filter { it > 0 }.minByOrNull { kotlin.math.abs(it - dp) } ?: 10
-    }
-
-    private fun persistHeaderBlur() {
-        val v = blurDp.value
+    private fun persistStyleBlur() {
+        // New independent keys are the source of truth; legacy keys are
+        // mirrored so any older reader still sees a sane value. Unrelated
+        // bubble/theme/animation/navigation preferences are untouched.
         prefs?.edit()
-            ?.putInt("blurDp", v)
-            ?.putInt("headerBlur", v)
-            ?.putInt("scrollBlurDp", v)
+            ?.putInt("navigationBlurDp", navigationBlurDp.value)
+            ?.putInt("roundedBoxBlurDp", roundedBoxBlurDp.value)
+            ?.putInt("headerBackgroundBlurDp", headerBackgroundBlurDp.value)
+            ?.putInt("blurDp", roundedBoxBlurDp.value)
+            ?.putInt("headerBlur", roundedBoxBlurDp.value)
+            ?.putInt("scrollBlurDp", roundedBoxBlurDp.value)
+            ?.putInt("homeChromeBlurDp", headerBackgroundBlurDp.value)
             ?.apply()
-        headerPrefs?.edit()?.putBoolean("scrollBlur", v > 0)?.apply()
-    }
-
-    private fun persistNavBlur() {
-        val v = navBlurDp.value
+        headerPrefs?.edit()
+            ?.putBoolean("scrollBlur", headerBackgroundBlurDp.value > 0)
+            ?.apply()
         naviPrefs?.edit()
-            ?.putBoolean("blurEnabled", v > 0)
-            ?.putInt("blurDp", v)
+            ?.putBoolean("blurEnabled", navigationBlurDp.value > 0)
+            ?.putInt("blurDp", navigationBlurDp.value)
             ?.apply()
     }
 
-    /** Chat header blur adjustment: individual chat headers only. */
-    fun setBlurDp(dp: Int) {
-        blurDp.value = normalizeBlurDp(dp)
-        blurEnabled.value = blurDp.value > 0
-        persistHeaderBlur()
+    /** Navigation Bar Blur: capsule + bottom edge only. */
+    fun setNavigationBlurDp(dp: Int) {
+        navigationBlurDp.value = normalizeStyleBlurDp(dp)
+        syncLegacyBlurMirrors()
+        persistStyleBlur()
     }
 
+    /** Rounded Box Blur: Home/chat/Settings glass pills only. */
+    fun setRoundedBoxBlurDp(dp: Int) {
+        roundedBoxBlurDp.value = normalizeStyleBlurDp(dp)
+        syncLegacyBlurMirrors()
+        persistStyleBlur()
+    }
+
+    /** Header Background Blur: full-width top background only. */
+    fun setHeaderBackgroundBlurDp(dp: Int) {
+        headerBackgroundBlurDp.value = normalizeStyleBlurDp(dp)
+        syncLegacyBlurMirrors()
+        persistStyleBlur()
+    }
+
+    /** Reset all three Style Blur strengths to the 32dp frost default. */
+    fun resetStyleBlur() {
+        navigationBlurDp.value = 32
+        roundedBoxBlurDp.value = 32
+        headerBackgroundBlurDp.value = 32
+        syncLegacyBlurMirrors()
+        persistStyleBlur()
+    }
+
+    // Legacy entry points delegate to the matching independent setting.
+    fun setHomeChromeBlurDp(dp: Int) = setHeaderBackgroundBlurDp(dp)
+    fun setBlurDp(dp: Int) = setRoundedBoxBlurDp(dp)
     fun setBlurEnabled(on: Boolean) {
         if (on) {
-            if (blurDp.value <= 0) setBlurDp(10) else {
-                blurEnabled.value = true
-                persistHeaderBlur()
-            }
+            if (roundedBoxBlurDp.value <= 0) setRoundedBoxBlurDp(32)
         } else {
-            setBlurDp(0)
+            setRoundedBoxBlurDp(0)
         }
     }
-
-    /** Navigation blur adjustment: separate strength, same frosted style. */
-    fun setNavBlurDp(dp: Int) {
-        navBlurDp.value = normalizeBlurDp(dp)
-        navBlurEnabled.value = navBlurDp.value > 0
-        persistNavBlur()
-    }
-
+    fun setNavBlurDp(dp: Int) = setNavigationBlurDp(dp)
     fun setNavBlurEnabled(on: Boolean) {
         if (on) {
-            if (navBlurDp.value <= 0) setNavBlurDp(10) else {
-                navBlurEnabled.value = true
-                persistNavBlur()
-            }
+            if (navigationBlurDp.value <= 0) setNavigationBlurDp(32)
         } else {
-            setNavBlurDp(0)
+            setNavigationBlurDp(0)
         }
     }
+    fun setHeaderBlur(dp: Int) = setRoundedBoxBlurDp(dp)
+    fun setScrollBlurDp(dp: Int) = setHeaderBackgroundBlurDp(dp)
 
-    // Legacy header entry points kept as delegates to the header setting.
-    fun setHeaderBlur(dp: Int) = setBlurDp(dp)
-    fun setScrollBlurDp(dp: Int) = setBlurDp(dp)
     fun setInputBarAlphaPct(pct: Int) { val v = pct.coerceIn(10, 100); inputBarAlphaPct.value = v; prefs?.edit()?.putInt("inputBarAlphaPct", v)?.apply() }
     fun inputBarAlphaFloat(): Float = (inputBarAlphaPct.value / 100f).coerceIn(0.10f, 1.0f)
     fun setHeaderPillEnabled(on: Boolean) { headerPillEnabled.value = on; prefs?.edit()?.putBoolean("headerPill", on)?.apply() }
@@ -217,9 +254,17 @@ object ChatStyle {
 
     fun bubbleLabel(key: String): String = bubbleStyles.firstOrNull { it.first == key }?.second ?: "iOS"
 
-    /** Header container opacity from the header blur setting: Off = solid (1f), higher dp = more transparent glass. */
-    fun headerAlpha(): Float = when (blurDp.value) {
-        0 -> 1f; 5 -> 0.88f; 10 -> 0.72f; 15 -> 0.56f; 20 -> 0.42f; 30 -> 0.28f; 40 -> 0.14f; else -> 0.72f
+    /**
+     * Header container opacity from the rounded-box blur setting:
+     * Off = solid (1f); enabled glass stays readable at every strength
+     * (blur softness itself comes from the RenderEffect radius, never
+     * from making the tint see-through enough to read sharp text).
+     */
+    fun headerAlpha(): Float = when {
+        roundedBoxBlurDp.value <= 0 -> 1f
+        roundedBoxBlurDp.value <= 10 -> 0.62f
+        roundedBoxBlurDp.value <= 20 -> 0.52f
+        else -> 0.42f
     }
 
     /** Readable text color (black/white) for a given bubble fill. */

@@ -95,40 +95,43 @@ import kotlin.math.roundToInt
  * gradient mask (two passes, soft + strong, so it reads as progressive).
  * Needs API 31+ (RenderEffect); older devices just get the normal content.
  */
-/** User order (2026-12-13): image-3 style HARD frosted blur on home header,
- *  status header, chat header and navigation. Any enabled blur is floored at
- *  this radius so a low persisted slider value can never make it look weak /
- *  solid again. 0 / disabled still means off. */
+/** Default Style Blur strength: the established hard-frost reference. */
 const val AYX_HARD_BLUR_DP = 32
 
 /**
- * Shared hard-frost style for headers and navigation. The strengths are
- * separate settings, but the effective-radius formula is identical: no
- * per-surface offsets, no glow, and any enabled value is floored at the
- * original chat-header frost radius.
+ * Genuine Style Blur radius: the selected value IS the effective
+ * full-resolution radius. No minimum floor and no offset — 5dp is a
+ * light softness, 32dp is the established hard frost, 50dp is stronger.
+ * Half-resolution strip/pill recording scales the radius by the same
+ * 0.5 factor at record time, preserving this effective strength.
  */
 fun ayxHardBlurRadiusDp(valueDp: Int): Dp =
-    if (valueDp <= 0) 0.dp else maxOf(valueDp + 6, AYX_HARD_BLUR_DP).dp
+    if (valueDp <= 0) 0.dp else valueDp.dp
 
-/** Home / Status / Settings / chat user-name header radius. */
-fun ayxHeaderBlurRadiusDp(): Dp = ayxHardBlurRadiusDp(ChatStyle.blurDp.value)
+/** A. Navigation capsule + bottom edge radius (independent). */
+fun ayxNavigationBlurRadiusDp(): Dp = ayxHardBlurRadiusDp(ChatStyle.navigationBlurDp.value)
 
-/**
- * Home Header & Navigation Blur radius: the dedicated setting stores the
- * actual radius (Off / 32 / 36 / 46dp), shared by the Home floating
- * header and both navigation styles — same real frosted backdrop blur
- * as the individual chat header, independent of its setting.
- */
-fun ayxHomeChromeBlurRadiusDp(): Dp = ChatStyle.homeChromeBlurDp.value.dp
+/** B. Rounded glass box radius: Home/chat/Settings pills (independent). */
+fun ayxRoundedBoxBlurRadiusDp(): Dp = ayxHardBlurRadiusDp(ChatStyle.roundedBoxBlurDp.value)
 
-/** Navigation-bar radius: the shared Home Header & Navigation setting. */
-fun ayxNavBlurRadiusDp(): Dp = ayxHomeChromeBlurRadiusDp()
+/** C. Full-width header background radius (independent). */
+fun ayxHeaderBackgroundBlurRadiusDp(): Dp =
+    ayxHardBlurRadiusDp(ChatStyle.headerBackgroundBlurDp.value)
+
+/** Legacy alias: header background strength. */
+fun ayxHeaderBlurRadiusDp(): Dp = ayxHeaderBackgroundBlurRadiusDp()
+
+/** Legacy alias: header background strength. */
+fun ayxHomeChromeBlurRadiusDp(): Dp = ayxHeaderBackgroundBlurRadiusDp()
+
+/** Legacy alias: navigation strength. */
+fun ayxNavBlurRadiusDp(): Dp = ayxNavigationBlurRadiusDp()
 
 object AyxHeaderSettings {
     val floating = mutableStateOf(true)      // new floating header on home + chat
-    // Alias of the header blur setting's enabled state.
-    val scrollBlur = ChatStyle.blurEnabled
-    fun radiusDp(): Dp = ayxHeaderBlurRadiusDp()
+    // Alias of the header-background blur enabled state.
+    val scrollBlur = ChatStyle.headerBackgroundEnabled
+    fun radiusDp(): Dp = ayxHeaderBackgroundBlurRadiusDp()
     private var prefs: android.content.SharedPreferences? = null
 
     fun init(ctx: Context) {
@@ -138,7 +141,15 @@ object AyxHeaderSettings {
         floating.value = prefs!!.getBoolean("floating", true)
     }
     fun setFloating(on: Boolean) { floating.value = on; prefs?.edit()?.putBoolean("floating", on)?.apply() }
-    fun setScrollBlur(on: Boolean) = ChatStyle.setBlurEnabled(on)
+    fun setScrollBlur(on: Boolean) {
+        if (on) {
+            if (ChatStyle.headerBackgroundBlurDp.value <= 0) {
+                ChatStyle.setHeaderBackgroundBlurDp(AYX_HARD_BLUR_DP)
+            }
+        } else {
+            ChatStyle.setHeaderBackgroundBlurDp(0)
+        }
+    }
 }
 
 /**
@@ -146,21 +157,21 @@ object AyxHeaderSettings {
  * (Settings -> Appearance -> Navi button).
  * Style 1 ("new", default) = redesigned floating glass capsule with animated active indicator;
  * Style 2 ("classic") = minimal wide floating glass bar.
- * Navi blur shares the dedicated Home Header & Navigation Blur setting
- * (ChatStyle.homeChromeBlurDp), rendered with the exact same real
- * frosted backdrop blur as the individual chat header.
+ * Navi blur is its own independent Style Blur strength
+ * (ChatStyle.navigationBlurDp), rendered with the same real frosted
+ * backdrop blur style as the headers.
  */
 object AyxNaviSettings {
     val naviStyle = mutableStateOf("new")      // "new" (1 · Default) | "classic" (2)
-    // Shared Home Header & Navigation Blur setting (one control for both).
-    val blurDp = ChatStyle.homeChromeBlurDp
+    // Independent Navigation Bar Blur strength.
+    val blurDp = ChatStyle.navigationBlurDp
     val scrollMotion = mutableStateOf(true)    // gentle shrink + motion blur while scrolling
 
     val styles: List<Pair<String, String>> = listOf(
         "new" to "New (Default)",
         "classic" to "Classic Pill",
     )
-    val blurSteps: List<Int> = ChatStyle.homeChromeBlurSteps
+    val blurSteps: List<Int> = ChatStyle.styleBlurSteps
 
     private var prefs: android.content.SharedPreferences? = null
 
@@ -180,7 +191,7 @@ object AyxNaviSettings {
         prefs?.edit()?.putString("naviStyle", v)?.apply()
     }
 
-    fun setBlurDp(dp: Int) = ChatStyle.setHomeChromeBlurDp(dp)
+    fun setBlurDp(dp: Int) = ChatStyle.setNavigationBlurDp(dp)
 
     fun setScrollMotion(on: Boolean) {
         scrollMotion.value = on
@@ -223,6 +234,16 @@ class AyxChromeBackdropState {
     var topBlurRadiusDp: Float = 0f
     var bottomBlurRadiusDp: Float = 0f
     var ready: Boolean = false
+    /**
+     * Measured vertical centres (root coordinates) of the rounded name
+     * pill and the navigation capsule. The full-width header background
+     * blur ends at the pill centre; the full-width bottom blur starts
+     * at the capsule centre. Snapshot floats so the edge-blur draw
+     * phase re-runs when geometry changes, without recomposing the app
+     * per swipe frame. -1 = not measured yet (capture-strip fallback).
+     */
+    val topPillCenterRootY = mutableFloatStateOf(-1f)
+    val navCenterRootY = mutableFloatStateOf(-1f)
 
     fun bind(
         layer: GraphicsLayer?,
@@ -316,21 +337,28 @@ fun Modifier.ayxGlassBackdrop(
             // radius by the same factor keeps visual blur strength unchanged.
             // The explicit record size is essential — without it the layer
             // had no pill-sized bounds and the backdrop could draw nothing.
-            val halfW = (w * 0.5f).toInt().coerceAtLeast(1)
-            val halfH = (h * 0.5f).toInt().coerceAtLeast(1)
-            val r = (blurRadiusDp.toPx() * 0.5f).coerceAtLeast(5f)
+            // No minimum radius floor: a 5dp setting must stay a light
+            // 5dp softness (2.5px at half resolution), not jump to hard.
+            val r = (blurRadiusDp.toPx() * 0.5f).coerceAtLeast(0.5f)
             val effect = effRef[0] ?: BlurEffect(r, r, TileMode.Clamp).also { effRef[0] = it }
             runCatching {
-                val centerY = myPos[1] + h * 0.5f - state.originY
+                // Pill bounds relative to the backdrop capture origin.
+                val relTop = myPos[1] - state.originY
+                val relBottom = relTop + h
                 val topStrip = state.topBlurLayer
                 val bottomStrip = state.bottomBlurLayer
                 when {
-                    // Header and Navi strengths are separate, but each pill
-                    // samples its own edge strip only at the identical
-                    // radius/style; otherwise it records its own slice.
+                    // A pre-blurred edge strip may be reused ONLY when the
+                    // radius matches exactly AND the recorded strip covers
+                    // the pill's entire height (the visible full-width
+                    // mask now ends at the pill centre, but the capture
+                    // strip still covers the whole capsule). A different
+                    // rounded-box strength records its own cropped slice
+                    // from the original backdrop — never a reused strip
+                    // blurred at another radius, never double blur.
                     topStrip != null &&
                         abs(state.topBlurRadiusDp - blurRadiusDp.value) < 0.01f &&
-                        centerY <= state.topStripHeightPx + h -> {
+                        relTop >= -1f && relBottom <= state.topStripHeightPx + 1f -> {
                         clipRect(0f, 0f, w, h) {
                             translate(left = state.originX - myPos[0], top = state.originY - myPos[1]) {
                                 scale(2f, 2f, Offset.Zero) { drawLayer(topStrip) }
@@ -339,7 +367,7 @@ fun Modifier.ayxGlassBackdrop(
                     }
                     bottomStrip != null &&
                         abs(state.bottomBlurRadiusDp - blurRadiusDp.value) < 0.01f &&
-                        centerY >= state.bottomStartYPx - h -> {
+                        relTop >= state.bottomStartYPx - 1f -> {
                         clipRect(0f, 0f, w, h) {
                             translate(
                                 left = state.originX - myPos[0],
@@ -352,15 +380,28 @@ fun Modifier.ayxGlassBackdrop(
                     else -> {
                         val src = state.contentLayer ?: return@runCatching
                         if (blurLayer.renderEffect !== effect) blurLayer.renderEffect = effect
-                        blurLayer.record(this, layoutDirection, IntSize(halfW, halfH)) {
+                        // Record with a sampling margin around the pill so
+                        // the RenderEffect samples real neighbouring
+                        // content at the capsule edges instead of clamping
+                        // the slice edge. Margin is capped; the layer is
+                        // still pill-sized, never full-screen.
+                        val margin = blurRadiusDp.toPx().coerceIn(0f, 72.dp.toPx())
+                        val recW = ((w + margin * 2f) * 0.5f).toInt().coerceAtLeast(1)
+                        val recH = ((h + margin * 2f) * 0.5f).toInt().coerceAtLeast(1)
+                        blurLayer.record(this, layoutDirection, IntSize(recW, recH)) {
                             scale(0.5f, 0.5f, Offset.Zero) {
-                                translate(left = state.originX - myPos[0], top = state.originY - myPos[1]) {
+                                translate(
+                                    left = state.originX - myPos[0] + margin,
+                                    top = state.originY - myPos[1] + margin,
+                                ) {
                                     drawLayer(src)
                                 }
                             }
                         }
                         clipRect(0f, 0f, w, h) {
-                            scale(2f, 2f, Offset.Zero) { drawLayer(blurLayer) }
+                            translate(left = -margin, top = -margin) {
+                                scale(2f, 2f, Offset.Zero) { drawLayer(blurLayer) }
+                            }
                         }
                     }
                 }
@@ -377,28 +418,27 @@ fun Modifier.ayxGlassBackdrop(
 @Composable
 fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false, homeChrome: Boolean = false): Modifier {
     val backdrop = if (transparent) null else LocalAyxChromeBackdrop.current
-    // Two independent strengths, one identical frosted style: the
-    // individual chat header follows ChatStyle.blurDp; the Home floating
-    // header (homeChrome) follows the dedicated Home Header & Navigation
-    // Blur setting, exactly like the navigation bar.
-    val blurSettingOn = !transparent &&
-        (if (homeChrome) ChatStyle.homeChromeBlurDp.value > 0 else ChatStyle.blurDp.value > 0)
+    // Rounded Box Blur drives every floating glass piece identically:
+    // Home WhatsAyX pill, chat username pill, Settings title pill and
+    // the matching circles. It works even when Header Background Blur
+    // is Off, and never blurs the foreground drawn on top.
+    val roundedDp = ChatStyle.roundedBoxBlurDp.value
+    val blurSettingOn = !transparent && roundedDp > 0
     val blurOn = blurSettingOn &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop != null
-    val headerBlurDp = if (homeChrome) ayxHomeChromeBlurRadiusDp() else ayxHeaderBlurRadiusDp()
     val raw = ChatStyle.headerAlpha()
     val a = when {
         transparent -> minOf(raw, 0.24f)
-        // Fixed hard-frost tint (image-1 chat header) whenever blur is
-        // on and RenderEffect is available, even before the backdrop
-        // binds. Off, or below Android 12 where there is no real
-        // backdrop blur, falls back to a readable near-solid tint so
-        // sharp content can never bleed through the pill.
-        blurSettingOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> 0.42f
-        homeChrome -> 0.96f
-        blurSettingOn -> 0.42f
-        else -> raw
+        // Fixed hard-frost tint whenever the rounded box itself blurs,
+        // or when only the header background blurs (the translucent box
+        // then shows that background frost through it, with no extra
+        // blur pass of its own). All blur off, or below Android 12
+        // where there is no RenderEffect, uses a readable near-solid
+        // tint so sharp content can never bleed through the pill.
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            (roundedDp > 0 || ChatStyle.headerBackgroundBlurDp.value > 0) -> 0.42f
+        else -> 0.96f
     }
     val tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = a)
     // No border, no glow, no shadow line around the name pill/circles
@@ -406,8 +446,26 @@ fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false, homeChrome: Bo
     // alone defines the piece, identically on every header.
     return this
         .clip(shape)
-        .ayxGlassBackdrop(state = backdrop, blurRadiusDp = headerBlurDp, enabled = blurOn)
+        .ayxGlassBackdrop(state = backdrop, blurRadiusDp = ayxRoundedBoxBlurRadiusDp(), enabled = blurOn)
         .background(tint)
+}
+
+/**
+ * Reports this rounded name pill's measured vertical centre (root
+ * coordinates) into the active backdrop state, so the full-width
+ * header background blur can end exactly at the pill centre on any
+ * screen size/density/inset — no fixed strip-height guess. Layout
+ * callback only writes a snapshot float; it never recomposes the app.
+ */
+@Composable
+fun Modifier.ayxMeasureHeaderPill(): Modifier {
+    val backdrop = LocalAyxChromeBackdrop.current ?: return this
+    return this.onGloballyPositioned { coords ->
+        val centre = coords.positionInRoot().y + coords.size.height * 0.5f
+        if (abs(backdrop.topPillCenterRootY.floatValue - centre) > 0.5f) {
+            backdrop.topPillCenterRootY.floatValue = centre
+        }
+    }
 }
 
 /** 44dp round glass button with instant press-down response. */
@@ -428,7 +486,8 @@ fun AyxGlassCircle(onClick: () -> Unit, modifier: Modifier = Modifier, transpare
 @Composable
 fun AyxGlassPill(modifier: Modifier = Modifier, transparent: Boolean = false, homeChrome: Boolean = false, content: @Composable () -> Unit) {
     Box(
-        modifier.height(44.dp).ayxGlass(RoundedCornerShape(24.dp), transparent, homeChrome),
+        modifier.height(44.dp).ayxMeasureHeaderPill()
+            .ayxGlass(RoundedCornerShape(24.dp), transparent, homeChrome),
         contentAlignment = Alignment.CenterStart,
     ) { content() }
 }
@@ -577,6 +636,8 @@ private class AyxEdgeBlurCache {
     var bottomH = -1f
     var topRadiusDp = -1f
     var bottomRadiusDp = -1f
+    var topBoundary = -1f
+    var bottomBoundary = -1f
     var topEffect: BlurEffect? = null
     var bottomEffect: BlurEffect? = null
     var topMask: Brush? = null
@@ -649,8 +710,23 @@ fun Modifier.ayxEdgeBlurs(
     return rootMod.drawWithContent {
         val w = size.width
         val totalH = size.height
+        // Capture bounds (what is recorded for sampling) stay generous:
+        // the whole capsule plus RenderEffect margin. Visible mask
+        // bounds are separate and end/start at the measured capsule
+        // centres below.
         val tH = if (activeTop) topStripHeight.toPx().coerceIn(0f, totalH * 0.45f) else 0f
         val bH = if (activeBot) bottomStripHeight.toPx().coerceIn(0f, (totalH - tH).coerceAtLeast(0f)) else 0f
+        // Visible boundaries from measured pill/capsule centres, in
+        // capture coordinates. Reading the snapshot floats here (draw
+        // phase) re-runs only this draw when geometry changes.
+        val measuredTopCentre = backdropState?.topPillCenterRootY?.floatValue ?: -1f
+        val topBoundary = if (activeTop && measuredTopCentre > 0f && backdropState != null) {
+            (measuredTopCentre - backdropState.originY).coerceIn(0f, tH)
+        } else tH
+        val measuredNavCentre = backdropState?.navCenterRootY?.floatValue ?: -1f
+        val bottomBoundary = if (activeBot && measuredNavCentre > 0f && backdropState != null) {
+            (measuredNavCentre - backdropState.originY).coerceIn(0f, totalH)
+        } else (totalH - bH).coerceAtLeast(0f)
         // Bottom strip bleed: record/overlay starts above the nominal
         // strip top with a fully transparent mask. The old hard strip
         // boundary drew a full-width horizontal line above the Navi bar
@@ -662,7 +738,9 @@ fun Modifier.ayxEdgeBlurs(
         val bRecordH = bH + botBleed
         if (cache.width != w || cache.height != totalH || cache.density != density ||
             cache.topH != tH || cache.bottomH != bRecordH ||
-            cache.topRadiusDp != topMaxRadius.value || cache.bottomRadiusDp != bottomMaxRadius.value
+            cache.topRadiusDp != topMaxRadius.value || cache.bottomRadiusDp != bottomMaxRadius.value ||
+            abs(cache.topBoundary - topBoundary) > 0.5f ||
+            abs(cache.bottomBoundary - bottomBoundary) > 0.5f
         ) {
             cache.width = w
             cache.height = totalH
@@ -671,25 +749,50 @@ fun Modifier.ayxEdgeBlurs(
             cache.bottomH = bRecordH
             cache.topRadiusDp = topMaxRadius.value
             cache.bottomRadiusDp = bottomMaxRadius.value
+            cache.topBoundary = topBoundary
+            cache.bottomBoundary = bottomBoundary
             cache.topEffect = if (activeTop) {
-                val r = (topMaxRadius.toPx() * 0.5f).coerceAtLeast(5f)
+                val r = (topMaxRadius.toPx() * 0.5f).coerceAtLeast(0.5f)
                 BlurEffect(r, r, TileMode.Clamp)
             } else null
             cache.bottomEffect = if (activeBot) {
-                val r = (bottomMaxRadius.toPx() * 0.5f).coerceAtLeast(5f)
+                val r = (bottomMaxRadius.toPx() * 0.5f).coerceAtLeast(0.5f)
                 BlurEffect(r, r, TileMode.Clamp)
             } else null
-            cache.topMask = if (activeTop) Brush.verticalGradient(
-                0f to Color.Black, 0.62f to Color.Black, 0.86f to Color.Black.copy(alpha = 0.62f), 1f to Color.Transparent,
-                startY = 0f, endY = tH.coerceAtLeast(1f),
-            ) else null
+            // Full-width header blur ends AT the pill centre: solid
+            // frost above, one short smooth fade contained entirely
+            // above the boundary, fully clear at/below it. No hard
+            // edge, no line, nothing under the name box outside the
+            // capsule's own glass.
+            cache.topMask = if (activeTop) {
+                val fade = minOf(26.dp.toPx(), topBoundary * 0.45f)
+                val fadeStart = if (tH > 0f) {
+                    ((topBoundary - fade) / tH).coerceIn(0f, 1f)
+                } else 0f
+                val boundaryFrac = if (tH > 0f) (topBoundary / tH).coerceIn(0f, 1f) else 1f
+                Brush.verticalGradient(
+                    0f to Color.Black,
+                    fadeStart to Color.Black,
+                    boundaryFrac to Color.Transparent,
+                    1f to Color.Transparent,
+                    startY = 0f, endY = tH.coerceAtLeast(1f),
+                )
+            } else null
+            // Mirrored: full-width bottom blur starts AT the navigation
+            // capsule centre and extends to the bottom edge; clear
+            // above it outside the capsule, short fade below centre.
             cache.bottomMask = if (activeBot) {
-                val bleedFrac = if (bRecordH > 0f) botBleed / bRecordH else 0f
+                val stripTop = (totalH - bH - botBleed).coerceAtLeast(0f)
+                val boundaryInStrip = (bottomBoundary - stripTop).coerceIn(0f, bRecordH)
+                val fade = minOf(26.dp.toPx(), (bRecordH - boundaryInStrip) * 0.6f)
+                val boundaryFrac = if (bRecordH > 0f) boundaryInStrip / bRecordH else 0f
+                val fadeEndFrac = if (bRecordH > 0f) {
+                    ((boundaryInStrip + fade) / bRecordH).coerceIn(0f, 1f)
+                } else 1f
                 Brush.verticalGradient(
                     0f to Color.Transparent,
-                    bleedFrac to Color.Transparent,
-                    (bleedFrac + (1f - bleedFrac) * 0.14f) to Color.Black.copy(alpha = 0.62f),
-                    (bleedFrac + (1f - bleedFrac) * 0.38f) to Color.Black,
+                    boundaryFrac to Color.Transparent,
+                    fadeEndFrac to Color.Black,
                     1f to Color.Black,
                     startY = 0f, endY = bRecordH.coerceAtLeast(1f),
                 )
@@ -834,8 +937,19 @@ fun AyxFloatingNaviBar(
     val dimC = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.74f)
     val pillAlpha = AyxNaviSettings.pillAlpha()
     val backdrop = LocalAyxChromeBackdrop.current
-    val navBlurRadius = AyxNaviSettings.radiusDp()
-    val navBlurSettingOn = ChatStyle.homeChromeBlurDp.value > 0
+    val navBlurRadius = ayxNavigationBlurRadiusDp()
+    val navBlurSettingOn = ChatStyle.navigationBlurDp.value > 0
+    // Report the capsule's measured vertical centre so the full-width
+    // bottom blur starts exactly there (any inset/style/compact state),
+    // while the capsule keeps its own full-shape glass blur.
+    val measureNavCentre = if (backdrop != null) {
+        Modifier.onGloballyPositioned { coords ->
+            val centre = coords.positionInRoot().y + coords.size.height * 0.5f
+            if (abs(backdrop.navCenterRootY.floatValue - centre) > 0.5f) {
+                backdrop.navCenterRootY.floatValue = centre
+            }
+        }
+    } else Modifier
     val navBlurActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop != null &&
         navBlurSettingOn &&
@@ -878,6 +992,7 @@ fun AyxFloatingNaviBar(
         Box(
             // No shadow / gradient glow border — flat hairline over hard frost.
             motionMod
+                .then(measureNavCentre)
                 .clip(capsuleShape)
                 .ayxGlassBackdrop(backdrop, navBlurRadius, enabled = navBlurActive)
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = tintAlpha))
@@ -1010,6 +1125,7 @@ fun AyxFloatingNaviBar(
         val classicAlpha = if (navBlurActive) 0.42f else pillAlpha
         Box(
             motionMod
+                .then(measureNavCentre)
                 .clip(classicShape)
                 .ayxGlassBackdrop(backdrop, navBlurRadius, enabled = navBlurActive)
                 .background(MaterialTheme.colorScheme.surface.copy(alpha = classicAlpha))

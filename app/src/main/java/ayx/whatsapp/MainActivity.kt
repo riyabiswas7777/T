@@ -195,6 +195,7 @@ import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Delete
@@ -2110,10 +2111,16 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // the navigation bar sitting on the Settings page (user screenshot).
     // derivedStateOf: recomposes only on the threshold crossing, never per
     // swipe frame.
+    // Visual truth is the continuous pager position, never the
+    // committed page: chatsPage stays 2 until settle, which kept the
+    // Settings header/Navi state locked on while the user was already
+    // swiping back to Status (the recorded delay). Crossing halfway in
+    // either direction flips this immediately; derivedStateOf still
+    // recomposes only on the crossing, never per swipe frame.
     val settingsApproaching by remember {
         derivedStateOf {
             AyxNaviSettings.naviStyle.value == "new" &&
-                (chatsPage == 2 || homePagerPosition.floatValue >= 1.5f)
+                homePagerPosition.floatValue >= 1.5f
         }
     }
     var preSettingsTab by remember { mutableStateOf(0) }
@@ -3855,14 +3862,86 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             // behind the pill is tinted, not blur-sampled. A real
             // backdrop blur needs a new dependency (e.g. Haze); flagged
             // in the v307 report, not silently faked.
-            // Settings chrome timing: switch/crossfade from the pager
-            // halfway point (or Settings tap), not after the page settles.
-            // The old settled-page signal left the original WhatsAyX name
-            // and DP sitting over Settings long after arrival (image 4).
+            // Settings header transition: ONE continuous pager-driven
+            // progress is the visual source of truth (Home=0, Status=1,
+            // Settings=2). The old boolean + separate timed
+            // AnimatedContents waited for settle, so the Settings title
+            // and back icon lingered after Status content had returned
+            // (recorded delay). Now avatar/back, titles and actions all
+            // read the same progress in graphicsLayer lambdas: finger
+            // tracking, immediate reverse, no second animation chasing
+            // the pager. Committed page state remains for logic only.
             val headerInSettings = inSettingsTab || settingsApproaching
             val headerTitle = if (headerInSettings) {
                 if (screen == "settings" && settingsPage != "home") settingsTitle(settingsPage) else "Settings"
             } else homeTitle
+            // Stable title layers: never a mutable shared value that
+            // could make both transition layers read "Settings".
+            val homeTitleText = when {
+                screen == "ayxupdates" -> "AyX Announcements"
+                !isSessionActive && !status.hasQr && !status.needRelogin -> "Connecting…"
+                !isSessionActive -> "Link device"
+                screen == "newchat" -> "New chat"
+                screen == "profile" -> "Profile"
+                else -> APP_NAME
+            }
+            val settingsTitleText =
+                if (screen == "settings" && settingsPage != "home") settingsTitle(settingsPage)
+                else "Settings"
+            val pagerSettingsMode =
+                screen == "chats" && AyxNaviSettings.naviStyle.value == "new"
+            // Non-pager Settings (Classic / nested pages) animates the
+            // same progress value; the pager path never touches it.
+            val settingsAnim = remember {
+                Animatable(if (screen == "settings") 1f else 0f)
+            }
+            LaunchedEffect(screen, AyxNaviSettings.naviStyle.value) {
+                when (screen) {
+                    "settings" -> {
+                        // Start from wherever the pager actually is, then
+                        // finish together with the screen transition.
+                        settingsAnim.snapTo(
+                            (homePagerPosition.floatValue - 1f).coerceIn(0f, 1f),
+                        )
+                        settingsAnim.animateTo(
+                            1f,
+                            tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+                        )
+                    }
+                    // Pager position is the truth in New style; Classic
+                    // has no Settings page, so animate the progress back.
+                    "chats" -> if (AyxNaviSettings.naviStyle.value != "new") {
+                        settingsAnim.animateTo(
+                            0f,
+                            tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+                        )
+                    }
+                    else -> settingsAnim.animateTo(
+                        0f,
+                        tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+                    )
+                }
+            }
+            val settingsProgress: () -> Float = {
+                if (pagerSettingsMode) {
+                    (homePagerPosition.floatValue - 1f).coerceIn(0f, 1f)
+                } else {
+                    settingsAnim.value
+                }
+            }
+            // Lightweight reversible easing on the pager timeline itself
+            // (smoothstep): no time-based lag, reverse is exact.
+            fun easedSettingsProgress(): Float {
+                val p = settingsProgress().coerceIn(0f, 1f)
+                return p * p * (3f - 2f * p)
+            }
+            val otherBackScreen =
+                screen == "newchat" || screen == "profile" || screen == "ayxupdates"
+            // Click/semantics dominance flips once at halfway; the
+            // visuals themselves stay continuous.
+            val settingsDominant by remember(screen, AyxNaviSettings.naviStyle.value) {
+                derivedStateOf { settingsProgress() >= 0.5f }
+            }
             val headerCompactActive by remember {
                 derivedStateOf {
                     screen == "chats" && chatsPage < 2 && scrollCompactState.value > 0.001f
@@ -3890,20 +3969,56 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 AyxFloatingHeader(
                     homeChrome = true,
                     leading = {
-                        val headerShowsBack = headerInSettings || screen == "newchat" || screen == "profile" || screen == "ayxupdates"
-                        AnimatedContent(
-                            targetState = headerShowsBack,
-                            transitionSpec = {
-                                (fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
-                                    scaleIn(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), initialScale = 0.82f)) togetherWith
-                                    (fadeOut(tween(140, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
-                                        scaleOut(tween(160, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), targetScale = 0.82f))
-                            },
-                            label = "headerLeadingSettings",
-                        ) { showsBack ->
-                            Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                                if (showsBack) {
-                                    AyxGlassCircle(homeChrome = true, onClick = {
+                        // Fixed 44dp slot: avatar and back icon crossfade
+                        // + scale on the SAME progress. No layout jump, no
+                        // duplicated avatar, no empty slot; only the
+                        // dominant layer is clickable/accessible.
+                        Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                            if (isSessionActive && myJid != null) {
+                                Box(
+                                    Modifier.size(44.dp)
+                                        .graphicsLayer {
+                                            val p = if (otherBackScreen) 1f else easedSettingsProgress()
+                                            alpha = 1f - p
+                                            val sc = 1f - 0.16f * p
+                                            scaleX = sc
+                                            scaleY = sc
+                                            translationX = -6.dp.toPx() * p
+                                        }
+                                        .then(
+                                            if (settingsDominant || otherBackScreen) {
+                                                Modifier.clearAndSetSemantics {}
+                                            } else Modifier,
+                                        )
+                                        .clip(CircleShape)
+                                        .then(
+                                            if (!settingsDominant && !otherBackScreen) {
+                                                Modifier.ayxPressClick(pressedScale = 0.93f, onClick = { screen = "profile" })
+                                            } else Modifier,
+                                        ),
+                                ) {
+                                    Avatar(myJid!!, "Me", dpCache, 44.dp, retry = true)
+                                }
+                            }
+                            Box(
+                                Modifier.size(44.dp)
+                                    .graphicsLayer {
+                                        val p = if (otherBackScreen) 1f else easedSettingsProgress()
+                                        alpha = p
+                                        val sc = 0.84f + 0.16f * p
+                                        scaleX = sc
+                                        scaleY = sc
+                                        translationX = 6.dp.toPx() * (1f - p)
+                                    }
+                                    .then(
+                                        if (!settingsDominant && !otherBackScreen) {
+                                            Modifier.clearAndSetSemantics {}
+                                        } else Modifier,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AyxGlassCircle(homeChrome = true, onClick = {
+                                    if (settingsDominant || otherBackScreen) {
                                         if (screen == "settings" && settingsPage != "home") {
                                             val parent = settingsParent(settingsPage)
                                             if (parent == "home" && AyxNaviSettings.naviStyle.value == "new") {
@@ -3918,15 +4033,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                         } else {
                                             screen = "chats"
                                         }
-                                    }) {
-                                        AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
                                     }
-                                } else if (isSessionActive && myJid != null) {
-                                    Box(Modifier.size(44.dp).clip(CircleShape).ayxPressClick(pressedScale = 0.93f, onClick = { screen = "profile" })) {
-                                        Avatar(myJid!!, "Me", dpCache, 44.dp, retry = true)
-                                    }
-                                } else {
-                                    Spacer(Modifier.size(1.dp))
+                                }) {
+                                    AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
                                 }
                             }
                         }
@@ -3934,7 +4043,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     center = {
                         // title = default (double-tap / long-press on it still reveals hidden chats)
                         val titleC: @Composable () -> Unit = {
-                            Text(homeTitle, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.combinedClickable(
+                            Text(homeTitleText, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.combinedClickable(
                         interactionSource = remember { MutableInteractionSource() }, indication = null,
                         onClick = {},
                         // v289: double-tap the WhatsAyX title to reveal hidden
@@ -3968,76 +4077,123 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         },
                         onLongClick = {}))
                         }
-                        AnimatedContent(
-                            targetState = headerInSettings,
-                            transitionSpec = {
-                                (fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
-                                    slideInVertically(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 3 }) togetherWith
-                                    (fadeOut(tween(140, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
-                                        slideOutVertically(tween(160, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { -it / 3 })
-                            },
-                            label = "headerSettingsTitle",
-                        ) { inSettingsHeader ->
-                            if (inSettingsHeader) {
+                        // Vertically sliding crossfade inside the same
+                        // capsule, both layers stable and independent.
+                        Box(contentAlignment = Alignment.Center) {
+                            Box(
+                                Modifier
+                                    .graphicsLayer {
+                                        val p = easedSettingsProgress()
+                                        alpha = 1f - p
+                                        translationY = -10.dp.toPx() * p
+                                    }
+                                    .then(
+                                        if (settingsDominant) Modifier.clearAndSetSemantics {}
+                                        else Modifier,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (screen == "chats" && isSessionActive) {
+                                    // v312: tap the search icon -> the title fades out and the search field
+                                    // grows in place (AnimatedContent); close puts the title back.
+                                    AnimatedContent(
+                                        targetState = searchMode,
+                                        transitionSpec = { (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.92f)) togetherWith fadeOut(tween(150)) },
+                                        label = "headerSearch",
+                                    ) { inSearch ->
+                                        if (inSearch) {
+                                            val searchFr = remember { FocusRequester() }
+                                            LaunchedEffect(Unit) { delay(120); runCatching { searchFr.requestFocus() } }
+                                            androidx.compose.foundation.text.BasicTextField(
+                                                value = searchQuery, onValueChange = { searchQuery = it }, singleLine = true,
+                                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                                                cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusRequester(searchFr),
+                                                decorationBox = { inner ->
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        AyxIcon(Icons.Filled.Search, "search", tint = MaterialTheme.colorScheme.onSurface)
+                                                        Spacer(Modifier.width(10.dp))
+                                                        Box(Modifier.weight(1f)) {
+                                                            if (searchQuery.isEmpty()) Text("Search chats", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                                            inner()
+                                                        }
+                                                    }
+                                                },
+                                            )
+                                        } else titleC()
+                                    }
+                                } else titleC()
+                            }
+                            Box(
+                                Modifier
+                                    .graphicsLayer {
+                                        val p = easedSettingsProgress()
+                                        alpha = p
+                                        translationY = 10.dp.toPx() * (1f - p)
+                                    }
+                                    .then(
+                                        if (!settingsDominant) Modifier.clearAndSetSemantics {}
+                                        else Modifier,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
                                 Text(
-                                    headerTitle,
+                                    settingsTitleText,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
                                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                 )
-                            } else if (screen == "chats" && isSessionActive) {
-                            // v312: tap the search icon -> the title fades out and the search field
-                            // grows in place (AnimatedContent); close puts the title back.
-                            AnimatedContent(
-                                targetState = searchMode,
-                                transitionSpec = { (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.92f)) togetherWith fadeOut(tween(150)) },
-                                label = "headerSearch",
-                            ) { inSearch ->
-                                if (inSearch) {
-                                    val searchFr = remember { FocusRequester() }
-                                    LaunchedEffect(Unit) { delay(120); runCatching { searchFr.requestFocus() } }
-                                    androidx.compose.foundation.text.BasicTextField(
-                                        value = searchQuery, onValueChange = { searchQuery = it }, singleLine = true,
-                                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                                        cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
-                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusRequester(searchFr),
-                                        decorationBox = { inner ->
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                AyxIcon(Icons.Filled.Search, "search", tint = MaterialTheme.colorScheme.onSurface)
-                                                Spacer(Modifier.width(10.dp))
-                                                Box(Modifier.weight(1f)) {
-                                                    if (searchQuery.isEmpty()) Text("Search chats", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                                                    inner()
-                                                }
-                                            }
-                                        },
-                                    )
-                                } else titleC()
                             }
-                            } else titleC()
                         }
                     },
                     trailing = {
-                        AnimatedVisibility(
-                            visible = isSessionActive && screen == "chats" && !settingsApproaching,
-                            enter = fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
-                                scaleIn(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), initialScale = 0.82f),
-                            exit = fadeOut(tween(140, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
-                                scaleOut(tween(160, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), targetScale = 0.82f),
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (searchMode) {
-                                    AyxGlassCircle(homeChrome = true, onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
-                                } else if (AyxNaviSettings.naviStyle.value == "new") {
-                                    // In New Navi style, Settings moves into the bottom Navi bar and Search covers its right-end slot cleanly.
-                                    AyxGlassCircle(homeChrome = true, onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
-                                } else {
-                                    AyxGlassCircle(homeChrome = true, onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
-                                    AyxGlassCircle(homeChrome = true, onClick = { settingsPage = "home"; screen = "settings" }) { AyxIcon(Icons.Filled.Settings, "settings") }
+                        // Actions fade/scale on the same progress; the slot
+                        // width never collapses, so the title capsule does
+                        // not jump. Reverse swipe restores them instantly.
+                        Box(
+                            Modifier
+                                .graphicsLayer {
+                                    val p = easedSettingsProgress()
+                                    alpha = 1f - p
+                                    val sc = 0.84f + 0.16f * (1f - p)
+                                    scaleX = sc
+                                    scaleY = sc
                                 }
+                                .then(
+                                    if (settingsDominant) Modifier.clearAndSetSemantics {}
+                                    else Modifier,
+                                ),
+                        ) {
+                            if (isSessionActive && (screen == "chats" || screen == "settings")) {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (searchMode && screen == "chats") {
+                                        AyxGlassCircle(homeChrome = true, onClick = {
+                                            if (!settingsDominant) { searchMode = false; searchQuery = "" }
+                                        }) { AyxIcon(Icons.Filled.Close, "close") }
+                                    } else if (AyxNaviSettings.naviStyle.value == "new") {
+                                        // In New Navi style, Settings moves into the bottom Navi bar and Search covers its right-end slot cleanly.
+                                        AyxGlassCircle(homeChrome = true, onClick = {
+                                            if (!settingsDominant) searchMode = true
+                                        }) { AyxIcon(Icons.Filled.Search, "search") }
+                                    } else {
+                                        AyxGlassCircle(homeChrome = true, onClick = {
+                                            if (!settingsDominant) searchMode = true
+                                        }) { AyxIcon(Icons.Filled.Search, "search") }
+                                        AyxGlassCircle(homeChrome = true, onClick = {
+                                            if (!settingsDominant) { settingsPage = "home"; screen = "settings" }
+                                        }) { AyxIcon(Icons.Filled.Settings, "settings") }
+                                    }
+                                }
+                            } else {
+                                Spacer(
+                                    Modifier.size(
+                                        width = if (AyxNaviSettings.naviStyle.value == "new") 44.dp else 96.dp,
+                                        height = 44.dp,
+                                    ),
+                                )
                             }
                         }
                     },
@@ -4050,7 +4206,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             } else {
             // Flat sheet over the hard-blurred top strip — no sheen, no glow
             // border, no shadow (user order: header me glow light nahi).
-            Surface(color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = if (ChatStyle.homeChromeBlurDp.value > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.42f else 0.96f), shadowElevation = 0.dp, tonalElevation = 0.dp,
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = if (ChatStyle.headerBackgroundBlurDp.value > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.42f else 0.96f), shadowElevation = 0.dp, tonalElevation = 0.dp,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
                 shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp), modifier = Modifier.fillMaxWidth().offset(y = (-4).dp)) {
             Box {
@@ -4260,29 +4416,35 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 else -> {
                     val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
                     val homeBotBlurH = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 98.dp
-                    // Home Header & Navigation Blur: ONE dedicated setting
-                    // drives the top strip/header pills AND the bottom
-                    // strip/Navi capsule with the exact same real frosted
-                    // backdrop blur as the individual chat header (whose
-                    // setting stays independent). Top stays enabled on
-                    // Settings so its name header has the same blur;
+                    // Three independent Style Blur strengths: header
+                    // background (full-width top, ending at the pill
+                    // centre), rounded box (the pills themselves, sampled
+                    // from this capture) and navigation (capsule + bottom
+                    // edge, starting at the capsule centre). Capture runs
+                    // when ANY visible effect needs it; each effect can be
+                    // Off without disabling the others. Top stays enabled
+                    // on Settings so its name header has the same blur;
                     // bottom/Navi hide there. Recording pauses while a
                     // chat covers Home. backdropBackground is the opaque
-                    // Scaffold background: it is drawn outside this
-                    // recording, and without it inside, the blurred
-                    // strip/pill slice stayed semi-transparent and sharp
-                    // chat names/messages/DPs bled through the header.
+                    // Scaffold background: drawn outside this recording,
+                    // and without it inside, the blurred strip/pill slice
+                    // stayed semi-transparent and sharp chat
+                    // names/messages/DPs bled through the header.
                     Box(
                         Modifier.fillMaxSize().ayxEdgeBlurs(
                             topStripHeight = homeTopBlurH,
-                            topEnabled = openChat == null && ChatStyle.homeChromeBlurDp.value > 0 && !introVisible,
-                            topMaxRadius = ayxHomeChromeBlurRadiusDp(),
+                            topEnabled = openChat == null &&
+                                ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
+                            topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
                             bottomStripHeight = homeBotBlurH,
-                            bottomEnabled = openChat == null && !settingsApproaching && ChatStyle.homeChromeBlurDp.value > 0 && !introVisible,
-                            bottomMaxRadius = ayxHomeChromeBlurRadiusDp(),
+                            bottomEnabled = openChat == null && !settingsApproaching &&
+                                ChatStyle.navigationBlurDp.value > 0 && !introVisible,
+                            bottomMaxRadius = ayxNavigationBlurRadiusDp(),
                             backdropState = if (openChat == null && !introVisible) homeBackdrop else null,
                             backdropCaptureEnabled = openChat == null && !introVisible &&
-                                ChatStyle.homeChromeBlurDp.value > 0,
+                                (ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                                    ChatStyle.roundedBoxBlurDp.value > 0 ||
+                                    (ChatStyle.navigationBlurDp.value > 0 && !settingsApproaching)),
                             backdropBackground = MaterialTheme.colorScheme.background,
                         ),
                     ) {
@@ -5829,10 +5991,13 @@ private fun ChatDetail(
       Box(
           Modifier.fillMaxSize().ayxTopBlur(
               topClear,
-              ChatStyle.blurDp.value > 0,
-              AyxHeaderSettings.radiusDp(),
+              ChatStyle.headerBackgroundBlurDp.value > 0,
+              ayxHeaderBackgroundBlurRadiusDp(),
               backdropState = LocalAyxChromeBackdrop.current,
-              backdropCaptureEnabled = ChatStyle.blurDp.value > 0,
+              // Capture also feeds the rounded username box, which must
+              // keep working when Header Background Blur is Off.
+              backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                  ChatStyle.roundedBoxBlurDp.value > 0,
               backdropBackground = MaterialTheme.colorScheme.background,
           ).then(if (menuBlur > 0.dp) Modifier.blur(menuBlur) else Modifier),
       ) {
@@ -6513,7 +6678,7 @@ private fun ChatGlassHeader(
                     // v310: floating glass chat header — back | avatar+name pill | menu.
                     AyxGlassCircle(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = onBar) }
                     Spacer(Modifier.width(8.dp))
-                    Row(Modifier.weight(1f).height(44.dp).ayxGlass(RoundedCornerShape(24.dp)).padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).height(44.dp).ayxMeasureHeaderPill().ayxGlass(RoundedCornerShape(24.dp)).padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.clip(CircleShape).clickable { onAvatarClick() }) { Avatar(jid, name, dpCache, 38.dp, CircleShape) }
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f).clickable { onInfo() }) {
@@ -7650,10 +7815,10 @@ private fun AlbumBubble(
 private fun settingsTitle(page: String): String = when (page) {
     "protection" -> "Application protection"; "general" -> "General"; "autoreply" -> "Auto-reply"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
     "apiconfig" -> "API configuration"; "imageai" -> "Image AI"; "aimemory" -> "AI Memory"; "voice" -> "AI Voice"; "font" -> "App font"; "emoji" -> "Emoji"
-    "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "bluranim" -> "Blur & Animation"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
+    "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "styleblur" -> "Style Blur"; "bluranim" -> "Blur & Animation"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
 }
 // parent page for nested back (Wallpaper & Glass Bubbles under Chat Settings; Image AI / AI Memory / Voice under AI Assistant; Font / Emoji / Text Animation / Message Motion / Icon Style / Blur & Animation under Appearance)
-private fun settingsParent(page: String): String = when (page) { "protection" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; else -> "home" }
+private fun settingsParent(page: String): String = when (page) { "protection" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; "styleblur" -> "appearance"; else -> "home" }
 
 @Composable
 private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient.Settings, page: String, onPage: (String) -> Unit, wallpaperVersion: Int,
@@ -7681,7 +7846,8 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
             "chat" -> SettingsSubPage { ChatSettings(onOpenWallpaper = { onPage("wallpaper") }, onOpenGlassBubbles = { onPage("glassbubbles") }, onOpenAppearance = { onPage("appearance") }) }
             "wallpaper" -> SettingsSubPage { WallpaperSettings(ctx, wallpaperVersion, onPickWallpaper, onRemoveWallpaper) }
             "glassbubbles" -> SettingsSubPage { GlassBubblesSettingsPage() }
-            "appearance" -> SettingsSubPage { AppearanceSettings(onOpenTextAnim = { onPage("textanim") }, onOpenMsgMotion = { onPage("msgmotion") }, onOpenIconStyle = { onPage("iconstyle") }, onOpenBlurAnim = { onPage("bluranim") }, onOpenFont = { onPage("font") }, onOpenEmoji = { onPage("emoji") }, onOpenLookFeel = { onPage("lookfeel") }) }
+            "appearance" -> SettingsSubPage { AppearanceSettings(onOpenTextAnim = { onPage("textanim") }, onOpenMsgMotion = { onPage("msgmotion") }, onOpenIconStyle = { onPage("iconstyle") }, onOpenBlurAnim = { onPage("bluranim") }, onOpenStyleBlur = { onPage("styleblur") }, onOpenFont = { onPage("font") }, onOpenEmoji = { onPage("emoji") }, onOpenLookFeel = { onPage("lookfeel") }) }
+            "styleblur" -> SettingsSubPage { StyleBlurSettingsPage() }
             "lookfeel" -> SettingsSubPage { LookFeelScreen(onOpenFont = { onPage("font") }) }
             "bluranim" -> SettingsSubPage { BlurAnimationSettingsPage() }
             "textanim" -> SettingsSubPage { TextAnimationSettings() }
@@ -9713,7 +9879,7 @@ private fun VoiceNoteStyleGrid() {
 }
 
 @Composable
-private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -> Unit, onOpenIconStyle: () -> Unit, onOpenBlurAnim: () -> Unit, onOpenFont: () -> Unit, onOpenEmoji: () -> Unit, onOpenLookFeel: () -> Unit) {
+private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -> Unit, onOpenIconStyle: () -> Unit, onOpenBlurAnim: () -> Unit, onOpenStyleBlur: () -> Unit, onOpenFont: () -> Unit, onOpenEmoji: () -> Unit, onOpenLookFeel: () -> Unit) {
     val ctx = LocalContext.current
     // v271 (user): the old Accent Color page is gone — palettes on the
     // Look & feel page are the only accent now. Theme + palette live on
@@ -9729,6 +9895,17 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         )
     }
     SettingsGroup("Effects") {
+        UiNavRow(
+            icon = Icons.Filled.BlurOn,
+            tint = Color(0xFF8B7CFF),
+            title = "Style Blur",
+            desc = "Customize header, rounded box and navigation blur",
+            value = "Nav ${ChatStyle.navigationBlurDp.value} · " +
+                "Box ${ChatStyle.roundedBoxBlurDp.value} · " +
+                "Header ${ChatStyle.headerBackgroundBlurDp.value}dp",
+            onClick = onOpenStyleBlur,
+        )
+        UiDivider()
         UiNavRow(
             icon = Icons.Filled.BlurOn,
             tint = Color(0xFF8B7CFF),
@@ -9826,40 +10003,11 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         VoiceNoteStyleGrid()
     }
 
-    // Settings → Appearance → Navi button (Style 1 = New default, Style 2 = Classic + Scroll motion; navigation blur has its own setting, same frosted style as headers)
+    // Settings → Appearance → Navi button (Style 1 = New default, Style 2 = Classic + Scroll motion; navigation blur strength lives on the Style Blur page)
     SettingsGroup("Navi button") {
         val navStyle by AyxNaviSettings.naviStyle
         val navMotion by AyxNaviSettings.scrollMotion
-        val previewNavRadius = AyxNaviSettings.radiusDp()
 
-        val previewBackdrop = rememberAyxChromeBackdropState()
-        // Live preview of bottom Navi bar over sample scrolled content with the navigation blur setting
-        Box(
-            Modifier.fillMaxWidth().padding(top = 10.dp).height(148.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(Color(0xFF0D141C)),
-        ) {
-            Box(Modifier.fillMaxSize().ayxBottomBlur(88.dp, previewNavRadius.value > 0f, previewNavRadius, backdropState = previewBackdrop, backdropBackground = Color(0xFF0D141C))) {
-                Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Riya Biswas · Seen your photo!", color = Color.White.copy(alpha = 0.88f), style = MaterialTheme.typography.bodyMedium)
-                    Text("Shatrudhan Kumar · Call me @ 8", color = Color.White.copy(alpha = 0.84f), style = MaterialTheme.typography.bodyMedium)
-                    Text("AyX · New build live now", color = Color.White.copy(alpha = 0.78f), style = MaterialTheme.typography.bodyMedium)
-                    Text("Kamakshi · Sent an audio note", color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)) {
-                CompositionLocalProvider(LocalAyxChromeBackdrop provides previewBackdrop) {
-                    AyxFloatingNaviBar(
-                        chatsPage = 0,
-                        selectedTab = 0,
-                        onSelectPage = {},
-                        onOpenSettings = {},
-                        onStatusLongPress = {},
-                        compactProgress = { 0f },
-                    )
-                }
-            }
-        }
         Spacer(Modifier.height(10.dp))
         Text("Navi style", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(6.dp))
@@ -9929,67 +10077,350 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             checked = ChatStyle.headerPillEnabled.value,
             onChange = { ChatStyle.setHeaderPillEnabled(it) },
         )
-        UiDivider()
-        // Individual chat-screen header blur: independent of the Home
-        // Header & Navigation Blur setting below.
-        Text("Chat header blur strength", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-        Text(
-            "Original hard blur for individual chat headers only.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        val previewBlurRadius = AyxHeaderSettings.radiusDp()
-        Box(Modifier.fillMaxWidth().padding(top = 8.dp).height(104.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF0E1621))) {
-            Box(Modifier.fillMaxSize().ayxTopBlur(50.dp, previewBlurRadius.value > 0f, previewBlurRadius, backdropBackground = Color(0xFF0E1621))) {
-                Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Ki kori... 9:07 am", color = Color.White.copy(alpha = 0.92f), style = MaterialTheme.typography.bodyMedium)
-                    Text("Suye achi tui · 9:08 am", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("WhatsAyX", color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                Text(if (ChatStyle.blurDp.value == 0) "Blur Off" else "${ChatStyle.blurDp.value}dp", color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.labelSmall)
-            }
-        }
-        Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ChatStyle.blurSteps.chunked(4).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { dp ->
-                        FilterChip(selected = ChatStyle.blurDp.value == dp, onClick = { ChatStyle.setBlurDp(dp) },
-                            label = { Text(if (dp == 0) "Off" else dp.toString() + "dp") }, modifier = Modifier.weight(1f))
-                    }
-                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
-                }
-            }
+
+    }
+
+}
+
+// Settings → Appearance → Style Blur. Three INDEPENDENT blur strengths,
+// each with a real live preview rendered by the production glass/edge
+// blur functions over sample content (separate backdrop state per
+// preview, never the live app backdrop, no network/real data).
+@Composable
+private fun StyleBlurSettingsPage() {
+    val navState = rememberAyxChromeBackdropState()
+    val roundedState = rememberAyxChromeBackdropState()
+    val homeHeaderState = rememberAyxChromeBackdropState()
+    val chatHeaderState = rememberAyxChromeBackdropState()
+    DisposableEffect(navState, roundedState, homeHeaderState, chatHeaderState) {
+        onDispose {
+            navState.clear()
+            roundedState.clear()
+            homeHeaderState.clear()
+            chatHeaderState.clear()
         }
     }
 
-    // Dedicated Home Header & Navigation Blur: one setting controls the
-    // Home floating header and the bottom navigation bar (New + Classic)
-    // with the same real frosted backdrop blur as the chat header above.
-    // Saved in SharedPreferences and applied immediately; below
-    // Android 12 a readable near-solid fallback is used instead.
-    SettingsGroup("Home Header & Navigation Blur") {
-        Text(
-            "Same frosted blur as the chat header, for the Home header and navigation bar.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+    SettingsGroup("Navigation Bar Blur") {
+        StyleBlurNavPreview(navState)
+        StyleBlurStrengthChips(
+            value = ChatStyle.navigationBlurDp.value,
+            onSelect = { ChatStyle.setNavigationBlurDp(it) },
         )
-        Row(
-            Modifier.fillMaxWidth().padding(vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            ChatStyle.homeChromeBlurSteps.forEach { dp ->
-                FilterChip(
-                    selected = ChatStyle.homeChromeBlurDp.value == dp,
-                    onClick = { ChatStyle.setHomeChromeBlurDp(dp) },
-                    label = { Text(if (dp == 0) "Off" else dp.toString() + "dp") },
-                    modifier = Modifier.weight(1f),
+    }
+
+    SettingsGroup("Rounded Box Blur") {
+        StyleBlurRoundedPreview(roundedState)
+        StyleBlurStrengthChips(
+            value = ChatStyle.roundedBoxBlurDp.value,
+            onSelect = { ChatStyle.setRoundedBoxBlurDp(it) },
+        )
+    }
+
+    SettingsGroup("Header Background Blur") {
+        StyleBlurHeaderPreview(homeHeaderState, chat = false)
+        Spacer(Modifier.height(10.dp))
+        StyleBlurHeaderPreview(chatHeaderState, chat = true)
+        StyleBlurStrengthChips(
+            value = ChatStyle.headerBackgroundBlurDp.value,
+            onSelect = { ChatStyle.setHeaderBackgroundBlurDp(it) },
+        )
+    }
+
+    SettingsGroup("Defaults") {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            FilledTonalButton(onClick = { ChatStyle.resetStyleBlur() }) {
+                Text("Reset blur settings to defaults")
+            }
+        }
+    }
+}
+
+/** Value label + genuine strength chips (Off, 5..50dp) for one setting. */
+@Composable
+private fun StyleBlurStrengthChips(value: Int, onSelect: (Int) -> Unit) {
+    Text(
+        if (value <= 0) "Off" else "${value}dp",
+        style = MaterialTheme.typography.titleMedium,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+        textAlign = TextAlign.Center,
+    )
+    Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        ChatStyle.styleBlurSteps.chunked(4).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { dp ->
+                    FilterChip(
+                        selected = value == dp,
+                        onClick = { onSelect(dp) },
+                        label = { Text(if (dp == 0) "Off" else dp.toString()) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+/** Patterned sample content so blur strength differences are visible. */
+@Composable
+private fun StyleBlurSampleRows() {
+    val accents = listOf(
+        Color(0xFF4DD0C4), Color(0xFF82AAFF), Color(0xFFFF7EB6),
+        Color(0xFFFFB26B), Color(0xFF4DD07A), Color(0xFFB69DF8),
+    )
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        accents.forEachIndexed { i, accent ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(34.dp).clip(CircleShape).background(accent))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Sample chat ${i + 1} · blur preview text",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "Message preview line ${i + 1} — sharp outside, frosted inside",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    "9:0$i",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
     }
+}
 
+/** Live navigation preview: real capsule + centre-to-bottom edge blur. */
+@Composable
+private fun StyleBlurNavPreview(state: AyxChromeBackdropState) {
+    val bg = MaterialTheme.colorScheme.background
+    Box(
+        Modifier.fillMaxWidth().padding(top = 10.dp).height(176.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(bg),
+    ) {
+        Box(
+            Modifier.fillMaxSize().ayxEdgeBlurs(
+                topStripHeight = 0.dp,
+                topEnabled = false,
+                topMaxRadius = 0.dp,
+                bottomStripHeight = 132.dp,
+                bottomEnabled = ChatStyle.navigationBlurDp.value > 0,
+                bottomMaxRadius = ayxNavigationBlurRadiusDp(),
+                backdropState = state,
+                backdropCaptureEnabled = ChatStyle.navigationBlurDp.value > 0,
+                backdropBackground = bg,
+            ),
+        ) {
+            StyleBlurSampleRows()
+        }
+        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)) {
+            CompositionLocalProvider(LocalAyxChromeBackdrop provides state) {
+                AyxFloatingNaviBar(
+                    chatsPage = 0,
+                    selectedTab = 0,
+                    onSelectPage = {},
+                    onOpenSettings = {},
+                    onStatusLongPress = {},
+                    compactProgress = { 0f },
+                )
+            }
+        }
+    }
+}
+
+/** Live rounded-box preview: Home pill + chat username pill, clear surround. */
+@Composable
+private fun StyleBlurRoundedPreview(state: AyxChromeBackdropState) {
+    val bg = MaterialTheme.colorScheme.background
+    Box(
+        Modifier.fillMaxWidth().padding(top = 10.dp).height(176.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(bg),
+    ) {
+        Box(
+            Modifier.fillMaxSize().ayxEdgeBlurs(
+                topStripHeight = 0.dp,
+                topEnabled = false,
+                topMaxRadius = 0.dp,
+                bottomStripHeight = 0.dp,
+                bottomEnabled = false,
+                bottomMaxRadius = 0.dp,
+                backdropState = state,
+                // Capture only: no full-width edge blur in this preview,
+                // so the surround stays clear and only the boxes frost.
+                backdropCaptureEnabled = ChatStyle.roundedBoxBlurDp.value > 0,
+                backdropBackground = bg,
+            ),
+        ) {
+            StyleBlurSampleRows()
+        }
+        CompositionLocalProvider(LocalAyxChromeBackdrop provides state) {
+            Column(
+                Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(44.dp).clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("A", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    AyxGlassPill(Modifier.weight(1f)) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Text(APP_NAME, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    AyxGlassCircle(onClick = {}) { AyxIcon(Icons.Filled.Search, "search") }
+                }
+                Spacer(Modifier.height(16.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AyxGlassCircle(onClick = {}) {
+                        AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        Modifier.weight(1f).height(44.dp)
+                            .ayxGlass(RoundedCornerShape(24.dp))
+                            .padding(horizontal = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.size(38.dp).clip(CircleShape)
+                                .background(Color(0xFF4DD0C4)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("R", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Raju",
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                            )
+                            Text(
+                                "online",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    AyxGlassCircle(onClick = {}) { AyxIcon(Icons.Filled.MoreVert, "menu") }
+                }
+            }
+        }
+    }
+}
+
+/** Live header-background preview: centre-to-top boundary, sharp foreground. */
+@Composable
+private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean) {
+    val bg = MaterialTheme.colorScheme.background
+    Box(
+        Modifier.fillMaxWidth().padding(top = 10.dp).height(152.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(bg),
+    ) {
+        Box(
+            Modifier.fillMaxSize().ayxEdgeBlurs(
+                topStripHeight = 118.dp,
+                topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
+                topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                bottomStripHeight = 0.dp,
+                bottomEnabled = false,
+                bottomMaxRadius = 0.dp,
+                backdropState = state,
+                backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                    ChatStyle.roundedBoxBlurDp.value > 0,
+                backdropBackground = bg,
+            ),
+        ) {
+            StyleBlurSampleRows()
+        }
+        CompositionLocalProvider(LocalAyxChromeBackdrop provides state) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (chat) {
+                    AyxGlassCircle(onClick = {}) {
+                        AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        Modifier.weight(1f).height(44.dp)
+                            .ayxMeasureHeaderPill()
+                            .ayxGlass(RoundedCornerShape(24.dp))
+                            .padding(horizontal = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier.size(38.dp).clip(CircleShape)
+                                .background(Color(0xFF4DD0C4)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("R", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "Raju",
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                            )
+                            Text(
+                                "online",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    AyxGlassCircle(onClick = {}) { AyxIcon(Icons.Filled.MoreVert, "menu") }
+                } else {
+                    Box(
+                        Modifier.size(44.dp).clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text("A", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    AyxGlassPill(Modifier.weight(1f)) {
+                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                            Text(APP_NAME, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    AyxGlassCircle(onClick = {}) { AyxIcon(Icons.Filled.Search, "search") }
+                }
+            }
+        }
+    }
 }
 
 // Settings → Appearance → Blur & Animation (opened from the Appearance
