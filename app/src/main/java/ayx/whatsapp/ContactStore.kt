@@ -77,7 +77,64 @@ object ContactStore {
         }
     }
 
-    fun putAll(pairs: List<Pair<String, String>>) { pairs.forEach { put(it.first, it.second) } }
+    /**
+     * Batch insert: dedupe first, then ONE main-thread snapshot write + ONE
+     * prefs editor for the whole batch. The old per-item put() loop queued
+     * hundreds of main-thread runnables (each with its own prefs edit/apply)
+     * on every poll cycle during history sync — a core cause of the 1-2 min
+     * startup lag. Unchanged entries are skipped entirely.
+     */
+    fun putAll(pairs: List<Pair<String, String>>) {
+        if (pairs.isEmpty()) return
+        val deduped = LinkedHashMap<String, String>()
+        for ((key, name) in pairs) {
+            val clean = usableWa(name) ?: continue
+            if (key.isBlank()) continue
+            deduped[key] = clean
+            val digits = if (!key.endsWith("@lid") && !key.endsWith("@g.us") && !key.endsWith("@broadcast")) {
+                key.substringBefore("@").substringBefore(":").filter { it.isDigit() }.takeIf { it.isNotBlank() && it.length <= 13 }
+            } else null
+            if (digits != null) deduped[digits] = clean
+        }
+        if (deduped.isEmpty()) return
+        AyxSync.runOnMain {
+            var editor: android.content.SharedPreferences.Editor? = null
+            for ((key, clean) in deduped) {
+                if (map[key] != clean) {
+                    map[key] = clean
+                    if (editor == null) editor = prefs?.edit()
+                    editor?.putString(key, clean)
+                }
+            }
+            editor?.apply()
+        }
+    }
+
+    /** Device-layer batch insert — same one-write/one-editor contract as [putAll]. */
+    fun putAllDevice(pairs: List<Pair<String, String>>) {
+        if (pairs.isEmpty()) return
+        val deduped = LinkedHashMap<String, String>()
+        for ((key, name) in pairs) {
+            if (key.isBlank() || name.isBlank()) continue
+            deduped[key] = name
+            val digits = if (!key.endsWith("@lid") && !key.endsWith("@g.us") && !key.endsWith("@broadcast")) {
+                key.substringBefore("@").substringBefore(":").filter { it.isDigit() }.takeIf { it.isNotBlank() && it.length <= 13 }
+            } else null
+            if (digits != null) deduped[digits] = name
+        }
+        if (deduped.isEmpty()) return
+        AyxSync.runOnMain {
+            var editor: android.content.SharedPreferences.Editor? = null
+            for ((key, name) in deduped) {
+                if (deviceMap[key] != name) {
+                    deviceMap[key] = name
+                    if (editor == null) editor = devicePrefs?.edit()
+                    editor?.putString(key, name)
+                }
+            }
+            editor?.apply()
+        }
+    }
 
     fun remove(jid: String) {
         if (jid.isBlank()) return

@@ -43,7 +43,7 @@ object StatusData {
         }
     }
 
-    fun isDeleted(id: String?): Boolean = id != null && deleted.containsKey(id)
+    @Synchronized fun isDeleted(id: String?): Boolean = id != null && deleted.containsKey(id)
 
     private fun saveDeleted() {
         try {
@@ -53,10 +53,10 @@ object StatusData {
         } catch (e: Exception) {}
     }
 
-    fun isSeen(id: String?): Boolean = id != null && seen.contains(id)
+    @Synchronized fun isSeen(id: String?): Boolean = id != null && seen.contains(id)
 
     /** Mark one status id as viewed (persist + bump the observable version so lists reorder live). */
-    fun markSeen(id: String?) {
+    @Synchronized fun markSeen(id: String?) {
         if (id.isNullOrBlank()) return
         if (seen.add(id)) {
             prefs?.edit()?.putStringSet("seen_ids", HashSet(seen))?.apply()
@@ -65,10 +65,10 @@ object StatusData {
     }
 
     /** A sender's whole group is "read" only when every status of theirs has been seen. */
-    fun groupSeen(list: List<GatewayClient.StatusItem>): Boolean =
+    @Synchronized fun groupSeen(list: List<GatewayClient.StatusItem>): Boolean =
         list.isNotEmpty() && list.all { it.id == null || seen.contains(it.id) }
 
-    fun load(): List<GatewayClient.StatusItem> {
+    @Synchronized fun load(): List<GatewayClient.StatusItem> {
         val json = prefs?.getString("items", null) ?: return emptyList()
         val items = try {
             val arr = JSONArray(json)
@@ -103,7 +103,7 @@ object StatusData {
     private fun isPlayable(s: GatewayClient.StatusItem): Boolean =
         !s.mediaName.isNullOrBlank() || s.text.isNotBlank() || s.songTitle.isNotBlank()
 
-    fun setLiked(id: String?, liked: Boolean, reaction: String = if (liked) "💚" else "") {
+    @Synchronized fun setLiked(id: String?, liked: Boolean, reaction: String = if (liked) "💚" else "") {
         if (id.isNullOrBlank()) return
         val cur = load().map { s ->
             if (s.id == id) s.copy(likedByMe = liked, myReaction = reaction) else s
@@ -112,7 +112,7 @@ object StatusData {
     }
 
     /** Merge fresh items with the cached ones (by sender+ts+id), keep last 24h, persist. */
-    fun merge(fresh: List<GatewayClient.StatusItem>): List<GatewayClient.StatusItem> {
+    @Synchronized fun merge(fresh: List<GatewayClient.StatusItem>): List<GatewayClient.StatusItem> {
         val cutoff = System.currentTimeMillis() - 24L * 3600L * 1000L
         val map = LinkedHashMap<String, GatewayClient.StatusItem>()
         // keep existing first, then overlay fresh (fresh wins)
@@ -159,7 +159,7 @@ object StatusData {
     private fun keyOf(s: GatewayClient.StatusItem): String =
         s.sender.substringBefore("@").substringBefore(":").filter { it.isDigit() } + ":" + (s.id ?: s.ts.toString())
 
-    fun remove(id: String) {
+    @Synchronized fun remove(id: String) {
         if (id.isBlank()) return
         // SD1: tombstone first — even if the item is not in the cache right now,
         // a later merge must never bring this id back.
@@ -168,7 +168,7 @@ object StatusData {
         save(load().filterNot { it.id == id })
     }
 
-    fun save(items: List<GatewayClient.StatusItem>) {
+    @Synchronized fun save(items: List<GatewayClient.StatusItem>) {
         try {
             val arr = JSONArray()
             for (s in items) {

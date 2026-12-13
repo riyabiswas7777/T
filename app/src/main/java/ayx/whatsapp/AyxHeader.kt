@@ -54,7 +54,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
@@ -96,11 +95,17 @@ import kotlin.math.roundToInt
  * gradient mask (two passes, soft + strong, so it reads as progressive).
  * Needs API 31+ (RenderEffect); older devices just get the normal content.
  */
+/** User order (2026-12-13): image-3 style HARD frosted blur on home header,
+ *  status header, chat header and navigation. Any enabled blur is floored at
+ *  this radius so a low persisted slider value can never make it look weak /
+ *  solid again. 0 / disabled still means off. */
+const val AYX_HARD_BLUR_DP = 32
+
 object AyxHeaderSettings {
     val floating = mutableStateOf(true)      // new floating header on home + chat
     val scrollBlur = mutableStateOf(true)    // blur content under the header
-    /** Top status-bar & scroll blur radius follows Settings -> Appearance -> Header -> "Top status bar & scroll blur". */
-    fun radiusDp(): Dp { val v = ChatStyle.scrollBlurDp.value; return if (v <= 0) 0.dp else (v + 6).dp }
+    /** Top status-bar & scroll blur radius follows Settings -> Appearance -> Header -> "Top status bar & scroll blur", floored at the hard-blur radius. */
+    fun radiusDp(): Dp { val v = ChatStyle.scrollBlurDp.value; return if (v <= 0) 0.dp else maxOf(v + 6, AYX_HARD_BLUR_DP).dp }
     private var prefs: android.content.SharedPreferences? = null
 
     fun init(ctx: Context) {
@@ -166,7 +171,7 @@ object AyxNaviSettings {
         prefs?.edit()?.putBoolean("scrollMotion", on)?.apply()
     }
 
-    fun radiusDp(): Dp = if (!blurEnabled.value || blurDp.value <= 0) 0.dp else (blurDp.value + 4).dp
+    fun radiusDp(): Dp = if (!blurEnabled.value || blurDp.value <= 0) 0.dp else maxOf(blurDp.value + 4, AYX_HARD_BLUR_DP).dp
 
     fun pillAlpha(): Float = when {
         !blurEnabled.value || blurDp.value == 0 -> 0.96f
@@ -337,23 +342,28 @@ fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false): Modifier {
     val blurOn = !transparent &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop != null &&
-        AyxHeaderSettings.floating.value &&
         AyxHeaderSettings.scrollBlur.value &&
         ChatStyle.headerBlurDp.value > 0
-    val headerBlurDp = if (ChatStyle.headerBlurDp.value > 0) (ChatStyle.headerBlurDp.value + 6).dp else 0.dp
+    // Same hard radius as the top edge strip (unless the user explicitly
+    // picked an even stronger pill frost), so header pills sample the
+    // already-recorded strip instead of running a second blur pass.
+    val headerBlurDp = if (ChatStyle.headerBlurDp.value > 0)
+        maxOf(ChatStyle.headerBlurDp.value + 6, AyxHeaderSettings.radiusDp().value.toInt(), AYX_HARD_BLUR_DP).dp
+    else 0.dp
     val raw = ChatStyle.headerAlpha()
     val a = when {
         transparent -> minOf(raw, 0.24f)
-        blurOn -> minOf(raw, 0.54f)
+        blurOn -> minOf(raw, 0.38f)   // hard frost: let the blurred backdrop show through
         else -> raw
     }
     val tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = a)
-    val borderAlpha = if (ChatStyle.headerBlurDp.value == 0 && !transparent) 0.14f else 0.18f
+    // Flat hairline only — no white glow border (user order: no glow light).
+    val borderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = if (transparent) 0.08f else 0.10f)
     return this
         .clip(shape)
         .ayxGlassBackdrop(state = backdrop, blurRadiusDp = headerBlurDp, enabled = blurOn)
         .background(tint)
-        .border(BorderStroke(1.dp, Color.White.copy(alpha = borderAlpha)), shape)
+        .border(BorderStroke(1.dp, borderColor), shape)
 }
 
 /** 44dp round glass button with instant press-down response. */
@@ -384,11 +394,10 @@ fun AyxGlassPill(modifier: Modifier = Modifier, transparent: Boolean = false, co
 fun Modifier.ayxDarkGlass(shape: Shape): Modifier {
     val a = maxOf(ChatStyle.headerAlpha(), 0.62f)
     val tint = Color(0xFF1A1E24).copy(alpha = a)
-    val borderAlpha = if (ChatStyle.headerBlurDp.value == 0) 0.18f else 0.14f
     return this
         .clip(shape)
         .background(tint)
-        .border(BorderStroke(1.dp, Color.White.copy(alpha = borderAlpha)), shape)
+        .border(BorderStroke(1.dp, Color.White.copy(alpha = 0.10f)), shape)
 }
 
 /** Round dark-glass action button for dark media overlays, matching [AyxGlassCircle] geometry. */
@@ -743,23 +752,15 @@ fun AyxFloatingNaviBar(
     if (navStyle == "new") {
         val activeIdx = nearestTab
         val capsuleShape = RoundedCornerShape(31.dp)
-        val tintAlpha = if (navBlurActive) minOf(pillAlpha, 0.56f) else pillAlpha
+        val tintAlpha = if (navBlurActive) minOf(pillAlpha, 0.38f) else pillAlpha
         Box(
+            // No shadow / gradient glow border — flat hairline over hard frost.
             motionMod
-                .shadow(18.dp, capsuleShape, clip = false)
                 .clip(capsuleShape)
                 .ayxGlassBackdrop(backdrop, navBlurRadius, enabled = navBlurActive)
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = tintAlpha))
                 .border(
-                    BorderStroke(
-                        1.dp,
-                        Brush.linearGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.28f),
-                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
-                            ),
-                        ),
-                    ),
+                    BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
                     capsuleShape,
                 ),
         ) {
@@ -767,15 +768,6 @@ fun AyxFloatingNaviBar(
                 Modifier
                     .width(242.dp)
                     .height(62.dp)
-                    .background(
-                        Brush.linearGradient(
-                            listOf(
-                                Color.White.copy(alpha = 0.10f),
-                                Color.Transparent,
-                                Color.White.copy(alpha = 0.03f),
-                            ),
-                        ),
-                    )
                     .padding(horizontal = 7.dp, vertical = 6.dp),
             ) {
                 Box(
@@ -789,15 +781,8 @@ fun AyxFloatingNaviBar(
                         .width(76.dp)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(25.dp))
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    selC.copy(alpha = 0.24f),
-                                    selC.copy(alpha = 0.12f),
-                                ),
-                            ),
-                        )
-                        .border(1.dp, selC.copy(alpha = 0.38f), RoundedCornerShape(25.dp)),
+                        .background(selC.copy(alpha = 0.18f))
+                        .border(1.dp, selC.copy(alpha = 0.30f), RoundedCornerShape(25.dp)),
                 )
                 Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                     Column(
@@ -900,10 +885,9 @@ fun AyxFloatingNaviBar(
     } else {
         val classicActiveIdx = nearestTab.coerceIn(0, 1)
         val classicShape = RoundedCornerShape(29.dp)
-        val classicAlpha = if (navBlurActive) minOf(pillAlpha, 0.58f) else pillAlpha
+        val classicAlpha = if (navBlurActive) minOf(pillAlpha, 0.40f) else pillAlpha
         Box(
             motionMod
-                .shadow(14.dp, classicShape, clip = false)
                 .clip(classicShape)
                 .ayxGlassBackdrop(backdrop, navBlurRadius, enabled = navBlurActive)
                 .background(MaterialTheme.colorScheme.surface.copy(alpha = classicAlpha))

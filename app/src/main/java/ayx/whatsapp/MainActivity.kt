@@ -280,7 +280,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.animation.core.animateDpAsState
@@ -860,6 +859,7 @@ open class MainActivity : FragmentActivity() {
             // composition never reads/parses creds.json on the main
             // thread during the splash hold/exit window.
             ayxLocalPairedSeed = localPairedSession(applicationContext, AccountStore.active().authDir)
+            ayxCachedStatuses.value = StatusData.load()
         }
         locked = ProtectionStore.enabled(this)
         contentOpened = !locked
@@ -962,22 +962,27 @@ open class MainActivity : FragmentActivity() {
             val pending = CrashReporter.pending(applicationContext)
             if (pending != null) withContext(Dispatchers.Main) { pendingCrashReport.value = pending }
         }
-        // Avatar warm (32 decodes) + update fetch staggered well past the
-        // splash exit so they never compete with the first frames.
+        // Update fetch stays prompt; avatar warm (20 disk reads + decodes)
+        // waits until history sync settles so it never competes with the
+        // first interaction frames (disk DPs still load per-row on demand).
         lifecycleScope.launch(Dispatchers.IO) {
             delay(6000L)
-            val recent = HashMap<String, Long>()
-            for (c in chats) recent[c.jid] = c.lastTs
-            for (m in msgs) recent[m.chat] = maxOf(recent[m.chat] ?: 0, m.ts)
-            val visible = recent.entries.sortedByDescending { it.value }.take(20).map { it.key }
-            val own = AccountStore.active().number?.let { "$it@s.whatsapp.net" }
-            ChatPhotos.warm(GatewayClient.activePort, visible.asReversed() + listOfNotNull(own))
             runCatching {
                 val info = AyxUpdate.fetch()
                 if (info != null && info.versionCode > AyxUpdate.installedVersionCode(this@MainActivity)) {
                     withContext(Dispatchers.Main) { pendingUpdateInfo.value = info }
                 }
             }
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            delay(6000L)
+            while (ayxBootQuiet()) delay(1000L)
+            val recent = HashMap<String, Long>()
+            for (c in chats) recent[c.jid] = c.lastTs
+            for (m in msgs) recent[m.chat] = maxOf(recent[m.chat] ?: 0, m.ts)
+            val visible = recent.entries.sortedByDescending { it.value }.take(20).map { it.key }
+            val own = AccountStore.active().number?.let { "$it@s.whatsapp.net" }
+            ChatPhotos.warm(GatewayClient.activePort, visible.asReversed() + listOfNotNull(own))
         }
         startupReady = true
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) resumeGateway()
@@ -1321,14 +1326,18 @@ private fun isUsableWaName(name: String?): Boolean {
 }
 
 private fun syncPushNamesIntoStore(msgs: List<GatewayClient.Msg>, chats: List<GatewayClient.ChatInfo>) {
+    // Collect everything, then ONE batched ContactStore write. Per-item put()
+    // here meant hundreds of main-thread prefs edits on every poll cycle
+    // during history sync (1-2 min startup lag).
+    val pairs = ArrayList<Pair<String, String>>(msgs.size + chats.size)
     for (m in msgs) {
         if (m.fromMe || !isUsableWaName(m.name)) continue
         val clean = m.name.trim()
         if (m.chat.endsWith("@g.us")) {
             val s = m.sender?.trim().orEmpty()
-            if (s.isNotEmpty() && !s.endsWith("@g.us")) ContactStore.put(s, clean)
+            if (s.isNotEmpty() && !s.endsWith("@g.us")) pairs.add(s to clean)
         } else {
-            ContactStore.put(m.chat, clean)
+            pairs.add(m.chat to clean)
         }
     }
     for (c in chats) {
@@ -1340,8 +1349,9 @@ private fun syncPushNamesIntoStore(msgs: List<GatewayClient.Msg>, chats: List<Ga
             isUsableWaName(c.verifiedName) -> c.verifiedName.trim()
             else -> continue
         }
-        ContactStore.put(c.jid, seed)
+        pairs.add(c.jid to seed)
     }
+    ContactStore.putAll(pairs)
 }
 
 private fun chatTitle(msgs: List<GatewayClient.Msg>, infoName: String? = null, infoChatName: String? = null): String {
@@ -1830,21 +1840,58 @@ private val ayxChatsFirstLoadDone = mutableStateOf(false)
 // first composition; GatewayApp reads this instead of touching disk.
 @Volatile private var ayxLocalPairedSeed = false
 
-// Boot-quiet window: the first ~12s after process start are when Node +
-// Baileys history sync saturate CPU while the user is trying to scroll.
-// Non-essential work (presence rotation, network DP fetch, status media
-// prefetch, offscreen Status page composition) waits this out; the poll
-// data fetch is coalesced inside it. Nothing is removed — it all still
-// runs, just not on top of the first interaction frames.
+// Adaptive sync-quiet window: Node + Baileys history sync saturates CPU for
+// the first 1-2 MINUTES after a cold start (user report 2026-12-13: "app
+// start 1-2mins continuously lag, fir smooth"), not just the first 12s the
+// old fixed boot-quiet covered. While the gateway's dataRev keeps moving,
+// sync is still landing, so non-essential work (presence rotation, network
+// DP fetch, status media prefetch, contacts sync, group-subject fetches,
+// offscreen Status page composition) waits, and the poll data fetch is
+// coalesced. Quiet ends once dataRev has been stable for 6s (and at least
+// 20s after registration), capped at 150s from process start so normal
+// live behaviour always resumes. Nothing is removed — it all still runs,
+// just not on top of the frames the user is trying to scroll.
 private val ayxProcessStartMs = android.os.SystemClock.elapsedRealtime()
+
+private object AyxStartupSyncGate {
+    @Volatile private var lastDataRev: Int = Int.MIN_VALUE
+    @Volatile private var lastDataRevChangeAt: Long = ayxProcessStartMs
+    @Volatile private var registeredAt: Long = 0L
+
+    fun noteStatus(dataRev: Int, registered: Boolean) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (dataRev != lastDataRev) {
+            lastDataRev = dataRev
+            lastDataRevChangeAt = now
+        }
+        if (registered) {
+            if (registeredAt == 0L) registeredAt = now
+        } else if (registeredAt != 0L) {
+            // Gateway dropped / restarting: its next sync burst gets a fresh
+            // quiet window instead of competing with the UI again.
+            registeredAt = 0L
+            lastDataRevChangeAt = now
+        }
+    }
+
+    fun quiet(): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        val elapsed = now - ayxProcessStartMs
+        if (elapsed >= 150_000L) return false
+        if (elapsed < 12_000L) return true
+        val regAt = registeredAt
+        if (regAt == 0L) return true
+        if (now - regAt < 20_000L) return true
+        return now - lastDataRevChangeAt < 6_000L
+    }
+}
 /** True while the Home/Status/Settings pager is moving. Non-urgent network
  * image loads wait for settle instead of competing with the swipe. */
 private object AyxInteractionGate {
     @Volatile var pagerScrolling: Boolean = false
 }
 
-private fun ayxBootQuiet(): Boolean =
-    android.os.SystemClock.elapsedRealtime() - ayxProcessStartMs < 12_000L
+private fun ayxBootQuiet(): Boolean = AyxStartupSyncGate.quiet()
 
 // v297: instant chat list from the local disk cache (ChatCache) — the
 // chats NO LONGER reload from the network on every launch.
@@ -1856,6 +1903,9 @@ private fun ayxBootQuiet(): Boolean =
 private val ayxChatsCacheReady = mutableStateOf(false)
 private val ayxCachedMessages = mutableStateOf(listOf<GatewayClient.Msg>())
 private val ayxCachedChats = mutableStateOf(listOf<GatewayClient.ChatInfo>())
+// Seeded on Dispatchers.IO in initializeApplication so the first composition
+// never JSON-parses the status cache on the main thread.
+private val ayxCachedStatuses = mutableStateOf(listOf<GatewayClient.StatusItem>())
 private var ayxPollLoaded = false
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -2053,6 +2103,18 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // writes currentPage + offsetFraction here; the Navi reads it only in
     // layout/draw phase, so swipe tracking does not recompose the app.
     val homePagerPosition = remember { mutableFloatStateOf(0f) }
+    // Settings is "approaching" once the pager crosses halfway to page 2 (or
+    // the tab was tapped). Navi + FAB hide from THIS signal, not the settled
+    // page — the settled page only flips after the swipe lands, which left
+    // the navigation bar sitting on the Settings page (user screenshot).
+    // derivedStateOf: recomposes only on the threshold crossing, never per
+    // swipe frame.
+    val settingsApproaching by remember {
+        derivedStateOf {
+            AyxNaviSettings.naviStyle.value == "new" &&
+                (chatsPage == 2 || homePagerPosition.floatValue >= 1.5f)
+        }
+    }
     var preSettingsTab by remember { mutableStateOf(0) }
     val activeNaviStyle = AyxNaviSettings.naviStyle.value
     LaunchedEffect(activeNaviStyle) {
@@ -2062,20 +2124,21 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         if (chatsPage in 0..1) preSettingsTab = chatsPage
     }
     var lastStatusesFetchAt by remember { mutableStateOf(0L) }
-    // Pre-warm StatusScreen right before splash finishes (~550ms into boot) so an immediate
-    // left swipe right after splash exits hits an already composed page instead of inflating mid-swipe.
+    // Offscreen Status page composes only after history sync settles (or the
+    // user actually opens Status). The old code flipped this 550ms after the
+    // intro, composing the whole Status page during the sync burst.
     var bootQuietDone by remember { mutableStateOf(!ayxBootQuiet()) }
     var homePagerScrolling by remember { mutableStateOf(false) }
     var chatTransitionUntil by remember { mutableStateOf(0L) }
     LaunchedEffect(openChat) {
         // Keep the 1s data poll from landing a full list recomposition in
-        // the middle of the chat open/close slide.
-        chatTransitionUntil = System.currentTimeMillis() + 320L
+        // the middle of the chat open/close slide (185ms slide + settle).
+        chatTransitionUntil = System.currentTimeMillis() + 520L
     }
-    LaunchedEffect(introVisible) {
-        if (!bootQuietDone) {
-            if (introVisible) delay(550L)
-            bootQuietDone = true
+    LaunchedEffect(Unit) {
+        while (!bootQuietDone) {
+            delay(500L)
+            if (!ayxBootQuiet()) bootQuietDone = true
         }
     }
     // Home + Status scroll states live HERE (app level) so positions persist across chat/settings navigation
@@ -2321,9 +2384,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         contactsLoading = true
         scope.launch {
             val all = withContext(Dispatchers.IO) { loadDeviceContacts(ctx) }
-            all.forEach { ContactStore.putDevice(it.number, it.name) }
+            ContactStore.putAllDevice(all.map { it.number to it.name })
             val reg = GatewayClient.onWhatsApp(all.map { it.number })   // number -> lid?
-            all.forEach { c -> reg[c.number]?.let { lid -> if (lid.isNotBlank()) ContactStore.putDevice(lid, c.name) } }
+            ContactStore.putAllDevice(all.mapNotNull { c -> reg[c.number]?.takeIf { it.isNotBlank() }?.let { lid -> lid to c.name } })
             deviceContacts = if (reg.isEmpty()) all else all.filter { reg.containsKey(it.number) }
             contactsLoading = false
         }
@@ -2352,12 +2415,15 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         else contactsPerm.launch(Manifest.permission.READ_CONTACTS)
     }
 
-    var statuses by remember { mutableStateOf(StatusData.load()) }
+    var statuses by remember { mutableStateOf(ayxCachedStatuses.value) }
     // Admin panel statuses + notification-only announcements (never added to WhatsApp ChatList)
     val ayxStatusesVer = AyxSync.statusesVersion.value
     val ayxAnnVer = AyxSync.announcementsVersion.value
     val ayxMsgVer = AyxSync.messagesVersion.value
-    val adminStatuses = remember(ayxStatusesVer) { AyxSync.cachedStatusItems(ctx) }
+    // File read + JSON parse off the main thread (was in composition).
+    val adminStatuses by produceState(emptyList<GatewayClient.StatusItem>(), ayxStatusesVer) {
+        value = withContext(Dispatchers.IO) { AyxSync.cachedStatusItems(ctx) }
+    }
     val allStatuses = remember(adminStatuses, statuses) { adminStatuses + statuses }
     val ayxSnippet: String = "" // AyX messages now appear in ChatList directly as normal chat rows
 
@@ -2468,6 +2534,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         chatPresence = null
         val c = openChat
         if (c != null && !c.endsWith("@g.us") && c != "status@broadcast" && c != AyxSync.AYX_ADMIN_SENDER) {
+            delay(420L)   // let the open slide land before the first presence round-trip
             while (openChat == c) { chatPresence = GatewayClient.getPresence(c); delay(2000) }
         }
     }
@@ -2479,15 +2546,16 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     LaunchedEffect(openChat) {
         // Boot-quiet: presence requests compete with Baileys history sync
         // for gateway + CPU during the first seconds; rows fill in after.
-        if (listPresence.isEmpty()) { while (ayxBootQuiet() && openChat == null) delay(1000L) }
         while (openChat == null) {
+            while (ayxBootQuiet() && openChat == null) delay(1000L)
+            if (openChat != null) break
             val targets = messages.groupBy { it.chat }
                 .filterKeys { it.endsWith("@s.whatsapp.net") }
                 .mapValues { (_, ms) -> ms.maxOf { it.ts } }
                 .entries.sortedByDescending { it.value }.take(40).map { it.key }
             for (jid in targets) {
                 if (openChat != null) break
-                while (homePagerScrolling && openChat == null) delay(120L)
+                while ((homePagerScrolling || ayxBootQuiet()) && openChat == null) delay(120L)
                 if (openChat != null) break
                 runCatching { listPresence[jid] = GatewayClient.getPresence(jid) }
                 delay(1500)
@@ -2614,22 +2682,35 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         ContactStore.init(ctx)
         ensureNotificationPermission()   // v252: ask once at startup (was never requested since v199)
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+            // Device names only, as one batch. The full doLoadContacts()
+            // (second phonebook read + onWhatsApp sweep over every number
+            // through Baileys) no longer runs at startup during history
+            // sync — ensureContacts() runs it when the user actually opens
+            // New chat / status picker.
             val all = withContext(Dispatchers.IO) { loadDeviceContacts(ctx) }
-            all.forEach { ContactStore.putDevice(it.number, it.name) }
-            doLoadContacts()
+            ContactStore.putAllDevice(all.map { it.number to it.name })
         } else contactsPerm.launch(Manifest.permission.READ_CONTACTS)
     }
     LaunchedEffect(status.registered, introVisible) {
         if (!introVisible && status.registered) {
+            // Cached names already render; the full WhatsApp contacts pull
+            // waits until history sync settles, then lands as ONE batch write.
+            while (ayxBootQuiet()) delay(500L)
             val wa = runCatching { GatewayClient.getContacts() }.getOrDefault(emptyList())
-            wa.forEach { c -> if (isUsableWaName(c.name)) { ContactStore.put(c.jid, c.name.trim()); if (c.number.isNotBlank()) ContactStore.put(c.number, c.name.trim()) } }
+            val pairs = ArrayList<Pair<String, String>>(wa.size * 2)
+            for (c in wa) if (isUsableWaName(c.name)) {
+                val nm = c.name.trim()
+                pairs.add(c.jid to nm)
+                if (c.number.isNotBlank()) pairs.add(c.number to nm)
+            }
+            ContactStore.putAll(pairs)
         }
     }
     val statusUploadDoneCount = GatewayClient.statusUploads.collectAsState().value.count { it.state == "done" }
     LaunchedEffect(statusUploadDoneCount) {
         if (statusUploadDoneCount > 0 && status.registered) {
             val fresh = runCatching { GatewayClient.getStatuses() }.getOrDefault(emptyList())
-            val merged = if (fresh.isNotEmpty()) StatusData.merge(fresh) else StatusData.load()
+            val merged = withContext(Dispatchers.Default) { if (fresh.isNotEmpty()) StatusData.merge(fresh) else StatusData.load() }
             if (merged != statuses) {
                 statuses = merged
                 StatusMediaCache.prefetch(ctx, statuses)
@@ -2643,11 +2724,16 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         var lastFetchedDataRev = -1   // v304: gateway data revision of the last messages/chats fetch (see the dataRev gate below)
         var lastContactsSyncAt = 0L
         var lastDataFetchAt = 0L
+        var lastStatusFetchAt = 0L
+        var lastCacheSaveAt = 0L
+        var lastQueueFlushAt = 0L
         var unreachableSince = 0L   // v198: start of the current unbroken "gateway unreachable" window
         var autoRestartDone = false // v236: auto-restart once when gateway down >45s (v195 gate blocks in-process restart)
         while (true) {
             try {
-            status = GatewayClient.status()
+            val freshStatus = GatewayClient.status()
+            AyxStartupSyncGate.noteStatus(freshStatus.dataRev, freshStatus.registered)
+            if (freshStatus != status) status = freshStatus
             if (!status.reachable) {
                 if (unreachableSince == 0L) unreachableSince = System.currentTimeMillis()
                 val downMs = System.currentTimeMillis() - unreachableSince
@@ -2737,22 +2823,31 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 // Messages + full chat list fetched IN PARALLEL (they were serial,
                 // doubling the poll cycle and delaying tick updates after sends).
                 // Chat-list failure must never kill the poll; the last good list persists.
-                // Boot-quiet coalescing: during history sync dataRev moves
-                // every second, and every fetch assigns new lists ->
-                // home-rows rebuild + chat-list recompose + top-blur redraw
-                // on top of Node/Baileys CPU. Inside the first 12s, fetch
-                // data at most once per 2.5s (latest rev is picked up next
-                // cycle; nothing is lost, messages land <=2.5s later).
+                // Sync-quiet coalescing: during the 1-2 min history sync
+                // dataRev moves every second, and every fetch assigns new
+                // lists -> home-rows rebuild + chat-list recompose + blur
+                // redraw on top of Node/Baileys CPU. While sync is landing,
+                // fetch data at most once per 5s (latest rev is picked up
+                // next cycle; nothing is lost). The moment dataRev is
+                // stable, normal 1s live behaviour resumes.
                 val interactionBusy = homePagerScrolling ||
                     System.currentTimeMillis() < chatTransitionUntil
                 val fetchDue = !interactionBusy &&
                     (!ayxBootQuiet() || chats.isEmpty() || messages.isEmpty() ||
-                    System.currentTimeMillis() - lastDataFetchAt >= 2_500L)
+                    System.currentTimeMillis() - lastDataFetchAt >= 5_000L)
                 if (fetchDue && (status.dataRev == 0 || status.dataRev != lastFetchedDataRev || chats.isEmpty() || messages.isEmpty())) {
                     lastDataFetchAt = System.currentTimeMillis()
                     val msgDeferred = async(Dispatchers.IO) { GatewayClient.getMessagesOrNull() }
                     val chatsDeferred = async(Dispatchers.IO) { GatewayClient.getChatsOrNull() }
-                    val statusesDeferred = if (status.registered) async(Dispatchers.IO) { runCatching { GatewayClient.getStatuses() }.getOrNull() } else null
+                    // Statuses are NOT part of every dataRev fetch any more:
+                    // on the Status page they refresh on open + every 5s
+                    // there; from Home, at most every 20s during sync and
+                    // every 10s after. Fetching + merging + persisting the
+                    // full status list every second was pure startup load.
+                    val statusFetchDue = status.registered && (chatsPage == 1 ||
+                        System.currentTimeMillis() - lastStatusFetchAt >= if (ayxBootQuiet()) 20_000L else 10_000L)
+                    if (statusFetchDue) lastStatusFetchAt = System.currentTimeMillis()
+                    val statusesDeferred = if (statusFetchDue) async(Dispatchers.IO) { runCatching { GatewayClient.getStatuses() }.getOrNull() } else null
                     // v302: assign ONLY when the fetched data actually changed.
                     // The poll runs every second; the old code replaced both
                     // lists with brand-new instances on every cycle even when
@@ -2777,7 +2872,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     }
                     if (freshChats != null && (freshChats.isNotEmpty() || chats.isEmpty()) && freshChats != chats) chats = freshChats
                     if (freshStatuses != null) {
-                        val mergedStatuses = if (freshStatuses.isNotEmpty()) StatusData.merge(freshStatuses) else StatusData.load()
+                        // Merge + JSON persist off the main thread.
+                        val mergedStatuses = withContext(Dispatchers.Default) {
+                            if (freshStatuses.isNotEmpty()) StatusData.merge(freshStatuses) else StatusData.load()
+                        }
                         if (mergedStatuses != statuses) {
                             statuses = mergedStatuses
                             // Boot-quiet: status media downloads wait; the
@@ -2790,20 +2888,18 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     }
                     syncPushNamesIntoStore(freshMsgs ?: emptyList(), freshChats ?: emptyList())
                     val nowMs = System.currentTimeMillis()
-                    if (status.registered && (nowMs - lastContactsSyncAt >= 20_000L)) {
+                    if (status.registered && !ayxBootQuiet() && (nowMs - lastContactsSyncAt >= 60_000L)) {
                         lastContactsSyncAt = nowMs
                         launch(Dispatchers.IO) {
                             val wa = runCatching { GatewayClient.getContacts() }.getOrDefault(emptyList())
                             if (wa.isNotEmpty()) {
-                                withContext(Dispatchers.Main) {
-                                    wa.forEach { c ->
-                                        if (isUsableWaName(c.name)) {
-                                            val nm = c.name.trim()
-                                            ContactStore.put(c.jid, nm)
-                                            if (c.number.isNotBlank()) ContactStore.put(c.number, nm)
-                                        }
-                                    }
+                                val pairs = ArrayList<Pair<String, String>>(wa.size * 2)
+                                for (c in wa) if (isUsableWaName(c.name)) {
+                                    val nm = c.name.trim()
+                                    pairs.add(c.jid to nm)
+                                    if (c.number.isNotBlank()) pairs.add(c.number to nm)
                                 }
+                                ContactStore.putAll(pairs)
                             }
                         }
                     }
@@ -2819,10 +2915,19 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 // ChatCache.save) so the next cold start renders
                 // instantly from disk instead of re-fetching.
                 ayxPollLoaded = true
-                ChatCache.save(ctx, AccountStore.activeId(), messages, chats)
-                optimistic.removeAll { opt -> messages.any { it.fromMe && it.chat == opt.chat && it.text == opt.text && it.ts >= opt.ts - 8000 } }
-                // Flush locally queued sends now that the socket is open.
-                if (status.connection == "open") {
+                val pollNow = System.currentTimeMillis()
+                if (pollNow - lastCacheSaveAt >= 15_000L) {
+                    lastCacheSaveAt = pollNow
+                    ChatCache.save(ctx, AccountStore.activeId(), messages, chats)
+                }
+                if (optimistic.isNotEmpty()) {
+                    optimistic.removeAll { opt -> messages.any { it.fromMe && it.chat == opt.chat && it.text == opt.text && it.ts >= opt.ts - 8000 } }
+                }
+                // Flush locally queued sends now that the socket is open
+                // (throttled: the queue file parse every second is waste;
+                // queued sends are offline leftovers, not live typing).
+                if (status.connection == "open" && pollNow - lastQueueFlushAt >= if (ayxBootQuiet()) 8_000L else 3_000L) {
+                    lastQueueFlushAt = pollNow
                     runCatching { GatewayClient.flushSendQueue(ctx) }
                         .onSuccess { delivered ->
                             if (delivered.isNotEmpty()) {
@@ -3661,7 +3766,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
 
     Scaffold(
         floatingActionButton = {
-            if (isSessionActive && openChat == null && screen == "chats" && chatsPage < 2) {
+            // Hidden on Settings from the pager halfway point, with the same
+            // smooth fade/slide exit as the Navi bar.
+            AnimatedVisibility(
+                visible = isSessionActive && openChat == null && screen == "chats" && !settingsApproaching,
+                enter = fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
+                    slideInVertically(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 2 } +
+                    scaleIn(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), initialScale = 0.85f),
+                exit = fadeOut(tween(140, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
+                    slideOutVertically(tween(160, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 2 } +
+                    scaleOut(tween(160, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), targetScale = 0.85f),
+            ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -3752,7 +3867,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             ) {
             if (AyxHeaderSettings.floating.value) {
                 // v310: floating glass header — avatar | title pill | search + settings.
-                val hdrBackdrop = if (isSessionActive && openChat == null && screen == "chats" && chatsPage < 2 && !introVisible) homeBackdrop else null
+                val hdrBackdrop = if (isSessionActive && openChat == null && screen == "chats" && !settingsApproaching && !introVisible) homeBackdrop else null
                 CompositionLocalProvider(LocalAyxChromeBackdrop provides hdrBackdrop) {
                 AyxFloatingHeader(
                     leading = {
@@ -3848,7 +3963,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         } else titleC()
                     },
                     trailing = {
-                        if (isSessionActive && screen == "chats" && !(AyxNaviSettings.naviStyle.value == "new" && chatsPage == 2)) {
+                        if (isSessionActive && screen == "chats" && !settingsApproaching) {
                             if (searchMode) {
                                 AyxGlassCircle(onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
                             } else if (AyxNaviSettings.naviStyle.value == "new") {
@@ -3864,11 +3979,12 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 )
                 }
             } else {
-            Surface(color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.50f), shadowElevation = 6.dp, tonalElevation = 0.dp,
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
+            // Flat sheet over the hard-blurred top strip — no sheen, no glow
+            // border, no shadow (user order: header me glow light nahi).
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.42f), shadowElevation = 0.dp, tonalElevation = 0.dp,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
                 shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp), modifier = Modifier.fillMaxWidth().offset(y = (-4).dp)) {
             Box {
-            Box(Modifier.matchParentSize().background(Brush.linearGradient(listOf(Color.White.copy(alpha = 0.14f), Color.Transparent, Color.White.copy(alpha = 0.03f)))))
             CenterAlignedTopAppBar(
                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = Color.Transparent),
                 title = {
@@ -3919,7 +4035,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         Box(Modifier.padding(start = 10.dp).clip(CircleShape).ayxPressClick(pressedScale = 0.93f, onClick = { screen = "profile" })) { Avatar(myJid!!, "Me", dpCache, 34.dp) }
                 },
                 actions = {
-                    if (isSessionActive && screen == "chats" && !(AyxNaviSettings.naviStyle.value == "new" && chatsPage == 2)) {
+                    if (isSessionActive && screen == "chats" && !settingsApproaching) {
                         if (searchMode) {
                             IconButton(onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
                         } else if (AyxNaviSettings.naviStyle.value == "new") {
@@ -4082,14 +4198,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     Box(
                         Modifier.fillMaxSize().ayxEdgeBlurs(
                             topStripHeight = homeTopBlurH,
-                            topEnabled = openChat == null && chatsPage < 2 && AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value && !introVisible,
+                            topEnabled = openChat == null && !settingsApproaching && AyxHeaderSettings.scrollBlur.value && !introVisible,
                             topMaxRadius = AyxHeaderSettings.radiusDp(),
                             bottomStripHeight = homeBotBlurH,
-                            bottomEnabled = openChat == null && chatsPage < 2 && AyxNaviSettings.blurEnabled.value && AyxNaviSettings.radiusDp().value > 0f && !introVisible,
+                            bottomEnabled = openChat == null && !settingsApproaching && AyxNaviSettings.blurEnabled.value && AyxNaviSettings.radiusDp().value > 0f && !introVisible,
                             bottomMaxRadius = AyxNaviSettings.radiusDp(),
-                            backdropState = if (openChat == null && chatsPage < 2 && !introVisible) homeBackdrop else null,
-                            backdropCaptureEnabled = openChat == null && chatsPage < 2 && !introVisible && (
-                                (AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value && ChatStyle.headerBlurDp.value > 0) ||
+                            backdropState = if (openChat == null && !settingsApproaching && !introVisible) homeBackdrop else null,
+                            backdropCaptureEnabled = openChat == null && !settingsApproaching && !introVisible && (
+                                (AyxHeaderSettings.scrollBlur.value && ChatStyle.headerBlurDp.value > 0) ||
                                     (AyxNaviSettings.blurEnabled.value && AyxNaviSettings.radiusDp().value > 0f)
                                 ),
                         ),
@@ -4103,7 +4219,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         screen = "settings"
                     },
                     listPresence = listPresence,
-                    beyondViewport = if (bootQuietDone || chatsPage == 1) 1 else 0,
+                    beyondViewport = if (bootQuietDone) 1 else 0,
                     paused = openChat != null,
                     onPagerScrollingChange = { homePagerScrolling = it },
                     onPagerPositionChange = { homePagerPosition.floatValue = it },
@@ -4121,7 +4237,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             AyxSync.foregroundSync(ctx)
                             scope.launch {
                                 val fresh = GatewayClient.getStatuses()
-                                statuses = if (fresh.isNotEmpty()) StatusData.merge(fresh) else StatusData.load()
+                                statuses = withContext(Dispatchers.Default) {
+                                    if (fresh.isNotEmpty()) StatusData.merge(fresh) else StatusData.load()
+                                }
                                 StatusMediaCache.prefetch(ctx, statuses)
                                 launch { prewarmTopStatusBitmaps(ctx, statuses) }
                             }
@@ -4190,15 +4308,19 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             // Floating rounded glass Home/Status(/Settings) navigation — overlaid on Home/Status only
             // (never rendered inside Settings screens) and smoothly compacted via GPU-only scroll state.
             var ytLoginOpen by remember { mutableStateOf(false) }
+            // Settings page par navigation bar nahi (user order): hide from
+            // the pager halfway point, not after settle.
             val showFloatingNavi = isSessionActive && openChat == null && screen == "chats" &&
-                !(activeNaviStyle == "new" && chatsPage == 2)
+                !settingsApproaching
             AnimatedVisibility(
                 visible = showFloatingNavi,
-                enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 2 },
-                exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 2 },
+                enter = fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
+                    slideInVertically(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 2 },
+                exit = fadeOut(tween(140, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
+                    slideOutVertically(tween(160, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 2 },
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp),
             ) {
-                CompositionLocalProvider(LocalAyxChromeBackdrop provides (if (chatsPage < 2 && !introVisible) homeBackdrop else null)) {
+                CompositionLocalProvider(LocalAyxChromeBackdrop provides (if (!settingsApproaching && !introVisible) homeBackdrop else null)) {
                     AyxFloatingNaviBar(
                         chatsPage = chatsPage,
                         selectedTab = chatsPage.coerceIn(0, 2),
@@ -4209,7 +4331,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             screen = "chats"
                         },
                         onStatusLongPress = { ytLoginOpen = true },
-                        compactProgress = { if (screen == "chats" && chatsPage < 2) scrollCompactState.value else 0f },
+                        compactProgress = { if (screen == "chats" && !settingsApproaching) scrollCompactState.value else 0f },
                         pagerPositionState = homePagerPosition,
                     )
                 }
@@ -4394,22 +4516,8 @@ private fun AyxDockFab(
         if (dark) lerp(scheme.surfaceContainerHigh, Color(0xFF20242A), 0.72f).copy(alpha = 0.93f)
         else scheme.surfaceContainerHigh.copy(alpha = 0.96f)
     }
-    val rimBrush = Brush.linearGradient(
-        if (dark) listOf(
-            (if (accentTint) AYX_GREEN else Color.White).copy(alpha = if (accentTint) 0.58f else 0.34f),
-            Color.White.copy(alpha = 0.08f),
-        ) else listOf(
-            Color.White.copy(alpha = 0.90f),
-            (if (accentTint) AYX_GREEN else scheme.outline).copy(alpha = 0.26f),
-        )
-    )
-    val sheenBrush = Brush.linearGradient(
-        listOf(
-            Color.White.copy(alpha = if (dark) 0.14f else 0.30f),
-            Color.Transparent,
-            Color.Black.copy(alpha = if (dark) 0.14f else 0.04f),
-        )
-    )
+    // Flat hairline only — no rim/sheen glow around the navigation FAB.
+    val rimColor = scheme.onSurface.copy(alpha = 0.10f)
     val iconTint = if (accentTint && dark) Color(0xFF4ADE80)
         else if (accentTint) Color(0xFF128C7E)
         else if (dark) Color.White.copy(alpha = 0.96f)
@@ -4418,11 +4526,9 @@ private fun AyxDockFab(
         modifier = Modifier
             .ayxPress(src, pressedScale)
             .size(size)
-            .shadow(if (size >= 52.dp) 12.dp else 8.dp, CircleShape, clip = false)
             .clip(CircleShape)
             .background(baseFill)
-            .background(sheenBrush)
-            .border(1.dp, rimBrush, CircleShape)
+            .border(1.dp, rimColor, CircleShape)
             .clickable(interactionSource = src, indication = null, onClickLabel = contentDescription, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -4475,6 +4581,7 @@ internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBi
             }
             if (image != null && epoch == ChatPhotos.generation) cache[normJid] = image
         } else if (withContext(Dispatchers.IO) { ChatPhotos.shouldRefresh(port, normJid) }) {
+            while (ayxBootQuiet() || AyxInteractionGate.pagerScrolling) delay(120L)
             val bytes = GatewayClient.dpBytesOn(port, normJid, fresh = true)
             if (bytes != null) {
                 val updated = withContext(Dispatchers.Default) { ChatPhotos.decode(port, normJid, bytes, epoch) }
@@ -4707,9 +4814,16 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
     // getGroupName throttles to 1 attempt / 60s per group.
     val homeScope = rememberCoroutineScope()
     LaunchedEffect(groups) {
+        // Group subjects wait until history sync settles; launching one
+        // coroutine per group on every poll-driven list change during sync
+        // was pure startup load. Capped per pass after that.
+        while (ayxBootQuiet()) delay(500L)
+        var launched = 0
         for (e in groups) {
+            if (launched >= 12) break
             val jid = e.jid
             if (jid.endsWith("@g.us") && e.msgs.none { !it.chatName.isNullOrBlank() } && GroupNameStore.nameFor(jid) == null) {
+                launched++
                 homeScope.launch { runCatching { GatewayClient.getGroupName(jid) } }
             }
         }
@@ -5208,7 +5322,12 @@ private fun ChatDetail(
     // v290 (Feature 2): status-reply preview lookup — a quoted message id
     // that matches a status id means the reply is to that status. Rebuilt
     // only when the status list changes.
-    val statusById = remember(statuses) { statuses.mapNotNull { s -> s.id?.let { it to s } }.toMap() }
+    // Lazy: only quoted status-replies need this map, so chat open does not
+    // pay to build it (and status-list updates do not rebuild it) unless a
+    // visible bubble actually asks.
+    val statusById by remember(statuses) {
+        lazy { statuses.mapNotNull { s -> s.id?.let { it to s } }.toMap() }
+    }
     // Keyed by chat: each chat gets its own composer state. An unkeyed
     // remember let one chat's typed text ghost into another chat during
     // the screen-switch transition ("garbled leftover text").
@@ -5313,7 +5432,10 @@ private fun ChatDetail(
                 initialPageDone = true
             }
         }
-        delay(150L)
+        // Cached bubbles render frame 0; the 200-message refresh lands after
+        // the 185ms open slide + settle instead of mid-slide. Empty chats
+        // fetch almost immediately so the spinner does not linger.
+        delay(if (pagedMsgs.isNotEmpty() || messages.isNotEmpty()) 340L else 40L)
         val fresh = GatewayClient.getChatMessages(chat, limit = 200)
         if (fresh.isNotEmpty()) {
             ChatCache.saveChatDisk(ctx, acctId, chat, fresh)
@@ -5326,9 +5448,15 @@ private fun ChatDetail(
     // Merge paged history + live poll messages for this chat (new arrivals
     // while the chat is open), deduped by Baileys id — never shown twice.
     val serverMsgs = remember(pagedMsgs, messages, deletedIds) {
-        val byId = LinkedHashMap<String, GatewayClient.Msg>()
+        val byId = LinkedHashMap<String, GatewayClient.Msg>(pagedMsgs.size + messages.size)
         val noId = mutableListOf<GatewayClient.Msg>()
-        for (m in pagedMsgs + messages) {
+        for (m in pagedMsgs) {
+            val id = m.id
+            if (id != null) {
+                if (id !in deletedIds) byId[id] = m
+            } else noId.add(m)
+        }
+        for (m in messages) {
             val id = m.id
             if (id != null) {
                 if (id !in deletedIds) byId[id] = m
@@ -5351,19 +5479,35 @@ private fun ChatDetail(
         }
     }
     val rows = remember(serverMsgs, optimistic, keptDeleted) {
-        val echoes = serverMsgs.filter { it.fromMe }.toMutableList()
-        val liveOptimistic = optimistic.filterNot { opt ->
-            val idx = echoes.indexOfFirst { e ->
-                e.text == opt.text && e.ts >= opt.ts - 8000 && e.ts <= opt.ts + 120_000
+        if (optimistic.isEmpty() && keptDeleted.isEmpty()) {
+            // Common case: serverMsgs is already newest-first — no re-sort
+            // of the whole history on the main thread during chat open.
+            serverMsgs
+        } else {
+            val echoes = serverMsgs.filter { it.fromMe }.toMutableList()
+            val liveOptimistic = optimistic.filterNot { opt ->
+                val idx = echoes.indexOfFirst { e ->
+                    e.text == opt.text && e.ts >= opt.ts - 8000 && e.ts <= opt.ts + 120_000
+                }
+                if (idx >= 0) { echoes.removeAt(idx); true } else false
             }
-            if (idx >= 0) { echoes.removeAt(idx); true } else false
+            (serverMsgs + keptDeleted + liveOptimistic.map { GatewayClient.Msg(chat, "", true, it.text, it.ts, quotedText = it.quotedText) }).sortedByDescending { it.ts }
         }
-        (serverMsgs + keptDeleted + liveOptimistic.map { GatewayClient.Msg(chat, "", true, it.text, it.ts, quotedText = it.quotedText) }).sortedByDescending { it.ts }
     }
     // Display grouping: batch media collapses into ONE album group (see
     // groupChatRows). Search / quote-jump still index into `rows` —
     // jumpToRow translates a row index into the display-group index.
     val displayGroups = remember(rows) { groupChatRows(rows) }
+    // First-frame window: only the newest groups compose during the open
+    // slide; the full history joins ~300ms later (reverseLayout indices at
+    // the bottom never shift, older groups append above). This removes the
+    // remaining slight stop on chat open without changing scroll behaviour.
+    var initialWindowExpanded by remember(chat) { mutableStateOf(false) }
+    LaunchedEffect(chat) {
+        delay(300L)
+        initialWindowExpanded = true
+    }
+    val visibleDisplayGroups = if (initialWindowExpanded) displayGroups else displayGroups.take(48)
     // U2: hand selection actions up so the glass header drives them.
     LaunchedEffect(rows) {
         onSelectionActions(SelActions(
@@ -5480,6 +5624,7 @@ private fun ChatDetail(
         val targetKey = target.id ?: PinnedStore.stablePinId(target)
         highlightId = targetKey
         val dIdx = displayGroups.indexOfFirst { g -> g.any { (it.id != null && it.id == target.id) || PinnedStore.stablePinId(it) == targetKey } }
+        if (dIdx >= 48) initialWindowExpanded = true
         val itemIdx = 1 + uploading.size + (if (dIdx >= 0) dIdx else rowIdx)
         val li = listState.layoutInfo
         // If target is already comfortably visible (neither buried under composer nor clipped under header),
@@ -5596,6 +5741,10 @@ private fun ChatDetail(
         val target = rows[rowIdx]
         val dIdx = displayGroups.indexOfFirst { g -> g.any { it.id != null && it.id == target.id } }
         if (dIdx < 0) return@LaunchedEffect
+        if (dIdx >= 48 && !initialWindowExpanded) {
+            initialWindowExpanded = true
+            delay(32L)   // let the expanded list compose before scrolling into it
+        }
         val itemIdx = 1 + uploading.size + dIdx
         val total = 1 + uploading.size + displayGroups.size
         if (itemIdx in 0 until total) listState.scrollToItem(itemIdx)
@@ -5605,11 +5754,10 @@ private fun ChatDetail(
       Box(
           Modifier.fillMaxSize().ayxTopBlur(
               topClear,
-              AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value,
+              AyxHeaderSettings.scrollBlur.value,
               AyxHeaderSettings.radiusDp(),
               backdropState = LocalAyxChromeBackdrop.current,
-              backdropCaptureEnabled = AyxHeaderSettings.floating.value &&
-                  AyxHeaderSettings.scrollBlur.value && ChatStyle.headerBlurDp.value > 0,
+              backdropCaptureEnabled = AyxHeaderSettings.scrollBlur.value && ChatStyle.headerBlurDp.value > 0,
           ).then(if (menuBlur > 0.dp) Modifier.blur(menuBlur) else Modifier),
       ) {
         wallpaper?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
@@ -5691,7 +5839,7 @@ private fun ChatDetail(
             // NO animateItem(): placement animation on every 3s poll
             // reorder made the whole list slide/jump constantly.
             itemsIndexed(
-                displayGroups,
+                visibleDisplayGroups,
                 key = { _, g -> groupRowKey(g) },
                 contentType = { _, g -> if (g.size > 1) "album" else (g.first().mediaType ?: "text") },
             ) { itemIndex, g ->
