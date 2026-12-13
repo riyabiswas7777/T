@@ -1609,6 +1609,19 @@ private fun statusVideoFrame(source: MediaMetadataRetriever.() -> Unit): android
     }
 }
 
+/** Pre-decodes the first unseen/leading media item for the top 6 status senders so StatusViewer opens crisp without thumb blur. */
+private suspend fun prewarmTopStatusBitmaps(ctx: Context, items: List<GatewayClient.StatusItem>) {
+    withContext(Dispatchers.IO) {
+        items.groupBy { it.sender }.values.take(6).forEach { grp ->
+            val target = grp.firstOrNull { it.id != null && !StatusData.isSeen(it.id) } ?: grp.firstOrNull()
+            val name = target?.mediaName ?: return@forEach
+            if ((target.mediaType == "image" || target.mediaType == "video") && AyxStatusBitmapCache.getFull(name) == null) {
+                runCatching { preloadStatusMedia(ctx, target) }
+            }
+        }
+    }
+}
+
 private fun shareMedia(scope: CoroutineScope, ctx: Context, m: GatewayClient.Msg, onLog: (String) -> Unit) {
     val name = m.mediaName ?: return
     scope.launch {
@@ -2694,7 +2707,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             statuses = mergedStatuses
                             // Boot-quiet: status media downloads wait; the
                             // Status page load prefetches when opened.
-                            if (!ayxBootQuiet()) StatusMediaCache.prefetch(ctx, statuses)
+                            if (!ayxBootQuiet()) {
+                                StatusMediaCache.prefetch(ctx, statuses)
+                                launch { prewarmTopStatusBitmaps(ctx, statuses) }
+                            }
                         }
                     }
                     syncPushNamesIntoStore(freshMsgs ?: emptyList(), freshChats ?: emptyList())
@@ -3092,7 +3108,23 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         }
     }
     Box(Modifier.zIndex(100f)) {
-    AyxAnimatedScreen(targetState = storyView) { shownSender ->
+    AnimatedContent(
+        targetState = storyView,
+        transitionSpec = {
+            val ease = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+            if (LookFeelStore.disableAnimations.value) {
+                EnterTransition.None togetherWith ExitTransition.None
+            } else if (targetState != null && initialState == null) {
+                // Opaque quick zoom-in (no fade-in ghosting Home|Status through the video)
+                scaleIn(tween(185, easing = ease), initialScale = 0.93f) togetherWith ExitTransition.None
+            } else if (targetState == null && initialState != null) {
+                EnterTransition.None togetherWith (scaleOut(tween(165, easing = ease), targetScale = 0.94f) + fadeOut(tween(155)))
+            } else {
+                EnterTransition.None togetherWith ExitTransition.None
+            }
+        },
+        label = "storyViewerOverlay",
+    ) { shownSender ->
         shownSender?.let { sender ->
             StatusViewer(
                 onNotify = ::notify,
@@ -3255,23 +3287,23 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     AnimatedContent(
         targetState = activeOverlayChat,
         transitionSpec = {
+            val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(225, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
             if (LookFeelStore.disableAnimations.value) {
                 EnterTransition.None togetherWith ExitTransition.None
             } else if (targetState != null && initialState == null) {
-                (slideInHorizontally(tween(210, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 5 } +
-                    fadeIn(tween(170))) togetherWith fadeOut(tween(110))
+                // Full-width opaque push slide over live Home screen (zero semi-transparent ghosting/black gap)
+                slideInHorizontally(slideSpec) { it } togetherWith ExitTransition.None
             } else if (targetState == null && initialState != null) {
-                EnterTransition.None togetherWith (slideOutHorizontally(tween(185, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 4 } +
-                    fadeOut(tween(155)))
+                EnterTransition.None togetherWith slideOutHorizontally(tween(205, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it }
             } else {
-                fadeIn(tween(160)) togetherWith fadeOut(tween(130))
+                slideInHorizontally(slideSpec) { it } togetherWith slideOutHorizontally(tween(190)) { -it / 3 }
             }
         },
         modifier = Modifier.fillMaxSize().zIndex(25f),
         label = "openChatOverlay",
     ) { slotChat ->
         if (slotChat != null) {
-            Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                 Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {})
                 if (slotChat == AyxSync.AYX_ADMIN_SENDER) {
                     AyxSupportChatScreen(
@@ -3517,8 +3549,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMediumLow),
         label = "homeChromeCompact",
     )
-    val hdrMotionBlurDp = if (ayx.whatsapp.ui.UiAnimationSettings.motionBlurEnabled.value) (scrollCompactProgress * 2.2f).dp else 0.dp
-    val navMotionBlurDp = if (ayx.whatsapp.ui.UiAnimationSettings.motionBlurEnabled.value) (scrollCompactProgress * 3.0f).dp else 0.dp
+    val motionBlurBoost = ayx.whatsapp.ui.UiAnimationSettings.motionBlurEnabled.value && AyxNaviSettings.scrollMotion.value
 
     Scaffold(
         floatingActionButton = {
@@ -3601,14 +3632,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             // in the v307 report, not silently faked.
             Box(
                 Modifier.graphicsLayer {
-                    alpha = if (openChat == null) 1f else 0f
                     if (screen == "chats") {
                         val hs = 1f - scrollCompactProgress * 0.045f
                         scaleX = hs
                         scaleY = hs
                         translationY = -scrollCompactProgress * 3f
                     }
-                }.then(if (screen == "chats" && hdrMotionBlurDp > 0.35.dp) Modifier.blur(hdrMotionBlurDp) else Modifier),
+                },
             ) {
             if (AyxHeaderSettings.floating.value) {
                 // v310: floating glass header — avatar | title pill | search + settings.
@@ -3694,6 +3724,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         if (isSessionActive && screen == "chats") {
                             if (searchMode) {
                                 AyxGlassCircle(onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
+                            } else if (AyxNaviSettings.naviStyle.value == "new") {
+                                // In New Navi style, Settings moves into the bottom Navi bar and Search covers its right-end slot cleanly.
+                                AyxGlassCircle(onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
                             } else {
                                 AyxGlassCircle(onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
                                 AyxGlassCircle(onClick = { settingsPage = "home"; screen = "settings" }) { AyxIcon(Icons.Filled.Settings, "settings") }
@@ -3746,6 +3779,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     if (isSessionActive && screen == "chats") {
                         if (searchMode) {
                             IconButton(onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
+                        } else if (AyxNaviSettings.naviStyle.value == "new") {
+                            IconButton(onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
                         } else {
                             Row(Modifier.padding(end = 4.dp).clip(uiShapeFor(22)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))) {
                                 IconButton(onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
@@ -3838,18 +3873,29 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     // to go back to. First-time setup (active == "1", no
                     // saved number) gets no back button; back exits as before.
                     onBack = if (AccountStore.activeId() == "2" && AccountStore.numberFor("1") != null) ({ switchAccount("1") }) else null) }
-                slotScreen == "settings" -> settingsPageState.SaveableStateProvider(slotPage) { Box(Modifier.padding(pad)) { SettingsScreen(status, settings, page = slotPage, onPage = { settingsPage = it }, wallpaperVersion = wallpaperVersion,
-                    onApiSaved = { settings = it },
-                    onToggle = { patch -> scope.launch { runCatching { GatewayClient.patchSettings(patch) }.onSuccess { settings = it }.onFailure { notify("save failed: " + (it.message ?: "gateway busy")) } } },
-                    onRules = { r -> scope.launch { runCatching { GatewayClient.setRules(r) }.onSuccess { settings = it }.onFailure { notify("save failed: " + (it.message ?: "gateway busy")) } } },
-                    onLogout = { scope.launch { GatewayClient.logout(); ChatCache.clear(ctx); SessionMigration.purgePublic(ctx); notify("logged out") } }, ctx = ctx,
-                    onPickWallpaper = { wallpaperPicker.launch("image/*") },
-                    onRemoveWallpaper = { File(ctx.filesDir, "wallpaper.jpg").delete(); loadWallpaper(); wallpaperVersion++; notify("wallpaper removed") },
-                    onPickPhoto = { profilePicPicker.launch("image/*") },
-                    onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { persistProfileMeta(name = n); notify("name updated") }.onFailure { notify("name: ${it.message}") } } },
-                    dpCache = dpCache,
-                    messages = messages,
-                    onOpenAyxChat = { openChat = AyxSync.AYX_ADMIN_SENDER; settingsPage = "home"; screen = "chats" }) } }
+                slotScreen == "settings" -> settingsPageState.SaveableStateProvider(slotPage) {
+                    val botSettingsBlur = AyxNaviSettings.naviStyle.value == "new" && slotPage == "home" && AyxNaviSettings.blurEnabled.value && AyxNaviSettings.radiusDp().value > 0f && !introVisible
+                    Box(
+                        Modifier.padding(pad).ayxBottomBlur(
+                            stripHeight = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 92.dp,
+                            enabled = botSettingsBlur,
+                            maxRadius = AyxNaviSettings.radiusDp(),
+                        ),
+                    ) {
+                        SettingsScreen(status, settings, page = slotPage, onPage = { settingsPage = it }, wallpaperVersion = wallpaperVersion,
+                            onApiSaved = { settings = it },
+                            onToggle = { patch -> scope.launch { runCatching { GatewayClient.patchSettings(patch) }.onSuccess { settings = it }.onFailure { notify("save failed: " + (it.message ?: "gateway busy")) } } },
+                            onRules = { r -> scope.launch { runCatching { GatewayClient.setRules(r) }.onSuccess { settings = it }.onFailure { notify("save failed: " + (it.message ?: "gateway busy")) } } },
+                            onLogout = { scope.launch { GatewayClient.logout(); ChatCache.clear(ctx); SessionMigration.purgePublic(ctx); notify("logged out") } }, ctx = ctx,
+                            onPickWallpaper = { wallpaperPicker.launch("image/*") },
+                            onRemoveWallpaper = { File(ctx.filesDir, "wallpaper.jpg").delete(); loadWallpaper(); wallpaperVersion++; notify("wallpaper removed") },
+                            onPickPhoto = { profilePicPicker.launch("image/*") },
+                            onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { persistProfileMeta(name = n); notify("name updated") }.onFailure { notify("name: ${it.message}") } } },
+                            dpCache = dpCache,
+                            messages = messages,
+                            onOpenAyxChat = { openChat = AyxSync.AYX_ADMIN_SENDER; settingsPage = "home"; screen = "chats" })
+                    }
+                }
                 slotScreen == "newchat" -> Box(Modifier.padding(pad)) { NewChatScreen(deviceContacts, contactsLoading, dpCache,
                     onPickNumber = { num -> openChat = num + "@s.whatsapp.net"; screen = "chats" }) }
                 slotScreen == "profile" -> Box(Modifier.padding(pad)) {
@@ -3893,15 +3939,22 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 else -> {
                     val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp
                     val homeBotBlurH = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 92.dp
+                    val topEdgeBlurR = AyxHeaderSettings.radiusDp().let { base ->
+                        if (base.value > 0f && motionBlurBoost) base + (scrollCompactProgress * 8f).dp else base
+                    }
+                    val botEdgeBlurR = AyxNaviSettings.radiusDp().let { base ->
+                        if (base.value > 0f && motionBlurBoost) base + (scrollCompactProgress * 10f).dp else base
+                    }
                     // Top (Header) & Bottom (Navi button) independent progressive edge blurs in one clean pass.
+                    // Extra motion blur applies strictly to background scrolling content, keeping foreground Header/Navi crisp.
                     Box(
                         Modifier.fillMaxSize().ayxEdgeBlurs(
                             topStripHeight = homeTopBlurH,
                             topEnabled = AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value && !introVisible,
-                            topMaxRadius = AyxHeaderSettings.radiusDp(),
+                            topMaxRadius = topEdgeBlurR,
                             bottomStripHeight = homeBotBlurH,
                             bottomEnabled = AyxNaviSettings.blurEnabled.value && AyxNaviSettings.radiusDp().value > 0f && !introVisible,
-                            bottomMaxRadius = AyxNaviSettings.radiusDp(),
+                            bottomMaxRadius = botEdgeBlurR,
                         ),
                     ) {
                     ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
@@ -3925,6 +3978,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 val fresh = GatewayClient.getStatuses()
                                 statuses = if (fresh.isNotEmpty()) StatusData.merge(fresh) else StatusData.load()
                                 StatusMediaCache.prefetch(ctx, statuses)
+                                launch { prewarmTopStatusBitmaps(ctx, statuses) }
                             }
                         }
                     },
@@ -3988,16 +4042,19 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             }
             }
         }
-            // Floating rounded glass Home/Status navigation — overlaid so the list scrolls behind it,
-            // with independent Navi blur & scroll-reactive compact + motion blur.
+            // Floating rounded glass Home/Status(/Settings) navigation — overlaid so the list scrolls behind it
+            // with independent Navi blur & gentle scroll shrink (foreground icons/text always stay crisp).
             var ytLoginOpen by remember { mutableStateOf(false) }
-            if (isSessionActive && openChat == null && screen == "chats") {
+            val showFloatingNavi = isSessionActive && openChat == null &&
+                (screen == "chats" || (AyxNaviSettings.naviStyle.value == "new" && screen == "settings" && settingsPage == "home"))
+            if (showFloatingNavi) {
                 AyxFloatingNaviBar(
                     chatsPage = chatsPage,
-                    onSelectPage = { chatsPage = it },
+                    selectedTab = if (screen == "settings") 2 else chatsPage,
+                    onSelectPage = { p -> chatsPage = p; screen = "chats" },
+                    onOpenSettings = { settingsPage = "home"; screen = "settings" },
                     onStatusLongPress = { ytLoginOpen = true },
-                    compactProgress = scrollCompactProgress,
-                    motionBlurDp = navMotionBlurDp,
+                    compactProgress = if (screen == "chats") scrollCompactProgress else 0f,
                     modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp),
                 )
             }
@@ -5377,7 +5434,7 @@ private fun ChatDetail(
     }
 
     Box(Modifier.fillMaxSize()) {
-      Box(Modifier.fillMaxSize().ayxTopBlur(topClear, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp()).blur(menuBlur)) {
+      Box(Modifier.fillMaxSize().ayxTopBlur(topClear, AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value, AyxHeaderSettings.radiusDp()).then(if (menuBlur > 0.dp) Modifier.blur(menuBlur) else Modifier)) {
         wallpaper?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         // full-bleed column; only bottom (nav bar + keyboard) is inset, top stays under the floating header
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
@@ -7271,7 +7328,7 @@ private fun SettingsHome(status: GatewayClient.Status, onOpen: (String) -> Unit)
                 SettingsHomeRow(Icons.Filled.Favorite, CAT_SUPPORT, "Support Development", "Donate via UPI or crypto to support AyX") { onOpen("support") }
             }
         }
-        Spacer(Modifier.height(16.dp))
+        Spacer(Modifier.height(if (AyxNaviSettings.naviStyle.value == "new") 104.dp else 16.dp))
     }
 }
 
@@ -9353,10 +9410,11 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)) {
                 AyxFloatingNaviBar(
                     chatsPage = 0,
+                    selectedTab = 0,
                     onSelectPage = {},
+                    onOpenSettings = {},
                     onStatusLongPress = {},
                     compactProgress = 0f,
-                    motionBlurDp = 0.dp,
                 )
             }
         }
@@ -9365,8 +9423,8 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             listOf(
-                Triple("new", "New (Default)", "Frosted glass + active glow pill"),
-                Triple("classic", "Classic", "Clean minimalist bar"),
+                Triple("new", "New (Default)", "Settings in Navi · wide Search header"),
+                Triple("classic", "Classic", "2-tab Navi · Settings in Header"),
             ).forEach { (id, title, sub) ->
                 val sel = navStyle == id
                 StyledSurface(
@@ -15243,19 +15301,22 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
             imgLoading = false
         } else { bmp = null; imgLoading = false }
     }
-    // Proactively decode neighbor statuses into RAM so Next taps & left/right user swipes render with zero black frame.
+    // Proactively decode neighbor statuses + next 2 users into RAM so Next taps & swipes stay razor sharp.
     LaunchedEffect(currentKey, si, ii, groups.size) {
         withContext(Dispatchers.IO) {
             val nextInUser = items.getOrNull(ii + 1)
             val prevInUser = items.getOrNull(ii - 1)
             val nextNextInUser = items.getOrNull(ii + 2)
-            val nextUserFirst = groups.getOrNull(si + 1)?.second?.let { grp ->
+            val nextUser1 = groups.getOrNull(si + 1)?.second?.let { grp ->
                 grp.firstOrNull { it.id != null && !StatusData.isSeen(it.id) } ?: grp.firstOrNull()
             }
-            val prevUserFirst = groups.getOrNull(si - 1)?.second?.let { grp ->
+            val nextUser2 = groups.getOrNull(si + 2)?.second?.let { grp ->
                 grp.firstOrNull { it.id != null && !StatusData.isSeen(it.id) } ?: grp.firstOrNull()
             }
-            listOfNotNull(nextInUser, nextUserFirst, prevUserFirst, prevInUser, nextNextInUser).forEach { cand ->
+            val prevUser1 = groups.getOrNull(si - 1)?.second?.let { grp ->
+                grp.firstOrNull { it.id != null && !StatusData.isSeen(it.id) } ?: grp.firstOrNull()
+            }
+            listOfNotNull(nextInUser, nextUser1, prevUser1, nextUser2, prevInUser, nextNextInUser).forEach { cand ->
                 runCatching { preloadStatusMedia(ctx, cand) }
             }
         }
@@ -15321,22 +15382,21 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
     val swipeDragX = remember { Animatable(0f) }
     val swipeScope = rememberCoroutineScope()
     var committingSwipe by remember { mutableStateOf(false) }
-    var skipUserTransition by remember { mutableStateOf(false) }
-    LaunchedEffect(group.first) { skipUserTransition = false }
-    // Item-switch motion blur envelope (media + text metadata crossfade cleanly without vertical bounce)
+    // Intra-user item-switch motion blur envelope ONLY (never blurs incoming user after a horizontal user swipe!)
     val itemBlurAnim = remember { Animatable(0f) }
     var prevBlurKey by remember { mutableStateOf(currentKey) }
     LaunchedEffect(currentKey) {
-        if (prevBlurKey != currentKey) {
-            prevBlurKey = currentKey
-            if (UiAnimationSettings.motionBlurEnabled.value && !LookFeelStore.disableAnimations.value) {
-                itemBlurAnim.snapTo(6.5f)
-                itemBlurAnim.animateTo(0f, tween(185, easing = AyxMotion.EaseOutStrong))
-            }
+        val sameUserSwitch = prevBlurKey.first == currentKey.first && prevBlurKey != currentKey
+        prevBlurKey = currentKey
+        if (sameUserSwitch && UiAnimationSettings.motionBlurEnabled.value && !LookFeelStore.disableAnimations.value) {
+            itemBlurAnim.snapTo(4.0f)
+            itemBlurAnim.animateTo(0f, tween(145, easing = AyxMotion.EaseOutStrong))
+        } else if (itemBlurAnim.value != 0f) {
+            itemBlurAnim.snapTo(0f)
         }
     }
     val itemMotionBlurDp = itemBlurAnim.value.dp
-    val itemTextMotionBlurDp = (itemBlurAnim.value * 0.55f).dp
+    val itemTextMotionBlurDp = (itemBlurAnim.value * 0.65f).dp
     val nextUserGroup = groups.getOrNull(si + 1)
     val prevUserGroup = groups.getOrNull(si - 1)
     val nextPeekIdx = remember(nextUserGroup) {
@@ -15409,17 +15469,15 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
                                 committingSwipe = true
                                 val w = screenWLive
                                 if (commitForward) {
-                                    swipeDragX.animateTo(-w, tween(170, easing = AyxMotion.EaseOutStrong))
+                                    swipeDragX.animateTo(-w, tween(165, easing = AyxMotion.EaseOutStrong))
                                     if (hasNextUser) {
-                                        skipUserTransition = true
                                         swipeLive(true)
                                         swipeDragX.snapTo(0f)
                                     } else {
                                         onCloseLive()
                                     }
                                 } else {
-                                    swipeDragX.animateTo(w, tween(170, easing = AyxMotion.EaseOutStrong))
-                                    skipUserTransition = true
+                                    swipeDragX.animateTo(w, tween(165, easing = AyxMotion.EaseOutStrong))
                                     swipeLive(false)
                                     swipeDragX.snapTo(0f)
                                 }
@@ -15441,7 +15499,7 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
         }) {
             val dragX = swipeDragX.value
             val swipeMotionBlurDp = if (UiAnimationSettings.motionBlurEnabled.value && kotlin.math.abs(dragX) > 6f) {
-                (kotlin.math.abs(dragX) / screenW * 3.8f).coerceIn(0f, 3.2f).dp
+                (kotlin.math.abs(dragX) / screenW * 2.8f).coerceIn(0f, 2.5f).dp
             } else 0.dp
             // Adjacent incoming user status rendered live beside the active card (zero black gap during swipe!)
             if (dragX < -0.5f && nextUserGroup != null) {
@@ -15463,12 +15521,6 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
                         .then(if (swipeMotionBlurDp > 0.4.dp) Modifier.blur(swipeMotionBlurDp) else Modifier),
                 )
             }
-            @Composable
-            fun UserCardHost(body: @Composable () -> Unit) {
-                if (skipUserTransition) body()
-                else ayx.whatsapp.ui.StatusPageTransition(group.first, swipeDirection) { body() }
-            }
-            UserCardHost {
             val statusBackdrop = rememberStatusBackdropState()
             Surface(
                 Modifier.fillMaxSize().graphicsLayer { translationX = dragX }
@@ -16433,7 +16485,6 @@ private fun StatusViewer(onNotify: (String) -> Unit, statuses: List<GatewayClien
                 }
                 if (showViewers) StatusViewersSheet(listOfNotNull(st.id).ifEmpty { items.filter { it.mine }.mapNotNull { it.id } }, dpCache, onClose = { showViewers = false })
                 }
-            }
             }
         }
     }

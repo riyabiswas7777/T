@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DonutLarge
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -161,12 +162,12 @@ object AyxNaviSettings {
 
     fun pillAlpha(): Float = when {
         !blurEnabled.value || blurDp.value == 0 -> 0.96f
-        blurDp.value <= 6 -> 0.86f
-        blurDp.value <= 12 -> 0.76f
-        blurDp.value <= 16 -> 0.66f
-        blurDp.value <= 22 -> 0.56f
-        blurDp.value <= 30 -> 0.44f
-        else -> 0.34f
+        blurDp.value <= 6 -> 0.90f
+        blurDp.value <= 12 -> 0.84f
+        blurDp.value <= 16 -> 0.78f
+        blurDp.value <= 22 -> 0.72f
+        blurDp.value <= 30 -> 0.66f
+        else -> 0.58f
     }
 }
 
@@ -479,45 +480,47 @@ fun Modifier.ayxBottomBlur(stripHeight: Dp, enabled: Boolean, maxRadius: Dp): Mo
 
 /**
  * Floating bottom navigation pill shared by Home screen and Settings preview.
- * Style 1 ("new", default): sleek frosted glass capsule with animated sliding active pill highlight.
- * Style 2 ("classic"): minimalist wide floating glass pill.
- * Compacts gently with subtle motion blur while scrolling ([compactProgress], [motionBlurDp]).
+ * Style 1 ("new", default): sleek 3-tab frosted glass capsule (Home · Status · Settings) with
+ * animated sliding active highlight pill and razor-sharp foreground text/icons.
+ * Style 2 ("classic"): minimal 2-tab floating glass pill (Home · Status).
+ * Compacts gently while scrolling ([compactProgress]) without ever blurring its own icons/labels.
  */
 @Composable
 fun AyxFloatingNaviBar(
     chatsPage: Int,
     onSelectPage: (Int) -> Unit,
     onStatusLongPress: () -> Unit,
+    onOpenSettings: () -> Unit = {},
+    selectedTab: Int = chatsPage,
     compactProgress: Float = 0f,
-    motionBlurDp: Dp = 0.dp,
     modifier: Modifier = Modifier,
 ) {
     val navStyle by AyxNaviSettings.naviStyle
     val navHaptics = LocalHapticFeedback.current
     val selC = MaterialTheme.colorScheme.primary
-    val dimC = MaterialTheme.colorScheme.onSurfaceVariant
+    val dimC = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.74f)
     val pillAlpha = AyxNaviSettings.pillAlpha()
-    val scale = 1f - compactProgress.coerceIn(0f, 1f) * 0.085f
+    val scale = 1f - compactProgress.coerceIn(0f, 1f) * 0.08f
     val shiftY = compactProgress.coerceIn(0f, 1f) * 4f
-    val motionMod = modifier
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-            translationY = shiftY
-        }
-        .then(if (motionBlurDp > 0.35.dp) Modifier.blur(motionBlurDp) else Modifier)
+    val motionMod = modifier.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+        translationY = shiftY
+    }
 
     if (navStyle == "new") {
+        val activeIdx = selectedTab.coerceIn(0, 2)
         val indicatorOffset by animateDpAsState(
-            targetValue = if (chatsPage == 0) 0.dp else 112.dp,
-            animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium),
+            targetValue = (activeIdx * 76).dp,
+            animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium),
             label = "naviPillSlide",
         )
-        val homeScale by animateFloatAsState(if (chatsPage == 0) 1.08f else 0.96f, spring(stiffness = Spring.StiffnessMedium), label = "homeTabPop")
-        val statusScale by animateFloatAsState(if (chatsPage == 1) 1.08f else 0.96f, spring(stiffness = Spring.StiffnessMedium), label = "statusTabPop")
+        val tab0Scale by animateFloatAsState(if (activeIdx == 0) 1.08f else 0.96f, spring(stiffness = Spring.StiffnessMedium), label = "navTab0Pop")
+        val tab1Scale by animateFloatAsState(if (activeIdx == 1) 1.08f else 0.96f, spring(stiffness = Spring.StiffnessMedium), label = "navTab1Pop")
+        val tab2Scale by animateFloatAsState(if (activeIdx == 2) 1.08f else 0.96f, spring(stiffness = Spring.StiffnessMedium), label = "navTab2Pop")
         Surface(
             modifier = motionMod,
-            shape = RoundedCornerShape(32.dp),
+            shape = RoundedCornerShape(31.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = pillAlpha),
             tonalElevation = 0.dp,
             shadowElevation = 18.dp,
@@ -526,15 +529,15 @@ fun AyxFloatingNaviBar(
                 Brush.linearGradient(
                     listOf(
                         Color.White.copy(alpha = 0.28f),
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
                     ),
                 ),
             ),
         ) {
             Box(
                 Modifier
-                    .width(236.dp)
-                    .height(64.dp)
+                    .width(242.dp)
+                    .height(62.dp)
                     .background(
                         Brush.linearGradient(
                             listOf(
@@ -544,31 +547,30 @@ fun AyxFloatingNaviBar(
                             ),
                         ),
                     )
-                    .padding(6.dp),
+                    .padding(horizontal = 7.dp, vertical = 6.dp),
             ) {
-                // Animated active indicator capsule
                 Box(
                     Modifier
                         .offset(x = indicatorOffset)
-                        .width(112.dp)
+                        .width(76.dp)
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(26.dp))
+                        .clip(RoundedCornerShape(25.dp))
                         .background(
                             Brush.verticalGradient(
                                 listOf(
-                                    selC.copy(alpha = 0.22f),
-                                    selC.copy(alpha = 0.11f),
+                                    selC.copy(alpha = 0.24f),
+                                    selC.copy(alpha = 0.12f),
                                 ),
                             ),
                         )
-                        .border(1.dp, selC.copy(alpha = 0.34f), RoundedCornerShape(26.dp)),
+                        .border(1.dp, selC.copy(alpha = 0.38f), RoundedCornerShape(25.dp)),
                 )
                 Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                     Column(
                         Modifier
-                            .width(112.dp)
+                            .width(76.dp)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(26.dp))
+                            .clip(RoundedCornerShape(25.dp))
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -580,22 +582,23 @@ fun AyxFloatingNaviBar(
                         AyxIcon(
                             Icons.Filled.Home,
                             "Home",
-                            tint = if (chatsPage == 0) selC else dimC,
-                            modifier = Modifier.size(22.dp).graphicsLayer { scaleX = homeScale; scaleY = homeScale },
+                            tint = if (activeIdx == 0) selC else dimC,
+                            modifier = Modifier.size(21.dp).graphicsLayer { scaleX = tab0Scale; scaleY = tab0Scale },
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
                             "Home",
-                            color = if (chatsPage == 0) selC else dimC,
+                            color = if (activeIdx == 0) selC else dimC,
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (chatsPage == 0) FontWeight.Bold else FontWeight.Medium,
+                            fontWeight = if (activeIdx == 0) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
                         )
                     }
                     Column(
                         Modifier
-                            .width(112.dp)
+                            .width(76.dp)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(26.dp))
+                            .clip(RoundedCornerShape(25.dp))
                             .pointerInput(Unit) {
                                 detectTapGestures(
                                     onTap = { onSelectPage(1) },
@@ -611,15 +614,44 @@ fun AyxFloatingNaviBar(
                         AyxIcon(
                             Icons.Filled.DonutLarge,
                             "Status",
-                            tint = if (chatsPage == 1) selC else dimC,
-                            modifier = Modifier.size(22.dp).graphicsLayer { scaleX = statusScale; scaleY = statusScale },
+                            tint = if (activeIdx == 1) selC else dimC,
+                            modifier = Modifier.size(21.dp).graphicsLayer { scaleX = tab1Scale; scaleY = tab1Scale },
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
                             "Status",
-                            color = if (chatsPage == 1) selC else dimC,
+                            color = if (activeIdx == 1) selC else dimC,
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (chatsPage == 1) FontWeight.Bold else FontWeight.Medium,
+                            fontWeight = if (activeIdx == 1) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                        )
+                    }
+                    Column(
+                        Modifier
+                            .width(76.dp)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(25.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onOpenSettings,
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        AyxIcon(
+                            Icons.Filled.Settings,
+                            "Settings",
+                            tint = if (activeIdx == 2) selC else dimC,
+                            modifier = Modifier.size(21.dp).graphicsLayer { scaleX = tab2Scale; scaleY = tab2Scale },
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "Settings",
+                            color = if (activeIdx == 2) selC else dimC,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (activeIdx == 2) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
                         )
                     }
                 }
