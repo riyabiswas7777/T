@@ -79,6 +79,9 @@ fun AyxFadeInItem(
             val t = progress.value
             this.alpha = t
             translationY = (1f - t) * (size.height * 0.24f)
+            val s = 0.985f + 0.015f * t
+            scaleX = s
+            scaleY = s
         }
     ) {
         content()
