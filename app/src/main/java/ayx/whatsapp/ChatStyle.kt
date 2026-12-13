@@ -11,18 +11,24 @@ import androidx.compose.ui.graphics.Color
 object ChatStyle {
     // ios | whatsapp | material | rounded | compact | gb
     val bubbleStyle = mutableStateOf("ios")
-    // Header blur setting (user correction 2026-12-13): Home header,
-    // Status header, Settings name header and chat user-name header share
-    // this value and the exact same hard-frost style. Navigation blur has
-    // its own setting below, with the same style. 0 = off; any positive
-    // value is floored to the hard frost radius in AyxHeader.kt.
+    // Individual chat-screen header blur (independent setting). 0 = off;
+    // any positive value is floored to the hard frost radius in
+    // AyxHeader.kt. Home header + navigation use homeChromeBlurDp below.
     val blurDp = mutableStateOf(10)
     val blurEnabled = mutableStateOf(true)
     val headerBlurDp = blurDp
     val scrollBlurDp = blurDp
-    // Navigation-bar blur: separate strength, identical frosted style.
+    // Legacy navigation-only value, kept only to migrate existing users
+    // into homeChromeBlurDp below.
     val navBlurDp = mutableStateOf(10)
     val navBlurEnabled = mutableStateOf(true)
+    // Home Header & Navigation Blur (Settings -> Appearance): ONE setting
+    // drives the Home/Status/Settings floating header AND the bottom
+    // navigation bar (New + Classic), with the exact same real frosted
+    // backdrop blur as the individual chat header. The stored value IS
+    // the blur radius in dp: 0 = off, else 32 / 36 / 46. Default 32dp
+    // matches the chat header's default effective radius.
+    val homeChromeBlurDp = mutableStateOf(32)
     // chat input (type) box opacity in percent: 10..100 (default 35% = transparent glass)
     val inputBarAlphaPct = mutableStateOf(35)
     // v184: rounded header pill toggle (default ON)
@@ -49,6 +55,7 @@ object ChatStyle {
         "gb" to "GB style",
     )
     val blurSteps: List<Int> = listOf(0, 5, 10, 15, 20, 30, 40)
+    val homeChromeBlurSteps: List<Int> = listOf(0, 32, 36, 46)
 
     // swatch palette for the sent/received color pickers (0 = default/auto)
     val bubblePalette: List<Int> = listOf(
@@ -101,6 +108,17 @@ object ChatStyle {
         navBlurEnabled.value = navBlurDp.value > 0
         persistHeaderBlur()
         persistNavBlur()
+        // Home Header & Navigation Blur: load the dedicated value, or
+        // migrate once from the previous header/navigation strengths so
+        // existing users keep (at least) the chat-header frost quality.
+        homeChromeBlurDp.value = if (prefs!!.contains("homeChromeBlurDp")) {
+            normalizeHomeChromeBlurDp(prefs!!.getInt("homeChromeBlurDp", 32))
+        } else {
+            val strongest = maxOf(blurDp.value, navBlurDp.value)
+            if (strongest <= 0) 0
+            else normalizeHomeChromeBlurDp(maxOf(strongest + 6, 32))
+        }
+        persistHomeChromeBlur()
         inputBarAlphaPct.value = prefs!!.getInt("inputBarAlphaPct", 35).coerceIn(10, 100)
         headerPillEnabled.value = prefs!!.getBoolean("headerPill", true)
         sentColor.value = prefs!!.getInt("sentColor", 0)
@@ -110,6 +128,22 @@ object ChatStyle {
     }
 
     fun setBubble(s: String) { bubbleStyle.value = s; prefs?.edit()?.putString("bubble", s)?.apply() }
+
+    private fun normalizeHomeChromeBlurDp(dp: Int): Int {
+        if (dp <= 0) return 0
+        return homeChromeBlurSteps.filter { it > 0 }
+            .minByOrNull { kotlin.math.abs(it - dp) } ?: 32
+    }
+
+    private fun persistHomeChromeBlur() {
+        prefs?.edit()?.putInt("homeChromeBlurDp", homeChromeBlurDp.value)?.apply()
+    }
+
+    /** Home Header & Navigation Blur: applies immediately, persisted. */
+    fun setHomeChromeBlurDp(dp: Int) {
+        homeChromeBlurDp.value = normalizeHomeChromeBlurDp(dp)
+        persistHomeChromeBlur()
+    }
 
     private fun normalizeBlurDp(dp: Int): Int {
         if (dp <= 0) return 0
@@ -134,7 +168,7 @@ object ChatStyle {
             ?.apply()
     }
 
-    /** Header blur adjustment: chat/Home/Status/Settings headers follow this. */
+    /** Chat header blur adjustment: individual chat headers only. */
     fun setBlurDp(dp: Int) {
         blurDp.value = normalizeBlurDp(dp)
         blurEnabled.value = blurDp.value > 0

@@ -3888,6 +3888,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 val hdrBackdrop = if (isSessionActive && openChat == null && screen == "chats" && !introVisible) homeBackdrop else null
                 CompositionLocalProvider(LocalAyxChromeBackdrop provides hdrBackdrop) {
                 AyxFloatingHeader(
+                    homeChrome = true,
                     leading = {
                         val headerShowsBack = headerInSettings || screen == "newchat" || screen == "profile" || screen == "ayxupdates"
                         AnimatedContent(
@@ -3902,7 +3903,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         ) { showsBack ->
                             Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
                                 if (showsBack) {
-                                    AyxGlassCircle(onClick = {
+                                    AyxGlassCircle(homeChrome = true, onClick = {
                                         if (screen == "settings" && settingsPage != "home") {
                                             val parent = settingsParent(settingsPage)
                                             if (parent == "home" && AyxNaviSettings.naviStyle.value == "new") {
@@ -4029,13 +4030,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 if (searchMode) {
-                                    AyxGlassCircle(onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
+                                    AyxGlassCircle(homeChrome = true, onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
                                 } else if (AyxNaviSettings.naviStyle.value == "new") {
                                     // In New Navi style, Settings moves into the bottom Navi bar and Search covers its right-end slot cleanly.
-                                    AyxGlassCircle(onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
+                                    AyxGlassCircle(homeChrome = true, onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
                                 } else {
-                                    AyxGlassCircle(onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
-                                    AyxGlassCircle(onClick = { settingsPage = "home"; screen = "settings" }) { AyxIcon(Icons.Filled.Settings, "settings") }
+                                    AyxGlassCircle(homeChrome = true, onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
+                                    AyxGlassCircle(homeChrome = true, onClick = { settingsPage = "home"; screen = "settings" }) { AyxIcon(Icons.Filled.Settings, "settings") }
                                 }
                             }
                         }
@@ -4049,7 +4050,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             } else {
             // Flat sheet over the hard-blurred top strip — no sheen, no glow
             // border, no shadow (user order: header me glow light nahi).
-            Surface(color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.42f), shadowElevation = 0.dp, tonalElevation = 0.dp,
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = if (ChatStyle.homeChromeBlurDp.value > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.42f else 0.96f), shadowElevation = 0.dp, tonalElevation = 0.dp,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
                 shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp), modifier = Modifier.fillMaxWidth().offset(y = (-4).dp)) {
             Box {
@@ -4259,23 +4260,30 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 else -> {
                     val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
                     val homeBotBlurH = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 98.dp
-                    // Original hard-frost style with separate strengths:
-                    // top strip/header pills use the header setting;
-                    // bottom strip/Navi capsule use the navigation setting.
-                    // Top stays enabled on Settings so its name header has
-                    // the same blur; bottom/Navi hide there. Recording
-                    // pauses while a chat covers Home.
+                    // Home Header & Navigation Blur: ONE dedicated setting
+                    // drives the top strip/header pills AND the bottom
+                    // strip/Navi capsule with the exact same real frosted
+                    // backdrop blur as the individual chat header (whose
+                    // setting stays independent). Top stays enabled on
+                    // Settings so its name header has the same blur;
+                    // bottom/Navi hide there. Recording pauses while a
+                    // chat covers Home. backdropBackground is the opaque
+                    // Scaffold background: it is drawn outside this
+                    // recording, and without it inside, the blurred
+                    // strip/pill slice stayed semi-transparent and sharp
+                    // chat names/messages/DPs bled through the header.
                     Box(
                         Modifier.fillMaxSize().ayxEdgeBlurs(
                             topStripHeight = homeTopBlurH,
-                            topEnabled = openChat == null && ChatStyle.blurDp.value > 0 && !introVisible,
-                            topMaxRadius = AyxHeaderSettings.radiusDp(),
+                            topEnabled = openChat == null && ChatStyle.homeChromeBlurDp.value > 0 && !introVisible,
+                            topMaxRadius = ayxHomeChromeBlurRadiusDp(),
                             bottomStripHeight = homeBotBlurH,
-                            bottomEnabled = openChat == null && !settingsApproaching && ChatStyle.navBlurDp.value > 0 && !introVisible,
-                            bottomMaxRadius = AyxNaviSettings.radiusDp(),
+                            bottomEnabled = openChat == null && !settingsApproaching && ChatStyle.homeChromeBlurDp.value > 0 && !introVisible,
+                            bottomMaxRadius = ayxHomeChromeBlurRadiusDp(),
                             backdropState = if (openChat == null && !introVisible) homeBackdrop else null,
                             backdropCaptureEnabled = openChat == null && !introVisible &&
-                                (ChatStyle.blurDp.value > 0 || ChatStyle.navBlurDp.value > 0),
+                                ChatStyle.homeChromeBlurDp.value > 0,
+                            backdropBackground = MaterialTheme.colorScheme.background,
                         ),
                     ) {
                     ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
@@ -5825,6 +5833,7 @@ private fun ChatDetail(
               AyxHeaderSettings.radiusDp(),
               backdropState = LocalAyxChromeBackdrop.current,
               backdropCaptureEnabled = ChatStyle.blurDp.value > 0,
+              backdropBackground = MaterialTheme.colorScheme.background,
           ).then(if (menuBlur > 0.dp) Modifier.blur(menuBlur) else Modifier),
       ) {
         wallpaper?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
@@ -9830,7 +9839,7 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
                 .clip(RoundedCornerShape(18.dp))
                 .background(Color(0xFF0D141C)),
         ) {
-            Box(Modifier.fillMaxSize().ayxBottomBlur(88.dp, previewNavRadius.value > 0f, previewNavRadius, backdropState = previewBackdrop)) {
+            Box(Modifier.fillMaxSize().ayxBottomBlur(88.dp, previewNavRadius.value > 0f, previewNavRadius, backdropState = previewBackdrop, backdropBackground = Color(0xFF0D141C))) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Riya Biswas · Seen your photo!", color = Color.White.copy(alpha = 0.88f), style = MaterialTheme.typography.bodyMedium)
                     Text("Shatrudhan Kumar · Call me @ 8", color = Color.White.copy(alpha = 0.84f), style = MaterialTheme.typography.bodyMedium)
@@ -9899,30 +9908,6 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             checked = navMotion,
             onChange = { AyxNaviSettings.setScrollMotion(it) },
         )
-        UiDivider()
-        // Navigation blur: separate strength, exact same hard-frost style
-        // as the header blur below. Changing this never changes headers.
-        Text("Navigation blur strength", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-        Text(
-            "Same original hard blur style as headers, adjusted only for the navigation bar.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ChatStyle.blurSteps.chunked(4).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { dp ->
-                        FilterChip(
-                            selected = ChatStyle.navBlurDp.value == dp,
-                            onClick = { ChatStyle.setNavBlurDp(dp) },
-                            label = { Text(if (dp == 0) "Off" else dp.toString() + "dp") },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
-                }
-            }
-        }
     }
 
     // Header settings positioned directly below Navi button as ordered
@@ -9945,18 +9930,17 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             onChange = { ChatStyle.setHeaderPillEnabled(it) },
         )
         UiDivider()
-        // Header blur setting: Home, Status, Settings and chat user-name
-        // headers share this strength and UI style. Navigation blur is
-        // separate above, with the same original hard-frost style.
-        Text("Header blur strength", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        // Individual chat-screen header blur: independent of the Home
+        // Header & Navigation Blur setting below.
+        Text("Chat header blur strength", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
         Text(
-            "Same original hard blur for Home, Status, Settings and chat headers.",
+            "Original hard blur for individual chat headers only.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         val previewBlurRadius = AyxHeaderSettings.radiusDp()
         Box(Modifier.fillMaxWidth().padding(top = 8.dp).height(104.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF0E1621))) {
-            Box(Modifier.fillMaxSize().ayxTopBlur(50.dp, previewBlurRadius.value > 0f, previewBlurRadius)) {
+            Box(Modifier.fillMaxSize().ayxTopBlur(50.dp, previewBlurRadius.value > 0f, previewBlurRadius, backdropBackground = Color(0xFF0E1621))) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Ki kori... 9:07 am", color = Color.White.copy(alpha = 0.92f), style = MaterialTheme.typography.bodyMedium)
                     Text("Suye achi tui · 9:08 am", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodyMedium)
@@ -9976,6 +9960,32 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
                     }
                     repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
                 }
+            }
+        }
+    }
+
+    // Dedicated Home Header & Navigation Blur: one setting controls the
+    // Home floating header and the bottom navigation bar (New + Classic)
+    // with the same real frosted backdrop blur as the chat header above.
+    // Saved in SharedPreferences and applied immediately; below
+    // Android 12 a readable near-solid fallback is used instead.
+    SettingsGroup("Home Header & Navigation Blur") {
+        Text(
+            "Same frosted blur as the chat header, for the Home header and navigation bar.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(
+            Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ChatStyle.homeChromeBlurSteps.forEach { dp ->
+                FilterChip(
+                    selected = ChatStyle.homeChromeBlurDp.value == dp,
+                    onClick = { ChatStyle.setHomeChromeBlurDp(dp) },
+                    label = { Text(if (dp == 0) "Off" else dp.toString() + "dp") },
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }

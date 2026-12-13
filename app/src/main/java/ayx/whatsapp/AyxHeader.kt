@@ -113,8 +113,16 @@ fun ayxHardBlurRadiusDp(valueDp: Int): Dp =
 /** Home / Status / Settings / chat user-name header radius. */
 fun ayxHeaderBlurRadiusDp(): Dp = ayxHardBlurRadiusDp(ChatStyle.blurDp.value)
 
-/** Navigation-bar radius: separate setting, same style as the headers. */
-fun ayxNavBlurRadiusDp(): Dp = ayxHardBlurRadiusDp(ChatStyle.navBlurDp.value)
+/**
+ * Home Header & Navigation Blur radius: the dedicated setting stores the
+ * actual radius (Off / 32 / 36 / 46dp), shared by the Home floating
+ * header and both navigation styles — same real frosted backdrop blur
+ * as the individual chat header, independent of its setting.
+ */
+fun ayxHomeChromeBlurRadiusDp(): Dp = ChatStyle.homeChromeBlurDp.value.dp
+
+/** Navigation-bar radius: the shared Home Header & Navigation setting. */
+fun ayxNavBlurRadiusDp(): Dp = ayxHomeChromeBlurRadiusDp()
 
 object AyxHeaderSettings {
     val floating = mutableStateOf(true)      // new floating header on home + chat
@@ -138,21 +146,21 @@ object AyxHeaderSettings {
  * (Settings -> Appearance -> Navi button).
  * Style 1 ("new", default) = redesigned floating glass capsule with animated active indicator;
  * Style 2 ("classic") = minimal wide floating glass bar.
- * Navi blur has its own strength setting (ChatStyle.navBlurDp), rendered
- * with the exact same hard-frost style as the headers.
+ * Navi blur shares the dedicated Home Header & Navigation Blur setting
+ * (ChatStyle.homeChromeBlurDp), rendered with the exact same real
+ * frosted backdrop blur as the individual chat header.
  */
 object AyxNaviSettings {
     val naviStyle = mutableStateOf("new")      // "new" (1 · Default) | "classic" (2)
-    // Navigation-only blur setting; style/formula matches the headers.
-    val blurEnabled = ChatStyle.navBlurEnabled
-    val blurDp = ChatStyle.navBlurDp
+    // Shared Home Header & Navigation Blur setting (one control for both).
+    val blurDp = ChatStyle.homeChromeBlurDp
     val scrollMotion = mutableStateOf(true)    // gentle shrink + motion blur while scrolling
 
     val styles: List<Pair<String, String>> = listOf(
         "new" to "New (Default)",
         "classic" to "Classic Pill",
     )
-    val blurSteps: List<Int> = ChatStyle.blurSteps
+    val blurSteps: List<Int> = ChatStyle.homeChromeBlurSteps
 
     private var prefs: android.content.SharedPreferences? = null
 
@@ -172,9 +180,7 @@ object AyxNaviSettings {
         prefs?.edit()?.putString("naviStyle", v)?.apply()
     }
 
-    fun setBlurEnabled(on: Boolean) = ChatStyle.setNavBlurEnabled(on)
-
-    fun setBlurDp(dp: Int) = ChatStyle.setNavBlurDp(dp)
+    fun setBlurDp(dp: Int) = ChatStyle.setHomeChromeBlurDp(dp)
 
     fun setScrollMotion(on: Boolean) {
         scrollMotion.value = on
@@ -183,15 +189,8 @@ object AyxNaviSettings {
 
     fun radiusDp(): Dp = ayxNavBlurRadiusDp()
 
-    fun pillAlpha(): Float = when {
-        !blurEnabled.value || blurDp.value == 0 -> 0.96f
-        blurDp.value <= 6 -> 0.90f
-        blurDp.value <= 12 -> 0.84f
-        blurDp.value <= 16 -> 0.78f
-        blurDp.value <= 22 -> 0.72f
-        blurDp.value <= 30 -> 0.66f
-        else -> 0.58f
-    }
+    /** Readable fallback alpha when blur is off / unavailable (pre-Android 12). */
+    fun pillAlpha(): Float = 0.96f
 }
 
 /**
@@ -376,23 +375,28 @@ fun Modifier.ayxGlassBackdrop(
  * renders real Android 12+ RenderEffect Gaussian blur inside the pill/circle under the tint.
  */
 @Composable
-fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false): Modifier {
+fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false, homeChrome: Boolean = false): Modifier {
     val backdrop = if (transparent) null else LocalAyxChromeBackdrop.current
-    // The header blur setting drives Home, Status, Settings and chat
-    // headers alike — no separate pill/scroll gates that can leave Home
-    // sharp while the chat header is frosted.
-    val blurSettingOn = !transparent && ChatStyle.blurDp.value > 0
+    // Two independent strengths, one identical frosted style: the
+    // individual chat header follows ChatStyle.blurDp; the Home floating
+    // header (homeChrome) follows the dedicated Home Header & Navigation
+    // Blur setting, exactly like the navigation bar.
+    val blurSettingOn = !transparent &&
+        (if (homeChrome) ChatStyle.homeChromeBlurDp.value > 0 else ChatStyle.blurDp.value > 0)
     val blurOn = blurSettingOn &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop != null
-    val headerBlurDp = ayxHeaderBlurRadiusDp()
+    val headerBlurDp = if (homeChrome) ayxHomeChromeBlurRadiusDp() else ayxHeaderBlurRadiusDp()
     val raw = ChatStyle.headerAlpha()
     val a = when {
         transparent -> minOf(raw, 0.24f)
-        // Fixed hard-frost tint (image-1 chat header) whenever the header
-        // blur setting is on, even before the backdrop binds or on the
-        // Settings sub-page where there is no live content behind the pill.
-        // This keeps Home/Status/Settings visually identical to chat.
+        // Fixed hard-frost tint (image-1 chat header) whenever blur is
+        // on and RenderEffect is available, even before the backdrop
+        // binds. Off, or below Android 12 where there is no real
+        // backdrop blur, falls back to a readable near-solid tint so
+        // sharp content can never bleed through the pill.
+        blurSettingOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> 0.42f
+        homeChrome -> 0.96f
         blurSettingOn -> 0.42f
         else -> raw
     }
@@ -408,13 +412,13 @@ fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false): Modifier {
 
 /** 44dp round glass button with instant press-down response. */
 @Composable
-fun AyxGlassCircle(onClick: () -> Unit, modifier: Modifier = Modifier, transparent: Boolean = false, content: @Composable () -> Unit) {
+fun AyxGlassCircle(onClick: () -> Unit, modifier: Modifier = Modifier, transparent: Boolean = false, homeChrome: Boolean = false, content: @Composable () -> Unit) {
     val src = remember { MutableInteractionSource() }
     Box(
         modifier
             .ayxPress(src, pressedScale = 0.93f)
             .size(44.dp)
-            .ayxGlass(CircleShape, transparent)
+            .ayxGlass(CircleShape, transparent, homeChrome)
             .clickable(interactionSource = src, indication = null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { content() }
@@ -422,9 +426,9 @@ fun AyxGlassCircle(onClick: () -> Unit, modifier: Modifier = Modifier, transpare
 
 /** Glass pill that holds the title / search field (centre of the header). */
 @Composable
-fun AyxGlassPill(modifier: Modifier = Modifier, transparent: Boolean = false, content: @Composable () -> Unit) {
+fun AyxGlassPill(modifier: Modifier = Modifier, transparent: Boolean = false, homeChrome: Boolean = false, content: @Composable () -> Unit) {
     Box(
-        modifier.height(44.dp).ayxGlass(RoundedCornerShape(24.dp), transparent),
+        modifier.height(44.dp).ayxGlass(RoundedCornerShape(24.dp), transparent, homeChrome),
         contentAlignment = Alignment.CenterStart,
     ) { content() }
 }
@@ -550,6 +554,7 @@ fun AyxFloatingHeader(
     center: @Composable () -> Unit,
     trailing: @Composable RowScope.() -> Unit,
     transparent: Boolean = false,
+    homeChrome: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -558,7 +563,7 @@ fun AyxFloatingHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading()
-        Box(Modifier.weight(1f).padding(horizontal = 8.dp)) { AyxGlassPill(Modifier.fillMaxWidth(), transparent) { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { center() } } }
+        Box(Modifier.weight(1f).padding(horizontal = 8.dp)) { AyxGlassPill(Modifier.fillMaxWidth(), transparent, homeChrome) { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { center() } } }
         Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { trailing() }
     }
 }
@@ -600,6 +605,15 @@ fun Modifier.ayxEdgeBlurs(
     backdropState: AyxChromeBackdropState? = null,
     backdropCaptureEnabled: Boolean = false,
     overlayEdgeBlur: Boolean = true,
+    // Opaque page background recorded UNDER the content before blurring.
+    // The Home Scaffold background is drawn OUTSIDE this recording, so
+    // without it the recorded list sits on transparent pixels: the
+    // blurred strip/pill slice stays semi-transparent and the sharp
+    // names/messages/DPs underneath bleed straight through (the Home
+    // header bug). The chat screen never showed it because its opaque
+    // wallpaper is inside the recording. Callers pass the exact colour
+    // already behind the content, so the sharp draw is unchanged.
+    backdropBackground: Color = Color.Transparent,
 ): Modifier {
     val activeTop = topEnabled && topMaxRadius.value > 0f && topStripHeight.value > 0f
     val activeBot = bottomEnabled && bottomMaxRadius.value > 0f && bottomStripHeight.value > 0f
@@ -699,7 +713,10 @@ fun Modifier.ayxEdgeBlurs(
         val botRect = Rect(0f, botLayerStartY, w, totalH)
         val botSize = androidx.compose.ui.geometry.Size(w, bRecordH + 2f)
 
-        content.record { this@drawWithContent.drawContent() }
+        content.record {
+            if (backdropBackground.alpha > 0f) drawRect(backdropBackground)
+            this@drawWithContent.drawContent()
+        }
         val hasTop = tH > 1f && topEffect != null
         val hasBot = bH > 1f && botEffect != null
         if (hasTop) {
@@ -760,6 +777,7 @@ fun Modifier.ayxTopBlur(
     backdropState: AyxChromeBackdropState? = null,
     backdropCaptureEnabled: Boolean = false,
     overlayEdgeBlur: Boolean = true,
+    backdropBackground: Color = Color.Transparent,
 ): Modifier = ayxEdgeBlurs(
     topStripHeight = stripHeight,
     topEnabled = enabled,
@@ -767,6 +785,7 @@ fun Modifier.ayxTopBlur(
     backdropState = backdropState,
     backdropCaptureEnabled = backdropCaptureEnabled,
     overlayEdgeBlur = overlayEdgeBlur,
+    backdropBackground = backdropBackground,
 )
 
 @Composable
@@ -777,6 +796,7 @@ fun Modifier.ayxBottomBlur(
     backdropState: AyxChromeBackdropState? = null,
     backdropCaptureEnabled: Boolean = false,
     overlayEdgeBlur: Boolean = true,
+    backdropBackground: Color = Color.Transparent,
 ): Modifier = ayxEdgeBlurs(
     topStripHeight = 0.dp,
     topEnabled = false,
@@ -787,6 +807,7 @@ fun Modifier.ayxBottomBlur(
     backdropState = backdropState,
     backdropCaptureEnabled = backdropCaptureEnabled,
     overlayEdgeBlur = overlayEdgeBlur,
+    backdropBackground = backdropBackground,
 )
 
 /**
@@ -814,7 +835,7 @@ fun AyxFloatingNaviBar(
     val pillAlpha = AyxNaviSettings.pillAlpha()
     val backdrop = LocalAyxChromeBackdrop.current
     val navBlurRadius = AyxNaviSettings.radiusDp()
-    val navBlurSettingOn = ChatStyle.navBlurDp.value > 0
+    val navBlurSettingOn = ChatStyle.homeChromeBlurDp.value > 0
     val navBlurActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop != null &&
         navBlurSettingOn &&
@@ -850,8 +871,10 @@ fun AyxFloatingNaviBar(
     if (navStyle == "new") {
         val activeIdx = nearestTab
         val capsuleShape = RoundedCornerShape(31.dp)
-        // Same fixed hard-frost tint as the chat/Home header pill.
-        val tintAlpha = if (navBlurSettingOn) 0.42f else pillAlpha
+        // Same fixed hard-frost tint as the chat/Home header pill; Off
+        // or below Android 12 (no RenderEffect) uses the readable
+        // near-solid fallback instead of see-through sharp content.
+        val tintAlpha = if (navBlurActive) 0.42f else pillAlpha
         Box(
             // No shadow / gradient glow border — flat hairline over hard frost.
             motionMod
@@ -984,7 +1007,7 @@ fun AyxFloatingNaviBar(
     } else {
         val classicActiveIdx = nearestTab.coerceIn(0, 1)
         val classicShape = RoundedCornerShape(29.dp)
-        val classicAlpha = if (navBlurSettingOn) 0.42f else pillAlpha
+        val classicAlpha = if (navBlurActive) 0.42f else pillAlpha
         Box(
             motionMod
                 .clip(classicShape)
