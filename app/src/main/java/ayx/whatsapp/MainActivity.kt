@@ -4447,6 +4447,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             bottomEnabled = openChat == null && !settingsApproaching &&
                                 ChatStyle.navigationBlurDp.value > 0 && !introVisible,
                             bottomMaxRadius = ayxNavigationBlurRadiusDp(),
+                            // Anchor = Navi label TEXT center line: new
+                            // capsule 62dp at nav+12, label center
+                            // nav+31.5, capsule bottom edge 19.5 below
+                            // it; classic 58dp, label center nav+29,
+                            // bottom edge 17 below it. Strip = nav+98.
+                            bottomCenterFromBottom = if (activeNaviStyle == "new") {
+                                homeBotBlurH - 66.5.dp
+                            } else {
+                                homeBotBlurH - 69.dp
+                            },
+                            bottomBoxEdgeOffset = if (activeNaviStyle == "new") 19.5.dp else 17.dp,
                             backdropState = if (openChat == null && !introVisible) homeBackdrop else null,
                             backdropCaptureEnabled = openChat == null && !introVisible &&
                                 (ChatStyle.headerBackgroundBlurDp.value > 0 ||
@@ -5836,6 +5847,12 @@ private fun ChatDetail(
     val hasPinnedMsgs = PinnedStore.pinnedMessages(chat).isNotEmpty()
     val pinnedClear = if (hasPinnedMsgs) 60.dp else 0.dp
     val topClear = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp + pinnedClear
+    // Composer bottom-blur anchor: card is 64dp (56dp field + 4+4 row
+    // padding) with 6dp vertical padding over the ime/nav inset, so the
+    // message text center line sits inset+38dp above the screen bottom
+    // and the card bottom edge 32dp below that line.
+    val composerBottomInset = WindowInsets.ime.union(WindowInsets.navigationBars)
+        .asPaddingValues().calculateBottomPadding()
 
     // ===== In-chat message search + quote-tap jump (ONE shared scroll/highlight helper) =====
     val jumpScope = rememberCoroutineScope()
@@ -5998,15 +6015,28 @@ private fun ChatDetail(
 
     Box(Modifier.fillMaxSize()) {
       Box(
-          Modifier.fillMaxSize().ayxTopBlur(
-              topClear,
-              ChatStyle.headerBackgroundBlurDp.value > 0,
-              ayxHeaderBackgroundBlurRadiusDp(),
+          Modifier.fillMaxSize().ayxEdgeBlurs(
+              topStripHeight = topClear,
+              topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
+              topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
+              // Header text center line: 44dp pill at status+8.
+              // (topClear grows with the pinned bar; the pill doesn't.)
+              topCenterFromTop = WindowInsets.statusBars.asPaddingValues()
+                  .calculateTopPadding() + 30.dp,
+              // Composer: same bottom gradient as the Navi bar —
+              // alpha 0 at the message text center line, light at the
+              // card bottom edge, deep to the screen bottom.
+              bottomStripHeight = composerBottomInset + 98.dp,
+              bottomEnabled = ChatStyle.navigationBlurDp.value > 0,
+              bottomMaxRadius = ayxNavigationBlurRadiusDp(),
+              bottomCenterFromBottom = composerBottomInset + 38.dp,
+              bottomBoxEdgeOffset = 32.dp,
               backdropState = LocalAyxChromeBackdrop.current,
               // Capture also feeds the rounded username box, which must
               // keep working when Header Background Blur is Off.
               backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 ||
-                  ChatStyle.roundedBoxBlurDp.value > 0,
+                  ChatStyle.roundedBoxBlurDp.value > 0 ||
+                  ChatStyle.navigationBlurDp.value > 0,
               backdropBackground = MaterialTheme.colorScheme.background,
           ).then(if (menuBlur > 0.dp) Modifier.blur(menuBlur) else Modifier),
       ) {
@@ -10232,7 +10262,9 @@ private fun StyleBlurNavPreview(state: AyxChromeBackdropState) {
                 topEnabled = false,
                 topMaxRadius = 0.dp,
                 bottomStripHeight = 132.dp,
-                bottomCenterFromBottom = 43.dp,
+                // Capsule bottom padding 12dp; label text center is
+                // 31.5dp above the preview bottom (see AyxHeader).
+                bottomCenterFromBottom = 31.5.dp,
                 bottomEnabled = ChatStyle.navigationBlurDp.value > 0,
                 bottomMaxRadius = ayxNavigationBlurRadiusDp(),
                 backdropState = state,

@@ -458,18 +458,33 @@ fun AyxSupportChatScreen(
     BackHandler(onBack = onBack)
 
     val topClear = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp
+    // Composer bottom-blur anchor (same geometry as ChatDetail): 64dp
+    // card + 6dp padding over the ime/nav inset → message text center
+    // line at inset+38dp, card bottom edge 32dp below it.
+    val composerBottomInset = WindowInsets.ime.union(WindowInsets.navigationBars)
+        .asPaddingValues().calculateBottomPadding()
     val accentColor = MaterialTheme.colorScheme.primary
     val glareLambda: () -> Float = { listState.firstVisibleItemIndex * 0.35f + listState.firstVisibleItemScrollOffset * 0.004f }
 
     Box(Modifier.fillMaxSize()) {
         Box(
-            Modifier.fillMaxSize().ayxTopBlur(
-                topClear,
-                ChatStyle.headerBackgroundBlurDp.value > 0,
-                ayxHeaderBackgroundBlurRadiusDp(),
+            Modifier.fillMaxSize().ayxEdgeBlurs(
+                topStripHeight = topClear,
+                topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
+                topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                // Header text center line: 44dp pill at status+8.
+                topCenterFromTop = WindowInsets.statusBars.asPaddingValues()
+                    .calculateTopPadding() + 30.dp,
+                // Composer bottom gradient, same as ChatDetail/Navi.
+                bottomStripHeight = composerBottomInset + 98.dp,
+                bottomEnabled = ChatStyle.navigationBlurDp.value > 0,
+                bottomMaxRadius = ayxNavigationBlurRadiusDp(),
+                bottomCenterFromBottom = composerBottomInset + 38.dp,
+                bottomBoxEdgeOffset = 32.dp,
                 backdropState = LocalAyxChromeBackdrop.current,
                 backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 ||
-                    ChatStyle.roundedBoxBlurDp.value > 0,
+                    ChatStyle.roundedBoxBlurDp.value > 0 ||
+                    ChatStyle.navigationBlurDp.value > 0,
                 backdropBackground = MaterialTheme.colorScheme.background,
             ),
         ) {

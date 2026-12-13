@@ -671,6 +671,8 @@ private class AyxEdgeBlurCache {
     var bottomRadiusDp = -1f
     var topCenterPx = -1f
     var bottomCenterPx = -1f
+    var topEdgePx = -1f
+    var bottomEdgePx = -1f
     var topEffect: BlurEffect? = null
     var bottomEffect: BlurEffect? = null
     var topMask: Brush? = null
@@ -683,11 +685,13 @@ private class AyxEdgeBlurCache {
  * crossfades blurred top (Header) and bottom (Navi) strips over the sharp
  * content. The blur always runs — it is never paused for transitions.
  *
- * Gradient design (user): the blur sits BEHIND the round box. Header:
- * light at the round box's CENTER, deepening upward to full strength at
- * the notification/status bar, gone just below the center. Navigation:
- * mirrored — light at the capsule center, deepening downward to full
- * strength at the screen bottom. No solid band under/over the box.
+ * Gradient design (user, red-line marked): the anchor is the TEXT
+ * center line of the round box / navigation bar. Header: alpha 0 AT
+ * that center line and everywhere below it, light (~0.30) at the round
+ * box's top edge, deepening upward to full strength at the
+ * notification/status bar. Navigation/composer: mirrored — alpha 0 at
+ * the text center line and everywhere above it, light at the box's
+ * bottom edge, full strength at the screen bottom.
  *
  * Strips record at reduced resolution (see ayxBlurRecordScale: quarter
  * res at the default 32dp radius), radius scaled by the same factor, so
@@ -701,13 +705,21 @@ fun Modifier.ayxEdgeBlurs(
     bottomStripHeight: Dp = 0.dp,
     bottomEnabled: Boolean = false,
     bottomMaxRadius: Dp = 0.dp,
-    // Round-box center positions anchoring the gradients. Defaults match
-    // the real chrome geometry: header pill center is 48dp above the
-    // strip bottom (strip = status + 78dp, center = status + 30dp);
-    // Navi capsule center is 55dp below the strip top (strip = nav +
-    // 98dp, center = nav + 43dp above the bottom).
+    // TEXT center-line positions anchoring the gradients. Defaults match
+    // the real chrome geometry: header pill is 44dp tall at status+8dp,
+    // so its text center is status+30dp (48dp above the strip bottom,
+    // strip = status + 78dp). Navi capsule (new style) is 62dp tall at
+    // nav+12dp; icon 21dp + 2dp + label line 16dp centered in the 50dp
+    // inner box puts the label text center 42.5dp below the capsule top
+    // = nav+31.5dp above the bottom (strip = nav + 98dp).
     topCenterFromTop: Dp? = null,
     bottomCenterFromBottom: Dp? = null,
+    // Distance from the text center line to the box edge where the
+    // gradient is light (~0.30): header pill half-height 22dp; Navi
+    // label center to capsule bottom edge 19.5dp (62 - 42.5). Composer
+    // passes 32dp (64dp card, text center = card center).
+    topBoxEdgeOffset: Dp = 22.dp,
+    bottomBoxEdgeOffset: Dp = 19.5.dp,
     backdropState: AyxChromeBackdropState? = null,
     backdropCaptureEnabled: Boolean = false,
     overlayEdgeBlur: Boolean = true,
@@ -771,8 +783,10 @@ fun Modifier.ayxEdgeBlurs(
             (topCenterFromTop?.toPx() ?: (tH - 48.dp.toPx())).coerceIn(1f, tH)
         } else 0f
         val botCenterFromBottomPx = if (activeBot) {
-            (bottomCenterFromBottom?.toPx() ?: (bH - 55.dp.toPx())).coerceIn(1f, bH)
+            (bottomCenterFromBottom?.toPx() ?: (bH - 66.5.dp.toPx())).coerceIn(1f, bH)
         } else 0f
+        val topEdgePx = if (activeTop) topBoxEdgeOffset.toPx() else 0f
+        val botEdgePx = if (activeBot) bottomBoxEdgeOffset.toPx() else 0f
         // Center height inside the recorded bottom layer (bleed included).
         val botCenterPx = if (activeBot) bRecordH - botCenterFromBottomPx else 0f
         val topScale = ayxBlurRecordScale(topMaxRadius.value)
@@ -780,7 +794,8 @@ fun Modifier.ayxEdgeBlurs(
         if (cache.width != w || cache.height != totalH || cache.density != density ||
             cache.topH != tH || cache.bottomH != bRecordH ||
             cache.topRadiusDp != topMaxRadius.value || cache.bottomRadiusDp != bottomMaxRadius.value ||
-            cache.topCenterPx != topCenterPx || cache.bottomCenterPx != botCenterPx
+            cache.topCenterPx != topCenterPx || cache.bottomCenterPx != botCenterPx ||
+            cache.topEdgePx != topEdgePx || cache.bottomEdgePx != botEdgePx
         ) {
             cache.width = w
             cache.height = totalH
@@ -791,6 +806,8 @@ fun Modifier.ayxEdgeBlurs(
             cache.bottomRadiusDp = bottomMaxRadius.value
             cache.topCenterPx = topCenterPx
             cache.bottomCenterPx = botCenterPx
+            cache.topEdgePx = topEdgePx
+            cache.bottomEdgePx = botEdgePx
             cache.topEffect = if (activeTop) {
                 val r = (topMaxRadius.toPx() * topScale).coerceAtLeast(0.5f)
                 BlurEffect(r, r, TileMode.Clamp)
@@ -800,34 +817,34 @@ fun Modifier.ayxEdgeBlurs(
                 BlurEffect(r, r, TileMode.Clamp)
             } else null
             // Header gradient: full strength at the notification bar
-            // (y=0), light at the round-box center, gone just below it.
+            // (y=0), light (0.30) at the round box's top edge, alpha 0
+            // AT the text center line and everywhere below it.
             cache.topMask = if (activeTop) {
                 val c = (topCenterPx / tH.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f)
-                val fadeEnd = ((topCenterPx + 14.dp.toPx()) / tH.coerceAtLeast(1f))
-                    .coerceIn(c, 1f)
+                val edge = ((topCenterPx - topEdgePx) / tH.coerceAtLeast(1f))
+                    .coerceIn(0f, c)
                 Brush.verticalGradient(
                     0f to Color.Black,
-                    (c * 0.5f) to Color.Black.copy(alpha = 0.78f),
-                    (c * 0.85f) to Color.Black.copy(alpha = 0.32f),
-                    c to Color.Black.copy(alpha = 0.10f),
-                    fadeEnd to Color.Transparent,
+                    (edge * 0.5f) to Color.Black.copy(alpha = 0.68f),
+                    edge to Color.Black.copy(alpha = 0.30f),
+                    c to Color.Transparent,
                     1f to Color.Transparent,
                     startY = 0f,
                     endY = tH.coerceAtLeast(1f),
                 )
             } else null
-            // Navigation gradient (mirror): gone just above the capsule
-            // center, light at the center, full strength at the bottom.
+            // Navigation/composer gradient (mirror): alpha 0 above and
+            // AT the text center line, light (0.30) at the box's bottom
+            // edge, full strength at the screen bottom.
             cache.bottomMask = if (activeBot) {
                 val c = (botCenterPx / bRecordH.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f)
-                val fadeStart = ((botCenterPx - 14.dp.toPx()) / bRecordH.coerceAtLeast(1f))
-                    .coerceIn(0f, c)
+                val edge = ((botCenterPx + botEdgePx) / bRecordH.coerceAtLeast(1f))
+                    .coerceIn(c, 1f)
                 Brush.verticalGradient(
                     0f to Color.Transparent,
-                    fadeStart to Color.Transparent,
-                    c to Color.Black.copy(alpha = 0.10f),
-                    (c + (1f - c) * 0.35f) to Color.Black.copy(alpha = 0.45f),
-                    (c + (1f - c) * 0.7f) to Color.Black.copy(alpha = 0.82f),
+                    c to Color.Transparent,
+                    edge to Color.Black.copy(alpha = 0.30f),
+                    ((edge + 1f) * 0.5f) to Color.Black.copy(alpha = 0.68f),
                     1f to Color.Black,
                     startY = 0f,
                     endY = bRecordH.coerceAtLeast(1f),
@@ -847,17 +864,15 @@ fun Modifier.ayxEdgeBlurs(
         val bIntW = (w * botScale).toInt().coerceAtLeast(1)
         val tIntH = (tH * topScale).toInt().coerceAtLeast(1)
         val bIntH = (bRecordH * botScale).toInt().coerceAtLeast(1)
-        // Overlay saveLayers only cover where the mask is non-zero
-        // (center + fade), not the whole recorded strip.
-        val topOverlayH = if (activeTop) {
-            (topCenterPx + 14.dp.toPx()).coerceIn(0f, tH)
-        } else 0f
+        // Overlay saveLayers only cover where the mask is non-zero:
+        // header above the text center line, bottom below it.
+        val topOverlayH = if (activeTop) topCenterPx.coerceIn(0f, tH) else 0f
         val topRect = Rect(0f, 0f, w, topOverlayH)
         val topSize = androidx.compose.ui.geometry.Size(w, tH + 2f)
         val botStartY = (totalH - bH).coerceAtLeast(tH)
         val botLayerStartY = (botStartY - botBleed).coerceAtLeast(tH)
         val botOverlayStartY = if (activeBot) {
-            (botLayerStartY + botCenterPx - 14.dp.toPx()).coerceIn(botLayerStartY, totalH)
+            (botLayerStartY + botCenterPx).coerceIn(botLayerStartY, totalH)
         } else totalH
         val botRect = Rect(0f, botOverlayStartY, w, totalH)
         val botSize = androidx.compose.ui.geometry.Size(w, bRecordH + 2f)
@@ -929,6 +944,7 @@ fun Modifier.ayxTopBlur(
     enabled: Boolean,
     maxRadius: Dp,
     centerFromTop: Dp? = null,
+    boxEdgeOffset: Dp = 22.dp,
     backdropState: AyxChromeBackdropState? = null,
     backdropCaptureEnabled: Boolean = false,
     overlayEdgeBlur: Boolean = true,
@@ -938,6 +954,7 @@ fun Modifier.ayxTopBlur(
     topEnabled = enabled,
     topMaxRadius = maxRadius,
     topCenterFromTop = centerFromTop,
+    topBoxEdgeOffset = boxEdgeOffset,
     backdropState = backdropState,
     backdropCaptureEnabled = backdropCaptureEnabled,
     overlayEdgeBlur = overlayEdgeBlur,
@@ -950,6 +967,7 @@ fun Modifier.ayxBottomBlur(
     enabled: Boolean,
     maxRadius: Dp,
     centerFromBottom: Dp? = null,
+    boxEdgeOffset: Dp = 19.5.dp,
     backdropState: AyxChromeBackdropState? = null,
     backdropCaptureEnabled: Boolean = false,
     overlayEdgeBlur: Boolean = true,
@@ -962,6 +980,7 @@ fun Modifier.ayxBottomBlur(
     bottomEnabled = enabled,
     bottomMaxRadius = maxRadius,
     bottomCenterFromBottom = centerFromBottom,
+    bottomBoxEdgeOffset = boxEdgeOffset,
     backdropState = backdropState,
     backdropCaptureEnabled = backdropCaptureEnabled,
     overlayEdgeBlur = overlayEdgeBlur,
