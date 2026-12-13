@@ -13,7 +13,7 @@ import androidx.compose.runtime.mutableStateOf
  *
  * Persisted in SharedPreferences "ayx_ui_animation" so settings survive
  * restarts. Defaults: blur ON, motion blur ON, scroll animation ON,
- * animation style None (fresh users only — a saved choice always wins).
+ * animation style Fade+Slide (only when no choice was saved — a saved choice always wins).
  */
 
 /** UI surfaces that may receive the background blur effect. */
@@ -42,7 +42,7 @@ enum class AnimationStyle(val label: String, val subtitle: String) {
 object UiAnimationSettings {
     val materialBlurEnabled = mutableStateOf(true)
     val blurElements = mutableStateOf(setOf(BlurElement.NAVIGATION, BlurElement.MENUS))
-    val animationStyle = mutableStateOf(AnimationStyle.NONE)
+    val animationStyle = mutableStateOf(AnimationStyle.FADE_SLIDE)
     val motionBlurEnabled = mutableStateOf(true)
     val scrollAnimationEnabled = mutableStateOf(true)
 
@@ -58,8 +58,8 @@ object UiAnimationSettings {
             runCatching { BlurElement.valueOf(name) }.getOrNull()
         }.toSet().ifEmpty { setOf(BlurElement.NAVIGATION, BlurElement.MENUS) }
         animationStyle.value = runCatching {
-            AnimationStyle.valueOf(p.getString("animation_style", "NONE") ?: "NONE")
-        }.getOrDefault(AnimationStyle.NONE)
+            AnimationStyle.valueOf(p.getString("animation_style", "FADE_SLIDE") ?: "FADE_SLIDE")
+        }.getOrDefault(AnimationStyle.FADE_SLIDE)
         motionBlurEnabled.value = p.getBoolean("motion_blur", true)
         scrollAnimationEnabled.value = p.getBoolean("scroll_animation", true)
     }
