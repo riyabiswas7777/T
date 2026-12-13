@@ -71,6 +71,8 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -480,16 +482,43 @@ fun IosContextOverlay(
             win?.let { w ->
                 w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
                 w.setDimAmount(0f)
+                // No FLAG_BLUR_BEHIND: window blur covers the whole window
+                // including status bar + header, which read as a dark band
+                // over the header. The gradient scrim below dims only the
+                // content area and leaves header/nav zones natural.
                 if (Build.VERSION.SDK_INT >= 31) {
-                    w.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                    w.attributes = w.attributes.apply { blurBehindRadius = 36 }
+                    w.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                 }
             }
         }
+        val scrimMax = (if (anchored) 0.38f else 0.44f) * pop.coerceIn(0f, 1f)
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = (if (anchored) 0.44f else 0.50f) * pop.coerceIn(0f, 1f)))
+                .drawBehind {
+                    // Soft dim that fades out across the header zone
+                    // (status bar + pill) and the nav zone, so no shadow
+                    // band sits over the header — focused item + menu pop
+                    // against a gently dimmed content area only.
+                    val headerZone = statusTopPx + 72.dp.toPx()
+                    val ramp = 72.dp.toPx()
+                    val navZoneTop = size.height - navBottomPx - 72.dp.toPx()
+                    val fHeader = (headerZone / size.height).coerceIn(0f, 1f)
+                    val fDimTop = ((headerZone + ramp) / size.height).coerceIn(fHeader, 1f)
+                    val fDimBottom = ((navZoneTop - ramp) / size.height).coerceIn(fDimTop, 1f)
+                    val fNav = (navZoneTop / size.height).coerceIn(fDimBottom, 1f)
+                    val brush = Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0f to Color.Transparent,
+                            fHeader to Color.Transparent,
+                            fDimTop to Color.Black.copy(alpha = scrimMax),
+                            fDimBottom to Color.Black.copy(alpha = scrimMax),
+                            fNav to Color.Transparent,
+                            1f to Color.Transparent,
+                        ),
+                    )
+                    drawRect(brush)
+                }
                 .onGloballyPositioned { rootWinTop = it.positionInWindow().y }
                 .onSizeChanged { viewportHPx = it.height }
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDismiss() },
