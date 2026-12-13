@@ -3,14 +3,12 @@ package ayx.whatsapp
 import android.content.Context
 import android.os.Build
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,12 +39,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.State
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -73,15 +73,17 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * v310: floating "glass" header (avatar | title pill | 2 round buttons) and
@@ -184,16 +186,19 @@ object AyxNaviSettings {
  */
 class AyxChromeBackdropState {
     var contentLayer: GraphicsLayer? = null
-    // Shared, already-blurred top/bottom strips. Header/Navi pills draw a
-    // clipped slice of these instead of each running its own blur pass.
-    // The strips are recorded at half resolution (see ayxEdgeBlurs), so
-    // pill drawing scales them back up by 2x.
+    // Original progressive edge-blur strips, recorded at half resolution.
+    // A pill may sample a strip only when its requested radius is exactly
+    // the strip radius; otherwise it records its own half-resolution slice
+    // at the original per-pill radius. This preserves the pre-#131 look
+    // while avoiding duplicate work where the result is visually identical.
     var topBlurLayer: GraphicsLayer? = null
     var bottomBlurLayer: GraphicsLayer? = null
     var originX: Float = 0f
     var originY: Float = 0f
     var topStripHeightPx: Float = 0f
     var bottomStartYPx: Float = 0f
+    var topBlurRadiusDp: Float = 0f
+    var bottomBlurRadiusDp: Float = 0f
     var ready: Boolean = false
 
     fun bind(
@@ -202,12 +207,16 @@ class AyxChromeBackdropState {
         bottomBlur: GraphicsLayer? = null,
         topStripHeightPx: Float = 0f,
         bottomStartYPx: Float = 0f,
+        topBlurRadiusDp: Float = 0f,
+        bottomBlurRadiusDp: Float = 0f,
     ) {
         contentLayer = layer
         topBlurLayer = topBlur
         bottomBlurLayer = bottomBlur
         this.topStripHeightPx = topStripHeightPx
         this.bottomStartYPx = bottomStartYPx
+        this.topBlurRadiusDp = topBlurRadiusDp
+        this.bottomBlurRadiusDp = bottomBlurRadiusDp
         ready = layer != null
     }
 
@@ -218,6 +227,8 @@ class AyxChromeBackdropState {
         bottomBlurLayer = null
         topStripHeightPx = 0f
         bottomStartYPx = 0f
+        topBlurRadiusDp = 0f
+        bottomBlurRadiusDp = 0f
     }
 }
 
@@ -251,14 +262,14 @@ fun Modifier.ayxGlassBackdrop(
         .drawWithCache {
             val w = size.width
             val h = size.height
-            // Fallback only (no shared strip): record at half resolution.
-            // A blur does not need full-res pixels, and this quarters the
-            // raster cost versus the old pill-sized full-res pass. The
-            // explicit record size is essential — without it the layer had
-            // no pill-sized bounds and the backdrop could draw nothing.
+            // Original per-pill radius, with no artificial cap. Recording
+            // at half resolution quarters raster cost; scaling the radius
+            // by the same factor keeps the visual blur strength unchanged.
+            // The explicit record size is essential — without it the layer
+            // had no pill-sized bounds and the backdrop could draw nothing.
             val halfW = (w * 0.5f).toInt().coerceAtLeast(1)
             val halfH = (h * 0.5f).toInt().coerceAtLeast(1)
-            val r = (minOf(blurRadiusDp.value, 24f).dp.toPx() * 0.5f).coerceAtLeast(5f) // cap 24dp: smoothness wins over extreme radii
+            val r = (blurRadiusDp.toPx() * 0.5f).coerceAtLeast(5f)
             val effect = effRef[0] ?: BlurEffect(r, r, TileMode.Clamp).also { effRef[0] = it }
             blurLayer.renderEffect = effect
             onDrawBehind {
@@ -268,18 +279,24 @@ fun Modifier.ayxGlassBackdrop(
                     val topStrip = state.topBlurLayer
                     val bottomStrip = state.bottomBlurLayer
                     when {
-                        // Fast path: one shared half-res blurred strip for
-                        // every header piece / the Navi capsule. Drawing a
-                        // clipped slice is far cheaper than five separate
-                        // record+blur passes during scroll/swipe.
-                        topStrip != null && centerY <= state.topStripHeightPx + h -> {
+                        // Share only an identical-radius strip. In
+                        // particular, the Navi capsule and bottom
+                        // progressive overlay use the same original radius,
+                        // so the capsule needs no second blur pass. Header
+                        // pills keep their own original radius when it
+                        // differs from the top scroll-blur radius.
+                        topStrip != null &&
+                            abs(state.topBlurRadiusDp - blurRadiusDp.value) < 0.01f &&
+                            centerY <= state.topStripHeightPx + h -> {
                             clipRect(0f, 0f, w, h) {
                                 translate(left = state.originX - myPos[0], top = state.originY - myPos[1]) {
                                     scale(2f, 2f, Offset.Zero) { drawLayer(topStrip) }
                                 }
                             }
                         }
-                        bottomStrip != null && centerY >= state.bottomStartYPx - h -> {
+                        bottomStrip != null &&
+                            abs(state.bottomBlurRadiusDp - blurRadiusDp.value) < 0.01f &&
+                            centerY >= state.bottomStartYPx - h -> {
                             clipRect(0f, 0f, w, h) {
                                 translate(
                                     left = state.originX - myPos[0],
@@ -321,6 +338,7 @@ fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false): Modifier {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop != null &&
         AyxHeaderSettings.floating.value &&
+        AyxHeaderSettings.scrollBlur.value &&
         ChatStyle.headerBlurDp.value > 0
     val headerBlurDp = if (ChatStyle.headerBlurDp.value > 0) (ChatStyle.headerBlurDp.value + 6).dp else 0.dp
     val raw = ChatStyle.headerAlpha()
@@ -382,11 +400,13 @@ fun AyxDarkGlassCircle(
     enabled: Boolean = true,
     content: @Composable () -> Unit,
 ) {
+    val src = remember { MutableInteractionSource() }
     Box(
         modifier
+            .ayxPress(src, pressedScale = 0.93f)
             .size(size)
             .ayxDarkGlass(CircleShape)
-            .clickable(enabled = enabled, onClick = onClick),
+            .clickable(interactionSource = src, indication = null, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { content() }
 }
@@ -484,7 +504,8 @@ fun AyxFloatingHeader(
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier.fillMaxWidth().statusBarsPadding().displayCutoutPadding().padding(horizontal = 10.dp, vertical = 8.dp),
+        modifier.ayxAppear(risePx = 0f, initialScale = 1f)
+            .fillMaxWidth().statusBarsPadding().displayCutoutPadding().padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading()
@@ -494,16 +515,15 @@ fun AyxFloatingHeader(
 }
 
 /**
- * Top + bottom Gaussian backdrop strips (`Android 12+ RenderEffect`).
- * Records child content ONCE per frame, then records only the header/Navi
- * strips into shared half-resolution blurred layers. Glass pills sample
- * those layers, so there is no per-pill blur pass.
+ * Original single-pass top + bottom progressive Gaussian edge blur
+ * (`Android 12+ RenderEffect`). Records child content ONCE per frame, then
+ * crossfades blurred top (Header) and bottom (Navi) strips over the sharp
+ * content with the original gradient masks and radii.
  *
- * [overlayEdgeBlur] additionally crossfades the blurred strips over the
- * sharp content (progressive scroll blur, used by Settings previews). The
- * live Home/chat chrome turns it OFF: the pills themselves are frosted,
- * and overlaying a second blurred copy over sharp rows was both extra GPU
- * work and the doubled/ghosted text seen during tab swipes.
+ * The only internal change from the original is half-resolution strip
+ * recording (radius scaled by the same factor), which preserves the look
+ * at roughly one quarter of the strip raster cost. Any doubled text is
+ * therefore confined to the original top/bottom edge zones.
  */
 @Composable
 fun Modifier.ayxEdgeBlurs(
@@ -514,14 +534,16 @@ fun Modifier.ayxEdgeBlurs(
     bottomEnabled: Boolean = false,
     bottomMaxRadius: Dp = 0.dp,
     backdropState: AyxChromeBackdropState? = null,
+    backdropCaptureEnabled: Boolean = false,
     overlayEdgeBlur: Boolean = true,
 ): Modifier {
     val activeTop = topEnabled && topMaxRadius.value > 0f && topStripHeight.value > 0f
     val activeBot = bottomEnabled && bottomMaxRadius.value > 0f && bottomStripHeight.value > 0f
-    // Only capture content when a blurred strip will actually be sampled.
-    // (Previously a non-null backdropState forced a full-screen content
-    // record every frame even with every blur setting off.)
-    val needRecord = activeTop || activeBot
+    // Capture for an active original edge strip, or for an active pill
+    // backdrop when the edge radius itself is zero. A non-null
+    // backdropState alone must not force a full-screen record every frame
+    // when every blur setting is off.
+    val needRecord = activeTop || activeBot || (backdropState != null && backdropCaptureEnabled)
     if (!needRecord || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
     if (backdropState != null) {
         DisposableEffect(backdropState) {
@@ -553,11 +575,11 @@ fun Modifier.ayxEdgeBlurs(
         val tIntH = (tH * 0.5f).toInt().coerceAtLeast(1)
         val bIntH = (bH * 0.5f).toInt().coerceAtLeast(1)
         val topEffect = if (activeTop) {
-            val r = (minOf(topMaxRadius.value, 24f).dp.toPx() * 0.5f).coerceAtLeast(5f)
+            val r = (topMaxRadius.toPx() * 0.5f).coerceAtLeast(5f)
             topEffRef[0] ?: BlurEffect(r, r, TileMode.Clamp).also { topEffRef[0] = it }
         } else null
         val botEffect = if (activeBot) {
-            val r = (minOf(bottomMaxRadius.value, 24f).dp.toPx() * 0.5f).coerceAtLeast(5f)
+            val r = (bottomMaxRadius.toPx() * 0.5f).coerceAtLeast(5f)
             botEffRef[0] ?: BlurEffect(r, r, TileMode.Clamp).also { botEffRef[0] = it }
         } else null
         if (topEffect != null) topBlurred.renderEffect = topEffect
@@ -604,6 +626,8 @@ fun Modifier.ayxEdgeBlurs(
                 bottomBlur = if (hasBot) botBlurred else null,
                 topStripHeightPx = if (hasTop) tH else 0f,
                 bottomStartYPx = if (hasBot) botStartY else 0f,
+                topBlurRadiusDp = if (hasTop) topMaxRadius.value else 0f,
+                bottomBlurRadiusDp = if (hasBot) bottomMaxRadius.value else 0f,
             )
             drawLayer(content)
             if (overlayEdgeBlur && hasTop) {
@@ -634,15 +658,16 @@ fun Modifier.ayxTopBlur(
     enabled: Boolean,
     maxRadius: Dp,
     backdropState: AyxChromeBackdropState? = null,
+    backdropCaptureEnabled: Boolean = false,
     overlayEdgeBlur: Boolean = true,
-): Modifier =
-    ayxEdgeBlurs(
-        topStripHeight = stripHeight,
-        topEnabled = enabled,
-        topMaxRadius = maxRadius,
-        backdropState = backdropState,
-        overlayEdgeBlur = overlayEdgeBlur,
-    )
+): Modifier = ayxEdgeBlurs(
+    topStripHeight = stripHeight,
+    topEnabled = enabled,
+    topMaxRadius = maxRadius,
+    backdropState = backdropState,
+    backdropCaptureEnabled = backdropCaptureEnabled,
+    overlayEdgeBlur = overlayEdgeBlur,
+)
 
 @Composable
 fun Modifier.ayxBottomBlur(
@@ -650,18 +675,19 @@ fun Modifier.ayxBottomBlur(
     enabled: Boolean,
     maxRadius: Dp,
     backdropState: AyxChromeBackdropState? = null,
+    backdropCaptureEnabled: Boolean = false,
     overlayEdgeBlur: Boolean = true,
-): Modifier =
-    ayxEdgeBlurs(
-        topStripHeight = 0.dp,
-        topEnabled = false,
-        topMaxRadius = 0.dp,
-        bottomStripHeight = stripHeight,
-        bottomEnabled = enabled,
-        bottomMaxRadius = maxRadius,
-        backdropState = backdropState,
-        overlayEdgeBlur = overlayEdgeBlur,
-    )
+): Modifier = ayxEdgeBlurs(
+    topStripHeight = 0.dp,
+    topEnabled = false,
+    topMaxRadius = 0.dp,
+    bottomStripHeight = stripHeight,
+    bottomEnabled = enabled,
+    bottomMaxRadius = maxRadius,
+    backdropState = backdropState,
+    backdropCaptureEnabled = backdropCaptureEnabled,
+    overlayEdgeBlur = overlayEdgeBlur,
+)
 
 /**
  * Floating bottom navigation pill shared by Home screen and Settings preview.
@@ -678,6 +704,7 @@ fun AyxFloatingNaviBar(
     onOpenSettings: () -> Unit = {},
     selectedTab: Int = chatsPage,
     compactProgress: () -> Float = { 0f },
+    pagerPositionState: State<Float>? = null,
     modifier: Modifier = Modifier,
 ) {
     val navStyle by AyxNaviSettings.naviStyle
@@ -698,17 +725,23 @@ fun AyxFloatingNaviBar(
         scaleY = scale
         translationY = p * 4f
     }
+    // Real-time pager position (currentPage + offsetFraction) when the
+    // caller provides it. The indicator/icon scale read it in layout/draw
+    // phase, so a swipe moves the Navi in the same frame — no settled-page
+    // wait and no second spring chasing the pager. Settings previews have
+    // no pager, so they keep a spring between selected tabs.
+    val fallbackPositionState = animateFloatAsState(
+        targetValue = selectedTab.coerceIn(0, 2).toFloat(),
+        animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium),
+        label = "naviPillSlide",
+    )
+    val positionState: State<Float> = pagerPositionState ?: fallbackPositionState
+    val nearestTab by remember(positionState) {
+        derivedStateOf { positionState.value.roundToInt().coerceIn(0, 2) }
+    }
 
     if (navStyle == "new") {
-        val activeIdx = selectedTab.coerceIn(0, 2)
-        val indicatorOffset by animateDpAsState(
-            targetValue = (activeIdx * 76).dp,
-            animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium),
-            label = "naviPillSlide",
-        )
-        val tab0Scale by animateFloatAsState(if (activeIdx == 0) 1.08f else 0.96f, spring(stiffness = Spring.StiffnessMedium), label = "navTab0Pop")
-        val tab1Scale by animateFloatAsState(if (activeIdx == 1) 1.08f else 0.96f, spring(stiffness = Spring.StiffnessMedium), label = "navTab1Pop")
-        val tab2Scale by animateFloatAsState(if (activeIdx == 2) 1.08f else 0.96f, spring(stiffness = Spring.StiffnessMedium), label = "navTab2Pop")
+        val activeIdx = nearestTab
         val capsuleShape = RoundedCornerShape(31.dp)
         val tintAlpha = if (navBlurActive) minOf(pillAlpha, 0.56f) else pillAlpha
         Box(
@@ -747,7 +780,12 @@ fun AyxFloatingNaviBar(
             ) {
                 Box(
                     Modifier
-                        .offset(x = indicatorOffset)
+                        .offset {
+                            IntOffset(
+                                x = (positionState.value.coerceIn(0f, 2f) * 76.dp.toPx()).roundToInt(),
+                                y = 0,
+                            )
+                        }
                         .width(76.dp)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(25.dp))
@@ -767,11 +805,7 @@ fun AyxFloatingNaviBar(
                             .width(76.dp)
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(25.dp))
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = { onSelectPage(0) },
-                            ),
+                            .ayxPressClick(pressedScale = 0.96f, onClick = { onSelectPage(0) }),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
@@ -779,7 +813,12 @@ fun AyxFloatingNaviBar(
                             Icons.Filled.Home,
                             "Home",
                             tint = if (activeIdx == 0) selC else dimC,
-                            modifier = Modifier.size(21.dp).graphicsLayer { scaleX = tab0Scale; scaleY = tab0Scale },
+                            modifier = Modifier.size(21.dp).graphicsLayer {
+                                val proximity = (1f - abs(positionState.value - 0f)).coerceIn(0f, 1f)
+                                val s = 0.96f + 0.12f * proximity
+                                scaleX = s
+                                scaleY = s
+                            },
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
@@ -795,15 +834,14 @@ fun AyxFloatingNaviBar(
                             .width(76.dp)
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(25.dp))
-                            .pointerInput(Unit) {
-                                detectTapGestures(
-                                    onTap = { onSelectPage(1) },
-                                    onLongPress = {
-                                        navHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onStatusLongPress()
-                                    },
-                                )
-                            },
+                            .ayxPressClick(
+                                pressedScale = 0.96f,
+                                onClick = { onSelectPage(1) },
+                                onLongClick = {
+                                    navHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onStatusLongPress()
+                                },
+                            ),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
@@ -811,7 +849,12 @@ fun AyxFloatingNaviBar(
                             Icons.Filled.DonutLarge,
                             "Status",
                             tint = if (activeIdx == 1) selC else dimC,
-                            modifier = Modifier.size(21.dp).graphicsLayer { scaleX = tab1Scale; scaleY = tab1Scale },
+                            modifier = Modifier.size(21.dp).graphicsLayer {
+                                val proximity = (1f - abs(positionState.value - 1f)).coerceIn(0f, 1f)
+                                val s = 0.96f + 0.12f * proximity
+                                scaleX = s
+                                scaleY = s
+                            },
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
@@ -827,11 +870,7 @@ fun AyxFloatingNaviBar(
                             .width(76.dp)
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(25.dp))
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                onClick = onOpenSettings,
-                            ),
+                            .ayxPressClick(pressedScale = 0.96f, onClick = onOpenSettings),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center,
                     ) {
@@ -839,7 +878,12 @@ fun AyxFloatingNaviBar(
                             Icons.Filled.Settings,
                             "Settings",
                             tint = if (activeIdx == 2) selC else dimC,
-                            modifier = Modifier.size(21.dp).graphicsLayer { scaleX = tab2Scale; scaleY = tab2Scale },
+                            modifier = Modifier.size(21.dp).graphicsLayer {
+                                val proximity = (1f - abs(positionState.value - 2f)).coerceIn(0f, 1f)
+                                val s = 0.96f + 0.12f * proximity
+                                scaleX = s
+                                scaleY = s
+                            },
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
@@ -854,6 +898,7 @@ fun AyxFloatingNaviBar(
             }
         }
     } else {
+        val classicActiveIdx = nearestTab.coerceIn(0, 1)
         val classicShape = RoundedCornerShape(29.dp)
         val classicAlpha = if (navBlurActive) minOf(pillAlpha, 0.58f) else pillAlpha
         Box(
@@ -867,31 +912,40 @@ fun AyxFloatingNaviBar(
             Row(Modifier.padding(horizontal = 6.dp).height(58.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(
                     Modifier.width(104.dp).fillMaxHeight().clip(RoundedCornerShape(24.dp))
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onSelectPage(0) },
+                        .ayxPressClick(pressedScale = 0.97f, onClick = { onSelectPage(0) }),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    AyxIcon(Icons.Filled.Home, "Home", tint = if (chatsPage == 0) selC else dimC, modifier = Modifier.size(22.dp))
+                    AyxIcon(Icons.Filled.Home, "Home", tint = if (classicActiveIdx == 0) selC else dimC, modifier = Modifier.size(22.dp).graphicsLayer {
+                        val proximity = (1f - abs(positionState.value)).coerceIn(0f, 1f)
+                        val s = 0.96f + 0.10f * proximity
+                        scaleX = s
+                        scaleY = s
+                    })
                     Spacer(Modifier.height(2.dp))
-                    Text("Home", color = if (chatsPage == 0) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (chatsPage == 0) FontWeight.SemiBold else FontWeight.Normal)
+                    Text("Home", color = if (classicActiveIdx == 0) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (classicActiveIdx == 0) FontWeight.SemiBold else FontWeight.Normal)
                 }
                 Column(
                     Modifier.width(104.dp).fillMaxHeight().clip(RoundedCornerShape(24.dp))
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onTap = { onSelectPage(1) },
-                                onLongPress = {
-                                    navHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onStatusLongPress()
-                                },
-                            )
-                        },
+                        .ayxPressClick(
+                            pressedScale = 0.97f,
+                            onClick = { onSelectPage(1) },
+                            onLongClick = {
+                                navHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onStatusLongPress()
+                            },
+                        ),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
-                    AyxIcon(Icons.Filled.DonutLarge, "Status", tint = if (chatsPage == 1) selC else dimC, modifier = Modifier.size(22.dp))
+                    AyxIcon(Icons.Filled.DonutLarge, "Status", tint = if (classicActiveIdx == 1) selC else dimC, modifier = Modifier.size(22.dp).graphicsLayer {
+                        val proximity = (1f - abs(positionState.value - 1f)).coerceIn(0f, 1f)
+                        val s = 0.96f + 0.10f * proximity
+                        scaleX = s
+                        scaleY = s
+                    })
                     Spacer(Modifier.height(2.dp))
-                    Text("Status", color = if (chatsPage == 1) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (chatsPage == 1) FontWeight.SemiBold else FontWeight.Normal)
+                    Text("Status", color = if (classicActiveIdx == 1) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (classicActiveIdx == 1) FontWeight.SemiBold else FontWeight.Normal)
                 }
             }
         }
