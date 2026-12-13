@@ -5251,7 +5251,19 @@ app.post('/translatelines', async (req, res) => {
         const map2 = parseNumberedLines(rr2.text, batch.length)
         if (map2 && (!map || Object.keys(map2).length > Object.keys(map).length)) map = map2
       }
-      if (!map) { lastErr = 'unusable translation format'; continue }
+      if (!map) map = {}
+      // Ultimate fallback: any line still missing gets its own single-line
+      // call, so songs of ANY length always come back fully translated.
+      for (let i = 0; i < batch.length; i++) {
+        if (map[i] != null && String(map[i]).trim()) continue
+        if (!batch[i].trim()) { map[i] = batch[i]; continue }
+        const one = await completeLyrics([
+          { role: 'system', content: 'You translate song lyrics into ' + lang + '. Reply with ONLY the translation of the single line given, no numbering, no commentary.' },
+          { role: 'user', content: batch[i] },
+        ], { temperature: 0.2 })
+        if (one.text && String(one.text).trim()) map[i] = String(one.text).trim().split('\n')[0].trim()
+        else lastErr = one.error || 'unusable translation format'
+      }
       batch.forEach((l, i) => { if (map[i] != null && String(map[i]).trim()) { result[start + i] = map[i]; anyOk = true } })
     }
     if (!anyOk) return res.json({ ok: false, error: lastErr || 'failed' })
