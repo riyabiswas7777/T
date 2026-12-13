@@ -301,7 +301,7 @@ fun AyxSupportChatHeader(
                             leadingIcon = { AyxIcon(Icons.Filled.Campaign, null, tint = ayxGreen) },
                             onClick = { menu = false; onOpenAnnouncements() },
                         )
-                        DropdownMenuItem(
+                        if (!AyxSync.feedbackUnavailable.value) DropdownMenuItem(
                             text = { Text("Create ticket") },
                             leadingIcon = { AyxIcon(Icons.Filled.BugReport, null, tint = Color(0xFF4DD07A)) },
                             onClick = { menu = false; onOpenFeedback() },
@@ -396,7 +396,9 @@ fun AyxSupportChatScreen(
         if (uri != null) attachedUri = uri
     }
 
-    val timeline = remember(msgVersion) {
+    var timeline by remember { mutableStateOf<List<AyxTimelineBubble>>(emptyList()) }
+    LaunchedEffect(msgVersion) {
+        timeline = withContext(Dispatchers.IO) {
         val raw = AyxSync.cachedMessages(ctx)
         val out = ArrayList<AyxTimelineBubble>(raw.size * 2)
         for (m in raw) {
@@ -430,16 +432,20 @@ fun AyxSupportChatScreen(
             }
         }
         out.sortedByDescending { it.ts }
+        }
     }
 
+    // Live config on open + while open: feedback OFF must flip the
+    // composer to "Currently unavailable" without an app restart.
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
+            AyxSync.refreshConfigNow(ctx)
             AyxSync.markMessagesRead(ctx)
             NotificationHelper.cancelUpdates(ctx)
         }
         while (true) {
-            withContext(Dispatchers.IO) { AyxSync.foregroundSync(ctx) }
             delay(6_000L)
+            withContext(Dispatchers.IO) { AyxSync.foregroundSync(ctx, force = true) }
         }
     }
     LaunchedEffect(msgVersion) {
@@ -549,8 +555,25 @@ fun AyxSupportChatScreen(
                         ) { AyxIcon(Icons.Filled.KeyboardArrowDown, "jump to latest") }
                     }
 
-                    // Bottom floating composer matching ChatDetail identically
-                    Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+                    // Bottom floating composer matching ChatDetail identically.
+                    // Feedback OFF (live backend config) -> unavailable bar.
+                    if (AyxSync.feedbackUnavailable.value) {
+                        Box(
+                            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .clip(RoundedCornerShape(28.dp))
+                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+                                .padding(horizontal = 18.dp, vertical = 16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                "Currently unavailable",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    } else Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
                         val hasMedia = attachedUri != null
                         val expanded = hasMedia || draft.contains('\n') || draft.length > 26
                         LaunchedEffect(expanded) { if (fieldHadFocus) runCatching { fieldFocus.requestFocus() } }
@@ -583,9 +606,11 @@ fun AyxSupportChatScreen(
                                             draft = ""
                                             attachedUri = null
                                             runCatching { listState.animateScrollToItem(0) }
-                                        } else {
+                                        } else if (res.second != "feedback_unavailable") {
                                             onNotify(res.second)
                                         }
+                                        // feedback_unavailable: unavailable bar
+                                        // shows via AyxSync.feedbackUnavailable.
                                     }
                                 },
                                 enabled = canSend,
@@ -641,7 +666,11 @@ fun AyxSupportChatScreen(
                                 .then(if (inputAlpha < 0.95f) Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)) else Modifier),
                         ) {
                             attachedUri?.let { uri ->
-                                val (thumb, isVid) = remember(uri) { ayxLoadLocalUriThumb(ctx, uri) }
+                                var thumbState by remember(uri) { mutableStateOf<Pair<ImageBitmap?, Boolean>>(null to false) }
+                                LaunchedEffect(uri) {
+                                    thumbState = withContext(Dispatchers.IO) { ayxLoadLocalUriThumb(ctx, uri) }
+                                }
+                                val (thumb, isVid) = thumbState
                                 Box(
                                     Modifier
                                         .padding(start = 12.dp, top = 12.dp, end = 12.dp)
@@ -711,7 +740,10 @@ fun AyxSupportChatScreen(
                         autoPlay = true,
                     )
                 } else {
-                    val bmp = remember(file.absolutePath) { ayxLoadLocalFileThumb(file, false, maxEdge = 1600) }
+                    var bmp by remember(file.absolutePath) { mutableStateOf<ImageBitmap?>(null) }
+                    LaunchedEffect(file.absolutePath) {
+                        bmp = withContext(Dispatchers.IO) { ayxLoadLocalFileThumb(file, false, maxEdge = 1600) }
+                    }
                     if (bmp != null) {
                         Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                     }
@@ -898,6 +930,7 @@ fun FeedbackTicketScreen(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { AyxSync.refreshConfigNow(ctx) } }
 
     var issue by remember { mutableStateOf("") }
     var mediaUri by remember { mutableStateOf<Uri?>(null) }
@@ -909,6 +942,15 @@ fun FeedbackTicketScreen(
             mediaUri = uri
             errorMsg = ""
         }
+    }
+
+    if (AyxSync.feedbackUnavailable.value) {
+        StyledSurface(shape = uiShapeFor(26), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+            Text("Currently unavailable", modifier = Modifier.padding(22.dp),
+                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        return
     }
 
     StyledSurface(
@@ -1041,8 +1083,13 @@ fun FeedbackTicketScreen(
                     }
                 }
             } else {
-                val (thumb, isVid) = remember(currentUri) { ayxLoadLocalUriThumb(ctx, currentUri) }
-                val fileName = remember(currentUri) { ayxUriFileName(ctx, currentUri) }
+                var thumbState by remember(currentUri) { mutableStateOf<Pair<ImageBitmap?, Boolean>>(null to false) }
+                var fileName by remember(currentUri) { mutableStateOf("") }
+                LaunchedEffect(currentUri) {
+                    thumbState = withContext(Dispatchers.IO) { ayxLoadLocalUriThumb(ctx, currentUri) }
+                    fileName = withContext(Dispatchers.IO) { ayxUriFileName(ctx, currentUri) }
+                }
+                val (thumb, isVid) = thumbState
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Box(
                         Modifier
@@ -1109,6 +1156,8 @@ fun FeedbackTicketScreen(
                     mediaUri = null
                     Toast.makeText(ctx, "Ticket created", Toast.LENGTH_SHORT).show()
                     onTicketCreated()
+                } else if (res.second == "feedback_unavailable") {
+                    errorMsg = "Currently unavailable"
                 } else {
                     errorMsg = res.second
                     Toast.makeText(ctx, res.second, Toast.LENGTH_SHORT).show()
@@ -1146,7 +1195,10 @@ fun AyxAnnouncementsScreen(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val anns = remember(annVersion) { AyxSync.cachedAnnouncements(ctx) }
+    var anns by remember { mutableStateOf<List<AyxSync.AdminAnnouncement>>(emptyList()) }
+    LaunchedEffect(annVersion) {
+        anns = withContext(Dispatchers.IO) { AyxSync.cachedAnnouncements(ctx) }
+    }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {

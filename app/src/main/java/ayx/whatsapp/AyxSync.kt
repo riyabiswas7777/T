@@ -40,6 +40,11 @@ object AyxSync {
     val statusesVersion = mutableStateOf(0)
     /** Bumps whenever backend app_config (DP/about/support/feedback) changes. */
     val configVersion = mutableStateOf(0)
+    /** True when backend says feedback is OFF (config or feedback_unavailable). */
+    val feedbackUnavailable = mutableStateOf(false)
+    @Volatile private var cachedConfig: AppConfig? = null
+    @Volatile private var cachedConfigLoaded = false
+    private val configBitmapCache = HashMap<String, ImageBitmap>()
     /** Message-button prefill: status viewer sets it, AyX chat consumes it. */
     val pendingChatDraft = mutableStateOf<String?>(null)
     val announcementsVersion = mutableStateOf(0)
@@ -174,10 +179,19 @@ object AyxSync {
     data class SupportConfig(
         val upiId: String, val upiName: String, val qrUrl: String,
         val crypto: List<SupportCrypto>, val email: String, val note: String,
+        val binanceUrl: String = "",
+    )
+    data class LinksConfig(
+        val instagram: String = "", val telegram: String = "",
+        val website: String = "", val privacyPolicy: String = "",
+    )
+    data class AboutConfig(
+        val title: String = "", val subtitle: String = "", val body: String = "",
     )
     data class AppConfig(
         val dpUrl: String, val aboutUrl: String, val feedbackEnabled: Boolean,
         val support: SupportConfig?, val version: String,
+        val links: LinksConfig? = null, val about: AboutConfig? = null,
     )
 
     private fun appConfigFile(ctx: Context): File = File(storeDir(ctx), "app_config.json")
@@ -185,13 +199,25 @@ object AyxSync {
 
     /** Last backend app_config, or null if the backend never sent one. */
     fun appConfig(ctx: Context): AppConfig? {
+        if (cachedConfigLoaded) return cachedConfig
         val f = appConfigFile(ctx.applicationContext)
-        if (!f.exists()) return null
-        return try {
+        val cfg = if (!f.exists()) null else try {
             val root = JSONObject(f.readText())
-            val o = root.optJSONObject("config") ?: return null
-            parseAppConfig(o)
+            root.optJSONObject("config")?.let { parseAppConfig(it) }
         } catch (_: Exception) { null }
+        cachedConfig = cfg
+        cachedConfigLoaded = true
+        if (cfg != null) runOnMain { feedbackUnavailable.value = !cfg.feedbackEnabled }
+        return cfg
+    }
+
+    /** Force a fresh sync now (live config); call off main thread. */
+    fun refreshConfigNow(ctx: Context): Boolean = syncNow(ctx)
+
+    /** Non-blocking fresh config fetch for screen-open hooks. */
+    fun refreshConfigAsync(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        Thread { runCatching { syncNow(appCtx) } }.start()
     }
 
     private fun parseAppConfig(o: JSONObject): AppConfig {
@@ -213,9 +239,25 @@ object AyxSync {
                     upiId = cleanStr(it, "upi_id"), upiName = cleanStr(it, "upi_name"),
                     qrUrl = cleanStr(it, "qr_url"), crypto = crypto,
                     email = cleanStr(it, "email"), note = cleanStr(it, "note"),
+                    binanceUrl = cleanStr(it, "binance_url"),
                 )
             },
             version = cleanStr(o, "version"),
+            links = o.optJSONObject("links")?.let {
+                LinksConfig(
+                    instagram = cleanStr(it, "instagram"),
+                    telegram = cleanStr(it, "telegram"),
+                    website = cleanStr(it, "website"),
+                    privacyPolicy = cleanStr(it, "privacy_policy"),
+                )
+            },
+            about = o.optJSONObject("about")?.let {
+                AboutConfig(
+                    title = cleanStr(it, "title"),
+                    subtitle = cleanStr(it, "subtitle"),
+                    body = cleanStr(it, "body"),
+                )
+            },
         )
     }
 
@@ -227,9 +269,23 @@ object AyxSync {
         return if (f.exists() && f.length() > 0L) f else null
     }
 
-    fun configImageBitmap(ctx: Context, name: String): ImageBitmap? {
+    fun configImageBitmap(ctx: Context, name: String, maxEdge: Int = 1024): ImageBitmap? {
         val f = configImageFileOrNull(ctx, name) ?: return null
-        return runCatching { BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() }.getOrNull()
+        val key = "$name:${f.lastModified()}:${f.length()}:$maxEdge"
+        synchronized(configBitmapCache) { configBitmapCache[key]?.let { return it } }
+        val bmp = runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.absolutePath, bounds)
+            var ss = 1
+            while (bounds.outWidth / ss > maxEdge || bounds.outHeight / ss > maxEdge) ss *= 2
+            BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = ss })
+                ?.asImageBitmap()
+        }.getOrNull() ?: return null
+        synchronized(configBitmapCache) {
+            if (configBitmapCache.size > 8) configBitmapCache.clear()
+            configBitmapCache[key] = bmp
+        }
+        return bmp
     }
 
     /**
@@ -266,8 +322,12 @@ object AyxSync {
             val tmp = File(f.parentFile, f.name + ".tmp")
             tmp.writeText(wrapper.toString())
             if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+            cachedConfig = cfg
+            cachedConfigLoaded = true
+            runOnMain { feedbackUnavailable.value = !cfg.feedbackEnabled }
             if (changed || imagesChanged) {
                 synchronized(avatarLock) { cachedAdminBmp = null; cachedAdminImgBmp = null }
+                synchronized(configBitmapCache) { configBitmapCache.clear() }
                 bumpVersion(configVersion)
             }
         } catch (_: Exception) {
@@ -468,9 +528,15 @@ object AyxSync {
         return out.sortedByDescending { it.publishedAt }
     }
 
-    /** Cached user <-> admin message thread. */
+    @Volatile private var cachedMsgs: List<UserMessageItem>? = null
+    @Volatile private var cachedMsgsStamp: String = ""
+
+    /** Cached user <-> admin message thread (parsed-list cache by file stamp). */
     fun cachedMessages(ctx: Context): List<UserMessageItem> {
-        val arr = readJsonArray(messagesFile(ctx))
+        val mf = messagesFile(ctx)
+        val stamp = "${mf.lastModified()}:${mf.length()}"
+        cachedMsgs?.let { if (stamp == cachedMsgsStamp) return it }
+        val arr = readJsonArray(mf)
         val out = ArrayList<UserMessageItem>()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
@@ -510,7 +576,10 @@ object AyxSync {
                 )
             )
         }
-        return out.sortedBy { it.createdAt }
+        val sorted = out.sortedBy { it.createdAt }
+        cachedMsgs = sorted
+        cachedMsgsStamp = stamp
+        return sorted
     }
 
     /** Pull user's own messages + admin replies now (call off main thread). */
@@ -552,12 +621,18 @@ object AyxSync {
 
     fun markMessagesRead(ctx: Context) {
         val appCtx = ctx.applicationContext
+        val prefs = ayxInstallPrefs(appCtx, PREFS)
+        val prev = prefs.getLong(KEY_LAST_READ_REPLY_MS, 0L)
         val maxReply = cachedMessages(appCtx)
             .flatMap { it.replies }
             .maxOfOrNull { it.createdAt } ?: 0L
         val mark = maxOf(System.currentTimeMillis(), maxReply)
-        ayxInstallPrefs(appCtx, PREFS).edit().putLong(KEY_LAST_READ_REPLY_MS, mark).apply()
-        bumpVersion(messagesVersion)
+        if (mark <= prev) return
+        prefs.edit().putLong(KEY_LAST_READ_REPLY_MS, mark).apply()
+        // No messagesVersion bump here: bumping on every read re-triggered
+        // the chat's LaunchedEffect(msgVersion) -> markMessagesRead loop,
+        // reparsing the whole thread on the main thread (chat open lag).
+        // Unread badges recompute on the next real message sync.
     }
 
     /**
@@ -581,6 +656,14 @@ object AyxSync {
 
         if (trimmed.isEmpty() && mediaUri == null) {
             return false to "Write a message or pick an image/video"
+        }
+
+        // Live feedback gate: fresh config first, so an admin-side OFF
+        // takes effect immediately instead of creating a ticket.
+        runCatching { syncNow(appCtx) }
+        if (appConfig(appCtx)?.feedbackEnabled == false) {
+            runOnMain { feedbackUnavailable.value = true }
+            return false to "feedback_unavailable"
         }
 
         var tmpFile: File? = null
@@ -614,6 +697,11 @@ object AyxSync {
             val errCode = result.second
             val respBody = result.third
             if (code !in 200..299) {
+                if (errCode == "feedback_unavailable" ||
+                    (respBody?.contains("feedback_unavailable") == true)) {
+                    runOnMain { feedbackUnavailable.value = true }
+                    return false to "feedback_unavailable"
+                }
                 val errMsg = respBody?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("{") }
                 val hint = when {
                     mediaUri != null && code == 422 && errCode == "validation_error" && errMsg == "Validation failed." ->

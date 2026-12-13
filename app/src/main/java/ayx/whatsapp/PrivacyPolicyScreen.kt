@@ -12,7 +12,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -24,6 +28,25 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun PrivacyGate(onAgree: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val ctx = LocalContext.current
+    // Live backend links on first start; empty = button gone.
+    var links by remember { mutableStateOf<AyxSync.LinksConfig?>(null) }
+    var configKnown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        AyxSync.refreshConfigAsync(ctx)
+        // Poll briefly for the fresh config to land.
+        repeat(20) {
+            val cfg = AyxSync.appConfig(ctx)
+            if (cfg != null) { links = cfg.links; configKnown = true; return@LaunchedEffect }
+            kotlinx.coroutines.delay(500)
+        }
+    }
+    fun openLink(url: String) {
+        if (url.isBlank()) return
+        runCatching {
+            ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+        }
+    }
     Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
             Column(
@@ -47,6 +70,18 @@ fun PrivacyGate(onAgree: () -> Unit) {
                 }
                 StyledSurface(modifier = Modifier.fillMaxWidth(), shape = uiShapeFor(20), color = colors.surfaceContainerLow) {
                     PrivacyPolicyBody(Modifier.fillMaxWidth().padding(20.dp))
+                }
+                val ig = if (configKnown) links?.instagram ?: "" else AyxHere.igUrl
+                val tg = if (configKnown) links?.telegram ?: "" else AyxHere.tgUrl
+                val web = if (configKnown) links?.website ?: "" else AyxHere.webUrl
+                val priv = links?.privacyPolicy ?: ""
+                if (ig.isNotEmpty() || tg.isNotEmpty() || web.isNotEmpty() || priv.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (ig.isNotEmpty()) Button(onClick = { openLink(ig) }, shape = uiShapeFor(14)) { Text("Instagram") }
+                        if (tg.isNotEmpty()) Button(onClick = { openLink(tg) }, shape = uiShapeFor(14)) { Text("Telegram") }
+                        if (web.isNotEmpty()) Button(onClick = { openLink(web) }, shape = uiShapeFor(14)) { Text("Website") }
+                        if (priv.isNotEmpty()) Button(onClick = { openLink(priv) }, shape = uiShapeFor(14)) { Text("Privacy Policy") }
+                    }
                 }
             }
             HorizontalDivider(color = colors.outlineVariant)

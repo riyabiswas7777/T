@@ -675,7 +675,8 @@ open class MainActivity : FragmentActivity() {
         // use, not only at cold start (60s throttle inside the helper).
         if (AyxIntegrity.ok(this)) {
             ayxForegroundHeartbeat()
-            AyxSync.foregroundSync(this)
+            // Live app_config on every resume (feedback/links/support).
+            AyxSync.foregroundSync(this, force = true)
         }
         // v308: no foreground service, so Android may have frozen the
         // process (and the WhatsApp socket) in background. On every return
@@ -7830,6 +7831,7 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
     onPickWallpaper: () -> Unit, onRemoveWallpaper: () -> Unit, onPickPhoto: () -> Unit,
     dpCache: MutableMap<String, ImageBitmap?>, messages: List<GatewayClient.Msg>,
     onOpenAyxChat: () -> Unit = {}) {
+    LaunchedEffect(page) { AyxSync.refreshConfigAsync(ctx) }
     // back arrow + title live in the top app bar; sub-pages have no second arrow
     // v190 (A): no inner AnimatedContent here — the outer AyxAnimatedScreen
     // already animates on settingsPage (its key includes it), so a second
@@ -7856,7 +7858,7 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
             "textanim" -> SettingsSubPage { TextAnimationSettings() }
             "msgmotion" -> SettingsSubPage { MessageMotionSettingsPage() }
             "iconstyle" -> SettingsSubPage { IconStyleSettingsPage() }
-            "feedback" -> if (AyxSync.feedbackEnabled(ctx)) SettingsSubPage { FeedbackTicketScreen(onTicketCreated = onOpenAyxChat, onOpenExistingChat = onOpenAyxChat) }
+            "feedback" -> if (!AyxSync.feedbackUnavailable.value && AyxSync.feedbackEnabled(ctx)) SettingsSubPage { FeedbackTicketScreen(onTicketCreated = onOpenAyxChat, onOpenExistingChat = onOpenAyxChat) }
                 else SettingsHome(status) { onPage(it) }
             "about" -> SettingsSubPage { AboutSettings(ctx, onLogout) }
             "sync" -> SettingsSubPage { DriveBackupSection() }
@@ -7929,7 +7931,7 @@ private fun SettingsHome(
                     UiDivider()
                     SettingsHomeRow(Icons.Filled.Share, CAT_AUTOREPLY, "Broadcast", "Send bulk messages via JSON with timer") { onOpen("broadcast") }
                     UiDivider()
-                    if (AyxSync.configVersion.value >= 0 && AyxSync.feedbackEnabled(androidx.compose.ui.platform.LocalContext.current)) {
+                    if (AyxSync.configVersion.value >= 0 && !AyxSync.feedbackUnavailable.value && AyxSync.feedbackEnabled(androidx.compose.ui.platform.LocalContext.current)) {
                         SettingsHomeRow(Icons.Filled.BugReport, CAT_SUPPORT, "Feedback", "Upload screenshot and report an issue to AyX") { onOpen("feedback") }
                         UiDivider()
                     }
@@ -11164,6 +11166,7 @@ private fun openMail(ctx: Context, email: String) {
 // and QR codes are generated at runtime, so nothing is plainly visible in a decompile/re-mod. =====
 @Composable
 private fun SupportSettings(ctx: Context) {
+    LaunchedEffect(Unit) { AyxSync.refreshConfigAsync(ctx) }
     val clip = LocalClipboardManager.current
     fun copy(v: String) { clip.setText(AnnotatedString(v)); Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show() }
 
@@ -11172,7 +11175,8 @@ private fun SupportSettings(ctx: Context) {
     val cfgVer = AyxSync.configVersion.value
     val backendSupport = remember(cfgVer) { AyxSync.appConfig(ctx)?.support }
     if (backendSupport != null && (backendSupport.upiId.isNotEmpty() || backendSupport.crypto.isNotEmpty())) {
-        Text(backendSupport.note.ifEmpty { "Your support keeps AyX free and updated ❤️" },
+        Text(backendSupport.note.replace(Regex("(?i)binance\s*:\s*https?://\S+"), "").trim()
+            .ifEmpty { "Your support keeps AyX free and updated ❤️" },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
         if (backendSupport.upiId.isNotEmpty()) {
@@ -11195,8 +11199,10 @@ private fun SupportSettings(ctx: Context) {
                 PayCard(c.label, "Tap copy to copy the address", c.address, c.address, onCopy = { copy(c.address) })
             }
         }
-        if (backendSupport.email.isNotEmpty()) {
-            LinkRow(Icons.Filled.Email, IOS_BLUE, backendSupport.email, "Email") { openMail(ctx, backendSupport.email) }
+        if (backendSupport.binanceUrl.isNotEmpty()) {
+            LinkRowSlot({ BinanceGlyph(21.dp) }, "Binance", "Pay directly via Binance") {
+                openUrl(ctx, backendSupport.binanceUrl)
+            }
         }
         Spacer(Modifier.height(8.dp))
         Text(AyxHere.builtBy,
@@ -11228,7 +11234,7 @@ private fun SupportSettings(ctx: Context) {
 
     StyledSurface(onClick = { openUrl(ctx, binUrl) }, shape = uiShapeFor(16), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(14.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconChip(Icons.Filled.Bolt, WARN_AMBER)
+            Box(Modifier.size(40.dp).clip(uiShapeFor(12)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)), contentAlignment = Alignment.Center) { BinanceGlyph(21.dp) }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
                 Text("Binance — Pay directly", style = MaterialTheme.typography.bodyLarge)
@@ -11305,6 +11311,26 @@ private fun LinkRowSlot(leading: @Composable () -> Unit, title: String, sub: Str
     }
 }
 
+// Binance mark: yellow diamond cluster (center + 4 corners), simplified.
+@Composable
+private fun BinanceGlyph(size: androidx.compose.ui.unit.Dp) {
+    val yellow = Color(0xFFF0B90B)
+    Canvas(Modifier.size(size)) {
+        val s = this.size.minDimension
+        fun diamond(cx: Float, cy: Float, r: Float) {
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(cx, cy - r); lineTo(cx + r, cy); lineTo(cx, cy + r); lineTo(cx - r, cy); close()
+            }
+            drawPath(path, yellow)
+        }
+        diamond(s * 0.50f, s * 0.50f, s * 0.20f)
+        diamond(s * 0.50f, s * 0.13f, s * 0.13f)
+        diamond(s * 0.50f, s * 0.87f, s * 0.13f)
+        diamond(s * 0.13f, s * 0.50f, s * 0.13f)
+        diamond(s * 0.87f, s * 0.50f, s * 0.13f)
+    }
+}
+
 // The real Instagram mark: rounded-square + lens + corner dot, in the brand gradient.
 @Composable
 private fun InstagramGlyph(size: androidx.compose.ui.unit.Dp) {
@@ -11347,19 +11373,22 @@ private fun TelegramGlyph(size: androidx.compose.ui.unit.Dp) {
 
 @Composable
 private fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
+    LaunchedEffect(Unit) { AyxSync.refreshConfigAsync(ctx) }
     val ver = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "" }
     var confirm by remember { mutableStateOf(false) }
     var showPrivacy by remember { mutableStateOf(false) }
     val cfgVer = AyxSync.configVersion.value
+    val backendCfg = remember(cfgVer) { AyxSync.appConfig(ctx) }
     val backendArt = remember(cfgVer) { AyxSync.configImageBitmap(ctx, "about") }
     val artId = remember { ctx.resources.getIdentifier("about_art", "drawable", ctx.packageName) }
     val art = backendArt ?: remember(artId) { if (artId != 0) runCatching { BitmapFactory.decodeResource(ctx.resources, artId)?.asImageBitmap() }.getOrNull() else null }
 
     StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(APP_NAME, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Text("Version" + " " + ver, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("The WhatsApp gateway runs on your phone. See Privacy Policy below for the data AyX and optional services receive.",
+            Text(backendCfg?.about?.title?.ifEmpty { APP_NAME } ?: APP_NAME, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(backendCfg?.about?.subtitle?.ifEmpty { "Version $ver" } ?: "Version $ver", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(backendCfg?.about?.body?.ifEmpty { "The WhatsApp gateway runs on your phone. See Privacy Policy below for the data AyX and optional services receive." }
+                ?: "The WhatsApp gateway runs on your phone. See Privacy Policy below for the data AyX and optional services receive.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -11372,15 +11401,27 @@ private fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
         }
     }
 
-    Text("CONNECT", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
-    LinkRowSlot({ InstagramGlyph(21.dp) }, AyxHere.igLabel, "Instagram") { openUrl(ctx, AyxHere.igUrl) }
-    LinkRowSlot({ TelegramGlyph(21.dp) }, AyxHere.tgLabel, "Telegram") { openUrl(ctx, AyxHere.tgUrl) }
-
-    LinkRow(Icons.Filled.Email, IOS_BLUE, "support@imayx.in", "Email") { openMail(ctx, "support@imayx.in") }
-    LinkRow(Icons.Filled.Language, CAT_WALLPAPER, "Website", "Personal site") { openUrl(ctx, AyxHere.webUrl) }
+    // Dynamic links: backend links win; empty = button gone, enabled
+    // ones keep order. Hardcoded fallback only if config never arrived.
+    val links = backendCfg?.links
+    val igUrl = if (links != null) links.instagram else AyxHere.igUrl
+    val tgUrl = if (links != null) links.telegram else AyxHere.tgUrl
+    val webLink = if (links != null) links.website else AyxHere.webUrl
+    val privacyLink = links?.privacyPolicy ?: ""
+    if (igUrl.isNotEmpty() || tgUrl.isNotEmpty() || webLink.isNotEmpty()) {
+        Text("CONNECT", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
+        if (igUrl.isNotEmpty())
+            LinkRowSlot({ InstagramGlyph(21.dp) }, AyxHere.igLabel, "Instagram") { openUrl(ctx, igUrl) }
+        if (tgUrl.isNotEmpty())
+            LinkRowSlot({ TelegramGlyph(21.dp) }, AyxHere.tgLabel, "Telegram") { openUrl(ctx, tgUrl) }
+        if (webLink.isNotEmpty())
+            LinkRow(Icons.Filled.Language, CAT_WALLPAPER, "Website", "Personal site") { openUrl(ctx, webLink) }
+    }
 
     Text("LEGAL", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
-    LinkRow(Icons.Filled.Shield, AYX_GREEN, "Privacy Policy", "How your data is handled") { showPrivacy = true }
+    LinkRow(Icons.Filled.Shield, AYX_GREEN, "Privacy Policy", "How your data is handled") {
+        if (privacyLink.isNotEmpty()) openUrl(ctx, privacyLink) else showPrivacy = true
+    }
 
     Text("ACCOUNT", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
     OutlinedButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth(),
