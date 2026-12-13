@@ -1994,9 +1994,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             NotificationHelper.cancelUpdates(ctx)
             return
         }
-        // Groups: persist the read marker too — the group badge is counted
-        // locally from messages newer than it (see GroupReadStore).
-        if (jid.endsWith("@g.us")) GroupReadStore.markRead(jid, System.currentTimeMillis())
+        // Persist the read marker for EVERY chat (groups + 1:1) — in
+        // single-tick mode the server never gets a read receipt, so its
+        // unreadCount comes back after restart; the persisted marker is
+        // what keeps the badge cleared and stops re-notification.
+        GroupReadStore.markRead(jid, System.currentTimeMillis())
         scope.launch { runCatching { GatewayClient.markRead(jid) } }
     }
     // Opening a chat marks it read (covers every open path: tap, locked-chat
@@ -5216,7 +5218,7 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
                             marker > 0 -> maxOf(serverUnread, entry.msgs.count { m -> !m.fromMe && m.ts > marker })
                             else -> serverUnread
                         }
-                    } else if ((clearedUnread[entry.jid] ?: 0L) >= entry.lastTs && entry.lastTs > 0) 0 else serverUnread
+                    } else if (maxOf(clearedUnread[entry.jid] ?: 0L, GroupReadStore.marker(entry.jid)) >= entry.lastTs && entry.lastTs > 0) 0 else serverUnread
                     val msgPrev = entry.lastMsg?.let { chatPreview(it, entry.isGroup) }
                     val infoPrev = entry.info?.let { chatInfoPreview(it) }?.takeIf { it.isNotEmpty() }
                     val preview = when {
@@ -8362,18 +8364,21 @@ private fun SingleTickGuideDialog(onDismiss: () -> Unit) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        "Step 2 — If double ticks still show, add DNS:",
+                        "Step 2 — If double ticks still show, add a proxy inside original WhatsApp:",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "1. Open phone Settings\n" +
-                            "2. Tap Network & internet\n" +
-                            "3. Tap Private DNS\n" +
-                            "4. Select Private DNS provider hostname\n" +
-                            "5. Type the DNS below and tap Save\n" +
-                            "6. Force stop original WhatsApp again (Step 1)\n" +
-                            "7. Open WhatsAyX and test — only 1 tick should show",
+                        "1. Open original WhatsApp\n" +
+                            "2. Tap Settings (bottom right / ⋮ menu)\n" +
+                            "3. Tap Storage and data\n" +
+                            "4. Tap Proxy\n" +
+                            "5. Turn ON \"Use proxy\"\n" +
+                            "6. In Proxy host, type the address below\n" +
+                            "7. Tap Save\n" +
+                            "8. Original WhatsApp will go offline — it can no longer send delivered/read ticks\n" +
+                            "9. Force stop original WhatsApp again (Step 1)\n" +
+                            "10. Open WhatsAyX and test — only 1 tick should show",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -8384,19 +8389,19 @@ private fun SingleTickGuideDialog(onDismiss: () -> Unit) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "one.one.one.one",
+                            "1.1.1.1",
                             style = MaterialTheme.typography.bodyLarge,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f),
                         )
                         FilledTonalButton(onClick = {
                             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-                            cm.setPrimaryClip(android.content.ClipData.newPlainText("dns", "one.one.one.one"))
-                            Toast.makeText(ctx, "DNS copied", Toast.LENGTH_SHORT).show()
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("proxy", "1.1.1.1"))
+                            Toast.makeText(ctx, "Proxy host copied", Toast.LENGTH_SHORT).show()
                         }) { Text("Copy") }
                     }
                     Text(
-                        "Note: If you open the original WhatsApp again, double ticks can come back. Keep the original WhatsApp closed while you want single tick.",
+                        "Note: This is inside original WhatsApp's own settings — not your phone settings. If you open original WhatsApp again without the proxy, double ticks can come back. Keep the proxy ON and original WhatsApp closed while you want single tick.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -8407,21 +8412,62 @@ private fun SingleTickGuideDialog(onDismiss: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = {
-                        runCatching {
-                            ctx.startActivity(
-                                Intent("android.settings.PRIVATE_DNS_SETTINGS")
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            )
-                        }.onFailure {
-                            runCatching {
-                                ctx.startActivity(
-                                    Intent(Settings.ACTION_WIRELESS_SETTINGS)
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }
-                        }
-                    }) { Text("Open DNS Settings") }
+                    FilledTonalButton(onClick = onDismiss) { Text("Got it") }
+                }
+            }
+        }
+    }
+}
+
+/** Guide shown when Freeze last seen is switched ON (English). */
+@Composable
+private fun FreezeLastSeenGuideDialog(onDismiss: () -> Unit) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = uiShapeFor(28),
+            color = dialogBg(),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(horizontal = 22.dp, vertical = 20.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(40.dp).clip(CircleShape)
+                            .background(Color(0xFFFF7EB6).copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) { AyxIcon(Icons.Filled.CloudOff, null, tint = Color(0xFFFF7EB6)) }
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        "Keep Freeze Last Seen ON",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Your last seen is now frozen — nobody can see when you were last online, and you never show as online.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        "Keep this setting ON: your last seen stays frozen only while Freeze Last Seen is ON. If you turn it OFF, your real last seen will start showing again.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "Everyone else's online and last seen will still show to you as normal — only your own presence is hidden.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(18.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     FilledTonalButton(onClick = onDismiss) { Text("Got it") }
                 }
             }
@@ -8448,7 +8494,12 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
     }
     SettingsGroup("Online & Privacy") {
         SettingRow(Icons.Filled.Bolt, CAT_GENERAL, "Always online", "Keep showing online", settings.alwaysOnline) { onToggle(JSONObject().put("alwaysOnline", it)) }
-        SettingRow(Icons.Filled.CloudOff, Color(0xFFFF7EB6), "Freeze last seen", "Never broadcast online (overrides Always online)", settings.stayOffline) { onToggle(JSONObject().put("stayOffline", it)) }
+        var showFreezeGuide by remember { mutableStateOf(false) }
+        SettingRow(Icons.Filled.CloudOff, Color(0xFFFF7EB6), "Freeze last seen", "Your last seen stays frozen and you never show online — everyone's last seen still shows to you", settings.stayOffline) {
+            onToggle(JSONObject().put("stayOffline", it))
+            if (it) showFreezeGuide = true
+        }
+        if (showFreezeGuide) FreezeLastSeenGuideDialog { showFreezeGuide = false }
         SettingRow(Icons.Filled.Bolt, Color(0xFF4DD0C4), "Human-like presence", "For each AI reply: read it, come online + type, reply, then go back offline", settings.aiPresenceFlow) { onToggle(JSONObject().put("aiPresenceFlow", it)) }
         SettingRow(Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), "Hide status view", "Don't show senders you saw their status", settings.hideStatusRead) { onToggle(JSONObject().put("hideStatusRead", it)) }
         // Single tick mode: gateway stops every delivered/read receipt (even

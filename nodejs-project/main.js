@@ -2083,7 +2083,7 @@ function remember(id, entry) {
     }
     saveMessagesDebounced()
     touchChat(entry.chat, { lastTs: entry.ts || 0, lastText: entry.text || '', lastFromMe: !!entry.fromMe, lastMediaType: (entry.media && entry.media.type) || '', ...(peerName ? { name: peerName } : {}), ...(entry.chatName ? { chatName: entry.chatName } : {}) })
-    return
+    return false   // already known — caller must NOT re-notify
   }
   if (id) {
     entry.id = id
@@ -2095,6 +2095,7 @@ function remember(id, entry) {
   if (msgLog.length > 3000) msgLog = msgLog.slice(0, 3000)
   touchChat(entry.chat, { lastTs: entry.ts || 0, lastText: entry.text || '', lastFromMe: !!entry.fromMe, lastMediaType: (entry.media && entry.media.type) || '', ...(peerName ? { name: peerName } : {}), ...(entry.chatName ? { chatName: entry.chatName } : {}) })
   saveMessagesDebounced()
+  return true   // brand-new message
 }
 
 let isForeground = false
@@ -2162,7 +2163,9 @@ async function subscribeRecentPresence(limit = 40) {
 setInterval(() => {
   try {
     if (!sock || status.connection !== 'open') return
-    if (!isForeground && !settings.alwaysOnline) return
+    // Freeze last seen ON: keep subscribing even in background so
+    // everyone's online/last seen stays visible to the user.
+    if (!isForeground && !settings.alwaysOnline && !settings.stayOffline) return
     const now = Date.now()
     const targets = [...chatMap.values()]
       .filter(c => c && c.jid && (String(c.jid).endsWith('@s.whatsapp.net') || String(c.jid).endsWith('@lid')))
@@ -2220,7 +2223,16 @@ function handleConnUpdate(u) {
     log('CONNECTED as', status.me)
     _retry = 0
     presenceSubscribed.clear()   // re-subscribe presence on the fresh socket
-    presences.clear()            // clear stale 'available' states across reconnects
+    // Keep lastSeen across reconnects (freeze-last-seen: while we stay
+    // 'unavailable' the server may not re-send contacts' last seen, so
+    // wiping it here made everyone's last seen vanish). Only stale
+    // 'available'/'composing' states downgrade to unavailable.
+    for (const rec of presences.values()) {
+      if (rec && rec.presence !== 'unavailable') {
+        if (!rec.lastSeen && rec.presence === 'available') rec.lastSeen = Math.floor(Date.now() / 1000)
+        rec.presence = 'unavailable'
+      }
+    }
     _presenceSubCount = 0
     // No gateway-side outbox flush: the app's SendQueue owns the queue
     // (see note above) and flushes on its own poll loop.
@@ -2720,10 +2732,14 @@ async function handleMessagesBatch({ messages, type }) {
       }
 
       // store EVERY message (both directions) for anti-delete + history
-      remember(id, entry)
+      const isNewMsg = remember(id, entry)
       // v307: push the notification event NOW — before the auto-read /
       // auto-reply / AI work below, which must never delay it.
-      if (!fromMe) emitNotifEvent(entry)
+      // Single-tick fix: with no delivered/read receipt the server
+      // REDELIVERS the same message on every reconnect — remember()
+      // dedupes it, and only a brand-new message may notify, so a
+      // message already read in the app never re-notifies on restart.
+      if (!fromMe && isNewMsg) emitNotifEvent(entry)
       if (id) storeRaw(id, msg.key, msg.message)   // A+: unified 2000 cap (was 400 here)
 
       // auto-read + auto-reply: only incoming personal chats
@@ -5366,6 +5382,9 @@ app.post('/settings', (req, res) => {
   if (typeof b.ayxShareMsg === 'string' && b.ayxShareMsg.trim()) settings.ayxShareMsg = b.ayxShareMsg.trim()
   saveSettings(); applyPresence()
   if (settings.stayOffline !== prevStayOffline) {
+    // Force fresh subscriptions so contacts' online/last seen refills
+    // immediately — freeze only hides OUR presence, never theirs.
+    presenceSubscribed.clear()
     setTimeout(() => { subscribeRecentPresence(40).catch(() => {}) }, 250)
   }
   res.json(redactedSettings())

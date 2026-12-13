@@ -316,7 +316,20 @@ class NodeService : Service() {
                 var n = 200
                 while (n-- > 0 && it.hasNext()) { it.next(); it.remove() }
             }
+            // Persist notified ids: in single-tick mode the server
+            // redelivers unreceipted messages on every reconnect, and
+            // the in-memory set alone forgot them on app restart —
+            // the same message notified again and again.
+            notifPrefs?.edit()?.putStringSet("notified_ids", LinkedHashSet(notifiedIds))?.apply()
         }
+        // Already read in the app (persisted read marker, written on
+        // chat open) — never re-notify, whatever path redelivered it.
+        val readPrefs = applicationContext.getSharedPreferences("groupread", Context.MODE_PRIVATE)
+        val readMarker = maxOf(
+            readPrefs.getLong(chat, 0L),
+            if (!alt.isNullOrBlank()) readPrefs.getLong(alt, 0L) else 0L,
+        )
+        if (readMarker >= ts) return
         if (skipOpenChat && chat == currentOpenChat) return
         SetName.init(applicationContext)
         GroupNameStore.init(applicationContext)
@@ -417,6 +430,10 @@ class NodeService : Service() {
         scope.launch { AccountStore.init(applicationContext) }
         val prefs = getSharedPreferences("wagw", Context.MODE_PRIVATE)
         notifPrefs = prefs
+        synchronized(notifLock) {
+            notifiedIds.clear()
+            prefs.getStringSet("notified_ids", emptySet())?.let { notifiedIds.addAll(it) }
+        }
         lastTs = prefs.getLong("notif_ts", System.currentTimeMillis())
         lastTs2 = prefs.getLong("notif_ts2", System.currentTimeMillis())
         // v291: BOTH accounts are live (account 1 :8765 in this process,
