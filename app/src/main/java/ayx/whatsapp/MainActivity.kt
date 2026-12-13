@@ -3492,6 +3492,15 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     val homeBackdrop = rememberAyxChromeBackdropState()
     val chatBackdrop = rememberAyxChromeBackdropState()
     val activeOverlayChat = openChat?.takeIf { it == AyxSync.AYX_ADMIN_SENDER || isSessionActive }
+    // Edge-blur recording pauses for the slide duration (open/back lag fix);
+    // glass tint keeps the header look, blur resumes when the slide lands.
+    var blurPauseArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(activeOverlayChat) {
+        if (!blurPauseArmed) { blurPauseArmed = true; return@LaunchedEffect }
+        AyxBlurPause.paused.value = true
+        delay(260L)
+        AyxBlurPause.paused.value = false
+    }
     AnimatedContent(
         targetState = activeOverlayChat,
         transitionSpec = {
@@ -4018,7 +4027,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                AyxGlassCircle(homeChrome = true, onClick = {
+                                AyxGlassCircle(homeChrome = true, enabled = settingsDominant || otherBackScreen, onClick = {
                                     if (settingsDominant || otherBackScreen) {
                                         if (screen == "settings" && settingsPage != "home") {
                                             val parent = settingsParent(settingsPage)
@@ -4171,19 +4180,19 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     if (searchMode && screen == "chats") {
-                                        AyxGlassCircle(homeChrome = true, onClick = {
+                                        AyxGlassCircle(homeChrome = true, enabled = settingsDominant || otherBackScreen, onClick = {
                                             if (!settingsDominant) { searchMode = false; searchQuery = "" }
                                         }) { AyxIcon(Icons.Filled.Close, "close") }
                                     } else if (AyxNaviSettings.naviStyle.value == "new") {
                                         // In New Navi style, Settings moves into the bottom Navi bar and Search covers its right-end slot cleanly.
-                                        AyxGlassCircle(homeChrome = true, onClick = {
+                                        AyxGlassCircle(homeChrome = true, enabled = settingsDominant || otherBackScreen, onClick = {
                                             if (!settingsDominant) searchMode = true
                                         }) { AyxIcon(Icons.Filled.Search, "search") }
                                     } else {
-                                        AyxGlassCircle(homeChrome = true, onClick = {
+                                        AyxGlassCircle(homeChrome = true, enabled = settingsDominant || otherBackScreen, onClick = {
                                             if (!settingsDominant) searchMode = true
                                         }) { AyxIcon(Icons.Filled.Search, "search") }
-                                        AyxGlassCircle(homeChrome = true, onClick = {
+                                        AyxGlassCircle(homeChrome = true, enabled = settingsDominant || otherBackScreen, onClick = {
                                             if (!settingsDominant) { settingsPage = "home"; screen = "settings" }
                                         }) { AyxIcon(Icons.Filled.Settings, "settings") }
                                     }

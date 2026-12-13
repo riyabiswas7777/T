@@ -279,6 +279,16 @@ class AyxChromeBackdropState {
 
 val LocalAyxChromeBackdrop = compositionLocalOf<AyxChromeBackdropState?> { null }
 
+/**
+ * While a chat slide transition runs, edge-blur recording + pill backdrop
+ * sampling pause: recording the full-screen content layer and re-blurring
+ * strips every animation frame was the open/back lag. The glass tint stays,
+ * so the header look is unchanged; blur resumes the moment the slide lands.
+ */
+object AyxBlurPause {
+    val paused = mutableStateOf(false)
+}
+
 @Composable
 fun rememberAyxChromeBackdropState(): AyxChromeBackdropState = remember { AyxChromeBackdropState() }
 
@@ -292,7 +302,7 @@ fun Modifier.ayxGlassBackdrop(
     blurRadiusDp: Dp,
     enabled: Boolean = true,
 ): Modifier {
-    if (!enabled || state == null || blurRadiusDp.value <= 0f || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+    if (!enabled || state == null || blurRadiusDp.value <= 0f || AyxBlurPause.paused.value || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
         return this
     }
     val blurLayer = rememberGraphicsLayer()
@@ -440,14 +450,14 @@ fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false, homeChrome: Bo
 
 /** 44dp round glass button with instant press-down response. */
 @Composable
-fun AyxGlassCircle(onClick: () -> Unit, modifier: Modifier = Modifier, transparent: Boolean = false, homeChrome: Boolean = false, content: @Composable () -> Unit) {
+fun AyxGlassCircle(onClick: () -> Unit, modifier: Modifier = Modifier, transparent: Boolean = false, homeChrome: Boolean = false, enabled: Boolean = true, content: @Composable () -> Unit) {
     val src = remember { MutableInteractionSource() }
     Box(
         modifier
             .ayxPress(src, pressedScale = 0.93f)
             .size(44.dp)
             .ayxGlass(CircleShape, transparent, homeChrome)
-            .clickable(interactionSource = src, indication = null, onClick = onClick),
+            .then(if (enabled) Modifier.clickable(interactionSource = src, indication = null, onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center,
     ) { content() }
 }
@@ -649,7 +659,7 @@ fun Modifier.ayxEdgeBlurs(
     // backdrop when the edge radius itself is zero. A non-null
     // backdropState alone must not force a full-screen record every frame
     // when every blur setting is off.
-    val needRecord = activeTop || activeBot || (backdropState != null && backdropCaptureEnabled)
+    val needRecord = !AyxBlurPause.paused.value && (activeTop || activeBot || (backdropState != null && backdropCaptureEnabled))
     if (!needRecord || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
     if (backdropState != null) {
         DisposableEffect(backdropState) {
@@ -709,8 +719,8 @@ fun Modifier.ayxEdgeBlurs(
             } else null
             cache.topMask = if (activeTop) Brush.verticalGradient(
                 0f to Color.Black,
-                0.62f to Color.Black,
-                0.86f to Color.Black.copy(alpha = 0.62f),
+                0.72f to Color.Black,
+                0.9f to Color.Black.copy(alpha = 0.62f),
                 1f to Color.Transparent,
                 startY = 0f,
                 endY = tH.coerceAtLeast(1f),
