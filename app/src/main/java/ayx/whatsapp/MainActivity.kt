@@ -3492,11 +3492,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // teardown/re-inflation stutter on every chat open and Back press.
     val homeBackdrop = rememberAyxChromeBackdropState()
     val chatBackdrop = rememberAyxChromeBackdropState()
-    val homeBlurAnchors = rememberAyxBlurAnchors()
-    val chatBlurAnchors = rememberAyxBlurAnchors()
     val activeOverlayChat = openChat?.takeIf { it == AyxSync.AYX_ADMIN_SENDER || isSessionActive }
-    // Progressive blur runs permanently, including during the chat
-    // slide — no pause/resume flicker.
+    // Blur runs permanently, including during the chat slide — no
+    // pause/resume flicker. Lag is handled inside ayxEdgeBlurs
+    // (quarter-resolution strips, cached pill slices).
     AnimatedContent(
         targetState = activeOverlayChat,
         transitionSpec = {
@@ -3525,7 +3524,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         if (slotChat == null) {
             Box(Modifier.fillMaxSize())
         } else {
-            CompositionLocalProvider(LocalAyxChromeBackdrop provides chatBackdrop, LocalAyxBlurAnchors provides chatBlurAnchors) {
+            CompositionLocalProvider(LocalAyxChromeBackdrop provides chatBackdrop) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                 Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {})
                 if (slotChat == AyxSync.AYX_ADMIN_SENDER) {
@@ -3971,7 +3970,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             if (AyxHeaderSettings.floating.value) {
                 // v310: floating glass header — avatar | title pill | search + settings.
                 val hdrBackdrop = if (isSessionActive && openChat == null && screen == "chats" && !introVisible) homeBackdrop else null
-                CompositionLocalProvider(LocalAyxChromeBackdrop provides hdrBackdrop, LocalAyxBlurAnchors provides homeBlurAnchors) {
+                CompositionLocalProvider(LocalAyxChromeBackdrop provides hdrBackdrop) {
                 AyxFloatingHeader(
                     homeChrome = true,
                     leading = {
@@ -4420,25 +4419,45 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     )
                 }
                 else -> {
+                    val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp
+                    val homeBotBlurH = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 98.dp
                     // Three independent Style Blur strengths: header
-                    // background (progressive zone from the pill text
-                    // centre to the status bar), rounded box (the pills
-                    // themselves, sampled from this capture) and
-                    // navigation (capsule + progressive zone from the
-                    // label text centre to the bottom edge). Capture
-                    // runs when ANY visible effect needs it; each effect
-                    // can be Off without disabling the others. Top stays
-                    // enabled on Settings so its name header has the
-                    // same blur; bottom/Navi hide there.
+                    // background (original full-width progressive top
+                    // gradient, matching the individual chat header's
+                    // status-bar inset + 78.dp coverage), rounded box
+                    // (the pills themselves, sampled from this capture)
+                    // and navigation (capsule + original mirrored bottom
+                    // gradient). Capture runs
+                    // when ANY visible effect needs it; each effect can be
+                    // Off without disabling the others. Top stays enabled
+                    // on Settings so its name header has the same blur;
+                    // bottom/Navi hide there. Recording pauses while a
+                    // chat covers Home. backdropBackground is the opaque
+                    // Scaffold background: drawn outside this recording,
+                    // and without it inside, the blurred strip/pill slice
+                    // stayed semi-transparent and sharp chat
+                    // names/messages/DPs bled through the header.
                     Box(
-                        Modifier.fillMaxSize().ayxChromeBlur(
-                            anchors = homeBlurAnchors,
+                        Modifier.fillMaxSize().ayxEdgeBlurs(
+                            topStripHeight = homeTopBlurH,
                             topEnabled = openChat == null &&
                                 ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
-                            topRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                            topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                            bottomStripHeight = homeBotBlurH,
                             bottomEnabled = openChat == null && !settingsApproaching &&
                                 ChatStyle.navigationBlurDp.value > 0 && !introVisible,
-                            bottomRadius = ayxNavigationBlurRadiusDp(),
+                            bottomMaxRadius = ayxNavigationBlurRadiusDp(),
+                            // Anchor = Navi label TEXT center line: new
+                            // capsule 62dp at nav+12, label center
+                            // nav+31.5, capsule bottom edge 19.5 below
+                            // it; classic 58dp, label center nav+29,
+                            // bottom edge 17 below it. Strip = nav+98.
+                            bottomCenterFromBottom = if (activeNaviStyle == "new") {
+                                homeBotBlurH - 66.5.dp
+                            } else {
+                                homeBotBlurH - 69.dp
+                            },
+                            bottomBoxEdgeOffset = if (activeNaviStyle == "new") 19.5.dp else 17.dp,
                             backdropState = if (openChat == null && !introVisible) homeBackdrop else null,
                             backdropCaptureEnabled = openChat == null && !introVisible &&
                                 (ChatStyle.headerBackgroundBlurDp.value > 0 ||
@@ -4557,7 +4576,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     slideOutVertically(tween(160, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 2 },
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp),
             ) {
-                CompositionLocalProvider(LocalAyxChromeBackdrop provides (if (!settingsApproaching && !introVisible) homeBackdrop else null), LocalAyxBlurAnchors provides homeBlurAnchors) {
+                CompositionLocalProvider(LocalAyxChromeBackdrop provides (if (!settingsApproaching && !introVisible) homeBackdrop else null)) {
                     AyxFloatingNaviBar(
                         chatsPage = chatsPage,
                         selectedTab = chatsPage.coerceIn(0, 2),
@@ -5828,8 +5847,12 @@ private fun ChatDetail(
     val hasPinnedMsgs = PinnedStore.pinnedMessages(chat).isNotEmpty()
     val pinnedClear = if (hasPinnedMsgs) 60.dp else 0.dp
     val topClear = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp + pinnedClear
-    // Composer bottom-blur anchor is measured from the text field
-    // itself (ayxBottomAnchor in the composer), no inset math needed.
+    // Composer bottom-blur anchor: card is 64dp (56dp field + 4+4 row
+    // padding) with 6dp vertical padding over the ime/nav inset, so the
+    // message text center line sits inset+38dp above the screen bottom
+    // and the card bottom edge 32dp below that line.
+    val composerBottomInset = WindowInsets.ime.union(WindowInsets.navigationBars)
+        .asPaddingValues().calculateBottomPadding()
 
     // ===== In-chat message search + quote-tap jump (ONE shared scroll/highlight helper) =====
     val jumpScope = rememberCoroutineScope()
@@ -5992,14 +6015,23 @@ private fun ChatDetail(
 
     Box(Modifier.fillMaxSize()) {
       Box(
-          Modifier.fillMaxSize().ayxChromeBlur(
-              anchors = LocalAyxBlurAnchors.current ?: rememberAyxBlurAnchors(),
+          Modifier.fillMaxSize().ayxEdgeBlurs(
+              topStripHeight = topClear,
               topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
-              topRadius = ayxHeaderBackgroundBlurRadiusDp(),
-              // Composer bottom zone mirrors the Navi bar: blur starts
-              // at the message text centre line, deepest at the edge.
+              topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
+              // Header text center line: chat header Column top
+              // padding 8 + Row vertical padding 5 + 44dp pill/2 = 35.
+              // (topClear grows with the pinned bar; the pill doesn't.)
+              topCenterFromTop = WindowInsets.statusBars.asPaddingValues()
+                  .calculateTopPadding() + 35.dp,
+              // Composer: same bottom gradient as the Navi bar —
+              // alpha 0 at the message text center line, light at the
+              // card bottom edge, deep to the screen bottom.
+              bottomStripHeight = composerBottomInset + 98.dp,
               bottomEnabled = ChatStyle.navigationBlurDp.value > 0,
-              bottomRadius = ayxNavigationBlurRadiusDp(),
+              bottomMaxRadius = ayxNavigationBlurRadiusDp(),
+              bottomCenterFromBottom = composerBottomInset + 38.dp,
+              bottomBoxEdgeOffset = 32.dp,
               backdropState = LocalAyxChromeBackdrop.current,
               // Capture also feeds the rounded username box, which must
               // keep working when Header Background Blur is Off.
@@ -6174,13 +6206,7 @@ private fun ChatDetail(
                 contentColor = MaterialTheme.colorScheme.onSurface
             ) { AyxIcon(Icons.Filled.KeyboardArrowDown, "jump to latest") }
         }
-        } // end v203 list Box
-        }
-      }
-        // Composer is a SIBLING above the progressive-blur container
-      // (never inside it) so the type box stays sharp while the
-      // messages behind/below its text centre blur progressively.
-      Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
         // v177 (user): the swipe-reply preview is a SMOOTH BLURRED ROUNDED
         // BOX — the composer card's own frosted language (rounded clip +
         // translucent surface) — instead of a bare row floating over the
@@ -6256,9 +6282,7 @@ private fun ChatDetail(
         }
         // Composer text size: default bodyLarge is 16sp - user asked for a bigger type box (+3sp).
         val composerTextStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 19.sp)
-        val composerAnchors = LocalAyxBlurAnchors.current
-        val textField: @Composable (Modifier) -> Unit = { rawMod ->
-            val mod = if (composerAnchors != null) rawMod.ayxBottomAnchor(composerAnchors) else rawMod
+        val textField: @Composable (Modifier) -> Unit = { mod ->
             if (TextAnimSettings.enabled.value) {
                 // Text Animation field: same slot/visuals, animated typing/delete/caret inside.
                 AnimatedComposerField(
@@ -6406,6 +6430,9 @@ private fun ChatDetail(
             }
         }
         } // end floating bottom composer Column
+        } // end v203 list Box
+        }
+      }
     }
 }
 
@@ -6692,7 +6719,7 @@ private fun ChatGlassHeader(
                     // v310: floating glass chat header — back | avatar+name pill | menu.
                     AyxGlassCircle(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = onBar) }
                     Spacer(Modifier.width(8.dp))
-                    Row(Modifier.weight(1f).height(44.dp).then(LocalAyxBlurAnchors.current?.let { Modifier.ayxTopAnchor(it) } ?: Modifier).ayxGlass(RoundedCornerShape(24.dp)).padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).height(44.dp).ayxGlass(RoundedCornerShape(24.dp)).padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.clip(CircleShape).clickable { onAvatarClick() }) { Avatar(jid, name, dpCache, 38.dp, CircleShape) }
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f).clickable { onInfo() }) {
@@ -10230,24 +10257,27 @@ private fun StyleBlurSampleRows(count: Int = 6, topPadding: androidx.compose.ui.
 }
 
 
-/** Live navigation preview: real capsule + progressive bottom blur
+/** Live navigation preview: real capsule + original mirrored edge blur
  * anchored on the label text centre. */
 @Composable
 private fun StyleBlurNavPreview(state: AyxChromeBackdropState) {
     val bg = MaterialTheme.colorScheme.background
-    val anchors = rememberAyxBlurAnchors()
     Box(
         Modifier.fillMaxWidth().padding(top = 10.dp).height(176.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(bg),
     ) {
         Box(
-            Modifier.fillMaxSize().ayxChromeBlur(
-                anchors = anchors,
+            Modifier.fillMaxSize().ayxEdgeBlurs(
+                topStripHeight = 0.dp,
                 topEnabled = false,
-                topRadius = 0.dp,
+                topMaxRadius = 0.dp,
+                bottomStripHeight = 98.dp,
+                // Capsule bottom padding 12dp; label text center is
+                // 31.5dp above the preview bottom (see AyxHeader).
+                bottomCenterFromBottom = 31.5.dp,
                 bottomEnabled = ChatStyle.navigationBlurDp.value > 0,
-                bottomRadius = ayxNavigationBlurRadiusDp(),
+                bottomMaxRadius = ayxNavigationBlurRadiusDp(),
                 backdropState = state,
                 backdropCaptureEnabled = ChatStyle.navigationBlurDp.value > 0,
                 backdropBackground = bg,
@@ -10256,7 +10286,7 @@ private fun StyleBlurNavPreview(state: AyxChromeBackdropState) {
             StyleBlurSampleRows(count = 2, topPadding = 12.dp)
         }
         Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)) {
-            CompositionLocalProvider(LocalAyxChromeBackdrop provides state, LocalAyxBlurAnchors provides anchors) {
+            CompositionLocalProvider(LocalAyxChromeBackdrop provides state) {
                 AyxFloatingNaviBar(
                     chatsPage = 0,
                     selectedTab = 0,
@@ -10280,12 +10310,18 @@ private fun StyleBlurRoundedPreview(state: AyxChromeBackdropState) {
             .background(bg),
     ) {
         Box(
-            Modifier.fillMaxSize().ayxBackdropCapture(
-                state = state,
-                // Capture only: no edge blur in this preview, so the
-                // surround stays clear and only the boxes frost.
-                enabled = ChatStyle.roundedBoxBlurDp.value > 0,
-                background = bg,
+            Modifier.fillMaxSize().ayxEdgeBlurs(
+                topStripHeight = 0.dp,
+                topEnabled = false,
+                topMaxRadius = 0.dp,
+                bottomStripHeight = 0.dp,
+                bottomEnabled = false,
+                bottomMaxRadius = 0.dp,
+                backdropState = state,
+                // Capture only: no full-width edge blur in this preview,
+                // so the surround stays clear and only the boxes frost.
+                backdropCaptureEnabled = ChatStyle.roundedBoxBlurDp.value > 0,
+                backdropBackground = bg,
             ),
         ) {
             StyleBlurSampleRows(count = 1, topPadding = 128.dp)
@@ -10355,24 +10391,27 @@ private fun StyleBlurRoundedPreview(state: AyxChromeBackdropState) {
 }
 
 /** Live header-background preview: reuses the REAL header geometry
- * and the real progressive blur, anchored on the pill text centre.
- * Home = AyxFloatingHeader itself; chat = ChatDetail header paddings.
+ * and the original edge-blur strip, anchored on the pill text centre
+ * (home top+30, chat top+35, strip 78dp like the real screen).
  * Sample rows start below the pill and run behind the chrome,
  * exactly like the real list. */
 @Composable
 private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean) {
     val bg = MaterialTheme.colorScheme.background
-    val anchors = rememberAyxBlurAnchors()
     Box(
         Modifier.fillMaxWidth().padding(top = 10.dp).height(176.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(bg),
     ) {
         Box(
-            Modifier.fillMaxSize().ayxChromeBlur(
-                anchors = anchors,
+            Modifier.fillMaxSize().ayxEdgeBlurs(
+                topStripHeight = 78.dp,
+                topCenterFromTop = if (chat) 35.dp else 30.dp,
                 topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
-                topRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                bottomStripHeight = 0.dp,
+                bottomEnabled = false,
+                bottomMaxRadius = 0.dp,
                 backdropState = state,
                 backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 ||
                     ChatStyle.roundedBoxBlurDp.value > 0,
@@ -10381,7 +10420,7 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
         ) {
             StyleBlurSampleRows(count = 2, topPadding = 72.dp)
         }
-        CompositionLocalProvider(LocalAyxChromeBackdrop provides state, LocalAyxBlurAnchors provides anchors) {
+        CompositionLocalProvider(LocalAyxChromeBackdrop provides state) {
             if (chat) {
                 // ChatDetail header geometry verbatim (minus status inset).
                 Box(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 6.dp)) {
@@ -10392,7 +10431,6 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
                         Spacer(Modifier.width(8.dp))
                         Row(
                             Modifier.weight(1f).height(44.dp)
-                                .ayxTopAnchor(anchors)
                                 .ayxGlass(RoundedCornerShape(24.dp))
                                 .padding(horizontal = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
