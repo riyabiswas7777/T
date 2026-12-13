@@ -11518,7 +11518,6 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
         state = pager,
         pagerSnapDistance = PagerSnapDistance.atMost(1),
         snapAnimationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
-        snapPositionalThreshold = 0.28f,
     )
     HorizontalPager(
         state = pager,

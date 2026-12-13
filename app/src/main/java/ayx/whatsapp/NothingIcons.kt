@@ -306,15 +306,15 @@ private object GlyphSlotMap {
         Icons.Filled.Language to "language",
         Icons.Filled.Person to "person",
         Icons.Filled.Favorite to "heart_filled",
-        Icons.Outlined.Favorite to "heart_filled",
+        Icons.Outlined.OutlinedFavorite to "heart_filled",
         Icons.Filled.FavoriteBorder to "heart",
-        Icons.Outlined.FavoriteBorder to "heart",
+        Icons.Outlined.OutlinedFavoriteBorder to "heart",
         Icons.Filled.Repeat to "repost",
-        Icons.Outlined.Repeat to "repost",
+        Icons.Outlined.OutlinedRepeat to "repost",
         Icons.Filled.VolumeUp to "volume_on",
-        Icons.Outlined.VolumeUp to "volume_on",
+        Icons.Outlined.OutlinedVolumeUp to "volume_on",
         Icons.Filled.VolumeOff to "mute",
-        Icons.Outlined.VolumeOff to "mute",
+        Icons.Outlined.OutlinedVolumeOff to "mute",
         Icons.Filled.Sync to "refresh",
         Icons.Filled.GraphicEq to "music",
         Icons.Filled.AutoAwesome to "sparkle",
@@ -476,7 +476,7 @@ fun AyxIcon(
         // On non-Nothing packs where FavoriteBorder & Favorite both map to a single "heart" glyph,
         // dim unliked FavoriteBorder gently so liked vs unliked stays unmistakable at a glance.
         val effectiveTint = if (
-            (imageVector == Icons.Filled.FavoriteBorder || imageVector == Icons.Outlined.FavoriteBorder) &&
+            (imageVector == Icons.Filled.FavoriteBorder || imageVector == Icons.Outlined.OutlinedFavoriteBorder) &&
             pack.id != IconStyleSettings.NOTHING &&
             resolvedSlot == "heart"
         ) tint.copy(alpha = (tint.alpha * 0.62f).coerceAtLeast(0.45f)) else tint

@@ -184,12 +184,15 @@ class AyxChromeBackdropState {
     var contentLayer: GraphicsLayer? = null
     var originX: Float = 0f
     var originY: Float = 0f
+    var ready: Boolean = false
 
     fun bind(layer: GraphicsLayer?) {
         contentLayer = layer
+        ready = layer != null
     }
 
     fun clear() {
+        ready = false
         contentLayer = null
     }
 }
@@ -231,10 +234,10 @@ fun Modifier.ayxGlassBackdrop(
             blurLayer.renderEffect = effect
             onDrawBehind {
                 val src = state.contentLayer ?: return@onDrawBehind
-                if (w <= 1f || h <= 1f || src.size.width <= 0 || src.size.height <= 0) return@onDrawBehind
+                if (!state.ready || w <= 1f || h <= 1f) return@onDrawBehind
                 runCatching {
                     if (blurLayer.renderEffect !== effect) blurLayer.renderEffect = effect
-                    blurLayer.record(this, layoutDirection, IntSize(intW, intH)) {
+                    blurLayer.record {
                         translate(left = state.originX - myPos[0], top = state.originY - myPos[1]) {
                             drawLayer(src)
                         }
