@@ -11,15 +11,18 @@ import androidx.compose.ui.graphics.Color
 object ChatStyle {
     // ios | whatsapp | material | rounded | compact | gb
     val bubbleStyle = mutableStateOf("ios")
-    // ONE blur setting for every glass surface (user order 2026-12-13):
-    // Home header, Status header, chat user-name header and the navigation
-    // bar all read this same value. 0 = off; any positive value is floored
-    // to the hard frost radius in AyxHeader.kt. The old header/scroll names
-    // are aliases of the same state object, never separate settings.
+    // Header blur setting (user correction 2026-12-13): Home header,
+    // Status header, Settings name header and chat user-name header share
+    // this value and the exact same hard-frost style. Navigation blur has
+    // its own setting below, with the same style. 0 = off; any positive
+    // value is floored to the hard frost radius in AyxHeader.kt.
     val blurDp = mutableStateOf(10)
     val blurEnabled = mutableStateOf(true)
     val headerBlurDp = blurDp
     val scrollBlurDp = blurDp
+    // Navigation-bar blur: separate strength, identical frosted style.
+    val navBlurDp = mutableStateOf(10)
+    val navBlurEnabled = mutableStateOf(true)
     // chat input (type) box opacity in percent: 10..100 (default 35% = transparent glass)
     val inputBarAlphaPct = mutableStateOf(35)
     // v184: rounded header pill toggle (default ON)
@@ -72,11 +75,10 @@ object ChatStyle {
         headerPrefs = ctx.getSharedPreferences("ayxheader", Context.MODE_PRIVATE)
         naviPrefs = ctx.getSharedPreferences("ayxnavi", Context.MODE_PRIVATE)
         bubbleStyle.value = prefs!!.getString("bubble", "ios") ?: "ios"
-        // Migrate the three old independent blur values (chat pill, header
-        // scroll strip, Navi) into the single setting. The strongest enabled
-        // old value wins so the chat-header hard frost the user pointed at
-        // is preserved and finally applies to Home/Status/Navi too; a stale
-        // separate toggle can no longer leave one surface sharp.
+        // Header migration: the strongest enabled old header/chat value
+        // wins so the chat-header hard frost the user pointed at applies
+        // to Home/Status/Settings headers too. Navigation keeps its own
+        // persisted value below; changing one never overwrites the other.
         val migratedBlur = if (prefs!!.contains("blurDp")) {
             prefs!!.getInt("blurDp", 10)
         } else {
@@ -86,12 +88,19 @@ object ChatStyle {
             val oldScrollBlur = prefs!!.getInt("scrollBlurDp", oldHeaderBlur)
             if (headerPrefs!!.getBoolean("scrollBlur", true) && oldScrollBlur > 0) candidates += oldScrollBlur
             val oldNaviBlur = naviPrefs!!.getInt("blurDp", 16)
-            if (naviPrefs!!.getBoolean("blurEnabled", true) && oldNaviBlur > 0) candidates += oldNaviBlur
+            if (candidates.isEmpty() && naviPrefs!!.getBoolean("blurEnabled", true) && oldNaviBlur > 0) {
+                candidates += oldNaviBlur
+            }
             candidates.maxOrNull() ?: 0
         }
         blurDp.value = normalizeBlurDp(migratedBlur)
         blurEnabled.value = blurDp.value > 0
-        persistBlur()
+        navBlurDp.value = if (naviPrefs!!.getBoolean("blurEnabled", true)) {
+            normalizeBlurDp(naviPrefs!!.getInt("blurDp", blurDp.value))
+        } else 0
+        navBlurEnabled.value = navBlurDp.value > 0
+        persistHeaderBlur()
+        persistNavBlur()
         inputBarAlphaPct.value = prefs!!.getInt("inputBarAlphaPct", 35).coerceIn(10, 100)
         headerPillEnabled.value = prefs!!.getBoolean("headerPill", true)
         sentColor.value = prefs!!.getInt("sentColor", 0)
@@ -107,7 +116,7 @@ object ChatStyle {
         return blurSteps.filter { it > 0 }.minByOrNull { kotlin.math.abs(it - dp) } ?: 10
     }
 
-    private fun persistBlur() {
+    private fun persistHeaderBlur() {
         val v = blurDp.value
         prefs?.edit()
             ?.putInt("blurDp", v)
@@ -115,31 +124,53 @@ object ChatStyle {
             ?.putInt("scrollBlurDp", v)
             ?.apply()
         headerPrefs?.edit()?.putBoolean("scrollBlur", v > 0)?.apply()
+    }
+
+    private fun persistNavBlur() {
+        val v = navBlurDp.value
         naviPrefs?.edit()
             ?.putBoolean("blurEnabled", v > 0)
             ?.putInt("blurDp", v)
             ?.apply()
     }
 
-    /** The single blur adjustment: every glass surface follows this value. */
+    /** Header blur adjustment: chat/Home/Status/Settings headers follow this. */
     fun setBlurDp(dp: Int) {
         blurDp.value = normalizeBlurDp(dp)
         blurEnabled.value = blurDp.value > 0
-        persistBlur()
+        persistHeaderBlur()
     }
 
     fun setBlurEnabled(on: Boolean) {
         if (on) {
             if (blurDp.value <= 0) setBlurDp(10) else {
                 blurEnabled.value = true
-                persistBlur()
+                persistHeaderBlur()
             }
         } else {
             setBlurDp(0)
         }
     }
 
-    // Legacy entry points kept as delegates to the one setting.
+    /** Navigation blur adjustment: separate strength, same frosted style. */
+    fun setNavBlurDp(dp: Int) {
+        navBlurDp.value = normalizeBlurDp(dp)
+        navBlurEnabled.value = navBlurDp.value > 0
+        persistNavBlur()
+    }
+
+    fun setNavBlurEnabled(on: Boolean) {
+        if (on) {
+            if (navBlurDp.value <= 0) setNavBlurDp(10) else {
+                navBlurEnabled.value = true
+                persistNavBlur()
+            }
+        } else {
+            setNavBlurDp(0)
+        }
+    }
+
+    // Legacy header entry points kept as delegates to the header setting.
     fun setHeaderBlur(dp: Int) = setBlurDp(dp)
     fun setScrollBlurDp(dp: Int) = setBlurDp(dp)
     fun setInputBarAlphaPct(pct: Int) { val v = pct.coerceIn(10, 100); inputBarAlphaPct.value = v; prefs?.edit()?.putInt("inputBarAlphaPct", v)?.apply() }
@@ -152,7 +183,7 @@ object ChatStyle {
 
     fun bubbleLabel(key: String): String = bubbleStyles.firstOrNull { it.first == key }?.second ?: "iOS"
 
-    /** Header container opacity from the one blur setting: Off = solid (1f), higher dp = more transparent glass. */
+    /** Header container opacity from the header blur setting: Off = solid (1f), higher dp = more transparent glass. */
     fun headerAlpha(): Float = when (blurDp.value) {
         0 -> 1f; 5 -> 0.88f; 10 -> 0.72f; 15 -> 0.56f; 20 -> 0.42f; 30 -> 0.28f; 40 -> 0.14f; else -> 0.72f
     }

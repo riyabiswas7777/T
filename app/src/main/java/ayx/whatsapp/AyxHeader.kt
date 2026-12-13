@@ -102,22 +102,25 @@ import kotlin.math.roundToInt
 const val AYX_HARD_BLUR_DP = 32
 
 /**
- * The ONE effective blur radius for Home header, Status header, chat
- * user-name header and navigation bar. Every surface uses this exact value
- * (no +4/+6 per-surface offsets), so pills sample the already-recorded
- * edge strip at the identical radius instead of falling back to a second,
- * mismatched pass.
+ * Shared hard-frost style for headers and navigation. The strengths are
+ * separate settings, but the effective-radius formula is identical: no
+ * per-surface offsets, no glow, and any enabled value is floored at the
+ * original chat-header frost radius.
  */
-fun ayxUnifiedBlurRadiusDp(): Dp {
-    val v = ChatStyle.blurDp.value
-    return if (v <= 0) 0.dp else maxOf(v + 6, AYX_HARD_BLUR_DP).dp
-}
+fun ayxHardBlurRadiusDp(valueDp: Int): Dp =
+    if (valueDp <= 0) 0.dp else maxOf(valueDp + 6, AYX_HARD_BLUR_DP).dp
+
+/** Home / Status / Settings / chat user-name header radius. */
+fun ayxHeaderBlurRadiusDp(): Dp = ayxHardBlurRadiusDp(ChatStyle.blurDp.value)
+
+/** Navigation-bar radius: separate setting, same style as the headers. */
+fun ayxNavBlurRadiusDp(): Dp = ayxHardBlurRadiusDp(ChatStyle.navBlurDp.value)
 
 object AyxHeaderSettings {
     val floating = mutableStateOf(true)      // new floating header on home + chat
-    // Alias of the single blur setting's enabled state — not a separate toggle.
+    // Alias of the header blur setting's enabled state.
     val scrollBlur = ChatStyle.blurEnabled
-    fun radiusDp(): Dp = ayxUnifiedBlurRadiusDp()
+    fun radiusDp(): Dp = ayxHeaderBlurRadiusDp()
     private var prefs: android.content.SharedPreferences? = null
 
     fun init(ctx: Context) {
@@ -135,13 +138,14 @@ object AyxHeaderSettings {
  * (Settings -> Appearance -> Navi button).
  * Style 1 ("new", default) = redesigned floating glass capsule with animated active indicator;
  * Style 2 ("classic") = minimal wide floating glass bar.
- * Navi blur is the SAME single setting as the headers (ChatStyle.blurDp).
+ * Navi blur has its own strength setting (ChatStyle.navBlurDp), rendered
+ * with the exact same hard-frost style as the headers.
  */
 object AyxNaviSettings {
     val naviStyle = mutableStateOf("new")      // "new" (1 · Default) | "classic" (2)
-    // Aliases of the single blur setting — navigation follows the headers.
-    val blurEnabled = ChatStyle.blurEnabled
-    val blurDp = ChatStyle.blurDp
+    // Navigation-only blur setting; style/formula matches the headers.
+    val blurEnabled = ChatStyle.navBlurEnabled
+    val blurDp = ChatStyle.navBlurDp
     val scrollMotion = mutableStateOf(true)    // gentle shrink + motion blur while scrolling
 
     val styles: List<Pair<String, String>> = listOf(
@@ -168,16 +172,16 @@ object AyxNaviSettings {
         prefs?.edit()?.putString("naviStyle", v)?.apply()
     }
 
-    fun setBlurEnabled(on: Boolean) = ChatStyle.setBlurEnabled(on)
+    fun setBlurEnabled(on: Boolean) = ChatStyle.setNavBlurEnabled(on)
 
-    fun setBlurDp(dp: Int) = ChatStyle.setBlurDp(dp)
+    fun setBlurDp(dp: Int) = ChatStyle.setNavBlurDp(dp)
 
     fun setScrollMotion(on: Boolean) {
         scrollMotion.value = on
         prefs?.edit()?.putBoolean("scrollMotion", on)?.apply()
     }
 
-    fun radiusDp(): Dp = ayxUnifiedBlurRadiusDp()
+    fun radiusDp(): Dp = ayxNavBlurRadiusDp()
 
     fun pillAlpha(): Float = when {
         !blurEnabled.value || blurDp.value == 0 -> 0.96f
@@ -290,17 +294,25 @@ fun Modifier.ayxGlassBackdrop(
             myPos[0] = p.x
             myPos[1] = p.y
         }
-        // drawBehind (not drawWithCache): the Home header can draw before
-        // the content binds its backdrop, and a cached draw kept that empty
-        // first frame forever. Reading state.version here subscribes this
-        // pill's draw to the first real bind, so it redraws hard-blurred;
-        // the current radius is also read fresh on every draw.
-        .drawBehind {
+        // drawWithContent (not drawWithCache/drawBehind): the Home header
+        // lives in the Scaffold topBar and can draw before the content
+        // binds its backdrop, unlike the chat header overlay which draws
+        // after the chat content. Reading state.version in this draw node
+        // subscribes the pill to the first real bind and forces the whole
+        // glass piece (backdrop + tint + foreground) to redraw hard-blurred
+        // instead of keeping the first sharp/empty frame.
+        .drawWithContent {
             val backdropVersion = state.version.intValue
-            if (backdropVersion < 0 || !state.ready) return@drawBehind
+            if (backdropVersion < 0 || !state.ready) {
+                drawContent()
+                return@drawWithContent
+            }
             val w = size.width
             val h = size.height
-            if (w <= 1f || h <= 1f) return@drawBehind
+            if (w <= 1f || h <= 1f) {
+                drawContent()
+                return@drawWithContent
+            }
             // Half-resolution recording quarters raster cost; scaling the
             // radius by the same factor keeps visual blur strength unchanged.
             // The explicit record size is essential — without it the layer
@@ -314,8 +326,9 @@ fun Modifier.ayxGlassBackdrop(
                 val topStrip = state.topBlurLayer
                 val bottomStrip = state.bottomBlurLayer
                 when {
-                    // All surfaces share one radius, so header/Navi pills
-                    // sample the identical-radius edge strip directly.
+                    // Header and Navi strengths are separate, but each pill
+                    // samples its own edge strip only at the identical
+                    // radius/style; otherwise it records its own slice.
                     topStrip != null &&
                         abs(state.topBlurRadiusDp - blurRadiusDp.value) < 0.01f &&
                         centerY <= state.topStripHeightPx + h -> {
@@ -353,6 +366,7 @@ fun Modifier.ayxGlassBackdrop(
                     }
                 }
             }
+            drawContent()
         }
 }
 
@@ -364,21 +378,22 @@ fun Modifier.ayxGlassBackdrop(
 @Composable
 fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false): Modifier {
     val backdrop = if (transparent) null else LocalAyxChromeBackdrop.current
-    // The one blur setting drives Home, Status and chat headers alike —
-    // no separate pill/scroll gates that can leave Home sharp while the
-    // chat header is frosted.
-    val blurOn = !transparent &&
+    // The header blur setting drives Home, Status, Settings and chat
+    // headers alike — no separate pill/scroll gates that can leave Home
+    // sharp while the chat header is frosted.
+    val blurSettingOn = !transparent && ChatStyle.blurDp.value > 0
+    val blurOn = blurSettingOn &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-        backdrop != null &&
-        ChatStyle.blurDp.value > 0
-    val headerBlurDp = ayxUnifiedBlurRadiusDp()
+        backdrop != null
+    val headerBlurDp = ayxHeaderBlurRadiusDp()
     val raw = ChatStyle.headerAlpha()
     val a = when {
         transparent -> minOf(raw, 0.24f)
-        // Fixed hard-frost tint (image-3 chat header): the old min(raw, .38)
-        // dropped to 0.14 at high blur settings, letting sharp list text
-        // read straight through the Home/Status pill.
-        blurOn -> 0.42f
+        // Fixed hard-frost tint (image-1 chat header) whenever the header
+        // blur setting is on, even before the backdrop binds or on the
+        // Settings sub-page where there is no live content behind the pill.
+        // This keeps Home/Status/Settings visually identical to chat.
+        blurSettingOn -> 0.42f
         else -> raw
     }
     val tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = a)
@@ -538,7 +553,7 @@ fun AyxFloatingHeader(
     modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier.ayxAppear(risePx = 0f, initialScale = 1f)
+        modifier.ayxAppear(risePx = 0f, initialScale = 1f, removeLayerWhenDone = true)
             .fillMaxWidth().statusBarsPadding().displayCutoutPadding().padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -622,15 +637,24 @@ fun Modifier.ayxEdgeBlurs(
         val totalH = size.height
         val tH = if (activeTop) topStripHeight.toPx().coerceIn(0f, totalH * 0.45f) else 0f
         val bH = if (activeBot) bottomStripHeight.toPx().coerceIn(0f, (totalH - tH).coerceAtLeast(0f)) else 0f
+        // Bottom strip bleed: record/overlay starts above the nominal
+        // strip top with a fully transparent mask. The old hard strip
+        // boundary drew a full-width horizontal line above the Navi bar
+        // (user image 3); the bleed removes that seam without changing
+        // the Navi pill design or the hard-frost style.
+        val botBleed = if (activeBot) {
+            minOf(56.dp.toPx(), (totalH - tH - bH).coerceAtLeast(0f))
+        } else 0f
+        val bRecordH = bH + botBleed
         if (cache.width != w || cache.height != totalH || cache.density != density ||
-            cache.topH != tH || cache.bottomH != bH ||
+            cache.topH != tH || cache.bottomH != bRecordH ||
             cache.topRadiusDp != topMaxRadius.value || cache.bottomRadiusDp != bottomMaxRadius.value
         ) {
             cache.width = w
             cache.height = totalH
             cache.density = density
             cache.topH = tH
-            cache.bottomH = bH
+            cache.bottomH = bRecordH
             cache.topRadiusDp = topMaxRadius.value
             cache.bottomRadiusDp = bottomMaxRadius.value
             cache.topEffect = if (activeTop) {
@@ -645,10 +669,17 @@ fun Modifier.ayxEdgeBlurs(
                 0f to Color.Black, 0.62f to Color.Black, 0.86f to Color.Black.copy(alpha = 0.62f), 1f to Color.Transparent,
                 startY = 0f, endY = tH.coerceAtLeast(1f),
             ) else null
-            cache.bottomMask = if (activeBot) Brush.verticalGradient(
-                0f to Color.Transparent, 0.14f to Color.Black.copy(alpha = 0.62f), 0.38f to Color.Black, 1f to Color.Black,
-                startY = 0f, endY = bH.coerceAtLeast(1f),
-            ) else null
+            cache.bottomMask = if (activeBot) {
+                val bleedFrac = if (bRecordH > 0f) botBleed / bRecordH else 0f
+                Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    bleedFrac to Color.Transparent,
+                    (bleedFrac + (1f - bleedFrac) * 0.14f) to Color.Black.copy(alpha = 0.62f),
+                    (bleedFrac + (1f - bleedFrac) * 0.38f) to Color.Black,
+                    1f to Color.Black,
+                    startY = 0f, endY = bRecordH.coerceAtLeast(1f),
+                )
+            } else null
             topBlurred.renderEffect = cache.topEffect
             botBlurred.renderEffect = cache.bottomEffect
         }
@@ -660,12 +691,13 @@ fun Modifier.ayxEdgeBlurs(
         // drops ~4x, and pills/overlay scale the result back up by 2x.
         val intW = (w * 0.5f).toInt().coerceAtLeast(1)
         val tIntH = (tH * 0.5f).toInt().coerceAtLeast(1)
-        val bIntH = (bH * 0.5f).toInt().coerceAtLeast(1)
+        val bIntH = (bRecordH * 0.5f).toInt().coerceAtLeast(1)
         val topRect = Rect(0f, 0f, w, tH)
         val topSize = androidx.compose.ui.geometry.Size(w, tH + 2f)
         val botStartY = (totalH - bH).coerceAtLeast(tH)
-        val botRect = Rect(0f, botStartY, w, totalH)
-        val botSize = androidx.compose.ui.geometry.Size(w, bH + 2f)
+        val botLayerStartY = (botStartY - botBleed).coerceAtLeast(tH)
+        val botRect = Rect(0f, botLayerStartY, w, totalH)
+        val botSize = androidx.compose.ui.geometry.Size(w, bRecordH + 2f)
 
         content.record { this@drawWithContent.drawContent() }
         val hasTop = tH > 1f && topEffect != null
@@ -679,7 +711,7 @@ fun Modifier.ayxEdgeBlurs(
         if (hasBot) {
             botBlurred.record(this, layoutDirection, IntSize(intW, bIntH)) {
                 scale(0.5f, 0.5f, Offset.Zero) {
-                    translate(top = -botStartY) { drawLayer(content) }
+                    translate(top = -botLayerStartY) { drawLayer(content) }
                 }
             }
             if (botBlurred.renderEffect !== botEffect) botBlurred.renderEffect = botEffect
@@ -692,7 +724,9 @@ fun Modifier.ayxEdgeBlurs(
             topBlur = if (hasTop) topBlurred else null,
             bottomBlur = if (hasBot) botBlurred else null,
             topStripHeightPx = if (hasTop) tH else 0f,
-            bottomStartYPx = if (hasBot) botStartY else 0f,
+            // Layer top includes the transparent bleed above the nominal
+            // strip, so the Navi pill samples the correct slice.
+            bottomStartYPx = if (hasBot) botLayerStartY else 0f,
             topBlurRadiusDp = if (hasTop) topMaxRadius.value else 0f,
             bottomBlurRadiusDp = if (hasBot) bottomMaxRadius.value else 0f,
         )
@@ -708,7 +742,7 @@ fun Modifier.ayxEdgeBlurs(
         if (overlayEdgeBlur && hasBot && botBlurMask != null) {
             drawIntoCanvas { canvas ->
                 canvas.saveLayer(botRect, p4)
-                translate(top = botStartY) {
+                translate(top = botLayerStartY) {
                     scale(2f, 2f, Offset.Zero) { drawLayer(botBlurred) }
                     drawRect(botBlurMask, size = botSize, blendMode = BlendMode.DstIn)
                 }
@@ -780,17 +814,24 @@ fun AyxFloatingNaviBar(
     val pillAlpha = AyxNaviSettings.pillAlpha()
     val backdrop = LocalAyxChromeBackdrop.current
     val navBlurRadius = AyxNaviSettings.radiusDp()
+    val navBlurSettingOn = ChatStyle.navBlurDp.value > 0
     val navBlurActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop != null &&
-        ChatStyle.blurDp.value > 0 &&
+        navBlurSettingOn &&
         navBlurRadius.value > 0f
-    val motionMod = modifier.graphicsLayer {
-        val p = compactProgress().coerceIn(0f, 1f)
-        val scale = 1f - p * 0.08f
-        scaleX = scale
-        scaleY = scale
-        translationY = p * 4f
-    }
+    // Drop the compact graphicsLayer at rest, like the header: a permanent
+    // layer can cache the first sharp/empty backdrop draw. The compact
+    // animation itself is unchanged while scrolling.
+    val compactActive by remember { derivedStateOf { compactProgress() > 0.001f } }
+    val motionMod = if (compactActive) {
+        modifier.graphicsLayer {
+            val p = compactProgress().coerceIn(0f, 1f)
+            val scale = 1f - p * 0.08f
+            scaleX = scale
+            scaleY = scale
+            translationY = p * 4f
+        }
+    } else modifier
     // Real-time pager position (currentPage + offsetFraction) when the
     // caller provides it. The indicator/icon scale read it in layout/draw
     // phase, so a swipe moves the Navi in the same frame — no settled-page
@@ -809,7 +850,8 @@ fun AyxFloatingNaviBar(
     if (navStyle == "new") {
         val activeIdx = nearestTab
         val capsuleShape = RoundedCornerShape(31.dp)
-        val tintAlpha = if (navBlurActive) minOf(pillAlpha, 0.38f) else pillAlpha
+        // Same fixed hard-frost tint as the chat/Home header pill.
+        val tintAlpha = if (navBlurSettingOn) 0.42f else pillAlpha
         Box(
             // No shadow / gradient glow border — flat hairline over hard frost.
             motionMod
@@ -942,7 +984,7 @@ fun AyxFloatingNaviBar(
     } else {
         val classicActiveIdx = nearestTab.coerceIn(0, 1)
         val classicShape = RoundedCornerShape(29.dp)
-        val classicAlpha = if (navBlurActive) minOf(pillAlpha, 0.40f) else pillAlpha
+        val classicAlpha = if (navBlurSettingOn) 0.42f else pillAlpha
         Box(
             motionMod
                 .clip(classicShape)

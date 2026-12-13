@@ -12,6 +12,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -108,6 +109,7 @@ fun Modifier.ayxPressClick(
 fun Modifier.ayxAppear(
     risePx: Float = 18f,
     initialScale: Float = 0.99f,
+    removeLayerWhenDone: Boolean = false,
 ): Modifier = composed {
     val ctx = LocalContext.current
     val reduced = AyxMotion.isReducedMotion(ctx) || LookFeelStore.disableAnimations.value
@@ -116,6 +118,12 @@ fun Modifier.ayxAppear(
     LaunchedEffect(Unit) {
         progress.animateTo(1f, tween(190, easing = AyxMotion.EaseOutStrong))
     }
+    // The floating header samples a live blurred backdrop. Keeping it in a
+    // permanent graphicsLayer after the appear animation can cache the
+    // first (empty/sharp) backdrop draw, unlike the chat header which has
+    // no such wrapper. Drop the layer once settled; animation is unchanged.
+    val appearDone by remember { derivedStateOf { progress.value >= 0.999f } }
+    if (removeLayerWhenDone && appearDone) return@composed this
     graphicsLayer {
         val t = progress.value
         alpha = t

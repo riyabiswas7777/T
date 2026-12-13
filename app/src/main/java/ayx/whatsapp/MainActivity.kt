@@ -3854,45 +3854,80 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             // behind the pill is tinted, not blur-sampled. A real
             // backdrop blur needs a new dependency (e.g. Haze); flagged
             // in the v307 report, not silently faked.
+            // Settings chrome timing: switch/crossfade from the pager
+            // halfway point (or Settings tap), not after the page settles.
+            // The old settled-page signal left the original WhatsAyX name
+            // and DP sitting over Settings long after arrival (image 4).
+            val headerInSettings = inSettingsTab || settingsApproaching
+            val headerTitle = if (headerInSettings) {
+                if (screen == "settings" && settingsPage != "home") settingsTitle(settingsPage) else "Settings"
+            } else homeTitle
+            val headerCompactActive by remember {
+                derivedStateOf {
+                    screen == "chats" && chatsPage < 2 && scrollCompactState.value > 0.001f
+                }
+            }
             Box(
-                Modifier.graphicsLayer {
-                    if (screen == "chats" && chatsPage < 2) {
+                // No permanent graphicsLayer at rest: it could cache the
+                // header's first sharp/empty backdrop draw, unlike the
+                // chat header overlay. Compact animation is unchanged
+                // while scrolling; the layer is dropped when settled.
+                if (headerCompactActive) {
+                    Modifier.graphicsLayer {
                         val p = scrollCompactState.value
                         val hs = 1f - p * 0.045f
                         scaleX = hs
                         scaleY = hs
                         translationY = -p * 3f
                     }
-                },
+                } else Modifier,
             ) {
             if (AyxHeaderSettings.floating.value) {
                 // v310: floating glass header — avatar | title pill | search + settings.
-                val hdrBackdrop = if (isSessionActive && openChat == null && screen == "chats" && !settingsApproaching && !introVisible) homeBackdrop else null
+                val hdrBackdrop = if (isSessionActive && openChat == null && screen == "chats" && !introVisible) homeBackdrop else null
                 CompositionLocalProvider(LocalAyxChromeBackdrop provides hdrBackdrop) {
                 AyxFloatingHeader(
                     leading = {
-                        if (inSettingsTab || screen == "newchat" || screen == "profile" || screen == "ayxupdates")
-                            AyxGlassCircle(onClick = {
-                                if (screen == "settings" && settingsPage != "home") {
-                                    val parent = settingsParent(settingsPage)
-                                    if (parent == "home" && AyxNaviSettings.naviStyle.value == "new") {
-                                        settingsPage = "home"
-                                        chatsPage = 2
-                                        screen = "chats"
-                                    } else {
-                                        settingsPage = parent
+                        val headerShowsBack = headerInSettings || screen == "newchat" || screen == "profile" || screen == "ayxupdates"
+                        AnimatedContent(
+                            targetState = headerShowsBack,
+                            transitionSpec = {
+                                (fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
+                                    scaleIn(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), initialScale = 0.82f)) togetherWith
+                                    (fadeOut(tween(140, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
+                                        scaleOut(tween(160, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), targetScale = 0.82f))
+                            },
+                            label = "headerLeadingSettings",
+                        ) { showsBack ->
+                            Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                                if (showsBack) {
+                                    AyxGlassCircle(onClick = {
+                                        if (screen == "settings" && settingsPage != "home") {
+                                            val parent = settingsParent(settingsPage)
+                                            if (parent == "home" && AyxNaviSettings.naviStyle.value == "new") {
+                                                settingsPage = "home"
+                                                chatsPage = 2
+                                                screen = "chats"
+                                            } else {
+                                                settingsPage = parent
+                                            }
+                                        } else if (screen == "chats" && (chatsPage == 2 || settingsApproaching)) {
+                                            chatsPage = preSettingsTab.coerceIn(0, 1)
+                                        } else {
+                                            screen = "chats"
+                                        }
+                                    }) {
+                                        AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
                                     }
-                                } else if (screen == "chats" && chatsPage == 2) {
-                                    chatsPage = preSettingsTab.coerceIn(0, 1)
+                                } else if (isSessionActive && myJid != null) {
+                                    Box(Modifier.size(44.dp).clip(CircleShape).ayxPressClick(pressedScale = 0.93f, onClick = { screen = "profile" })) {
+                                        Avatar(myJid!!, "Me", dpCache, 44.dp, retry = true)
+                                    }
                                 } else {
-                                    screen = "chats"
+                                    Spacer(Modifier.size(1.dp))
                                 }
-                            }) {
-                                AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
                             }
-                        else if (isSessionActive && myJid != null)
-                            Box(Modifier.size(44.dp).clip(CircleShape).ayxPressClick(pressedScale = 0.93f, onClick = { screen = "profile" })) { Avatar(myJid!!, "Me", dpCache, 44.dp, retry = true) }
-                        else Spacer(Modifier.size(1.dp))
+                        }
                     },
                     center = {
                         // title = default (double-tap / long-press on it still reveals hidden chats)
@@ -3931,7 +3966,24 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         },
                         onLongClick = {}))
                         }
-                        if (screen == "chats" && isSessionActive) {
+                        AnimatedContent(
+                            targetState = headerInSettings,
+                            transitionSpec = {
+                                (fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
+                                    slideInVertically(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 3 }) togetherWith
+                                    (fadeOut(tween(140, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
+                                        slideOutVertically(tween(160, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { -it / 3 })
+                            },
+                            label = "headerSettingsTitle",
+                        ) { inSettingsHeader ->
+                            if (inSettingsHeader) {
+                                Text(
+                                    headerTitle,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                )
+                            } else if (screen == "chats" && isSessionActive) {
                             // v312: tap the search icon -> the title fades out and the search field
                             // grows in place (AnimatedContent); close puts the title back.
                             AnimatedContent(
@@ -3960,22 +4012,37 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     )
                                 } else titleC()
                             }
-                        } else titleC()
+                            } else titleC()
+                        }
                     },
                     trailing = {
-                        if (isSessionActive && screen == "chats" && !settingsApproaching) {
-                            if (searchMode) {
-                                AyxGlassCircle(onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
-                            } else if (AyxNaviSettings.naviStyle.value == "new") {
-                                // In New Navi style, Settings moves into the bottom Navi bar and Search covers its right-end slot cleanly.
-                                AyxGlassCircle(onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
-                            } else {
-                                AyxGlassCircle(onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
-                                AyxGlassCircle(onClick = { settingsPage = "home"; screen = "settings" }) { AyxIcon(Icons.Filled.Settings, "settings") }
+                        AnimatedVisibility(
+                            visible = isSessionActive && screen == "chats" && !settingsApproaching,
+                            enter = fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
+                                scaleIn(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), initialScale = 0.82f),
+                            exit = fadeOut(tween(140, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
+                                scaleOut(tween(160, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), targetScale = 0.82f),
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (searchMode) {
+                                    AyxGlassCircle(onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
+                                } else if (AyxNaviSettings.naviStyle.value == "new") {
+                                    // In New Navi style, Settings moves into the bottom Navi bar and Search covers its right-end slot cleanly.
+                                    AyxGlassCircle(onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
+                                } else {
+                                    AyxGlassCircle(onClick = { searchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
+                                    AyxGlassCircle(onClick = { settingsPage = "home"; screen = "settings" }) { AyxIcon(Icons.Filled.Settings, "settings") }
+                                }
                             }
                         }
                     },
-                    transparent = inSettingsTab || screen != "chats",
+                    // Settings name header uses the same glass/blur style
+                    // as Home/Status/chat; only unrelated screens stay
+                    // transparent.
+                    transparent = screen != "chats" && !headerInSettings,
                 )
                 }
             } else {
@@ -3988,7 +4055,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             CenterAlignedTopAppBar(
                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = Color.Transparent),
                 title = {
-                    Text(homeTitle, fontWeight = FontWeight.Bold, modifier = Modifier.combinedClickable(
+                    Text(headerTitle, fontWeight = FontWeight.Bold, modifier = Modifier.combinedClickable(
                         interactionSource = remember { MutableInteractionSource() }, indication = null,
                         onClick = {},
                         onDoubleClick = {
@@ -4011,7 +4078,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         onLongClick = {}))
                 },
                 navigationIcon = {
-                    if (inSettingsTab || screen == "newchat" || screen == "profile" || screen == "ayxupdates")
+                    if (headerInSettings || screen == "newchat" || screen == "profile" || screen == "ayxupdates")
                         IconButton(onClick = {
                             if (screen == "settings" && settingsPage != "home") {
                                 val parent = settingsParent(settingsPage)
@@ -4022,7 +4089,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 } else {
                                     settingsPage = parent
                                 }
-                            } else if (screen == "chats" && chatsPage == 2) {
+                            } else if (screen == "chats" && (chatsPage == 2 || settingsApproaching)) {
                                 chatsPage = preSettingsTab.coerceIn(0, 1)
                             } else {
                                 screen = "chats"
@@ -4191,24 +4258,23 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 else -> {
                     val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
                     val homeBotBlurH = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 98.dp
-                    // Original blur: top progressive strip uses the scroll
-                    // radius, bottom strip + Navi capsule use the Navi
-                    // radius, and header pills keep their own radius.
-                    // Recording pauses while a chat covers Home.
+                    // Original hard-frost style with separate strengths:
+                    // top strip/header pills use the header setting;
+                    // bottom strip/Navi capsule use the navigation setting.
+                    // Top stays enabled on Settings so its name header has
+                    // the same blur; bottom/Navi hide there. Recording
+                    // pauses while a chat covers Home.
                     Box(
                         Modifier.fillMaxSize().ayxEdgeBlurs(
                             topStripHeight = homeTopBlurH,
-                            // ONE blur setting: Home header, Status header
-                            // and navigation bar share ChatStyle.blurDp and
-                            // the identical effective radius.
-                            topEnabled = openChat == null && !settingsApproaching && ChatStyle.blurDp.value > 0 && !introVisible,
+                            topEnabled = openChat == null && ChatStyle.blurDp.value > 0 && !introVisible,
                             topMaxRadius = AyxHeaderSettings.radiusDp(),
                             bottomStripHeight = homeBotBlurH,
-                            bottomEnabled = openChat == null && !settingsApproaching && ChatStyle.blurDp.value > 0 && !introVisible,
+                            bottomEnabled = openChat == null && !settingsApproaching && ChatStyle.navBlurDp.value > 0 && !introVisible,
                             bottomMaxRadius = AyxNaviSettings.radiusDp(),
-                            backdropState = if (openChat == null && !settingsApproaching && !introVisible) homeBackdrop else null,
-                            backdropCaptureEnabled = openChat == null && !settingsApproaching && !introVisible &&
-                                ChatStyle.blurDp.value > 0,
+                            backdropState = if (openChat == null && !introVisible) homeBackdrop else null,
+                            backdropCaptureEnabled = openChat == null && !introVisible &&
+                                (ChatStyle.blurDp.value > 0 || ChatStyle.navBlurDp.value > 0),
                         ),
                     ) {
                     ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
@@ -9747,14 +9813,14 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         VoiceNoteStyleGrid()
     }
 
-    // Settings → Appearance → Navi button (Style 1 = New default, Style 2 = Classic + Scroll motion; blur is the one shared Header setting below)
+    // Settings → Appearance → Navi button (Style 1 = New default, Style 2 = Classic + Scroll motion; navigation blur has its own setting, same frosted style as headers)
     SettingsGroup("Navi button") {
         val navStyle by AyxNaviSettings.naviStyle
         val navMotion by AyxNaviSettings.scrollMotion
         val previewNavRadius = AyxNaviSettings.radiusDp()
 
         val previewBackdrop = rememberAyxChromeBackdropState()
-        // Live preview of bottom Navi bar over sample scrolled content with the one shared blur
+        // Live preview of bottom Navi bar over sample scrolled content with the navigation blur setting
         Box(
             Modifier.fillMaxWidth().padding(top = 10.dp).height(148.dp)
                 .clip(RoundedCornerShape(18.dp))
@@ -9829,6 +9895,30 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             checked = navMotion,
             onChange = { AyxNaviSettings.setScrollMotion(it) },
         )
+        UiDivider()
+        // Navigation blur: separate strength, exact same hard-frost style
+        // as the header blur below. Changing this never changes headers.
+        Text("Navigation blur strength", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Same original hard blur style as headers, adjusted only for the navigation bar.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChatStyle.blurSteps.chunked(4).forEach { row ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { dp ->
+                        FilterChip(
+                            selected = ChatStyle.navBlurDp.value == dp,
+                            onClick = { ChatStyle.setNavBlurDp(dp) },
+                            label = { Text(if (dp == 0) "Off" else dp.toString() + "dp") },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
     }
 
     // Header settings positioned directly below Navi button as ordered
@@ -9851,11 +9941,12 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             onChange = { ChatStyle.setHeaderPillEnabled(it) },
         )
         UiDivider()
-        // ONE blur setting (user order): Home header, Status header, chat
-        // user-name header and navigation bar all adjust together here.
-        Text("Blur strength", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        // Header blur setting: Home, Status, Settings and chat user-name
+        // headers share this strength and UI style. Navigation blur is
+        // separate above, with the same original hard-frost style.
+        Text("Header blur strength", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
         Text(
-            "Same hard blur for Home, Status, chat header and navigation bar.",
+            "Same original hard blur for Home, Status, Settings and chat headers.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
