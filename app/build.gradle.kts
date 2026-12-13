@@ -101,6 +101,9 @@ android {
 dependencies {
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.core:core-ktx:1.13.1")
+    // Baseline Profile installer: pre-compiles hot paths at install
+    // for smoother first open / first scroll (no UI change).
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     // v297: system splash is made invisible (transparent icon, dark bg) so
     // only the Compose splash shows — core-splashscreen drives it.
     // v304: 1.2.0 REVERTED to 1.0.1 — 1.2.0 pins kotlin-stdlib 2.0.21

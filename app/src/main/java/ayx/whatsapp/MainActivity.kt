@@ -4174,20 +4174,26 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    // Trailing actions belong to the Home layer:
+                                    // clickable only while Settings is NOT
+                                    // dominant (the old condition was the
+                                    // back-button one, which left search dead
+                                    // on Home).
+                                    val trailingEnabled = !settingsDominant && !otherBackScreen
                                     if (searchMode && screen == "chats") {
-                                        AyxGlassCircle(homeChrome = true, enabled = settingsDominant || otherBackScreen, onClick = {
+                                        AyxGlassCircle(homeChrome = true, enabled = trailingEnabled, onClick = {
                                             if (!settingsDominant) { searchMode = false; searchQuery = "" }
                                         }) { AyxIcon(Icons.Filled.Close, "close") }
                                     } else if (AyxNaviSettings.naviStyle.value == "new") {
                                         // In New Navi style, Settings moves into the bottom Navi bar and Search covers its right-end slot cleanly.
-                                        AyxGlassCircle(homeChrome = true, enabled = settingsDominant || otherBackScreen, onClick = {
+                                        AyxGlassCircle(homeChrome = true, enabled = trailingEnabled, onClick = {
                                             if (!settingsDominant) searchMode = true
                                         }) { AyxIcon(Icons.Filled.Search, "search") }
                                     } else {
-                                        AyxGlassCircle(homeChrome = true, enabled = settingsDominant || otherBackScreen, onClick = {
+                                        AyxGlassCircle(homeChrome = true, enabled = trailingEnabled, onClick = {
                                             if (!settingsDominant) searchMode = true
                                         }) { AyxIcon(Icons.Filled.Search, "search") }
-                                        AyxGlassCircle(homeChrome = true, enabled = settingsDominant || otherBackScreen, onClick = {
+                                        AyxGlassCircle(homeChrome = true, enabled = trailingEnabled, onClick = {
                                             if (!settingsDominant) { settingsPage = "home"; screen = "settings" }
                                         }) { AyxIcon(Icons.Filled.Settings, "settings") }
                                     }
@@ -6621,24 +6627,46 @@ private fun MessageInfoDialog(m: GatewayClient.Msg, onDismiss: () -> Unit) {
         m.status == 2 -> "Sent"
         else -> "Pending"
     }
-    AlertDialog(tonalElevation = 0.dp, 
-        onDismissRequest = onDismiss,
-        containerColor = dialogBg(),
-        shape = uiShapeFor(24),
-        icon = { AyxIcon(Icons.Filled.Info, null, tint = AYX_GREEN) },
-        title = { Text("Message info") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                InfoRow("Direction", if (m.fromMe) "Sent by you" else "Received")
-                InfoRow("Status", statusText)
-                InfoRow("Time", fmt(m.ts))
-                if (m.edited) InfoRow("Edited", "Yes")
-                if (m.forwarded) InfoRow("Forwarded", "Yes")
-                m.mediaType?.let { InfoRow("Type", it) }
+    // Original app dialog style: round glass box, app spacing, theme button.
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = uiShapeFor(28),
+            color = dialogBg(),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(horizontal = 22.dp, vertical = 20.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(40.dp).clip(CircleShape)
+                            .background(AYX_GREEN.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) { AyxIcon(Icons.Filled.Info, null, tint = AYX_GREEN) }
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        "Message info",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.height(16.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    InfoRow("Direction", if (m.fromMe) "Sent by you" else "Received")
+                    InfoRow("Status", statusText)
+                    InfoRow("Time", fmt(m.ts))
+                    if (m.edited) InfoRow("Edited", "Yes")
+                    if (m.forwarded) InfoRow("Forwarded", "Yes")
+                    m.mediaType?.let { InfoRow("Type", it) }
+                }
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    FilledTonalButton(onClick = onDismiss) { Text("Close") }
+                }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
-    )
+        }
+    }
 }
 
 @Composable
@@ -8284,6 +8312,123 @@ private fun EmojiStyleRow(name: String, sub: String, selectedNow: Boolean, downl
     }
 }
 
+/** Guide shown when Single tick mode is switched ON (English). */
+@Composable
+private fun SingleTickGuideDialog(onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = uiShapeFor(28),
+            color = dialogBg(),
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(horizontal = 22.dp, vertical = 20.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(40.dp).clip(CircleShape)
+                            .background(Color(0xFF4DD0C4).copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) { AyxIcon(Icons.Filled.Done, null, tint = Color(0xFF4DD0C4)) }
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        "Single Tick Mode ON",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                Column(
+                    Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        "Everyone will see only 1 tick — delivered/read will not show. You stay online as normal.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Text(
+                        "Step 1 — Force stop original WhatsApp:",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "1. Open phone Settings\n" +
+                            "2. Tap Apps → See all apps\n" +
+                            "3. Tap WhatsApp (the original one)\n" +
+                            "4. Tap Force Stop → OK",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "Step 2 — If double ticks still show, add DNS:",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "1. Open phone Settings\n" +
+                            "2. Tap Network & internet\n" +
+                            "3. Tap Private DNS\n" +
+                            "4. Select Private DNS provider hostname\n" +
+                            "5. Type the DNS below and tap Save\n" +
+                            "6. Force stop original WhatsApp again (Step 1)\n" +
+                            "7. Open WhatsAyX and test — only 1 tick should show",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().clip(uiShapeFor(16))
+                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "one.one.one.one",
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilledTonalButton(onClick = {
+                            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText("dns", "one.one.one.one"))
+                            Toast.makeText(ctx, "DNS copied", Toast.LENGTH_SHORT).show()
+                        }) { Text("Copy") }
+                    }
+                    Text(
+                        "Note: If you open the original WhatsApp again, double ticks can come back. Keep the original WhatsApp closed while you want single tick.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Spacer(Modifier.height(18.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = {
+                        runCatching {
+                            ctx.startActivity(
+                                Intent(Settings.ACTION_PRIVATE_DNS_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }.onFailure {
+                            runCatching {
+                                ctx.startActivity(
+                                    Intent(Settings.ACTION_WIRELESS_SETTINGS)
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        }
+                    }) { Text("Open DNS Settings") }
+                    FilledTonalButton(onClick = onDismiss) { Text("Got it") }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit, openProtection: () -> Unit) {
     val ctx = LocalContext.current
@@ -8309,7 +8454,12 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         // Single tick mode: gateway stops every delivered/read receipt (even
         // after opening/replying); local mirror caps my own ticks at one.
         LaunchedEffect(settings.oneTickMode) { ChatStyle.setOneTickMode(settings.oneTickMode) }
-        SettingRow(Icons.Filled.Done, Color(0xFF4DD0C4), "Single tick mode", "Everyone sees only one tick — no delivered or read ticks, even after you reply. You stay online as normal", settings.oneTickMode) { ChatStyle.setOneTickMode(it); onToggle(JSONObject().put("oneTickMode", it)) }
+        var showOneTickGuide by remember { mutableStateOf(false) }
+        SettingRow(Icons.Filled.Done, Color(0xFF4DD0C4), "Single tick mode", "Everyone sees only one tick — no delivered or read ticks, even after you reply. You stay online as normal", settings.oneTickMode) {
+            ChatStyle.setOneTickMode(it); onToggle(JSONObject().put("oneTickMode", it))
+            if (it) showOneTickGuide = true
+        }
+        if (showOneTickGuide) SingleTickGuideDialog { showOneTickGuide = false }
     }
     SettingsGroup("Messages & Media") {
         SettingRow(Icons.Filled.DoneAll, CAT_WALLPAPER, "Auto-read messages", "Mark incoming chats as read", settings.autoRead) { onToggle(JSONObject().put("autoRead", it)) }
@@ -10198,6 +10348,23 @@ private fun StyleBlurStrengthChips(value: Int, onSelect: (Int) -> Unit) {
         modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
         textAlign = TextAlign.Center,
     )
+    // Slider over the same steps as the chips — dragging it updates the
+    // value (and preview) live; chips stay in sync both ways.
+    val stepIndex = ChatStyle.styleBlurSteps.indexOf(value).coerceAtLeast(0)
+    Slider(
+        value = stepIndex.toFloat(),
+        onValueChange = { idx ->
+            ChatStyle.styleBlurSteps.getOrNull(idx.toInt().coerceIn(0, ChatStyle.styleBlurSteps.lastIndex))
+                ?.let { onSelect(it) }
+        },
+        valueRange = 0f..ChatStyle.styleBlurSteps.lastIndex.toFloat(),
+        steps = ChatStyle.styleBlurSteps.size - 2,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+    )
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+        Text("Off", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+        Text("50dp", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
     Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         ChatStyle.styleBlurSteps.chunked(4).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -10257,6 +10424,19 @@ private fun StyleBlurSampleRows(count: Int = 6, topPadding: androidx.compose.ui.
 }
 
 
+/** Small zone label inside a Style Blur preview so it is clear where
+ * the blur is and where content stays sharp. Drawn sharp, on top. */
+@Composable
+private fun StyleBlurZoneLabel(text: String, modifier: Modifier = Modifier) {
+    Box(
+        modifier.clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.88f))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        Text(text, style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
 /** Live navigation preview: real capsule + original mirrored edge blur
  * anchored on the label text centre. */
 @Composable
@@ -10285,6 +10465,8 @@ private fun StyleBlurNavPreview(state: AyxChromeBackdropState) {
         ) {
             StyleBlurSampleRows(count = 2, topPadding = 12.dp)
         }
+        StyleBlurZoneLabel("Sharp here", Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 8.dp))
+        StyleBlurZoneLabel("Blur here", Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 8.dp))
         Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)) {
             CompositionLocalProvider(LocalAyxChromeBackdrop provides state) {
                 AyxFloatingNaviBar(
@@ -10326,6 +10508,7 @@ private fun StyleBlurRoundedPreview(state: AyxChromeBackdropState) {
         ) {
             StyleBlurSampleRows(count = 1, topPadding = 128.dp)
         }
+        StyleBlurZoneLabel("Blur here", Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 8.dp))
         CompositionLocalProvider(LocalAyxChromeBackdrop provides state) {
             Column(
                 Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp),
@@ -10420,6 +10603,8 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
         ) {
             StyleBlurSampleRows(count = 2, topPadding = 72.dp)
         }
+        StyleBlurZoneLabel("Blur here", Modifier.align(Alignment.CenterStart).padding(start = 10.dp, bottom = 40.dp))
+        StyleBlurZoneLabel("Sharp here", Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 8.dp))
         CompositionLocalProvider(LocalAyxChromeBackdrop provides state) {
             if (chat) {
                 // ChatDetail header geometry verbatim (minus status inset).

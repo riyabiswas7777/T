@@ -1,0 +1,12 @@
+# Baseline Profile: hot startup + home/chat paths, pre-compiled at install.
+# Hand-written minimal set (library profiles from Compose/AndroidX merge in
+# automatically); wrong/unknown rules are ignored by ART, never fatal.
+HSPLayx/whatsapp/MainActivity;-><init>()V
+HSPLayx/whatsapp/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLayx/whatsapp/ChatStyle;-><clinit>()V
+HSPLayx/whatsapp/AyxHeaderSettings;-><clinit>()V
+HSPLayx/whatsapp/AyxNaviSettings;-><clinit>()V
+Layx/whatsapp/MainActivity;
+Layx/whatsapp/ChatStyle;
+Layx/whatsapp/AyxHeaderKt;
+Layx/whatsapp/GatewayClient;
