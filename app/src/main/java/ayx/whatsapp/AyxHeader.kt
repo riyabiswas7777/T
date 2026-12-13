@@ -115,10 +115,6 @@ fun ayxRoundedBoxBlurRadiusDp(): Dp = ayxHardBlurRadiusDp(ChatStyle.roundedBoxBl
 fun ayxHeaderBackgroundBlurRadiusDp(): Dp =
     ayxHardBlurRadiusDp(ChatStyle.headerBackgroundBlurDp.value)
 
-/** D. Long-press context menu background radius (independent). */
-fun ayxLongPressBlurRadiusDp(): Dp =
-    ayxHardBlurRadiusDp(ChatStyle.longPressBlurDp.value)
-
 /** Legacy alias: header background strength. */
 fun ayxHeaderBlurRadiusDp(): Dp = ayxHeaderBackgroundBlurRadiusDp()
 
@@ -654,18 +650,9 @@ fun Modifier.ayxChromeBlur(
     backdropState: AyxChromeBackdropState? = null,
     backdropCaptureEnabled: Boolean = false,
     backdropBackground: Color = Color.Transparent,
-    // Style Blur preview overrides; null = live long-press state.
-    focusCenterYOverride: Float? = null,
-    focusRadiusOverride: Dp? = null,
 ): Modifier {
-    // Long-press focus blur on the real content (see AyxLongPressBlur):
-    // radius scales with the menu pop progress.
-    val focusCenterY = focusCenterYOverride ?: AyxLongPressBlur.centerY
-    val focusRadius = focusRadiusOverride
-        ?: (ayxLongPressBlurRadiusDp() * AyxLongPressBlur.progress.coerceIn(0f, 1f))
-    val focusOn = focusRadius.value > 0f && !focusCenterY.isNaN()
     val progressive = (topEnabled && topRadius.value > 0f) ||
-        (bottomEnabled && bottomRadius.value > 0f) || focusOn
+        (bottomEnabled && bottomRadius.value > 0f)
     return this
         .ayxProgressiveBlur(
             anchors = anchors,
@@ -674,8 +661,6 @@ fun Modifier.ayxChromeBlur(
             enabled = progressive,
             top = topEnabled,
             bottom = bottomEnabled,
-            focusCenterY = focusCenterY,
-            focusRadius = focusRadius,
         )
         .ayxBackdropCapture(
             state = backdropState,

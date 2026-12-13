@@ -52,7 +52,6 @@ import androidx.compose.foundation.combinedClickable
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.key
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -197,7 +196,6 @@ import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Delete
@@ -5073,10 +5071,7 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
     var menuChat by remember { mutableStateOf<String?>(null) }
     var menuChatAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var mutePick by remember { mutableStateOf<String?>(null) }
-    // Chat long-press background = progressive focus blur on the
-    // ayxChromeBlur content (AyxLongPressBlur); uniform blur remains
-    // only behind the mute-duration picker.
-    val blurDp by animateDpAsState(if (mutePick != null) 18.dp else 0.dp, label = "homeblur")
+    val blurDp by animateDpAsState(if (menuChat != null || mutePick != null) 18.dp else 0.dp, label = "homeblur")
 
     // v268: blur ONLY when actually blurring (long-press menu open).
     // An unconditional .blur(0.dp) still routes the scrolling list
@@ -5588,8 +5583,9 @@ private fun ChatDetail(
     var infoMsg by remember { mutableStateOf<GatewayClient.Msg?>(null) }
     // multi-select state: long-press → "Select" enters a mode where tapping bubbles toggles them.
     // U2: selMode/selIds are hoisted (parent params) so the glass header renders selection mode.
-    // Long-press background blur = progressive focus blur on the
-    // ayxChromeBlur content (AyxLongPressBlur), not uniform Modifier.blur.
+    // blur the chat behind the long-press action sheet (iOS-style selection;
+    // part of that effect, so it only applies while the setting is on)
+    val menuBlur by animateDpAsState(if (IosSelectionSettings.enabled.value && reactMsg != null) 18.dp else 0.dp, label = "msgblur")
     // message translation (double-tap). Ask the target language once, then translate directly.
     val transScope = rememberCoroutineScope()
     var askTransFor by remember { mutableStateOf<GatewayClient.Msg?>(null) }
@@ -6011,7 +6007,7 @@ private fun ChatDetail(
                   ChatStyle.roundedBoxBlurDp.value > 0 ||
                   ChatStyle.navigationBlurDp.value > 0,
               backdropBackground = MaterialTheme.colorScheme.background,
-          ),
+          ).then(if (menuBlur > 0.dp) Modifier.blur(menuBlur) else Modifier),
       ) {
         wallpaper?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         // full-bleed column; only bottom (nav bar + keyboard) is inset, top stays under the floating header
@@ -10121,14 +10117,12 @@ private fun StyleBlurSettingsPage() {
     val roundedState = rememberAyxChromeBackdropState()
     val homeHeaderState = rememberAyxChromeBackdropState()
     val chatHeaderState = rememberAyxChromeBackdropState()
-    val longPressState = rememberAyxChromeBackdropState()
-    DisposableEffect(navState, roundedState, homeHeaderState, chatHeaderState, longPressState) {
+    DisposableEffect(navState, roundedState, homeHeaderState, chatHeaderState) {
         onDispose {
             navState.clear()
             roundedState.clear()
             homeHeaderState.clear()
             chatHeaderState.clear()
-            longPressState.clear()
         }
     }
 
@@ -10155,14 +10149,6 @@ private fun StyleBlurSettingsPage() {
         StyleBlurStrengthChips(
             value = ChatStyle.headerBackgroundBlurDp.value,
             onSelect = { ChatStyle.setHeaderBackgroundBlurDp(it) },
-        )
-    }
-
-    SettingsGroup("Long Press Blur") {
-        StyleBlurLongPressPreview(longPressState)
-        StyleBlurStrengthChips(
-            value = ChatStyle.longPressBlurDp.value,
-            onSelect = { ChatStyle.setLongPressBlurDp(it) },
         )
     }
 
@@ -10245,7 +10231,7 @@ private fun StyleBlurSampleRows(count: Int = 6, topPadding: androidx.compose.ui.
 
 
 /** Live navigation preview: real capsule + progressive bottom blur
- * anchored on the label text centre, over real sample rows. */
+ * anchored on the label text centre. */
 @Composable
 private fun StyleBlurNavPreview(state: AyxChromeBackdropState) {
     val bg = MaterialTheme.colorScheme.background
@@ -10267,8 +10253,7 @@ private fun StyleBlurNavPreview(state: AyxChromeBackdropState) {
                 backdropBackground = bg,
             ),
         ) {
-            // Real list rows running under the capsule, like the app.
-            StyleBlurSampleRows(count = 3, topPadding = 12.dp)
+            StyleBlurSampleRows(count = 2, topPadding = 12.dp)
         }
         Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)) {
             CompositionLocalProvider(LocalAyxChromeBackdrop provides state, LocalAyxBlurAnchors provides anchors) {
@@ -10303,8 +10288,7 @@ private fun StyleBlurRoundedPreview(state: AyxChromeBackdropState) {
                 background = bg,
             ),
         ) {
-            // Real sample rows behind the pills, like the app.
-            StyleBlurSampleRows(count = 3, topPadding = 8.dp)
+            StyleBlurSampleRows(count = 1, topPadding = 128.dp)
         }
         CompositionLocalProvider(LocalAyxChromeBackdrop provides state) {
             Column(
@@ -10373,8 +10357,8 @@ private fun StyleBlurRoundedPreview(state: AyxChromeBackdropState) {
 /** Live header-background preview: reuses the REAL header geometry
  * and the real progressive blur, anchored on the pill text centre.
  * Home = AyxFloatingHeader itself; chat = ChatDetail header paddings.
- * Sample rows run under the pill like the real list, so the
- * halka->deep gradient frosts real rows, no colour pattern. */
+ * Sample rows start below the pill and run behind the chrome,
+ * exactly like the real list. */
 @Composable
 private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean) {
     val bg = MaterialTheme.colorScheme.background
@@ -10395,8 +10379,7 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
                 backdropBackground = bg,
             ),
         ) {
-            // Rows scroll under the header pill, like the real list.
-            StyleBlurSampleRows(count = 3, topPadding = 8.dp)
+            StyleBlurSampleRows(count = 2, topPadding = 72.dp)
         }
         CompositionLocalProvider(LocalAyxChromeBackdrop provides state, LocalAyxBlurAnchors provides anchors) {
             if (chat) {
@@ -10461,143 +10444,6 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
                         AyxGlassCircle(onClick = {}) { AyxIcon(Icons.Filled.Search, "search") }
                     },
                 )
-            }
-        }
-    }
-}
-
-
-/** Live long-press preview: sample chat list with the real header
- * pill + navigation capsule sharp on top, a focused row copy and
- * menu card floating sharp, and the background rows progressive-
- * blurred exactly like the real long-press (halka near the focused
- * row, deep away, starting at the header/nav text centre lines).
- * Radius chips below update it live; no colour pattern. */
-@Composable
-private fun StyleBlurLongPressPreview(state: AyxChromeBackdropState) {
-    val bg = MaterialTheme.colorScheme.background
-    val anchors = rememberAyxBlurAnchors()
-    var focusCenterY by remember { mutableFloatStateOf(Float.NaN) }
-    Box(
-        Modifier.fillMaxWidth().padding(top = 10.dp).height(320.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(bg),
-    ) {
-        Box(
-            Modifier.fillMaxSize().ayxChromeBlur(
-                anchors = anchors,
-                topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
-                topRadius = ayxHeaderBackgroundBlurRadiusDp(),
-                bottomEnabled = ChatStyle.navigationBlurDp.value > 0,
-                bottomRadius = ayxNavigationBlurRadiusDp(),
-                backdropState = state,
-                backdropCaptureEnabled = ChatStyle.roundedBoxBlurDp.value > 0,
-                backdropBackground = bg,
-                focusCenterYOverride = focusCenterY,
-                focusRadiusOverride = ayxLongPressBlurRadiusDp(),
-            ),
-        ) {
-            StyleBlurSampleRows(count = 6, topPadding = 8.dp)
-        }
-        CompositionLocalProvider(LocalAyxChromeBackdrop provides state, LocalAyxBlurAnchors provides anchors) {
-            AyxFloatingHeader(
-                applyInsets = false,
-                leading = {
-                    Box(
-                        Modifier.size(44.dp).clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("A", color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                },
-                center = {
-                    Text(APP_NAME, fontWeight = FontWeight.Bold, maxLines = 1)
-                },
-                trailing = {
-                    AyxGlassCircle(onClick = {}) { AyxIcon(Icons.Filled.Search, "search") }
-                },
-            )
-            Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)) {
-                AyxFloatingNaviBar(
-                    chatsPage = 0,
-                    selectedTab = 0,
-                    onSelectPage = {},
-                    onOpenSettings = {},
-                    onStatusLongPress = {},
-                    compactProgress = { 0f },
-                )
-            }
-        }
-        // Focused row copy + menu card, sharp like the real overlay.
-        Column(
-            Modifier.align(Alignment.CenterStart).padding(start = 16.dp),
-        ) {
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
-                modifier = Modifier.width(250.dp)
-                    .onGloballyPositioned { coords ->
-                        focusCenterY = coords.positionInRoot().y + coords.size.height / 2f
-                    },
-            ) {
-                Row(
-                    Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.size(34.dp).clip(CircleShape).background(Color(0xFF4DD0C4)))
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "Sample chat · long press",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                        )
-                        Text(
-                            "Focused item stays sharp",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
-                    Text(
-                        "9:00",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
-                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
-                modifier = Modifier.width(200.dp),
-            ) {
-                Column {
-                    listOf(
-                        "Reply" to IosGlyph.REPLY,
-                        "Pin chat" to IosGlyph.PIN,
-                        "Forward" to IosGlyph.FORWARD,
-                    ).forEachIndexed { idx, (label, glyph) ->
-                        if (idx > 0) {
-                            HorizontalDivider(
-                                thickness = 0.5.dp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-                            )
-                        }
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 11.5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(label, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                            Spacer(Modifier.width(12.dp))
-                            IosMenuGlyph(glyph, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(19.dp))
-                        }
-                    }
-                }
             }
         }
     }
@@ -12559,9 +12405,10 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
     var menuAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var myStatusMenuAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var showMyStatusMenu by remember { mutableStateOf(false) }
-    // Status long-press background = progressive focus blur (AyxLongPressBlur).
+    val statusBlurDp by animateDpAsState(if (menuSender != null || showMyStatusMenu) 18.dp else 0.dp, label = "statusblur")
+
     LazyColumn(
-        Modifier.fillMaxSize().clipToBounds(),
+        Modifier.fillMaxSize().clipToBounds().then(if (statusBlurDp > 0.dp) Modifier.blur(statusBlurDp) else Modifier),
         state = listState,
         contentPadding = contentPad,
     ) {

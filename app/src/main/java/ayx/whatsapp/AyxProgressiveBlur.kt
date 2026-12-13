@@ -59,30 +59,6 @@ class AyxBlurAnchors {
 @Composable
 fun rememberAyxBlurAnchors(): AyxBlurAnchors = remember { AyxBlurAnchors() }
 
-/**
- * Long-press context menu focus, shared between the overlay (which
- * sets it) and every screen's ayxChromeBlur content (which blurs).
- * The blur happens on the REAL content in the main window — the
- * overlay dialog above stays transparent over it, so the header
- * pill/name, navigation capsule and chat type box (siblings above
- * the content, never inside it) stay perfectly sharp.
- */
-object AyxLongPressBlur {
-    /** Window Y of the long-pressed item's centre. NaN = no menu open. */
-    var centerY by mutableFloatStateOf(Float.NaN)
-    /** 0..1 pop progress of the menu; scales the blur radius. */
-    var progress by mutableFloatStateOf(0f)
-
-    fun show(centerY: Float) {
-        this.centerY = centerY
-    }
-
-    fun hide() {
-        centerY = Float.NaN
-        progress = 0f
-    }
-}
-
 /** Put on the header pill (or its title Text). */
 fun Modifier.ayxTopAnchor(a: AyxBlurAnchors): Modifier =
     onGloballyPositioned { a.topCenterY = it.positionInRoot().y + it.size.height / 2f }
@@ -114,20 +90,12 @@ fun Modifier.ayxProgressiveBlur(
     gamma: Float = 1.6f,
     topStartOffset: Dp = 4.dp,      // blur begins this far BELOW the header text centre
     bottomStartOffset: Dp = 4.dp,   // blur begins this far ABOVE the nav label centre
-    // Long-press focus blur (middle zone): centre Y in window/root
-    // coords + deepest radius. NaN / 0 = off.
-    focusCenterY: Float = Float.NaN,
-    focusRadius: Dp = 0.dp,
 ): Modifier {
-    val focusOn = focusRadius.value > 0f && !focusCenterY.isNaN()
-    if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-        (maxRadius.value <= 0f && bottomMaxRadius.value <= 0f && !focusOn)
-    ) return this
+    if (!enabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S || (maxRadius.value <= 0f && bottomMaxRadius.value <= 0f)) return this
     val k = levels.coerceIn(2, 6)
     val src = rememberGraphicsLayer()
     val topLayers = List(k) { rememberGraphicsLayer() }
     val botLayers = List(k) { rememberGraphicsLayer() }
-    val midLayers = List(k) { rememberGraphicsLayer() }
     var containerTop by remember { mutableFloatStateOf(0f) }
     return this
         .onGloballyPositioned { containerTop = it.positionInRoot().y }
@@ -140,35 +108,12 @@ fun Modifier.ayxProgressiveBlur(
                 (anchors.topCenterY - containerTop + topStartOffset.toPx()).coerceIn(0f, h) else 0f
             val botY = if (bottom && bottomMaxRadius.value > 0f && !anchors.bottomCenterY.isNaN())
                 (anchors.bottomCenterY - containerTop - bottomStartOffset.toPx()).coerceIn(topH, h) else h
-            // 1) sharp content between the zones. When the long-press
-            //    focus blur is on it owns the middle zone instead (its
-            //    cross-fade includes the sharp copy, weights sum to 1),
-            //    so no sharp copy is drawn underneath to glow through.
-            if (!focusOn) clipRect(0f, topH, w, botY) { drawLayer(src) }
-            // 2) progressive edge zones (header / navigation)
+            // 1) sharp content between the zones
+            clipRect(0f, topH, w, botY) { drawLayer(src) }
+            // 2) progressive zones
             if (topH > 1f && r > 0f) blurZone(src, topLayers, r, 0f, topH, true, gamma)
             val rb = bottomMaxRadius.toPx()
             if (botY < h - 1f && rb > 0f) blurZone(src, botLayers, rb, botY, h - botY, false, gamma)
-            // 3) long-press focus zone: same progressive cross-fade,
-            //    strength halka near the focused item, deep away from
-            //    it, and ramping from 0 at the header/nav text centre
-            //    lines so it starts exactly where the edge blur ends.
-            if (focusOn && botY > topH + 1f) {
-                val focusY = (focusCenterY - containerTop).coerceIn(topH, botY)
-                val topCenter = if (anchors.topCenterY.isNaN()) topH
-                    else (anchors.topCenterY - containerTop).coerceIn(0f, h)
-                val botCenter = if (anchors.bottomCenterY.isNaN()) botY
-                    else (anchors.bottomCenterY - containerTop).coerceIn(0f, h)
-                val rampPx = 140.dp.toPx()
-                blurProfileZone(src, midLayers, focusRadius.toPx(), topH, botY - topH, gamma) { y ->
-                    val dist = kotlin.math.abs(y - focusY)
-                    val away = (dist / (h * 0.55f)).coerceIn(0f, 1f)
-                    val focusS = 0.35f + 0.65f * away.pow(0.8f)
-                    val rampTop = ((y - topCenter) / rampPx).coerceIn(0f, 1f)
-                    val rampBot = ((botCenter - y) / rampPx).coerceIn(0f, 1f)
-                    (focusS * rampTop * rampBot).coerceIn(0f, 1f)
-                }
-            }
         }
 }
 
@@ -220,77 +165,16 @@ private fun DrawScope.blurZone(
     }
 }
 
-/**
- * Progressive blur with an arbitrary strength profile: [strengthAt]
- * gives 0 (sharp) .. 1 (deepest) for a container Y inside the zone.
- * Same Plus cross-fade as [blurZone]; weights sum to 1 at every y.
- */
-private fun DrawScope.blurProfileZone(
-    src: GraphicsLayer,
-    layers: List<GraphicsLayer>,
-    radius: Float,
-    zoneTop: Float,
-    zoneH: Float,
-    gamma: Float,
-    strengthAt: (Float) -> Float,
-) {
-    val k = layers.size
-    val w = size.width
-    val margin = radius * 2f
-    val regionTop = (zoneTop - margin).coerceAtLeast(0f).toInt()
-    val regionBottom = (zoneTop + zoneH + margin).coerceAtMost(size.height).toInt()
-    val regionH = (regionBottom - regionTop).coerceAtLeast(1)
-    layers.forEachIndexed { idx, layer ->
-        val rad = radius * (idx + 1) / k
-        layer.record(this, layoutDirection, IntSize(w.toInt(), regionH)) {
-            translate(top = -regionTop.toFloat()) { drawLayer(src) }
-        }
-        layer.topLeft = IntOffset(0, regionTop)
-        layer.renderEffect = BlurEffect(rad, rad, TileMode.Clamp)
-    }
-    val ts = FloatArray(k + 1) { (it / k.toFloat()).pow(1f / gamma) }
-    // Sample the profile; mask stops per level from the same samples.
-    val samples = 25
-    val fracs = FloatArray(samples) { it / (samples - 1f) }
-    val strengths = FloatArray(samples) { strengthAt(zoneTop + fracs[it] * zoneH) }
-    val zone = Rect(0f, zoneTop, w, zoneTop + zoneH)
-    drawIntoCanvas { canvas ->
-        canvas.save()
-        canvas.clipRect(zone)
-        canvas.saveLayer(zone, Paint())
-        for (i in 0..k) {
-            val layer = if (i == 0) src else layers[i - 1]
-            canvas.saveLayer(zone, Paint().apply { blendMode = BlendMode.Plus })
-            drawLayer(layer)
-            val stops = Array(samples) { j ->
-                fracs[j] to Color(0f, 0f, 0f, levelAlpha(i, k, ts, strengths[j]))
-            }
-            drawRect(
-                brush = Brush.verticalGradient(*stops, startY = zoneTop, endY = zoneTop + zoneH),
-                topLeft = Offset(0f, zoneTop),
-                size = Size(w, zoneH),
-                blendMode = BlendMode.DstIn,
-            )
-            canvas.restore()
-        }
-        canvas.restore()
-        canvas.restore()
-    }
-}
-
-/** Weight of blur level [i] at normalised strength [t] (0 sharp .. 1 deepest). */
-private fun levelAlpha(i: Int, k: Int, ts: FloatArray, t: Float): Float {
-    val c = ts[i]
-    return if (t < c) {
-        if (i == 0) 1f else ((t - ts[i - 1]) / (c - ts[i - 1])).coerceIn(0f, 1f)
-    } else {
-        if (i == k) 1f else (1f - (t - c) / (ts[i + 1] - c)).coerceIn(0f, 1f)
-    }
-}
-
 /** Alpha mask of level i along the zone. Weights of all levels sum to 1 at every y. */
 private fun maskStops(i: Int, k: Int, ts: FloatArray, fromTop: Boolean): Array<Pair<Float, Color>> {
-    fun alphaAt(t: Float): Float = levelAlpha(i, k, ts, t)
+    fun alphaAt(t: Float): Float {
+        val c = ts[i]
+        return if (t < c) {
+            if (i == 0) 1f else ((t - ts[i - 1]) / (c - ts[i - 1])).coerceIn(0f, 1f)
+        } else {
+            if (i == k) 1f else (1f - (t - c) / (ts[i + 1] - c)).coerceIn(0f, 1f)
+        }
+    }
     val bps = (ts.toList() + listOf(0f, 1f)).distinct().sorted()
     val pts = bps.map { t -> (if (fromTop) 1f - t else t) to Color(0f, 0f, 0f, alphaAt(t)) }
     return pts.sortedBy { it.first }.toTypedArray()
