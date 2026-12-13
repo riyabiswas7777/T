@@ -447,12 +447,17 @@ fun AyxSupportChatScreen(
     val accentColor = MaterialTheme.colorScheme.primary
     val glareLambda: () -> Float = { listState.firstVisibleItemIndex * 0.35f + listState.firstVisibleItemScrollOffset * 0.004f }
 
-    val supportHeaderRadius = maxOf(
-        if (AyxHeaderSettings.scrollBlur.value) AyxHeaderSettings.radiusDp() else 0.dp,
-        if (ChatStyle.headerBlurDp.value > 0) (ChatStyle.headerBlurDp.value + 6).dp else 0.dp,
-    )
     Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().ayxTopBlur(topClear, AyxHeaderSettings.floating.value && supportHeaderRadius.value > 0f, supportHeaderRadius, backdropState = LocalAyxChromeBackdrop.current, overlayEdgeBlur = false)) {
+        Box(
+            Modifier.fillMaxSize().ayxTopBlur(
+                topClear,
+                AyxHeaderSettings.floating.value && AyxHeaderSettings.scrollBlur.value,
+                AyxHeaderSettings.radiusDp(),
+                backdropState = LocalAyxChromeBackdrop.current,
+                backdropCaptureEnabled = AyxHeaderSettings.floating.value &&
+                    AyxHeaderSettings.scrollBlur.value && ChatStyle.headerBlurDp.value > 0,
+            ),
+        ) {
             wallpaper?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
