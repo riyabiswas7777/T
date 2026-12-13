@@ -6019,10 +6019,11 @@ private fun ChatDetail(
               topStripHeight = topClear,
               topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
               topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
-              // Header text center line: 44dp pill at status+8.
+              // Header text center line: chat header Column top
+              // padding 8 + Row vertical padding 5 + 44dp pill/2 = 35.
               // (topClear grows with the pinned bar; the pill doesn't.)
               topCenterFromTop = WindowInsets.statusBars.asPaddingValues()
-                  .calculateTopPadding() + 30.dp,
+                  .calculateTopPadding() + 35.dp,
               // Composer: same bottom gradient as the Navi bar —
               // alpha 0 at the message text center line, light at the
               // card bottom edge, deep to the screen bottom.
@@ -10208,16 +10209,16 @@ private fun StyleBlurStrengthChips(value: Int, onSelect: (Int) -> Unit) {
 
 /** Patterned sample content so blur strength differences are visible. */
 @Composable
-private fun StyleBlurSampleRows() {
+private fun StyleBlurSampleRows(count: Int = 6, topPadding: androidx.compose.ui.unit.Dp = 8.dp) {
     val accents = listOf(
         Color(0xFF4DD0C4), Color(0xFF82AAFF), Color(0xFFFF7EB6),
         Color(0xFFFFB26B), Color(0xFF4DD07A), Color(0xFFB69DF8),
     )
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp),
+        Modifier.fillMaxSize().padding(start = 14.dp, end = 14.dp, top = topPadding, bottom = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        accents.forEachIndexed { i, accent ->
+        accents.take(count).forEachIndexed { i, accent ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(34.dp).clip(CircleShape).background(accent))
                 Spacer(Modifier.width(10.dp))
@@ -10247,6 +10248,27 @@ private fun StyleBlurSampleRows() {
     }
 }
 
+
+/** Colourful pattern behind the preview chrome so the gradient zone
+ * (above the header text center / below the navi text center) has
+ * something to frost — without sample rows overlapping the pill. */
+@Composable
+private fun StyleBlurPatternBackdrop() {
+    val accents = listOf(
+        Color(0xFF4DD0C4), Color(0xFF82AAFF), Color(0xFFFF7EB6),
+        Color(0xFFFFB26B), Color(0xFF4DD07A), Color(0xFFB69DF8),
+    )
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.SpaceBetween) {
+        repeat(2) { band ->
+            Row(Modifier.fillMaxWidth().height(34.dp)) {
+                accents.forEach { accent ->
+                    Box(Modifier.weight(1f).fillMaxHeight().background(accent.copy(alpha = 0.55f)))
+                }
+            }
+        }
+    }
+}
+
 /** Live navigation preview: real capsule + original mirrored edge blur. */
 @Composable
 private fun StyleBlurNavPreview(state: AyxChromeBackdropState) {
@@ -10261,7 +10283,7 @@ private fun StyleBlurNavPreview(state: AyxChromeBackdropState) {
                 topStripHeight = 0.dp,
                 topEnabled = false,
                 topMaxRadius = 0.dp,
-                bottomStripHeight = 132.dp,
+                bottomStripHeight = 98.dp,
                 // Capsule bottom padding 12dp; label text center is
                 // 31.5dp above the preview bottom (see AyxHeader).
                 bottomCenterFromBottom = 31.5.dp,
@@ -10272,7 +10294,8 @@ private fun StyleBlurNavPreview(state: AyxChromeBackdropState) {
                 backdropBackground = bg,
             ),
         ) {
-            StyleBlurSampleRows()
+            StyleBlurPatternBackdrop()
+            StyleBlurSampleRows(count = 2, topPadding = 12.dp)
         }
         Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)) {
             CompositionLocalProvider(LocalAyxChromeBackdrop provides state) {
@@ -10313,12 +10336,12 @@ private fun StyleBlurRoundedPreview(state: AyxChromeBackdropState) {
                 backdropBackground = bg,
             ),
         ) {
-            StyleBlurSampleRows()
+            StyleBlurPatternBackdrop()
+            StyleBlurSampleRows(count = 1, topPadding = 128.dp)
         }
         CompositionLocalProvider(LocalAyxChromeBackdrop provides state) {
             Column(
-                Modifier.fillMaxSize().padding(horizontal = 12.dp),
-                verticalArrangement = Arrangement.Center,
+                Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -10380,19 +10403,25 @@ private fun StyleBlurRoundedPreview(state: AyxChromeBackdropState) {
     }
 }
 
-/** Live header-background preview: original progressive gradient, sharp foreground. */
+/** Live header-background preview: reuses the REAL header geometry.
+ * Home = AyxFloatingHeader itself (44dp pill at top+8, text center
+ * top+30); chat = ChatDetail header paddings (top 8 + row 5, pill
+ * center top+35). Strip 78dp like the real status+78 strip, gradient
+ * anchored on the text center line — same shape as on the real screen.
+ * Sample rows start below the pill; a colour pattern behind the top
+ * zone makes the halka->deep gradient visible. */
 @Composable
 private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean) {
     val bg = MaterialTheme.colorScheme.background
     Box(
-        Modifier.fillMaxWidth().padding(top = 10.dp).height(152.dp)
+        Modifier.fillMaxWidth().padding(top = 10.dp).height(176.dp)
             .clip(RoundedCornerShape(18.dp))
             .background(bg),
     ) {
         Box(
             Modifier.fillMaxSize().ayxEdgeBlurs(
-                topStripHeight = 118.dp,
-                topCenterFromTop = 32.dp,
+                topStripHeight = 78.dp,
+                topCenterFromTop = if (chat) 35.dp else 30.dp,
                 topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
                 topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
                 bottomStripHeight = 0.dp,
@@ -10404,66 +10433,71 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
                 backdropBackground = bg,
             ),
         ) {
-            StyleBlurSampleRows()
+            StyleBlurPatternBackdrop()
+            StyleBlurSampleRows(count = 2, topPadding = 72.dp)
         }
         CompositionLocalProvider(LocalAyxChromeBackdrop provides state) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (chat) {
-                    AyxGlassCircle(onClick = {}) {
-                        AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    Row(
-                        Modifier.weight(1f).height(44.dp)
-                            .ayxGlass(RoundedCornerShape(24.dp))
-                            .padding(horizontal = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            Modifier.size(38.dp).clip(CircleShape)
-                                .background(Color(0xFF4DD0C4)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("R", color = Color.White, fontWeight = FontWeight.Bold)
+            if (chat) {
+                // ChatDetail header geometry verbatim (minus status inset).
+                Box(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 6.dp)) {
+                    Row(Modifier.padding(start = 2.dp, end = 2.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        AyxGlassCircle(onClick = {}) {
+                            AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
                         }
                         Spacer(Modifier.width(8.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                "Raju",
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                            )
-                            Text(
-                                "online",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                            )
+                        Row(
+                            Modifier.weight(1f).height(44.dp)
+                                .ayxGlass(RoundedCornerShape(24.dp))
+                                .padding(horizontal = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                Modifier.size(38.dp).clip(CircleShape)
+                                    .background(Color(0xFF4DD0C4)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text("R", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "Raju",
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    "online",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
                         }
+                        Spacer(Modifier.width(8.dp))
+                        AyxGlassCircle(onClick = {}) { AyxIcon(Icons.Filled.MoreVert, "menu") }
                     }
-                    Spacer(Modifier.width(8.dp))
-                    AyxGlassCircle(onClick = {}) { AyxIcon(Icons.Filled.MoreVert, "menu") }
-                } else {
-                    Box(
-                        Modifier.size(44.dp).clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text("A", color = Color.White, fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    AyxGlassPill(Modifier.weight(1f)) {
-                        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Text(APP_NAME, fontWeight = FontWeight.Bold, maxLines = 1)
-                        }
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    AyxGlassCircle(onClick = {}) { AyxIcon(Icons.Filled.Search, "search") }
                 }
+            } else {
+                // The real Home header composable, same geometry/spacing.
+                AyxFloatingHeader(
+                    applyInsets = false,
+                    leading = {
+                        Box(
+                            Modifier.size(44.dp).clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("A", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    center = {
+                        Text(APP_NAME, fontWeight = FontWeight.Bold, maxLines = 1)
+                    },
+                    trailing = {
+                        AyxGlassCircle(onClick = {}) { AyxIcon(Icons.Filled.Search, "search") }
+                    },
+                )
             }
         }
     }

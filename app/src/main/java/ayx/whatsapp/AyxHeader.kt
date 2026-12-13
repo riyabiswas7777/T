@@ -648,10 +648,15 @@ fun AyxFloatingHeader(
     transparent: Boolean = false,
     homeChrome: Boolean = false,
     modifier: Modifier = Modifier,
+    // Style Blur preview reuses this exact header geometry without the
+    // real status-bar inset (the preview box has no status bar).
+    applyInsets: Boolean = true,
 ) {
     Row(
         modifier.ayxAppear(risePx = 0f, initialScale = 1f, removeLayerWhenDone = true)
-            .fillMaxWidth().statusBarsPadding().displayCutoutPadding().padding(horizontal = 10.dp, vertical = 8.dp),
+            .fillMaxWidth()
+            .then(if (applyInsets) Modifier.statusBarsPadding().displayCutoutPadding() else Modifier)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading()

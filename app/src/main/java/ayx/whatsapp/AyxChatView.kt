@@ -472,9 +472,10 @@ fun AyxSupportChatScreen(
                 topStripHeight = topClear,
                 topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
                 topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
-                // Header text center line: 44dp pill at status+8.
+                // Header text center line: header Box top padding 8 +
+                // Row vertical padding 5 + 44dp pill/2 = status+35.
                 topCenterFromTop = WindowInsets.statusBars.asPaddingValues()
-                    .calculateTopPadding() + 30.dp,
+                    .calculateTopPadding() + 35.dp,
                 // Composer bottom gradient, same as ChatDetail/Navi.
                 bottomStripHeight = composerBottomInset + 98.dp,
                 bottomEnabled = ChatStyle.navigationBlurDp.value > 0,
