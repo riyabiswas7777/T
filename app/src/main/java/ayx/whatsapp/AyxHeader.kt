@@ -233,6 +233,13 @@ class AyxChromeBackdropState {
     var bottomStartYPx: Float = 0f
     var topBlurRadiusDp: Float = 0f
     var bottomBlurRadiusDp: Float = 0f
+    // Record scale of each strip layer (0.25 / 0.5); pills scale back up
+    // by 1/scale when sampling a pre-blurred strip.
+    var topStripScale: Float = 0.5f
+    var bottomStripScale: Float = 0.5f
+    // Bumped on every content re-record; a pill's own backdrop slice is
+    // only re-recorded when this (or its relative position) changes.
+    var contentGeneration: Int = 0
     var ready: Boolean = false
 
     fun bind(
@@ -243,6 +250,8 @@ class AyxChromeBackdropState {
         bottomStartYPx: Float = 0f,
         topBlurRadiusDp: Float = 0f,
         bottomBlurRadiusDp: Float = 0f,
+        topStripScale: Float = 0.5f,
+        bottomStripScale: Float = 0.5f,
     ) {
         val changed = contentLayer !== layer ||
             topBlurLayer !== topBlur ||
@@ -251,6 +260,8 @@ class AyxChromeBackdropState {
             this.bottomStartYPx != bottomStartYPx ||
             this.topBlurRadiusDp != topBlurRadiusDp ||
             this.bottomBlurRadiusDp != bottomBlurRadiusDp ||
+            this.topStripScale != topStripScale ||
+            this.bottomStripScale != bottomStripScale ||
             ready != (layer != null)
         contentLayer = layer
         topBlurLayer = topBlur
@@ -259,6 +270,8 @@ class AyxChromeBackdropState {
         this.bottomStartYPx = bottomStartYPx
         this.topBlurRadiusDp = topBlurRadiusDp
         this.bottomBlurRadiusDp = bottomBlurRadiusDp
+        this.topStripScale = topStripScale
+        this.bottomStripScale = bottomStripScale
         ready = layer != null
         if (changed) version.intValue++
     }
@@ -273,24 +286,37 @@ class AyxChromeBackdropState {
         bottomStartYPx = 0f
         topBlurRadiusDp = 0f
         bottomBlurRadiusDp = 0f
+        topStripScale = 0.5f
+        bottomStripScale = 0.5f
         if (changed) version.intValue++
     }
 }
 
 val LocalAyxChromeBackdrop = compositionLocalOf<AyxChromeBackdropState?> { null }
 
-/**
- * While a chat slide transition runs, edge-blur recording + pill backdrop
- * sampling pause: recording the full-screen content layer and re-blurring
- * strips every animation frame was the open/back lag. The glass tint stays,
- * so the header look is unchanged; blur resumes the moment the slide lands.
- */
-object AyxBlurPause {
-    val paused = mutableStateOf(false)
-}
-
 @Composable
 fun rememberAyxChromeBackdropState(): AyxChromeBackdropState = remember { AyxChromeBackdropState() }
+
+/**
+ * Record scale for blurred strips/slices. A >=12dp radius hides the
+ * downscale completely, so quarter resolution (1/16 the pixels of full,
+ * 1/4 of the old half-res) keeps the exact same frost at a fraction of
+ * the raster cost; small radii stay at half resolution so a light 5dp
+ * softness does not turn chunky. Radius is scaled by the same factor.
+ */
+internal fun ayxBlurRecordScale(radiusDp: Float): Float =
+    if (radiusDp >= 12f) 0.25f else 0.5f
+
+/** Last recorded pill slice key; skip re-recording an unchanged slice. */
+private class AyxPillSliceCache {
+    var generation = -1
+    var src: GraphicsLayer? = null
+    var relLeft = Float.NaN
+    var relTop = Float.NaN
+    var width = -1f
+    var height = -1f
+    var radiusDp = -1f
+}
 
 /**
  * Clips & draws a real hardware Gaussian-blurred slice of [state] (`Android 12+ RenderEffect`)
@@ -302,10 +328,11 @@ fun Modifier.ayxGlassBackdrop(
     blurRadiusDp: Dp,
     enabled: Boolean = true,
 ): Modifier {
-    if (!enabled || state == null || blurRadiusDp.value <= 0f || AyxBlurPause.paused.value || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+    if (!enabled || state == null || blurRadiusDp.value <= 0f || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
         return this
     }
     val blurLayer = rememberGraphicsLayer()
+    val sliceCache = remember { AyxPillSliceCache() }
     val myPos = remember { FloatArray(2) }
     val effRef = remember(blurRadiusDp) { arrayOfNulls<BlurEffect>(1) }
     return this
@@ -333,13 +360,14 @@ fun Modifier.ayxGlassBackdrop(
                 drawContent()
                 return@drawWithContent
             }
-            // Half-resolution recording quarters raster cost; scaling the
-            // radius by the same factor keeps visual blur strength unchanged.
-            // The explicit record size is essential — without it the layer
-            // had no pill-sized bounds and the backdrop could draw nothing.
-            // No minimum radius floor: a 5dp setting must stay a light
-            // 5dp softness (2.5px at half resolution), not jump to hard.
-            val r = (blurRadiusDp.toPx() * 0.5f).coerceAtLeast(0.5f)
+            // Reduced-resolution recording (see ayxBlurRecordScale);
+            // scaling the radius by the same factor keeps visual blur
+            // strength unchanged. The explicit record size is essential —
+            // without it the layer had no pill-sized bounds and the
+            // backdrop could draw nothing. No minimum radius floor: a 5dp
+            // setting must stay a light 5dp softness, not jump to hard.
+            val recScale = ayxBlurRecordScale(blurRadiusDp.value)
+            val r = (blurRadiusDp.toPx() * recScale).coerceAtLeast(0.5f)
             val effect = effRef[0] ?: BlurEffect(r, r, TileMode.Clamp).also { effRef[0] = it }
             runCatching {
                 // Pill bounds relative to the backdrop capture origin.
@@ -359,7 +387,8 @@ fun Modifier.ayxGlassBackdrop(
                         relTop >= -1f && relBottom <= state.topStripHeightPx + 1f -> {
                         clipRect(0f, 0f, w, h) {
                             translate(left = state.originX - myPos[0], top = state.originY - myPos[1]) {
-                                scale(2f, 2f, Offset.Zero) { drawLayer(topStrip) }
+                                val up = 1f / state.topStripScale
+                                scale(up, up, Offset.Zero) { drawLayer(topStrip) }
                             }
                         }
                     }
@@ -371,7 +400,8 @@ fun Modifier.ayxGlassBackdrop(
                                 left = state.originX - myPos[0],
                                 top = state.originY + state.bottomStartYPx - myPos[1],
                             ) {
-                                scale(2f, 2f, Offset.Zero) { drawLayer(bottomStrip) }
+                                val up = 1f / state.bottomStripScale
+                                scale(up, up, Offset.Zero) { drawLayer(bottomStrip) }
                             }
                         }
                     }
@@ -384,21 +414,45 @@ fun Modifier.ayxGlassBackdrop(
                         // the slice edge. Margin is capped; the layer is
                         // still pill-sized, never full-screen.
                         val margin = blurRadiusDp.toPx().coerceIn(0f, 72.dp.toPx())
-                        val recW = ((w + margin * 2f) * 0.5f).toInt().coerceAtLeast(1)
-                        val recH = ((h + margin * 2f) * 0.5f).toInt().coerceAtLeast(1)
-                        blurLayer.record(this, layoutDirection, IntSize(recW, recH)) {
-                            scale(0.5f, 0.5f, Offset.Zero) {
-                                translate(
-                                    left = state.originX - myPos[0] + margin,
-                                    top = state.originY - myPos[1] + margin,
-                                ) {
-                                    drawLayer(src)
+                        val recW = ((w + margin * 2f) * recScale).toInt().coerceAtLeast(1)
+                        val recH = ((h + margin * 2f) * recScale).toInt().coerceAtLeast(1)
+                        // Re-record only when the captured content or the
+                        // pill's position relative to it actually changed;
+                        // a pill-only redraw (press, bind version) reuses
+                        // the recorded slice. During the chat slide the
+                        // pill and content move together, so the relative
+                        // position is stable frame to frame.
+                        val relLeft = myPos[0] - state.originX
+                        val cacheHit = sliceCache.generation == state.contentGeneration &&
+                            sliceCache.src === src &&
+                            sliceCache.relLeft == relLeft &&
+                            sliceCache.relTop == relTop &&
+                            sliceCache.width == w &&
+                            sliceCache.height == h &&
+                            sliceCache.radiusDp == blurRadiusDp.value
+                        if (!cacheHit) {
+                            blurLayer.record(this, layoutDirection, IntSize(recW, recH)) {
+                                scale(recScale, recScale, Offset.Zero) {
+                                    translate(
+                                        left = state.originX - myPos[0] + margin,
+                                        top = state.originY - myPos[1] + margin,
+                                    ) {
+                                        drawLayer(src)
+                                    }
                                 }
                             }
+                            sliceCache.generation = state.contentGeneration
+                            sliceCache.src = src
+                            sliceCache.relLeft = relLeft
+                            sliceCache.relTop = relTop
+                            sliceCache.width = w
+                            sliceCache.height = h
+                            sliceCache.radiusDp = blurRadiusDp.value
                         }
                         clipRect(0f, 0f, w, h) {
                             translate(left = -margin, top = -margin) {
-                                scale(2f, 2f, Offset.Zero) { drawLayer(blurLayer) }
+                                val up = 1f / recScale
+                                scale(up, up, Offset.Zero) { drawLayer(blurLayer) }
                             }
                         }
                     }
@@ -615,6 +669,8 @@ private class AyxEdgeBlurCache {
     var bottomH = -1f
     var topRadiusDp = -1f
     var bottomRadiusDp = -1f
+    var topCenterPx = -1f
+    var bottomCenterPx = -1f
     var topEffect: BlurEffect? = null
     var bottomEffect: BlurEffect? = null
     var topMask: Brush? = null
@@ -622,15 +678,20 @@ private class AyxEdgeBlurCache {
 }
 
 /**
- * Original single-pass top + bottom progressive Gaussian edge blur
+ * Single-pass top + bottom progressive Gaussian edge blur
  * (`Android 12+ RenderEffect`). Records child content ONCE per frame, then
  * crossfades blurred top (Header) and bottom (Navi) strips over the sharp
- * content with the original gradient masks and radii.
+ * content. The blur always runs — it is never paused for transitions.
  *
- * The only internal change from the original is half-resolution strip
- * recording (radius scaled by the same factor), which preserves the look
- * at roughly one quarter of the strip raster cost. Any doubled text is
- * therefore confined to the original top/bottom edge zones.
+ * Gradient design (user): the blur sits BEHIND the round box. Header:
+ * light at the round box's CENTER, deepening upward to full strength at
+ * the notification/status bar, gone just below the center. Navigation:
+ * mirrored — light at the capsule center, deepening downward to full
+ * strength at the screen bottom. No solid band under/over the box.
+ *
+ * Strips record at reduced resolution (see ayxBlurRecordScale: quarter
+ * res at the default 32dp radius), radius scaled by the same factor, so
+ * the frost is identical at a fraction of the raster cost.
  */
 @Composable
 fun Modifier.ayxEdgeBlurs(
@@ -640,6 +701,13 @@ fun Modifier.ayxEdgeBlurs(
     bottomStripHeight: Dp = 0.dp,
     bottomEnabled: Boolean = false,
     bottomMaxRadius: Dp = 0.dp,
+    // Round-box center positions anchoring the gradients. Defaults match
+    // the real chrome geometry: header pill center is 48dp above the
+    // strip bottom (strip = status + 78dp, center = status + 30dp);
+    // Navi capsule center is 55dp below the strip top (strip = nav +
+    // 98dp, center = nav + 43dp above the bottom).
+    topCenterFromTop: Dp? = null,
+    bottomCenterFromBottom: Dp? = null,
     backdropState: AyxChromeBackdropState? = null,
     backdropCaptureEnabled: Boolean = false,
     overlayEdgeBlur: Boolean = true,
@@ -659,7 +727,7 @@ fun Modifier.ayxEdgeBlurs(
     // backdrop when the edge radius itself is zero. A non-null
     // backdropState alone must not force a full-screen record every frame
     // when every blur setting is off.
-    val needRecord = !AyxBlurPause.paused.value && (activeTop || activeBot || (backdropState != null && backdropCaptureEnabled))
+    val needRecord = (activeTop || activeBot || (backdropState != null && backdropCaptureEnabled))
     if (!needRecord || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
     if (backdropState != null) {
         DisposableEffect(backdropState) {
@@ -698,9 +766,21 @@ fun Modifier.ayxEdgeBlurs(
             minOf(56.dp.toPx(), (totalH - tH - bH).coerceAtLeast(0f))
         } else 0f
         val bRecordH = bH + botBleed
+        // Round-box centers anchoring the gradients (see parameter doc).
+        val topCenterPx = if (activeTop) {
+            (topCenterFromTop?.toPx() ?: (tH - 48.dp.toPx())).coerceIn(1f, tH)
+        } else 0f
+        val botCenterFromBottomPx = if (activeBot) {
+            (bottomCenterFromBottom?.toPx() ?: (bH - 55.dp.toPx())).coerceIn(1f, bH)
+        } else 0f
+        // Center height inside the recorded bottom layer (bleed included).
+        val botCenterPx = if (activeBot) bRecordH - botCenterFromBottomPx else 0f
+        val topScale = ayxBlurRecordScale(topMaxRadius.value)
+        val botScale = ayxBlurRecordScale(bottomMaxRadius.value)
         if (cache.width != w || cache.height != totalH || cache.density != density ||
             cache.topH != tH || cache.bottomH != bRecordH ||
-            cache.topRadiusDp != topMaxRadius.value || cache.bottomRadiusDp != bottomMaxRadius.value
+            cache.topRadiusDp != topMaxRadius.value || cache.bottomRadiusDp != bottomMaxRadius.value ||
+            cache.topCenterPx != topCenterPx || cache.bottomCenterPx != botCenterPx
         ) {
             cache.width = w
             cache.height = totalH
@@ -709,33 +789,45 @@ fun Modifier.ayxEdgeBlurs(
             cache.bottomH = bRecordH
             cache.topRadiusDp = topMaxRadius.value
             cache.bottomRadiusDp = bottomMaxRadius.value
+            cache.topCenterPx = topCenterPx
+            cache.bottomCenterPx = botCenterPx
             cache.topEffect = if (activeTop) {
-                val r = (topMaxRadius.toPx() * 0.5f).coerceAtLeast(0.5f)
+                val r = (topMaxRadius.toPx() * topScale).coerceAtLeast(0.5f)
                 BlurEffect(r, r, TileMode.Clamp)
             } else null
             cache.bottomEffect = if (activeBot) {
-                val r = (bottomMaxRadius.toPx() * 0.5f).coerceAtLeast(0.5f)
+                val r = (bottomMaxRadius.toPx() * botScale).coerceAtLeast(0.5f)
                 BlurEffect(r, r, TileMode.Clamp)
             } else null
-            cache.topMask = if (activeTop) Brush.verticalGradient(
-                0f to Color.Black,
-                0.72f to Color.Black,
-                0.9f to Color.Black.copy(alpha = 0.62f),
-                1f to Color.Transparent,
-                startY = 0f,
-                endY = tH.coerceAtLeast(1f),
-            ) else null
+            // Header gradient: full strength at the notification bar
+            // (y=0), light at the round-box center, gone just below it.
+            cache.topMask = if (activeTop) {
+                val c = (topCenterPx / tH.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f)
+                val fadeEnd = ((topCenterPx + 14.dp.toPx()) / tH.coerceAtLeast(1f))
+                    .coerceIn(c, 1f)
+                Brush.verticalGradient(
+                    0f to Color.Black,
+                    (c * 0.5f) to Color.Black.copy(alpha = 0.78f),
+                    (c * 0.85f) to Color.Black.copy(alpha = 0.32f),
+                    c to Color.Black.copy(alpha = 0.10f),
+                    fadeEnd to Color.Transparent,
+                    1f to Color.Transparent,
+                    startY = 0f,
+                    endY = tH.coerceAtLeast(1f),
+                )
+            } else null
+            // Navigation gradient (mirror): gone just above the capsule
+            // center, light at the center, full strength at the bottom.
             cache.bottomMask = if (activeBot) {
-                val bleedFrac =
-                    if (bRecordH > 0f) botBleed / bRecordH else 0f
-
+                val c = (botCenterPx / bRecordH.coerceAtLeast(1f)).coerceIn(0.05f, 0.95f)
+                val fadeStart = ((botCenterPx - 14.dp.toPx()) / bRecordH.coerceAtLeast(1f))
+                    .coerceIn(0f, c)
                 Brush.verticalGradient(
                     0f to Color.Transparent,
-                    bleedFrac to Color.Transparent,
-                    (bleedFrac + (1f - bleedFrac) * 0.14f)
-                        to Color.Black.copy(alpha = 0.62f),
-                    (bleedFrac + (1f - bleedFrac) * 0.38f)
-                        to Color.Black,
+                    fadeStart to Color.Transparent,
+                    c to Color.Black.copy(alpha = 0.10f),
+                    (c + (1f - c) * 0.35f) to Color.Black.copy(alpha = 0.45f),
+                    (c + (1f - c) * 0.7f) to Color.Black.copy(alpha = 0.82f),
                     1f to Color.Black,
                     startY = 0f,
                     endY = bRecordH.coerceAtLeast(1f),
@@ -748,33 +840,44 @@ fun Modifier.ayxEdgeBlurs(
         val botEffect = cache.bottomEffect
         val topBlurMask = cache.topMask
         val botBlurMask = cache.bottomMask
-        // Half-resolution strips: blur hides the downscale, raster cost
-        // drops ~4x, and pills/overlay scale the result back up by 2x.
-        val intW = (w * 0.5f).toInt().coerceAtLeast(1)
-        val tIntH = (tH * 0.5f).toInt().coerceAtLeast(1)
-        val bIntH = (bRecordH * 0.5f).toInt().coerceAtLeast(1)
-        val topRect = Rect(0f, 0f, w, tH)
+        // Reduced-resolution strips (quarter res at 32dp): blur hides
+        // the downscale, raster cost drops ~4x vs the old half-res, and
+        // pills/overlay scale the result back up by 1/scale.
+        val tIntW = (w * topScale).toInt().coerceAtLeast(1)
+        val bIntW = (w * botScale).toInt().coerceAtLeast(1)
+        val tIntH = (tH * topScale).toInt().coerceAtLeast(1)
+        val bIntH = (bRecordH * botScale).toInt().coerceAtLeast(1)
+        // Overlay saveLayers only cover where the mask is non-zero
+        // (center + fade), not the whole recorded strip.
+        val topOverlayH = if (activeTop) {
+            (topCenterPx + 14.dp.toPx()).coerceIn(0f, tH)
+        } else 0f
+        val topRect = Rect(0f, 0f, w, topOverlayH)
         val topSize = androidx.compose.ui.geometry.Size(w, tH + 2f)
         val botStartY = (totalH - bH).coerceAtLeast(tH)
         val botLayerStartY = (botStartY - botBleed).coerceAtLeast(tH)
-        val botRect = Rect(0f, botLayerStartY, w, totalH)
+        val botOverlayStartY = if (activeBot) {
+            (botLayerStartY + botCenterPx - 14.dp.toPx()).coerceIn(botLayerStartY, totalH)
+        } else totalH
+        val botRect = Rect(0f, botOverlayStartY, w, totalH)
         val botSize = androidx.compose.ui.geometry.Size(w, bRecordH + 2f)
 
         content.record {
             if (backdropBackground.alpha > 0f) drawRect(backdropBackground)
             this@drawWithContent.drawContent()
         }
+        backdropState?.let { it.contentGeneration++ }
         val hasTop = tH > 1f && topEffect != null
         val hasBot = bH > 1f && botEffect != null
         if (hasTop) {
-            topBlurred.record(this, layoutDirection, IntSize(intW, tIntH)) {
-                scale(0.5f, 0.5f, Offset.Zero) { drawLayer(content) }
+            topBlurred.record(this, layoutDirection, IntSize(tIntW, tIntH)) {
+                scale(topScale, topScale, Offset.Zero) { drawLayer(content) }
             }
             if (topBlurred.renderEffect !== topEffect) topBlurred.renderEffect = topEffect
         }
         if (hasBot) {
-            botBlurred.record(this, layoutDirection, IntSize(intW, bIntH)) {
-                scale(0.5f, 0.5f, Offset.Zero) {
+            botBlurred.record(this, layoutDirection, IntSize(bIntW, bIntH)) {
+                scale(botScale, botScale, Offset.Zero) {
                     translate(top = -botLayerStartY) { drawLayer(content) }
                 }
             }
@@ -793,12 +896,15 @@ fun Modifier.ayxEdgeBlurs(
             bottomStartYPx = if (hasBot) botLayerStartY else 0f,
             topBlurRadiusDp = if (hasTop) topMaxRadius.value else 0f,
             bottomBlurRadiusDp = if (hasBot) bottomMaxRadius.value else 0f,
+            topStripScale = topScale,
+            bottomStripScale = botScale,
         )
         drawLayer(content)
         if (overlayEdgeBlur && hasTop && topBlurMask != null) {
             drawIntoCanvas { canvas ->
                 canvas.saveLayer(topRect, p2)
-                scale(2f, 2f, Offset.Zero) { drawLayer(topBlurred) }
+                val up = 1f / topScale
+                scale(up, up, Offset.Zero) { drawLayer(topBlurred) }
                 drawRect(topBlurMask, size = topSize, blendMode = BlendMode.DstIn)
                 canvas.restore()
             }
@@ -807,7 +913,8 @@ fun Modifier.ayxEdgeBlurs(
             drawIntoCanvas { canvas ->
                 canvas.saveLayer(botRect, p4)
                 translate(top = botLayerStartY) {
-                    scale(2f, 2f, Offset.Zero) { drawLayer(botBlurred) }
+                    val up = 1f / botScale
+                    scale(up, up, Offset.Zero) { drawLayer(botBlurred) }
                     drawRect(botBlurMask, size = botSize, blendMode = BlendMode.DstIn)
                 }
                 canvas.restore()
@@ -821,6 +928,7 @@ fun Modifier.ayxTopBlur(
     stripHeight: Dp,
     enabled: Boolean,
     maxRadius: Dp,
+    centerFromTop: Dp? = null,
     backdropState: AyxChromeBackdropState? = null,
     backdropCaptureEnabled: Boolean = false,
     overlayEdgeBlur: Boolean = true,
@@ -829,6 +937,7 @@ fun Modifier.ayxTopBlur(
     topStripHeight = stripHeight,
     topEnabled = enabled,
     topMaxRadius = maxRadius,
+    topCenterFromTop = centerFromTop,
     backdropState = backdropState,
     backdropCaptureEnabled = backdropCaptureEnabled,
     overlayEdgeBlur = overlayEdgeBlur,
@@ -840,6 +949,7 @@ fun Modifier.ayxBottomBlur(
     stripHeight: Dp,
     enabled: Boolean,
     maxRadius: Dp,
+    centerFromBottom: Dp? = null,
     backdropState: AyxChromeBackdropState? = null,
     backdropCaptureEnabled: Boolean = false,
     overlayEdgeBlur: Boolean = true,
@@ -851,6 +961,7 @@ fun Modifier.ayxBottomBlur(
     bottomStripHeight = stripHeight,
     bottomEnabled = enabled,
     bottomMaxRadius = maxRadius,
+    bottomCenterFromBottom = centerFromBottom,
     backdropState = backdropState,
     backdropCaptureEnabled = backdropCaptureEnabled,
     overlayEdgeBlur = overlayEdgeBlur,

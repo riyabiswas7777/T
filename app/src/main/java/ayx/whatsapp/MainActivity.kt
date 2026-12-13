@@ -3493,15 +3493,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     val homeBackdrop = rememberAyxChromeBackdropState()
     val chatBackdrop = rememberAyxChromeBackdropState()
     val activeOverlayChat = openChat?.takeIf { it == AyxSync.AYX_ADMIN_SENDER || isSessionActive }
-    // Edge-blur recording pauses for the slide duration (open/back lag fix);
-    // glass tint keeps the header look, blur resumes when the slide lands.
-    var blurPauseArmed by remember { mutableStateOf(false) }
-    LaunchedEffect(activeOverlayChat) {
-        if (!blurPauseArmed) { blurPauseArmed = true; return@LaunchedEffect }
-        AyxBlurPause.paused.value = true
-        delay(260L)
-        AyxBlurPause.paused.value = false
-    }
+    // Blur runs permanently, including during the chat slide — no
+    // pause/resume flicker. Lag is handled inside ayxEdgeBlurs
+    // (quarter-resolution strips, cached pill slices).
     AnimatedContent(
         targetState = activeOverlayChat,
         transitionSpec = {
@@ -10238,6 +10232,7 @@ private fun StyleBlurNavPreview(state: AyxChromeBackdropState) {
                 topEnabled = false,
                 topMaxRadius = 0.dp,
                 bottomStripHeight = 132.dp,
+                bottomCenterFromBottom = 43.dp,
                 bottomEnabled = ChatStyle.navigationBlurDp.value > 0,
                 bottomMaxRadius = ayxNavigationBlurRadiusDp(),
                 backdropState = state,
@@ -10365,6 +10360,7 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
         Box(
             Modifier.fillMaxSize().ayxEdgeBlurs(
                 topStripHeight = 118.dp,
+                topCenterFromTop = 32.dp,
                 topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
                 topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
                 bottomStripHeight = 0.dp,
@@ -11361,8 +11357,12 @@ private fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
 
     StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(backendCfg?.about?.title?.ifEmpty { APP_NAME } ?: APP_NAME, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Text(backendCfg?.about?.subtitle?.ifEmpty { "Version $ver" } ?: "Version $ver", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // Title + subtitle are original in-app (update with the app);
+            // backend about.title/subtitle are ignored on purpose.
+            // Greeting below stays backend-driven.
+            Text("AyX WhatsApp", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text("built by imayx · Raju", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Version $ver", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             // Body stays original in-app (backend about.body ignored on purpose).
             Text("The WhatsApp gateway runs on your phone. See Privacy Policy below for the data AyX and optional services receive.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

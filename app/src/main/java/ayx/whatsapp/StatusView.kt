@@ -360,7 +360,7 @@ fun MyStatusSheet(
                     Modifier
                         .fillMaxSize()
                         .then(if (sheetBlurDp > 0.dp) Modifier.blur(sheetBlurDp) else Modifier)
-                        .ayxTopBlur(headerHeight, blurEnabled, ayxHeaderBackgroundBlurRadiusDp(), backdropBackground = MaterialTheme.colorScheme.background),
+                        .ayxTopBlur(headerHeight, blurEnabled, ayxHeaderBackgroundBlurRadiusDp(), centerFromTop = statusTopPad + 30.dp, backdropBackground = MaterialTheme.colorScheme.background),
                     contentPadding = PaddingValues(
                         top = headerHeight + 8.dp,
                         bottom = navBottomPad + 24.dp,
