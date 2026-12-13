@@ -12599,7 +12599,6 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                     AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "View uploads", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                 }
             }
-            HorizontalDivider()
         }
         if (unread.isNotEmpty()) itemsIndexed(unread.toList(), key = { _, e -> "u:" + e.key }) { idx, entry ->
             AyxFadeInListItem(key = "$statusMountKey:u:${entry.key}", index = idx, delayMs = statusStaggerMs(idx)) {
@@ -12759,7 +12758,6 @@ private fun StatusRow(
         if (!isAdmin && StatusFlags.isMuted(sender)) AyxIcon(Icons.Filled.VisibilityOff, "muted", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
         if (!isAdmin && StatusFlags.isLocked(sender)) { Spacer(Modifier.width(6.dp)); AyxIcon(Icons.Filled.Lock, "locked", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
     }
-    HorizontalDivider()
 }
 
 @Composable
