@@ -8410,7 +8410,7 @@ private fun SingleTickGuideDialog(onDismiss: () -> Unit) {
                     TextButton(onClick = {
                         runCatching {
                             ctx.startActivity(
-                                Intent(Settings.ACTION_PRIVATE_DNS_SETTINGS)
+                                Intent("android.settings.PRIVATE_DNS_SETTINGS")
                                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             )
                         }.onFailure {
