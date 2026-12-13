@@ -622,7 +622,7 @@ fun MyStatusSheet(
                                                 }
                                             }
                                             IconButton(onClick = {
-                                                menuAnchor = rowBounds
+                                                menuAnchor = rowCoords[0]?.takeIf { c -> c.isAttached }?.boundsInWindow()
                                                 menuStatus = st
                                             }) {
                                                 AyxIcon(Icons.Filled.MoreVert, "More", tint = MaterialTheme.colorScheme.onSurfaceVariant)
