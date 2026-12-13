@@ -1562,6 +1562,13 @@ object GatewayClient {
             for (i in 0 until a.length()) {
                 val m = a.getJSONObject(i)
                 val md = m.optJSONObject("media")
+                // Blank/internal entries (WhatsApp protocol messages that land
+                // in the self chat as fromMe — app-state sync etc.) must never
+                // render as empty black pills. Gateway now drops + purges
+                // these; this is the backstop for already-cached data.
+                val hasButtons = (m.optJSONArray("buttons")?.length() ?: 0) > 0
+                if (m.optString("text").isBlank() && md?.optString("name").isNullOrEmpty() &&
+                    !hasButtons && m.optString("reaction").isEmpty()) continue
                 out.add(Msg(
                     m.optString("chat"), m.optString("name"), m.optBoolean("fromMe", false), m.optString("text"), m.optLong("ts"),
                     mediaName = md?.optString("name")?.ifEmpty { null },

@@ -929,6 +929,12 @@ function loadMessages() {
       // chat list / notifications fall back to the media placeholder
       // instead of showing the blob forever.
       for (const e of msgLog) if (e && looksLikeOpaqueBlob(e.text)) e.text = ''
+      // purge blank/internal entries stored by older builds (self-chat
+      // protocol messages rendered as empty black pills) — no text, no
+      // media, no buttons = nothing a user ever sent or received.
+      const _beforePurge = msgLog.length
+      msgLog = msgLog.filter(e => e && ((e.text && String(e.text).trim()) || (e.media && e.media.name) || (e.buttons && e.buttons.length) || e.reaction))
+      if (msgLog.length !== _beforePurge) log('purged', _beforePurge - msgLog.length, 'blank/internal stored messages')
       for (const e of msgLog) { if (e && e.chat && String(e.chat).endsWith('@lid') && lidToPn.has(baseJid(e.chat))) e.chat = lidToPn.get(baseJid(e.chat)); if (e && e.id) msgStore.set(e.id, e) }
       // Rebuild chat last-* from the persisted log so the chat list is
       // complete even before Baileys re-syncs chats on reconnect.
@@ -2682,8 +2688,18 @@ async function handleMessagesBatch({ messages, type }) {
       }
       const text = entry.text
 
-      // safety net: never show blank incoming bubbles (stray edit/protocol/system messages)
-      if (!fromMe && !entry.text && !entry.media) continue
+      // safety net: never show blank bubbles in EITHER direction. WhatsApp's
+      // own internal protocol messages (app-state sync key share/request,
+      // history-sync notification, pin/keep-in-chat, peer-data-operation,
+      // sender-key distribution…) land in the SELF chat as fromMe with no
+      // text and no media — the old incoming-only guard let those through
+      // and they rendered as a column of empty black pills. Nothing legit
+      // is blank: media carries entry.media, contact/location/poll/event
+      // carry a name via extractText, button-only carries entry.buttons.
+      if (!entry.text && !entry.media && !(entry.buttons && entry.buttons.length)) {
+        log('skip blank/internal msg', fromMe ? 'fromMe' : 'incoming', Object.keys(msg.message || {}).join(','))
+        continue
+      }
 
       // store EVERY message (both directions) for anti-delete + history
       remember(id, entry)
@@ -2980,6 +2996,10 @@ async function handleHistory({ messages, contacts: cts }) {
       const nameTarget = (from && String(from).endsWith('@g.us') && sender) ? sender : from
       const resolvedName = resolveName(msg, nameTarget)
       const entry = { chat: from, name: resolvedName, ...(sender ? { sender } : {}), fromMe, text: extractText(msg.message), buttons: extractButtons(msg.message), ts, id: msg.key.id }
+      // same blank/internal guard as live ingest: protocol/system entries
+      // in history (esp. self-chat app-state sync) must not become empty
+      // pills. Captionless media keeps its entry (mediaKind present).
+      if (!entry.text && !(entry.buttons && entry.buttons.length) && !mediaKind(msg.message)) continue
       if (from && String(from).endsWith('@g.us')) entry.chatName = cachedGroupSubject(from)
       if (fromMe) entry.status = (typeof msg.status === 'number' ? msg.status : 0)
       if (msg.key.id) msgStore.set(msg.key.id, entry)
