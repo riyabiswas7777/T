@@ -101,21 +101,33 @@ import kotlin.math.roundToInt
  *  solid again. 0 / disabled still means off. */
 const val AYX_HARD_BLUR_DP = 32
 
+/**
+ * The ONE effective blur radius for Home header, Status header, chat
+ * user-name header and navigation bar. Every surface uses this exact value
+ * (no +4/+6 per-surface offsets), so pills sample the already-recorded
+ * edge strip at the identical radius instead of falling back to a second,
+ * mismatched pass.
+ */
+fun ayxUnifiedBlurRadiusDp(): Dp {
+    val v = ChatStyle.blurDp.value
+    return if (v <= 0) 0.dp else maxOf(v + 6, AYX_HARD_BLUR_DP).dp
+}
+
 object AyxHeaderSettings {
     val floating = mutableStateOf(true)      // new floating header on home + chat
-    val scrollBlur = mutableStateOf(true)    // blur content under the header
-    /** Top status-bar & scroll blur radius follows Settings -> Appearance -> Header -> "Top status bar & scroll blur", floored at the hard-blur radius. */
-    fun radiusDp(): Dp { val v = ChatStyle.scrollBlurDp.value; return if (v <= 0) 0.dp else maxOf(v + 6, AYX_HARD_BLUR_DP).dp }
+    // Alias of the single blur setting's enabled state — not a separate toggle.
+    val scrollBlur = ChatStyle.blurEnabled
+    fun radiusDp(): Dp = ayxUnifiedBlurRadiusDp()
     private var prefs: android.content.SharedPreferences? = null
 
     fun init(ctx: Context) {
+        ChatStyle.init(ctx)
         if (prefs != null) return
         prefs = ctx.getSharedPreferences("ayxheader", Context.MODE_PRIVATE)
         floating.value = prefs!!.getBoolean("floating", true)
-        scrollBlur.value = prefs!!.getBoolean("scrollBlur", true)
     }
     fun setFloating(on: Boolean) { floating.value = on; prefs?.edit()?.putBoolean("floating", on)?.apply() }
-    fun setScrollBlur(on: Boolean) { scrollBlur.value = on; prefs?.edit()?.putBoolean("scrollBlur", on)?.apply() }
+    fun setScrollBlur(on: Boolean) = ChatStyle.setBlurEnabled(on)
 }
 
 /**
@@ -123,30 +135,30 @@ object AyxHeaderSettings {
  * (Settings -> Appearance -> Navi button).
  * Style 1 ("new", default) = redesigned floating glass capsule with animated active indicator;
  * Style 2 ("classic") = minimal wide floating glass bar.
- * Navi blur radius & toggle are completely independent from Header blur.
+ * Navi blur is the SAME single setting as the headers (ChatStyle.blurDp).
  */
 object AyxNaviSettings {
     val naviStyle = mutableStateOf("new")      // "new" (1 · Default) | "classic" (2)
-    val blurEnabled = mutableStateOf(true)     // progressive blur under bottom Navi button
-    val blurDp = mutableStateOf(16)            // 0 | 6 | 12 | 16 | 22 | 30 | 40
+    // Aliases of the single blur setting — navigation follows the headers.
+    val blurEnabled = ChatStyle.blurEnabled
+    val blurDp = ChatStyle.blurDp
     val scrollMotion = mutableStateOf(true)    // gentle shrink + motion blur while scrolling
 
     val styles: List<Pair<String, String>> = listOf(
         "new" to "New (Default)",
         "classic" to "Classic Pill",
     )
-    val blurSteps: List<Int> = listOf(0, 6, 12, 16, 22, 30, 40)
+    val blurSteps: List<Int> = ChatStyle.blurSteps
 
     private var prefs: android.content.SharedPreferences? = null
 
     fun init(ctx: Context) {
+        ChatStyle.init(ctx)
         if (prefs != null) return
         prefs = ctx.getSharedPreferences("ayxnavi", Context.MODE_PRIVATE)
         naviStyle.value = prefs!!.getString("naviStyle", "new")?.let {
             if (it == "classic") "classic" else "new"
         } ?: "new"
-        blurEnabled.value = prefs!!.getBoolean("blurEnabled", true)
-        blurDp.value = prefs!!.getInt("blurDp", 16)
         scrollMotion.value = prefs!!.getBoolean("scrollMotion", true)
     }
 
@@ -156,22 +168,16 @@ object AyxNaviSettings {
         prefs?.edit()?.putString("naviStyle", v)?.apply()
     }
 
-    fun setBlurEnabled(on: Boolean) {
-        blurEnabled.value = on
-        prefs?.edit()?.putBoolean("blurEnabled", on)?.apply()
-    }
+    fun setBlurEnabled(on: Boolean) = ChatStyle.setBlurEnabled(on)
 
-    fun setBlurDp(dp: Int) {
-        blurDp.value = dp
-        prefs?.edit()?.putInt("blurDp", dp)?.apply()
-    }
+    fun setBlurDp(dp: Int) = ChatStyle.setBlurDp(dp)
 
     fun setScrollMotion(on: Boolean) {
         scrollMotion.value = on
         prefs?.edit()?.putBoolean("scrollMotion", on)?.apply()
     }
 
-    fun radiusDp(): Dp = if (!blurEnabled.value || blurDp.value <= 0) 0.dp else maxOf(blurDp.value + 4, AYX_HARD_BLUR_DP).dp
+    fun radiusDp(): Dp = ayxUnifiedBlurRadiusDp()
 
     fun pillAlpha(): Float = when {
         !blurEnabled.value || blurDp.value == 0 -> 0.96f
@@ -190,6 +196,15 @@ object AyxNaviSettings {
  * never trigger recomposition during scroll.
  */
 class AyxChromeBackdropState {
+    /**
+     * Bumped when the bound layers/geometry change. The Home header lives in
+     * the Scaffold topBar and can draw BEFORE the content below it records
+     * and binds this backdrop; without an observable version it kept the
+     * first (empty) backdrop and the sharp list showed through the pill —
+     * the Status screenshot bug. Pill draw reads this in the draw phase, so
+     * the first real bind invalidates the pill and it redraws hard-blurred.
+     */
+    val version = mutableIntStateOf(0)
     var contentLayer: GraphicsLayer? = null
     // Original progressive edge-blur strips, recorded at half resolution.
     // A pill may sample a strip only when its requested radius is exactly
@@ -215,6 +230,14 @@ class AyxChromeBackdropState {
         topBlurRadiusDp: Float = 0f,
         bottomBlurRadiusDp: Float = 0f,
     ) {
+        val changed = contentLayer !== layer ||
+            topBlurLayer !== topBlur ||
+            bottomBlurLayer !== bottomBlur ||
+            this.topStripHeightPx != topStripHeightPx ||
+            this.bottomStartYPx != bottomStartYPx ||
+            this.topBlurRadiusDp != topBlurRadiusDp ||
+            this.bottomBlurRadiusDp != bottomBlurRadiusDp ||
+            ready != (layer != null)
         contentLayer = layer
         topBlurLayer = topBlur
         bottomBlurLayer = bottomBlur
@@ -223,9 +246,11 @@ class AyxChromeBackdropState {
         this.topBlurRadiusDp = topBlurRadiusDp
         this.bottomBlurRadiusDp = bottomBlurRadiusDp
         ready = layer != null
+        if (changed) version.intValue++
     }
 
     fun clear() {
+        val changed = ready || contentLayer != null || topBlurLayer != null || bottomBlurLayer != null
         ready = false
         contentLayer = null
         topBlurLayer = null
@@ -234,6 +259,7 @@ class AyxChromeBackdropState {
         bottomStartYPx = 0f
         topBlurRadiusDp = 0f
         bottomBlurRadiusDp = 0f
+        if (changed) version.intValue++
     }
 }
 
@@ -264,66 +290,65 @@ fun Modifier.ayxGlassBackdrop(
             myPos[0] = p.x
             myPos[1] = p.y
         }
-        .drawWithCache {
+        // drawBehind (not drawWithCache): the Home header can draw before
+        // the content binds its backdrop, and a cached draw kept that empty
+        // first frame forever. Reading state.version here subscribes this
+        // pill's draw to the first real bind, so it redraws hard-blurred;
+        // the current radius is also read fresh on every draw.
+        .drawBehind {
+            val backdropVersion = state.version.intValue
+            if (backdropVersion < 0 || !state.ready) return@drawBehind
             val w = size.width
             val h = size.height
-            // Original per-pill radius, with no artificial cap. Recording
-            // at half resolution quarters raster cost; scaling the radius
-            // by the same factor keeps the visual blur strength unchanged.
+            if (w <= 1f || h <= 1f) return@drawBehind
+            // Half-resolution recording quarters raster cost; scaling the
+            // radius by the same factor keeps visual blur strength unchanged.
             // The explicit record size is essential — without it the layer
             // had no pill-sized bounds and the backdrop could draw nothing.
             val halfW = (w * 0.5f).toInt().coerceAtLeast(1)
             val halfH = (h * 0.5f).toInt().coerceAtLeast(1)
             val r = (blurRadiusDp.toPx() * 0.5f).coerceAtLeast(5f)
             val effect = effRef[0] ?: BlurEffect(r, r, TileMode.Clamp).also { effRef[0] = it }
-            blurLayer.renderEffect = effect
-            onDrawBehind {
-                if (!state.ready || w <= 1f || h <= 1f) return@onDrawBehind
-                runCatching {
-                    val centerY = myPos[1] + h * 0.5f - state.originY
-                    val topStrip = state.topBlurLayer
-                    val bottomStrip = state.bottomBlurLayer
-                    when {
-                        // Share only an identical-radius strip. In
-                        // particular, the Navi capsule and bottom
-                        // progressive overlay use the same original radius,
-                        // so the capsule needs no second blur pass. Header
-                        // pills keep their own original radius when it
-                        // differs from the top scroll-blur radius.
-                        topStrip != null &&
-                            abs(state.topBlurRadiusDp - blurRadiusDp.value) < 0.01f &&
-                            centerY <= state.topStripHeightPx + h -> {
-                            clipRect(0f, 0f, w, h) {
+            runCatching {
+                val centerY = myPos[1] + h * 0.5f - state.originY
+                val topStrip = state.topBlurLayer
+                val bottomStrip = state.bottomBlurLayer
+                when {
+                    // All surfaces share one radius, so header/Navi pills
+                    // sample the identical-radius edge strip directly.
+                    topStrip != null &&
+                        abs(state.topBlurRadiusDp - blurRadiusDp.value) < 0.01f &&
+                        centerY <= state.topStripHeightPx + h -> {
+                        clipRect(0f, 0f, w, h) {
+                            translate(left = state.originX - myPos[0], top = state.originY - myPos[1]) {
+                                scale(2f, 2f, Offset.Zero) { drawLayer(topStrip) }
+                            }
+                        }
+                    }
+                    bottomStrip != null &&
+                        abs(state.bottomBlurRadiusDp - blurRadiusDp.value) < 0.01f &&
+                        centerY >= state.bottomStartYPx - h -> {
+                        clipRect(0f, 0f, w, h) {
+                            translate(
+                                left = state.originX - myPos[0],
+                                top = state.originY + state.bottomStartYPx - myPos[1],
+                            ) {
+                                scale(2f, 2f, Offset.Zero) { drawLayer(bottomStrip) }
+                            }
+                        }
+                    }
+                    else -> {
+                        val src = state.contentLayer ?: return@runCatching
+                        if (blurLayer.renderEffect !== effect) blurLayer.renderEffect = effect
+                        blurLayer.record(this, layoutDirection, IntSize(halfW, halfH)) {
+                            scale(0.5f, 0.5f, Offset.Zero) {
                                 translate(left = state.originX - myPos[0], top = state.originY - myPos[1]) {
-                                    scale(2f, 2f, Offset.Zero) { drawLayer(topStrip) }
+                                    drawLayer(src)
                                 }
                             }
                         }
-                        bottomStrip != null &&
-                            abs(state.bottomBlurRadiusDp - blurRadiusDp.value) < 0.01f &&
-                            centerY >= state.bottomStartYPx - h -> {
-                            clipRect(0f, 0f, w, h) {
-                                translate(
-                                    left = state.originX - myPos[0],
-                                    top = state.originY + state.bottomStartYPx - myPos[1],
-                                ) {
-                                    scale(2f, 2f, Offset.Zero) { drawLayer(bottomStrip) }
-                                }
-                            }
-                        }
-                        else -> {
-                            val src = state.contentLayer ?: return@runCatching
-                            if (blurLayer.renderEffect !== effect) blurLayer.renderEffect = effect
-                            blurLayer.record(this, layoutDirection, IntSize(halfW, halfH)) {
-                                scale(0.5f, 0.5f, Offset.Zero) {
-                                    translate(left = state.originX - myPos[0], top = state.originY - myPos[1]) {
-                                        drawLayer(src)
-                                    }
-                                }
-                            }
-                            clipRect(0f, 0f, w, h) {
-                                scale(2f, 2f, Offset.Zero) { drawLayer(blurLayer) }
-                            }
+                        clipRect(0f, 0f, w, h) {
+                            scale(2f, 2f, Offset.Zero) { drawLayer(blurLayer) }
                         }
                     }
                 }
@@ -339,21 +364,21 @@ fun Modifier.ayxGlassBackdrop(
 @Composable
 fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false): Modifier {
     val backdrop = if (transparent) null else LocalAyxChromeBackdrop.current
+    // The one blur setting drives Home, Status and chat headers alike —
+    // no separate pill/scroll gates that can leave Home sharp while the
+    // chat header is frosted.
     val blurOn = !transparent &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop != null &&
-        AyxHeaderSettings.scrollBlur.value &&
-        ChatStyle.headerBlurDp.value > 0
-    // Same hard radius as the top edge strip (unless the user explicitly
-    // picked an even stronger pill frost), so header pills sample the
-    // already-recorded strip instead of running a second blur pass.
-    val headerBlurDp = if (ChatStyle.headerBlurDp.value > 0)
-        maxOf(ChatStyle.headerBlurDp.value + 6, AyxHeaderSettings.radiusDp().value.toInt(), AYX_HARD_BLUR_DP).dp
-    else 0.dp
+        ChatStyle.blurDp.value > 0
+    val headerBlurDp = ayxUnifiedBlurRadiusDp()
     val raw = ChatStyle.headerAlpha()
     val a = when {
         transparent -> minOf(raw, 0.24f)
-        blurOn -> minOf(raw, 0.38f)   // hard frost: let the blurred backdrop show through
+        // Fixed hard-frost tint (image-3 chat header): the old min(raw, .38)
+        // dropped to 0.14 at high blur settings, letting sharp list text
+        // read straight through the Home/Status pill.
+        blurOn -> 0.42f
         else -> raw
     }
     val tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = a)
@@ -523,6 +548,21 @@ fun AyxFloatingHeader(
     }
 }
 
+/** Manual effect/mask cache for [ayxEdgeBlurs], keyed by size + radii. */
+private class AyxEdgeBlurCache {
+    var width = -1f
+    var height = -1f
+    var density = -1f
+    var topH = -1f
+    var bottomH = -1f
+    var topRadiusDp = -1f
+    var bottomRadiusDp = -1f
+    var topEffect: BlurEffect? = null
+    var bottomEffect: BlurEffect? = null
+    var topMask: Brush? = null
+    var bottomMask: Brush? = null
+}
+
 /**
  * Original single-pass top + bottom progressive Gaussian edge blur
  * (`Android 12+ RenderEffect`). Records child content ONCE per frame, then
@@ -564,8 +604,7 @@ fun Modifier.ayxEdgeBlurs(
     val botBlurred = rememberGraphicsLayer()
     val p2 = remember { Paint() }
     val p4 = remember { Paint() }
-    val topEffRef = remember(topMaxRadius) { arrayOfNulls<BlurEffect>(1) }
-    val botEffRef = remember(bottomMaxRadius) { arrayOfNulls<BlurEffect>(1) }
+    val cache = remember { AyxEdgeBlurCache() }
     val rootMod = if (backdropState != null) {
         this.onGloballyPositioned { coords ->
             val p = coords.positionInRoot()
@@ -573,89 +612,107 @@ fun Modifier.ayxEdgeBlurs(
             backdropState.originY = p.y
         }
     } else this
-    return rootMod.drawWithCache {
+    // drawWithContent + manual cache (not drawWithCache): drawWithCache only
+    // re-runs its block on size change, so a blur-setting change kept the
+    // stale radius/mask captured on first composition. Here the current
+    // radii are read every draw and effects/masks rebuild only when the
+    // size or radius actually changes — same look, no per-frame allocation.
+    return rootMod.drawWithContent {
         val w = size.width
         val totalH = size.height
         val tH = if (activeTop) topStripHeight.toPx().coerceIn(0f, totalH * 0.45f) else 0f
         val bH = if (activeBot) bottomStripHeight.toPx().coerceIn(0f, (totalH - tH).coerceAtLeast(0f)) else 0f
+        if (cache.width != w || cache.height != totalH || cache.density != density ||
+            cache.topH != tH || cache.bottomH != bH ||
+            cache.topRadiusDp != topMaxRadius.value || cache.bottomRadiusDp != bottomMaxRadius.value
+        ) {
+            cache.width = w
+            cache.height = totalH
+            cache.density = density
+            cache.topH = tH
+            cache.bottomH = bH
+            cache.topRadiusDp = topMaxRadius.value
+            cache.bottomRadiusDp = bottomMaxRadius.value
+            cache.topEffect = if (activeTop) {
+                val r = (topMaxRadius.toPx() * 0.5f).coerceAtLeast(5f)
+                BlurEffect(r, r, TileMode.Clamp)
+            } else null
+            cache.bottomEffect = if (activeBot) {
+                val r = (bottomMaxRadius.toPx() * 0.5f).coerceAtLeast(5f)
+                BlurEffect(r, r, TileMode.Clamp)
+            } else null
+            cache.topMask = if (activeTop) Brush.verticalGradient(
+                0f to Color.Black, 0.62f to Color.Black, 0.86f to Color.Black.copy(alpha = 0.62f), 1f to Color.Transparent,
+                startY = 0f, endY = tH.coerceAtLeast(1f),
+            ) else null
+            cache.bottomMask = if (activeBot) Brush.verticalGradient(
+                0f to Color.Transparent, 0.14f to Color.Black.copy(alpha = 0.62f), 0.38f to Color.Black, 1f to Color.Black,
+                startY = 0f, endY = bH.coerceAtLeast(1f),
+            ) else null
+            topBlurred.renderEffect = cache.topEffect
+            botBlurred.renderEffect = cache.bottomEffect
+        }
+        val topEffect = cache.topEffect
+        val botEffect = cache.bottomEffect
+        val topBlurMask = cache.topMask
+        val botBlurMask = cache.bottomMask
         // Half-resolution strips: blur hides the downscale, raster cost
         // drops ~4x, and pills/overlay scale the result back up by 2x.
         val intW = (w * 0.5f).toInt().coerceAtLeast(1)
         val tIntH = (tH * 0.5f).toInt().coerceAtLeast(1)
         val bIntH = (bH * 0.5f).toInt().coerceAtLeast(1)
-        val topEffect = if (activeTop) {
-            val r = (topMaxRadius.toPx() * 0.5f).coerceAtLeast(5f)
-            topEffRef[0] ?: BlurEffect(r, r, TileMode.Clamp).also { topEffRef[0] = it }
-        } else null
-        val botEffect = if (activeBot) {
-            val r = (bottomMaxRadius.toPx() * 0.5f).coerceAtLeast(5f)
-            botEffRef[0] ?: BlurEffect(r, r, TileMode.Clamp).also { botEffRef[0] = it }
-        } else null
-        if (topEffect != null) topBlurred.renderEffect = topEffect
-        if (botEffect != null) botBlurred.renderEffect = botEffect
-
         val topRect = Rect(0f, 0f, w, tH)
         val topSize = androidx.compose.ui.geometry.Size(w, tH + 2f)
-        val topBlurMask = Brush.verticalGradient(
-            0f to Color.Black, 0.62f to Color.Black, 0.86f to Color.Black.copy(alpha = 0.62f), 1f to Color.Transparent,
-            startY = 0f, endY = tH.coerceAtLeast(1f),
-        )
-
         val botStartY = (totalH - bH).coerceAtLeast(tH)
         val botRect = Rect(0f, botStartY, w, totalH)
         val botSize = androidx.compose.ui.geometry.Size(w, bH + 2f)
-        val botBlurMask = Brush.verticalGradient(
-            0f to Color.Transparent, 0.14f to Color.Black.copy(alpha = 0.62f), 0.38f to Color.Black, 1f to Color.Black,
-            startY = 0f, endY = bH.coerceAtLeast(1f),
-        )
 
-        onDrawWithContent {
-            content.record { this@onDrawWithContent.drawContent() }
-            val hasTop = tH > 1f && topEffect != null
-            val hasBot = bH > 1f && botEffect != null
-            if (hasTop) {
-                topBlurred.record(this, layoutDirection, IntSize(intW, tIntH)) {
-                    scale(0.5f, 0.5f, Offset.Zero) { drawLayer(content) }
-                }
-                if (topBlurred.renderEffect !== topEffect) topBlurred.renderEffect = topEffect
+        content.record { this@drawWithContent.drawContent() }
+        val hasTop = tH > 1f && topEffect != null
+        val hasBot = bH > 1f && botEffect != null
+        if (hasTop) {
+            topBlurred.record(this, layoutDirection, IntSize(intW, tIntH)) {
+                scale(0.5f, 0.5f, Offset.Zero) { drawLayer(content) }
             }
-            if (hasBot) {
-                botBlurred.record(this, layoutDirection, IntSize(intW, bIntH)) {
-                    scale(0.5f, 0.5f, Offset.Zero) {
-                        translate(top = -botStartY) { drawLayer(content) }
-                    }
-                }
-                if (botBlurred.renderEffect !== botEffect) botBlurred.renderEffect = botEffect
-            }
-            // Bind AFTER recording the strips so sibling header/Navi pills
-            // drawn later in this same frame sample current-frame blur.
-            backdropState?.bind(
-                layer = content,
-                topBlur = if (hasTop) topBlurred else null,
-                bottomBlur = if (hasBot) botBlurred else null,
-                topStripHeightPx = if (hasTop) tH else 0f,
-                bottomStartYPx = if (hasBot) botStartY else 0f,
-                topBlurRadiusDp = if (hasTop) topMaxRadius.value else 0f,
-                bottomBlurRadiusDp = if (hasBot) bottomMaxRadius.value else 0f,
-            )
-            drawLayer(content)
-            if (overlayEdgeBlur && hasTop) {
-                drawIntoCanvas { canvas ->
-                    canvas.saveLayer(topRect, p2)
-                    scale(2f, 2f, Offset.Zero) { drawLayer(topBlurred) }
-                    drawRect(topBlurMask, size = topSize, blendMode = BlendMode.DstIn)
-                    canvas.restore()
+            if (topBlurred.renderEffect !== topEffect) topBlurred.renderEffect = topEffect
+        }
+        if (hasBot) {
+            botBlurred.record(this, layoutDirection, IntSize(intW, bIntH)) {
+                scale(0.5f, 0.5f, Offset.Zero) {
+                    translate(top = -botStartY) { drawLayer(content) }
                 }
             }
-            if (overlayEdgeBlur && hasBot) {
-                drawIntoCanvas { canvas ->
-                    canvas.saveLayer(botRect, p4)
-                    translate(top = botStartY) {
-                        scale(2f, 2f, Offset.Zero) { drawLayer(botBlurred) }
-                        drawRect(botBlurMask, size = botSize, blendMode = BlendMode.DstIn)
-                    }
-                    canvas.restore()
+            if (botBlurred.renderEffect !== botEffect) botBlurred.renderEffect = botEffect
+        }
+        // Bind AFTER recording the strips so sibling header/Navi pills
+        // drawn later in this same frame sample current-frame blur; pills
+        // drawn earlier (Scaffold topBar) redraw via the version bump.
+        backdropState?.bind(
+            layer = content,
+            topBlur = if (hasTop) topBlurred else null,
+            bottomBlur = if (hasBot) botBlurred else null,
+            topStripHeightPx = if (hasTop) tH else 0f,
+            bottomStartYPx = if (hasBot) botStartY else 0f,
+            topBlurRadiusDp = if (hasTop) topMaxRadius.value else 0f,
+            bottomBlurRadiusDp = if (hasBot) bottomMaxRadius.value else 0f,
+        )
+        drawLayer(content)
+        if (overlayEdgeBlur && hasTop && topBlurMask != null) {
+            drawIntoCanvas { canvas ->
+                canvas.saveLayer(topRect, p2)
+                scale(2f, 2f, Offset.Zero) { drawLayer(topBlurred) }
+                drawRect(topBlurMask, size = topSize, blendMode = BlendMode.DstIn)
+                canvas.restore()
+            }
+        }
+        if (overlayEdgeBlur && hasBot && botBlurMask != null) {
+            drawIntoCanvas { canvas ->
+                canvas.saveLayer(botRect, p4)
+                translate(top = botStartY) {
+                    scale(2f, 2f, Offset.Zero) { drawLayer(botBlurred) }
+                    drawRect(botBlurMask, size = botSize, blendMode = BlendMode.DstIn)
                 }
+                canvas.restore()
             }
         }
     }
@@ -725,7 +782,7 @@ fun AyxFloatingNaviBar(
     val navBlurRadius = AyxNaviSettings.radiusDp()
     val navBlurActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop != null &&
-        AyxNaviSettings.blurEnabled.value &&
+        ChatStyle.blurDp.value > 0 &&
         navBlurRadius.value > 0f
     val motionMod = modifier.graphicsLayer {
         val p = compactProgress().coerceIn(0f, 1f)

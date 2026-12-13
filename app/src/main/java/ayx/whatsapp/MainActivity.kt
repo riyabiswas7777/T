@@ -4198,16 +4198,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     Box(
                         Modifier.fillMaxSize().ayxEdgeBlurs(
                             topStripHeight = homeTopBlurH,
-                            topEnabled = openChat == null && !settingsApproaching && AyxHeaderSettings.scrollBlur.value && !introVisible,
+                            // ONE blur setting: Home header, Status header
+                            // and navigation bar share ChatStyle.blurDp and
+                            // the identical effective radius.
+                            topEnabled = openChat == null && !settingsApproaching && ChatStyle.blurDp.value > 0 && !introVisible,
                             topMaxRadius = AyxHeaderSettings.radiusDp(),
                             bottomStripHeight = homeBotBlurH,
-                            bottomEnabled = openChat == null && !settingsApproaching && AyxNaviSettings.blurEnabled.value && AyxNaviSettings.radiusDp().value > 0f && !introVisible,
+                            bottomEnabled = openChat == null && !settingsApproaching && ChatStyle.blurDp.value > 0 && !introVisible,
                             bottomMaxRadius = AyxNaviSettings.radiusDp(),
                             backdropState = if (openChat == null && !settingsApproaching && !introVisible) homeBackdrop else null,
-                            backdropCaptureEnabled = openChat == null && !settingsApproaching && !introVisible && (
-                                (AyxHeaderSettings.scrollBlur.value && ChatStyle.headerBlurDp.value > 0) ||
-                                    (AyxNaviSettings.blurEnabled.value && AyxNaviSettings.radiusDp().value > 0f)
-                                ),
+                            backdropCaptureEnabled = openChat == null && !settingsApproaching && !introVisible &&
+                                ChatStyle.blurDp.value > 0,
                         ),
                     ) {
                     ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
@@ -5754,10 +5755,10 @@ private fun ChatDetail(
       Box(
           Modifier.fillMaxSize().ayxTopBlur(
               topClear,
-              AyxHeaderSettings.scrollBlur.value,
+              ChatStyle.blurDp.value > 0,
               AyxHeaderSettings.radiusDp(),
               backdropState = LocalAyxChromeBackdrop.current,
-              backdropCaptureEnabled = AyxHeaderSettings.scrollBlur.value && ChatStyle.headerBlurDp.value > 0,
+              backdropCaptureEnabled = ChatStyle.blurDp.value > 0,
           ).then(if (menuBlur > 0.dp) Modifier.blur(menuBlur) else Modifier),
       ) {
         wallpaper?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
@@ -9746,22 +9747,20 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         VoiceNoteStyleGrid()
     }
 
-    // Settings → Appearance → Navi button (Style 1 = New default, Style 2 = Classic + separate Navi blur + Scroll motion)
+    // Settings → Appearance → Navi button (Style 1 = New default, Style 2 = Classic + Scroll motion; blur is the one shared Header setting below)
     SettingsGroup("Navi button") {
         val navStyle by AyxNaviSettings.naviStyle
-        val navBlurOn by AyxNaviSettings.blurEnabled
-        val navBlurDp by AyxNaviSettings.blurDp
         val navMotion by AyxNaviSettings.scrollMotion
         val previewNavRadius = AyxNaviSettings.radiusDp()
 
         val previewBackdrop = rememberAyxChromeBackdropState()
-        // Live preview of bottom Navi bar over sample scrolled content with its own independent bottom blur
+        // Live preview of bottom Navi bar over sample scrolled content with the one shared blur
         Box(
             Modifier.fillMaxWidth().padding(top = 10.dp).height(148.dp)
                 .clip(RoundedCornerShape(18.dp))
                 .background(Color(0xFF0D141C)),
         ) {
-            Box(Modifier.fillMaxSize().ayxBottomBlur(88.dp, navBlurOn && previewNavRadius.value > 0f, previewNavRadius, backdropState = previewBackdrop)) {
+            Box(Modifier.fillMaxSize().ayxBottomBlur(88.dp, previewNavRadius.value > 0f, previewNavRadius, backdropState = previewBackdrop)) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Riya Biswas · Seen your photo!", color = Color.White.copy(alpha = 0.88f), style = MaterialTheme.typography.bodyMedium)
                     Text("Shatrudhan Kumar · Call me @ 8", color = Color.White.copy(alpha = 0.84f), style = MaterialTheme.typography.bodyMedium)
@@ -9823,36 +9822,6 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         }
         UiDivider()
         UiToggleRow(
-            icon = Icons.Filled.BlurOn,
-            tint = Color(0xFF4DD0C4),
-            title = "Navi button blur",
-            desc = "Separate glass blur behind the bottom Home/Status pill (independent from Header blur).",
-            checked = navBlurOn,
-            onChange = { AyxNaviSettings.setBlurEnabled(it) },
-        )
-        Text(
-            "Navi blur strength (separate from Header): ${if (!navBlurOn || navBlurDp == 0) "Off" else "${navBlurDp}dp"}",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 4.dp, top = 4.dp),
-        )
-        Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            AyxNaviSettings.blurSteps.chunked(4).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { dp ->
-                        FilterChip(
-                            selected = navBlurDp == dp,
-                            onClick = { AyxNaviSettings.setBlurDp(dp); if (dp > 0 && !navBlurOn) AyxNaviSettings.setBlurEnabled(true) },
-                            label = { Text(if (dp == 0) "Off" else "${dp}dp") },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
-                }
-            }
-        }
-        UiDivider()
-        UiToggleRow(
             icon = Icons.Filled.MotionPhotosOn,
             tint = Color(0xFFE88BD0),
             title = "Scroll compact & motion blur",
@@ -9882,51 +9851,17 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             onChange = { ChatStyle.setHeaderPillEnabled(it) },
         )
         UiDivider()
-        UiToggleRow(
-            icon = Icons.Filled.BlurOn,
-            tint = Color(0xFF82AAFF),
-            title = "Blur content under header",
-            desc = "Chats blur progressively as they scroll under the header (Android 12+).",
-            checked = AyxHeaderSettings.scrollBlur.value,
-            onChange = { AyxHeaderSettings.setScrollBlur(it) },
+        // ONE blur setting (user order): Home header, Status header, chat
+        // user-name header and navigation bar all adjust together here.
+        Text("Blur strength", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        Text(
+            "Same hard blur for Home, Status, chat header and navigation bar.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Spacer(Modifier.height(10.dp))
-        Text("Header pill transparency (Chat & Home)", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-        Box(Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF111B21))) {
-            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Hey, kya haal hai?", color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.bodyMedium)
-                Text("Kal 5 baje milte hain", color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodyMedium)
-            }
-            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val pillAlpha = ChatStyle.headerAlpha()
-                Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Color.Black.copy(alpha = pillAlpha)).border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(24.dp)).padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(30.dp).clip(CircleShape).background(Color(0xFF128C7E)), contentAlignment = Alignment.Center) {
-                        Text("S", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text("Supriya", color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
-                        Text(if (ChatStyle.headerBlurDp.value == 0) "Solid pill" else "Pill frost ${ChatStyle.headerBlurDp.value}dp", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
-                    }
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF4ADE80)))
-                }
-            }
-        }
-        Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ChatStyle.blurSteps.chunked(4).forEach { row ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    row.forEach { dp ->
-                        FilterChip(selected = ChatStyle.headerBlurDp.value == dp, onClick = { ChatStyle.setHeaderBlur(dp) },
-                            label = { Text(if (dp == 0) "Off" else dp.toString() + "dp") }, modifier = Modifier.weight(1f))
-                    }
-                    repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
-                }
-            }
-        }
-        val previewHeaderRadius = if (ChatStyle.scrollBlurDp.value <= 0) 0.dp else (ChatStyle.scrollBlurDp.value + 6).dp
-        Text("Header scroll blur strength", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+        val previewBlurRadius = AyxHeaderSettings.radiusDp()
         Box(Modifier.fillMaxWidth().padding(top = 8.dp).height(104.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xFF0E1621))) {
-            Box(Modifier.fillMaxSize().ayxTopBlur(50.dp, previewHeaderRadius.value > 0f, previewHeaderRadius)) {
+            Box(Modifier.fillMaxSize().ayxTopBlur(50.dp, previewBlurRadius.value > 0f, previewBlurRadius)) {
                 Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Ki kori... 9:07 am", color = Color.White.copy(alpha = 0.92f), style = MaterialTheme.typography.bodyMedium)
                     Text("Suye achi tui · 9:08 am", color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodyMedium)
@@ -9934,14 +9869,14 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             }
             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("WhatsAyX", color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
-                Text(if (ChatStyle.scrollBlurDp.value == 0) "Blur Off" else "${ChatStyle.scrollBlurDp.value}dp", color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.labelSmall)
+                Text(if (ChatStyle.blurDp.value == 0) "Blur Off" else "${ChatStyle.blurDp.value}dp", color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.labelSmall)
             }
         }
         Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             ChatStyle.blurSteps.chunked(4).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     row.forEach { dp ->
-                        FilterChip(selected = ChatStyle.scrollBlurDp.value == dp, onClick = { ChatStyle.setScrollBlurDp(dp) },
+                        FilterChip(selected = ChatStyle.blurDp.value == dp, onClick = { ChatStyle.setBlurDp(dp) },
                             label = { Text(if (dp == 0) "Off" else dp.toString() + "dp") }, modifier = Modifier.weight(1f))
                     }
                     repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }

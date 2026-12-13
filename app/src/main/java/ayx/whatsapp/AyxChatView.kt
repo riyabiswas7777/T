@@ -451,10 +451,10 @@ fun AyxSupportChatScreen(
         Box(
             Modifier.fillMaxSize().ayxTopBlur(
                 topClear,
-                AyxHeaderSettings.scrollBlur.value,
+                ChatStyle.blurDp.value > 0,
                 AyxHeaderSettings.radiusDp(),
                 backdropState = LocalAyxChromeBackdrop.current,
-                backdropCaptureEnabled = AyxHeaderSettings.scrollBlur.value && ChatStyle.headerBlurDp.value > 0,
+                backdropCaptureEnabled = ChatStyle.blurDp.value > 0,
             ),
         ) {
             wallpaper?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
