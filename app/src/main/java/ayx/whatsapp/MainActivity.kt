@@ -11175,7 +11175,7 @@ private fun SupportSettings(ctx: Context) {
     val cfgVer = AyxSync.configVersion.value
     val backendSupport = remember(cfgVer) { AyxSync.appConfig(ctx)?.support }
     if (backendSupport != null && (backendSupport.upiId.isNotEmpty() || backendSupport.crypto.isNotEmpty())) {
-        Text(backendSupport.note.replace(Regex("(?i)binance\s*:\s*https?://\S+"), "").trim()
+        Text(backendSupport.note.replace(Regex("(?i)binance\\s*:\\s*https?://\\S+"), "").trim()
             .ifEmpty { "Your support keeps AyX free and updated ❤️" },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))

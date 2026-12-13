@@ -744,9 +744,7 @@ fun AyxSupportChatScreen(
                     LaunchedEffect(file.absolutePath) {
                         bmp = withContext(Dispatchers.IO) { ayxLoadLocalFileThumb(file, false, maxEdge = 1600) }
                     }
-                    if (bmp != null) {
-                        Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                    }
+                    bmp?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
                 }
                 IconButton(
                     onClick = { previewMedia = null },
