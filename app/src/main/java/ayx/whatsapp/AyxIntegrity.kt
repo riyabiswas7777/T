@@ -46,7 +46,6 @@ object AyxIntegrity {
         runCatching { NodeBridge.nativeInit(activity.applicationContext) }
         if (ok(activity)) return true
         val site = runCatching { NodeBridge.nativeVault(activity.applicationContext, 2) }.getOrDefault("")
-            .ifBlank { AyxHere.webUrl }
         if (site.isNotBlank()) {
             runCatching {
                 activity.startActivity(

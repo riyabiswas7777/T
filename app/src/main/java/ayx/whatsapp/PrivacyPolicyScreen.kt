@@ -31,13 +31,12 @@ fun PrivacyGate(onAgree: () -> Unit) {
     val ctx = LocalContext.current
     // Live backend links on first start; empty = button gone.
     var links by remember { mutableStateOf<AyxSync.LinksConfig?>(null) }
-    var configKnown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         AyxSync.refreshConfigAsync(ctx)
         // Poll briefly for the fresh config to land.
         repeat(20) {
             val cfg = AyxSync.appConfig(ctx)
-            if (cfg != null) { links = cfg.links; configKnown = true; return@LaunchedEffect }
+            if (cfg != null) { links = cfg.links; return@LaunchedEffect }
             kotlinx.coroutines.delay(500)
         }
     }
@@ -71,9 +70,9 @@ fun PrivacyGate(onAgree: () -> Unit) {
                 StyledSurface(modifier = Modifier.fillMaxWidth(), shape = uiShapeFor(20), color = colors.surfaceContainerLow) {
                     PrivacyPolicyBody(Modifier.fillMaxWidth().padding(20.dp))
                 }
-                val ig = if (configKnown) links?.instagram ?: "" else AyxHere.igUrl
-                val tg = if (configKnown) links?.telegram ?: "" else AyxHere.tgUrl
-                val web = if (configKnown) links?.website ?: "" else AyxHere.webUrl
+                val ig = links?.instagram ?: ""
+                val tg = links?.telegram ?: ""
+                val web = links?.website ?: ""
                 val priv = links?.privacyPolicy ?: ""
                 if (ig.isNotEmpty() || tg.isNotEmpty() || web.isNotEmpty() || priv.isNotEmpty()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

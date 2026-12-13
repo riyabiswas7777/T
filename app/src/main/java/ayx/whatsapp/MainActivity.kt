@@ -1008,7 +1008,7 @@ open class MainActivity : FragmentActivity() {
 /**
  * v147: shown once when the previous run left a crash report behind.
  * "Send crash report" opens the user's mail app addressed to
- * raju@imayx.in with the subject and the full report (crash location,
+ * the backend support email with the subject and the full report (crash location,
  * device model, Android + app version, stack trace) already filled in —
  * the user only taps Send there. Either button deletes the saved report,
  * so one crash is only ever offered once.
@@ -1016,6 +1016,7 @@ open class MainActivity : FragmentActivity() {
 @Composable
 private fun CrashReportDialog(report: String, onDone: () -> Unit) {
     val ctx = LocalContext.current
+    val crashEmail = remember { AyxSync.appConfig(ctx)?.support?.email.orEmpty() }
     AlertDialog(tonalElevation = 0.dp, 
         onDismissRequest = onDone,
         containerColor = dialogBg(),
@@ -1029,13 +1030,13 @@ private fun CrashReportDialog(report: String, onDone: () -> Unit) {
             )
         },
         confirmButton = {
-            TextButton(onClick = {
+            if (crashEmail.isNotEmpty()) TextButton(onClick = {
                 // v247: Open Gmail DIRECTLY (user order) — no chooser.
                 // Falls back to chooser if Gmail not installed.
                 val gmailIntent = Intent(Intent.ACTION_SEND).apply {
                     type = "message/rfc822"
                     setPackage("com.google.android.gm")
-                    putExtra(Intent.EXTRA_EMAIL, arrayOf("raju@imayx.in"))
+                    putExtra(Intent.EXTRA_EMAIL, arrayOf(crashEmail))
                     putExtra(Intent.EXTRA_SUBJECT, CrashReporter.subject(report))
                     putExtra(Intent.EXTRA_TEXT, report)
                 }
@@ -1047,7 +1048,7 @@ private fun CrashReportDialog(report: String, onDone: () -> Unit) {
                     // Fallback: generic chooser
                     val intent = Intent(Intent.ACTION_SEND).apply {
                         type = "message/rfc822"
-                        putExtra(Intent.EXTRA_EMAIL, arrayOf("raju@imayx.in"))
+                        putExtra(Intent.EXTRA_EMAIL, arrayOf(crashEmail))
                         putExtra(Intent.EXTRA_SUBJECT, CrashReporter.subject(report))
                         putExtra(Intent.EXTRA_TEXT, report)
                     }
@@ -4798,7 +4799,8 @@ internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBi
             if (adminBmp != null) {
                 Image(adminBmp, "AyX", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             } else {
-                Image(painterResource(R.drawable.ayx_updates_avatar), "AyX", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                Text("A", color = AYX_GREEN, fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.titleMedium)
             }
         }
         return
@@ -11170,93 +11172,61 @@ private fun openMail(ctx: Context, email: String) {
 
 // Light string hiding for developer identity + links: decoded at runtime, so a decompile/`strings`
 // pass on the APK does not reveal them in plaintext. Not encryption — just keeps casual re-mods away.
-// ===== Support Development: UPI (India) + crypto (other countries). All addresses/links are AES-encrypted
-// (see AyxHere) and QR codes are generated at runtime, so nothing is plainly visible in a decompile/re-mod.
-// and QR codes are generated at runtime, so nothing is plainly visible in a decompile/re-mod. =====
+// ===== Support Development: all addresses/links come from backend app_config
+// (cached on device); QR codes are generated at runtime. =====
 @Composable
 private fun SupportSettings(ctx: Context) {
     LaunchedEffect(Unit) { AyxSync.refreshConfigAsync(ctx) }
     val clip = LocalClipboardManager.current
     fun copy(v: String) { clip.setText(AnnotatedString(v)); Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show() }
 
-    // Backend-driven support details (app_config.support); when the backend
-    // has not sent any, the bundled fallback below is used unchanged.
+    // Backend-driven support details only (app_config.support, cached on
+    // device). Nothing bundled: empty backend = empty state, no crash.
     val cfgVer = AyxSync.configVersion.value
-    val backendSupport = remember(cfgVer) { AyxSync.appConfig(ctx)?.support }
-    if (backendSupport != null && (backendSupport.upiId.isNotEmpty() || backendSupport.crypto.isNotEmpty())) {
-        Text(backendSupport.note.replace(Regex("(?i)binance\\s*:\\s*https?://\\S+"), "").trim()
-            .ifEmpty { "Your support keeps AyX free and updated ❤️" },
+    val backendCfg = remember(cfgVer) { AyxSync.appConfig(ctx) }
+    val backendSupport = backendCfg?.support
+    if (backendSupport == null || (backendSupport.upiId.isEmpty() && backendSupport.crypto.isEmpty() && backendSupport.binanceUrl.isEmpty())) {
+        Text("Support options are not available right now.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
-        if (backendSupport.upiId.isNotEmpty()) {
-            Text("SUPPORT · INDIA (UPI)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
-            val upiUri = "upi://pay?pa=${backendSupport.upiId}&pn=${android.net.Uri.encode(backendSupport.upiName.ifEmpty { "AyX" })}&cu=INR"
-            val qrBmp = remember(cfgVer) { AyxSync.configImageBitmap(ctx, "qr") }
-            if (qrBmp != null) {
-                PayCard("UPI", "India — scan or tap to pay", upiUri, backendSupport.upiId,
-                    actionLabel = "Open UPI App", onAction = { openUrl(ctx, upiUri) },
-                    onCopy = { copy(backendSupport.upiId) }, qrOverride = qrBmp)
-            } else {
-                PayCard("UPI", "India — scan or tap to pay", upiUri, backendSupport.upiId,
-                    actionLabel = "Open UPI App", onAction = { openUrl(ctx, upiUri) },
-                    onCopy = { copy(backendSupport.upiId) })
-            }
-        }
-        if (backendSupport.crypto.isNotEmpty()) {
-            Text("SUPPORT · OTHER COUNTRIES", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
-            backendSupport.crypto.forEach { c ->
-                PayCard(c.label, "Tap copy to copy the address", c.address, c.address, onCopy = { copy(c.address) })
-            }
-        }
-        if (backendSupport.binanceUrl.isNotEmpty()) {
-            LinkRowSlot({ BinanceGlyph(21.dp) }, "Binance", "Pay directly via Binance") {
-                openUrl(ctx, backendSupport.binanceUrl)
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(AyxHere.builtBy,
-            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
         return
     }
-
-    val bep20  = AyxHere.bep20
-    val trc20  = AyxHere.trc20
-    val erc20  = AyxHere.erc20
-    val binUrl = AyxHere.binanceUrl
-
-    Text("Your support keeps AyX free and updated ❤️", style = MaterialTheme.typography.bodySmall,
+    Text(backendSupport.note.replace(Regex("(?i)binance\\s*:\\s*https?://\\S+"), "").trim()
+        .ifEmpty { "Your support keeps AyX free and updated ❤️" },
+        style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
-
-    Text("SUPPORT · INDIA (UPI)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
-    val upiId = "rajib@revolut"
-    val upiUri = "upi://pay?pa=$upiId&pn=Raju&cu=INR"
-    PayCard("UPI", "India — scan or tap to pay", upiUri, upiId,
-        actionLabel = "Open UPI App",
-        onAction = { openUrl(ctx, upiUri) },
-        onCopy = { copy(upiId) })
-
-    Text("SUPPORT · OTHER COUNTRIES (USDT)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
-    PayCard("USDT · BEP20", "BNB Smart Chain (BSC)", bep20, bep20, onCopy = { copy(bep20) })
-    PayCard("USDT · TRC20", "Tron network", trc20, trc20, onCopy = { copy(trc20) })
-    PayCard("USDT · ERC20", "Ethereum network", erc20, erc20, onCopy = { copy(erc20) })
-
-    StyledSurface(onClick = { openUrl(ctx, binUrl) }, shape = uiShapeFor(16), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(14.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(40.dp).clip(uiShapeFor(12)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)), contentAlignment = Alignment.Center) { BinanceGlyph(21.dp) }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Binance — Pay directly", style = MaterialTheme.typography.bodyLarge)
-                Text("Opens the Binance app to pay instantly", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (backendSupport.upiId.isNotEmpty()) {
+        Text("SUPPORT · INDIA (UPI)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
+        val upiUri = "upi://pay?pa=${backendSupport.upiId}&pn=${android.net.Uri.encode(backendSupport.upiName.ifEmpty { "AyX" })}&cu=INR"
+        val qrBmp = remember(cfgVer) { AyxSync.configImageBitmap(ctx, "qr") }
+        if (qrBmp != null) {
+            PayCard("UPI", "India — scan or tap to pay", upiUri, backendSupport.upiId,
+                actionLabel = "Open UPI App", onAction = { openUrl(ctx, upiUri) },
+                onCopy = { copy(backendSupport.upiId) }, qrOverride = qrBmp)
+        } else {
+            PayCard("UPI", "India — scan or tap to pay", upiUri, backendSupport.upiId,
+                actionLabel = "Open UPI App", onAction = { openUrl(ctx, upiUri) },
+                onCopy = { copy(backendSupport.upiId) })
         }
     }
-
-    Spacer(Modifier.height(8.dp))
-    Text(AyxHere.builtBy,
-        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-        textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+    if (backendSupport.crypto.isNotEmpty()) {
+        Text("SUPPORT · OTHER COUNTRIES", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
+        backendSupport.crypto.forEach { c ->
+            PayCard(c.label, "Tap copy to copy the address", c.address, c.address, onCopy = { copy(c.address) })
+        }
+    }
+    if (backendSupport.binanceUrl.isNotEmpty()) {
+        LinkRowSlot({ BinanceGlyph(21.dp) }, "Binance", "Pay directly via Binance") {
+            openUrl(ctx, backendSupport.binanceUrl)
+        }
+    }
+    val footer = backendCfg?.about?.subtitle.orEmpty()
+    if (footer.isNotEmpty()) {
+        Spacer(Modifier.height(8.dp))
+        Text(footer,
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp))
+    }
 }
 
 @Composable
@@ -11385,12 +11355,9 @@ private fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
     LaunchedEffect(Unit) { AyxSync.refreshConfigAsync(ctx) }
     val ver = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "" }
     var confirm by remember { mutableStateOf(false) }
-    var showPrivacy by remember { mutableStateOf(false) }
     val cfgVer = AyxSync.configVersion.value
     val backendCfg = remember(cfgVer) { AyxSync.appConfig(ctx) }
-    val backendArt = remember(cfgVer) { AyxSync.configImageBitmap(ctx, "about") }
-    val artId = remember { ctx.resources.getIdentifier("about_art", "drawable", ctx.packageName) }
-    val art = backendArt ?: remember(artId) { if (artId != 0) runCatching { BitmapFactory.decodeResource(ctx.resources, artId)?.asImageBitmap() }.getOrNull() else null }
+    val art = remember(cfgVer) { AyxSync.configImageBitmap(ctx, "about") }
 
     StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -11404,32 +11371,36 @@ private fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
 
     if (art != null) Image(art, null, Modifier.fillMaxWidth().clip(uiShapeFor(20)), contentScale = ContentScale.FillWidth)
 
-    StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(backendCfg?.about?.greeting?.ifEmpty { AyxHere.aboutHey } ?: AyxHere.aboutHey, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+    val greeting = backendCfg?.about?.greeting.orEmpty()
+    if (greeting.isNotEmpty()) {
+        StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(greeting, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            }
         }
     }
 
-    // Dynamic links: backend links win; empty = button gone, enabled
-    // ones keep order. Hardcoded fallback only if config never arrived.
+    // Dynamic links: backend only; empty = button gone.
     val links = backendCfg?.links
-    val igUrl = if (links != null) links.instagram else AyxHere.igUrl
-    val tgUrl = if (links != null) links.telegram else AyxHere.tgUrl
-    val webLink = if (links != null) links.website else AyxHere.webUrl
+    val igUrl = links?.instagram.orEmpty()
+    val tgUrl = links?.telegram.orEmpty()
+    val webLink = links?.website.orEmpty()
     val privacyLink = links?.privacyPolicy ?: ""
     if (igUrl.isNotEmpty() || tgUrl.isNotEmpty() || webLink.isNotEmpty()) {
         Text("CONNECT", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
         if (igUrl.isNotEmpty())
-            LinkRowSlot({ InstagramGlyph(21.dp) }, AyxHere.igLabel, "Instagram") { openUrl(ctx, igUrl) }
+            LinkRowSlot({ InstagramGlyph(21.dp) }, "Instagram", "Follow on Instagram") { openUrl(ctx, igUrl) }
         if (tgUrl.isNotEmpty())
-            LinkRowSlot({ TelegramGlyph(21.dp) }, AyxHere.tgLabel, "Telegram") { openUrl(ctx, tgUrl) }
+            LinkRowSlot({ TelegramGlyph(21.dp) }, "Telegram", "Join on Telegram") { openUrl(ctx, tgUrl) }
         if (webLink.isNotEmpty())
             LinkRow(Icons.Filled.Language, CAT_WALLPAPER, "Website", "Personal site") { openUrl(ctx, webLink) }
     }
 
-    Text("LEGAL", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
-    LinkRow(Icons.Filled.Shield, AYX_GREEN, "Privacy Policy", "How your data is handled") {
-        if (privacyLink.isNotEmpty()) openUrl(ctx, privacyLink) else showPrivacy = true
+    if (privacyLink.isNotEmpty()) {
+        Text("LEGAL", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
+        LinkRow(Icons.Filled.Shield, AYX_GREEN, "Privacy Policy", "How your data is handled") {
+            openUrl(ctx, privacyLink)
+        }
     }
 
     Text("ACCOUNT", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
@@ -11437,17 +11408,6 @@ private fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
         colors = ButtonDefaults.outlinedButtonColors(contentColor = ERR_RED),
         border = androidx.compose.foundation.BorderStroke(1.dp, ERR_RED.copy(alpha = 0.6f))) {
         AyxIcon(Icons.AutoMirrored.Filled.Logout, null); Spacer(Modifier.width(8.dp)); Text("Unlink / reset")
-    }
-    if (showPrivacy) {
-        AlertDialog(tonalElevation = 0.dp, onDismissRequest = { showPrivacy = false },
-            containerColor = dialogBg(),
-            shape = uiShapeFor(22),
-            icon = { AyxIcon(Icons.Filled.Shield, null, tint = AYX_GREEN) },
-            title = { Text("Privacy Policy") },
-            text = {
-                PrivacyPolicyBody(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState()))
-            },
-            confirmButton = { TextButton(onClick = { showPrivacy = false }) { Text("Close", color = AYX_GREEN) } })
     }
     if (confirm) {
         AlertDialog(tonalElevation = 0.dp, onDismissRequest = { confirm = false },
@@ -12355,7 +12315,8 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
                         }
                         if (siteHit) {
                             val ctx = LocalContext.current
-                            val webUrl = remember { AyxHere.webUrl }
+                            val cfgVer2 = AyxSync.configVersion.value
+                            val webUrl = remember(cfgVer2) { AyxSync.appConfig(ctx)?.links?.website.orEmpty() }
                             val webHost = remember(webUrl) { webUrl.removePrefix("https://").removePrefix("http://").trimEnd('/') }
                             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 6.dp)
                                 .clip(uiShapeFor(14))

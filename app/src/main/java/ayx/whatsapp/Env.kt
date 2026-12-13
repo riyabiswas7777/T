@@ -36,6 +36,4 @@ object Env {
     const val POLLINATIONS_VISION_URL = "https://text.pollinations.ai/openai?referrer=ayxwhatsapp"
     const val POLLINATIONS_IMAGE_URL = "https://image.pollinations.ai/prompt/"
 
-    // ---- App / releases ----
-    const val AYX_DOWNLOAD_URL = "https://github.com/ayxhere/AyXWhatsapp/releases/latest"
 }

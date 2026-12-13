@@ -16,7 +16,7 @@ import java.util.Locale
  * app's private storage. On the next launch MainActivity finds the saved
  * report and offers a popup whose "Send crash report" button opens the
  * user's mail app with everything already filled in (recipient
- * raju@imayx.in, subject + body), so sending is a single tap there.
+ * the backend support email, subject + body), so sending is a single tap there.
  * Android cannot send mail silently in the background without the user's
  * own mail account, so the popup + prefilled email is the delivery path.
  *

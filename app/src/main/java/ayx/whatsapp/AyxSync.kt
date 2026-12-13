@@ -117,15 +117,16 @@ object AyxSync {
     @Volatile private var cachedAdminImgBmp: ImageBitmap? = null
 
     /**
-     * Center-cropped square DP from About artwork (`about_art`) used for both
-     * the AyX status avatar and AyX update notifications. Falls back to `ayx_updates_avatar`.
+     * Center-cropped square DP from backend app_config.dp_url (cached image),
+     * used for the AyX status avatar and AyX update notifications. Null when
+     * the backend has not sent a DP — callers show an initial placeholder.
      */
     fun adminAvatarBitmap(ctx: Context): Bitmap? {
         cachedAdminBmp?.let { if (!it.isRecycled) return it }
         return synchronized(avatarLock) {
             cachedAdminBmp?.let { if (!it.isRecycled) return it }
             val appCtx = ctx.applicationContext
-            // Backend DP (app_config.dp_url) wins; bundled artwork is the fallback.
+            // Backend DP only (app_config.dp_url cached image).
             val backendDp = configImageFileOrNull(appCtx, "dp")?.let { f ->
                 runCatching {
                     val raw = BitmapFactory.decodeFile(f.absolutePath) ?: return@runCatching null
@@ -139,29 +140,8 @@ object AyxSync {
                     scaled
                 }.getOrNull()
             }
-            if (backendDp != null) {
-                cachedAdminBmp = backendDp
-                return backendDp
-            }
-            val artId = appCtx.resources.getIdentifier("about_art", "drawable", appCtx.packageName)
-            val cropped = if (artId != 0) {
-                runCatching {
-                    val raw = BitmapFactory.decodeResource(appCtx.resources, artId) ?: return@runCatching null
-                    val side = minOf(raw.width, raw.height).coerceAtLeast(1)
-                    val left = ((raw.width - side) / 2).coerceAtLeast(0)
-                    val sq = Bitmap.createBitmap(raw, left, 0, side, side)
-                    val scaled = if (side != 256) Bitmap.createScaledBitmap(sq, 256, 256, true) else sq
-                    if (sq !== raw && sq !== scaled) sq.recycle()
-                    if (raw !== scaled) raw.recycle()
-                    scaled
-                }.getOrNull()
-            } else null
-            val finalBmp = cropped ?: runCatching {
-                val fbId = appCtx.resources.getIdentifier("ayx_updates_avatar", "drawable", appCtx.packageName)
-                if (fbId != 0) BitmapFactory.decodeResource(appCtx.resources, fbId) else null
-            }.getOrNull()
-            if (finalBmp != null) cachedAdminBmp = finalBmp
-            finalBmp
+            if (backendDp != null) cachedAdminBmp = backendDp
+            backendDp
         }
     }
 
@@ -305,7 +285,13 @@ object AyxSync {
             val changed = prevCfg != cfg
             var imagesChanged = false
             fun ensureImage(name: String, url: String) {
-                if (url.isEmpty()) return
+                if (url.isEmpty()) {
+                    // Backend removed it: drop the cached copy too.
+                    val dest = configImageFile(ctx, name)
+                    if (dest.exists()) { dest.delete(); imagesChanged = true }
+                    if (cachedUrls.has(name)) { cachedUrls.remove(name); imagesChanged = true }
+                    return
+                }
                 val dest = configImageFile(ctx, name)
                 if (cachedUrls.optString(name) == url && dest.exists() && dest.length() > 0L) return
                 if (downloadConfigImage(ctx, token, url, dest)) {
