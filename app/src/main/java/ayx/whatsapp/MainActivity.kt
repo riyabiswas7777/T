@@ -4414,13 +4414,15 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     )
                 }
                 else -> {
-                    val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 84.dp
+                    val homeTopBlurH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp
                     val homeBotBlurH = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 98.dp
                     // Three independent Style Blur strengths: header
-                    // background (full-width top, ending at the pill
-                    // centre), rounded box (the pills themselves, sampled
-                    // from this capture) and navigation (capsule + bottom
-                    // edge, starting at the capsule centre). Capture runs
+                    // background (original full-width progressive top
+                    // gradient, matching the individual chat header's
+                    // status-bar inset + 78.dp coverage), rounded box
+                    // (the pills themselves, sampled from this capture)
+                    // and navigation (capsule + original mirrored bottom
+                    // gradient). Capture runs
                     // when ANY visible effect needs it; each effect can be
                     // Off without disabling the others. Top stays enabled
                     // on Settings so its name header has the same blur;
@@ -6678,7 +6680,7 @@ private fun ChatGlassHeader(
                     // v310: floating glass chat header — back | avatar+name pill | menu.
                     AyxGlassCircle(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = onBar) }
                     Spacer(Modifier.width(8.dp))
-                    Row(Modifier.weight(1f).height(44.dp).ayxMeasureHeaderPill().ayxGlass(RoundedCornerShape(24.dp)).padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).height(44.dp).ayxGlass(RoundedCornerShape(24.dp)).padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.clip(CircleShape).clickable { onAvatarClick() }) { Avatar(jid, name, dpCache, 38.dp, CircleShape) }
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f).clickable { onInfo() }) {
@@ -10204,7 +10206,7 @@ private fun StyleBlurSampleRows() {
     }
 }
 
-/** Live navigation preview: real capsule + centre-to-bottom edge blur. */
+/** Live navigation preview: real capsule + original mirrored edge blur. */
 @Composable
 private fun StyleBlurNavPreview(state: AyxChromeBackdropState) {
     val bg = MaterialTheme.colorScheme.background
@@ -10334,7 +10336,7 @@ private fun StyleBlurRoundedPreview(state: AyxChromeBackdropState) {
     }
 }
 
-/** Live header-background preview: centre-to-top boundary, sharp foreground. */
+/** Live header-background preview: original progressive gradient, sharp foreground. */
 @Composable
 private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean) {
     val bg = MaterialTheme.colorScheme.background
@@ -10371,7 +10373,6 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
                     Spacer(Modifier.width(8.dp))
                     Row(
                         Modifier.weight(1f).height(44.dp)
-                            .ayxMeasureHeaderPill()
                             .ayxGlass(RoundedCornerShape(24.dp))
                             .padding(horizontal = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,

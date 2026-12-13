@@ -260,7 +260,6 @@ fun AyxSupportChatHeader(
                     Modifier
                         .weight(1f)
                         .height(44.dp)
-                        .ayxMeasureHeaderPill()
                         .ayxGlass(RoundedCornerShape(24.dp))
                         .padding(horizontal = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
