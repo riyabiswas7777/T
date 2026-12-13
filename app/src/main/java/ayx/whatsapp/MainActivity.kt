@@ -15068,7 +15068,6 @@ private fun SingleLineStatusProgress(
     }
 }
 
-@Composable
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun StatusViewer(
