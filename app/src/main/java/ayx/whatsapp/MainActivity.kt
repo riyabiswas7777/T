@@ -360,13 +360,12 @@ internal val IOS_BLUE = Color(0xFF0A84FF)
 internal val AYX_GREEN = Color(0xFF25D366)
 private val AYX_RED = Color(0xFFFF5A5A)
 
-// One shared background for ALL dialogs/sheets app-wide. Follows the active theme:
-// black in dark / amoled, white in light. (A hair off pure values so there's a faint edge.)
+// One shared background for ALL dialogs/sheets app-wide. Reads the active
+// MaterialTheme (light / dusk / dark / OLED + palette + accent), so every
+// dialog, menu and settings surface changes with the theme — no surface is
+// stuck on a hardcoded black/white or on the system dark-mode flag.
 @Composable
-internal fun dialogBg(): Color {
-    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    return if (dark) Color(0xFF0A0A0A) else Color(0xFFFFFFFF)
-}
+internal fun dialogBg(): Color = MaterialTheme.colorScheme.surfaceContainerHigh
 
 open class MainActivity : FragmentActivity() {
     private var startupReady = false
@@ -1015,8 +1014,10 @@ open class MainActivity : FragmentActivity() {
 @Composable
 private fun CrashReportDialog(report: String, onDone: () -> Unit) {
     val ctx = LocalContext.current
-    AlertDialog(
+    AlertDialog(tonalElevation = 0.dp, 
         onDismissRequest = onDone,
+        containerColor = dialogBg(),
+        shape = uiShapeFor(24),
         title = { Text("App crashed") },
         text = {
             Text(
@@ -1131,7 +1132,7 @@ private fun AyxUpdateDialog(info: AyxUpdate.Info, onLater: () -> Unit) {
                 shape = RoundedCornerShape(30.dp),
                 color = dialogBg(),   // v311: opaque — the translucent card let the blurred list show through the text
                 border = BorderStroke(1.dp, scheme.primary.copy(alpha = 0.22f)),
-                shadowElevation = 24.dp,
+                shadowElevation = 0.dp,
             ) {
                 Column(
                     Modifier.padding(horizontal = 26.dp, vertical = 28.dp),
@@ -1178,7 +1179,7 @@ private fun AyxUpdateDialog(info: AyxUpdate.Info, onLater: () -> Unit) {
                         modifier = Modifier.fillMaxWidth().height(54.dp),
                         shape = RoundedCornerShape(18.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = scheme.primary, contentColor = scheme.onPrimary),
-                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 6.dp),
+                        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp, pressedElevation = 0.dp, focusedElevation = 0.dp, hoveredElevation = 0.dp, disabledElevation = 0.dp),
                     ) {
                         AyxDownloadGlyph(20.dp, scheme.onPrimary, ring = false)
                         Spacer(Modifier.width(8.dp))
@@ -3187,7 +3188,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         val bgColors = remember { listOf(0xFF128C7E, 0xFF075E54, 0xFF1F7AEC, 0xFF7E57C2, 0xFFEF5350, 0xFFFF7043, 0xFF5C6BC0, 0xFF26A69A, 0xFF8D6E63, 0xFF000000) }
         var bgIdx by remember { mutableStateOf(0) }
         fun hex(c: Long): String = "#" + (c and 0xFFFFFFL).toString(16).padStart(6, '0').uppercase()
-        AlertDialog(
+        AlertDialog(tonalElevation = 0.dp, 
             onDismissRequest = { textStatusDlg = false },
             containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
             shape = uiShapeFor(24),
@@ -4419,7 +4420,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 val isGroupName = jidForName.endsWith("@g.us")
                 val saved = if (isGroupName) GroupNameStore.nameFor(jidForName) ?: "" else SetName.get(jidForName) ?: ""
                 var nameInput by remember(jidForName) { mutableStateOf(saved) }
-                AlertDialog(
+                AlertDialog(tonalElevation = 0.dp, 
                     onDismissRequest = { showSetName = false },
                     containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
                     shape = uiShapeFor(24),
@@ -5111,9 +5112,8 @@ private fun ChatActionSheet(
     onLock: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val dark = isSystemInDarkTheme()
-    val cardBg = if (dark) Color(0xFF1A1B1E).copy(alpha = 0.94f) else Color.White.copy(alpha = 0.96f)
-    val borderCol = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val cardBg = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
+    val borderCol = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
     val pinLabel = when {
         pinned -> "Unpin chat"
         pinnedCount >= PinnedStore.MAX_PINNED_CHATS -> "Pin chat (${pinnedCount}/5)"
@@ -5144,7 +5144,7 @@ private fun ChatActionSheet(
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = cardBg,
-                shadowElevation = 14.dp,
+                shadowElevation = 0.dp,
                 tonalElevation = 0.dp,
                 border = BorderStroke(0.75.dp, borderCol),
                 modifier = Modifier.fillMaxWidth(),
@@ -5186,7 +5186,7 @@ private fun MuteTimerDialog(onDismiss: () -> Unit, onPick: (Long) -> Unit) {
     )
     Dialog(onDismissRequest = onDismiss) {
         StyledSurface(shape = uiShapeFor(24), color = dialogBg().copy(alpha = 0.97f),
-            tonalElevation = 6.dp, shadowElevation = 12.dp,
+            tonalElevation = 0.dp, shadowElevation = 0.dp,
             modifier = Modifier.fillMaxWidth().border(1.dp, onSurf.copy(alpha = 0.10f), uiShapeFor(24))) {
             Column(Modifier.padding(vertical = 8.dp)) {
                 Text("Mute for…", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
@@ -6037,7 +6037,7 @@ private fun ChatDetail(
                 // -pack bitmaps cannot render it at a stray size.
                 BackHandler(enabled = attachMenu) { attachMenu = false }
                 IconButton(onClick = { attachMenu = true }, modifier = Modifier.size(48.dp)) { AyxIcon(Icons.Filled.Add, "add", modifier = Modifier.size(24.dp)) }
-                DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }, properties = PopupProperties(focusable = false), containerColor = MaterialTheme.colorScheme.surface.copy(alpha = ayxMenuAlpha())) {
+                DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }, properties = PopupProperties(focusable = false), shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = ayxMenuAlpha(0.94f)), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
                     DropdownMenuItem(text = { Text("Camera") }, leadingIcon = { AyxIcon(Icons.Filled.PhotoCamera, null) }, onClick = { attachMenu = false; onCamera() })
                     DropdownMenuItem(text = { Text("Photos & Videos") }, leadingIcon = { AyxIcon(Icons.Filled.Image, null) }, onClick = { attachMenu = false; onPickChatPhoto() })
                     DropdownMenuItem(text = { Text("Videos") }, leadingIcon = { AyxIcon(Icons.Filled.VideoFile, null) }, onClick = { attachMenu = false; onPickChatVideo() })
@@ -6228,7 +6228,7 @@ private fun TranslateLangDialog(onDismiss: () -> Unit, onPick: (String) -> Unit)
     val langs = listOf("English", "Hindi", "Roman Hindi (Hinglish)", "Bangla", "Roman Bangla", "Spanish", "French", "Arabic", "Urdu", "Tamil", "Telugu")
     var custom by remember { mutableStateOf("") }
     Dialog(onDismissRequest = onDismiss) {
-        StyledSurface(shape = uiShapeFor(24), color = dialogBg(), tonalElevation = 6.dp, shadowElevation = 12.dp,
+        StyledSurface(shape = uiShapeFor(24), color = dialogBg(), tonalElevation = 0.dp, shadowElevation = 0.dp,
             modifier = Modifier.fillMaxWidth().fillMaxHeight(0.82f)) {
             Column(Modifier.padding(vertical = 8.dp)) {
                 Text("Translate messages to…", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 10.dp))
@@ -6258,7 +6258,7 @@ private fun TranslateLangDialog(onDismiss: () -> Unit, onPick: (String) -> Unit)
 @Composable
 private fun FontPickerDialog(ctx: Context, current: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
     Dialog(onDismissRequest = onDismiss) {
-        StyledSurface(shape = uiShapeFor(24), color = dialogBg(), tonalElevation = 6.dp, shadowElevation = 12.dp,
+        StyledSurface(shape = uiShapeFor(24), color = dialogBg(), tonalElevation = 0.dp, shadowElevation = 0.dp,
             modifier = Modifier.fillMaxWidth().fillMaxHeight(0.8f)) {
             Column(Modifier.padding(vertical = 8.dp)) {
                 Text("App font", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
@@ -6296,7 +6296,7 @@ private fun MessageActionSheet(
     onDeleteEveryone: () -> Unit,
     onDeleteMe: () -> Unit,
 ) {
-    val dark = isSystemInDarkTheme()
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val spec = bubbleSpec(m.fromMe, dark)
     val ctx = LocalContext.current
     val mediaName = m.mediaName
@@ -6337,7 +6337,7 @@ private fun MessageActionSheet(
             )
         },
         preview = { _ ->
-            Surface(color = spec.first, shape = spec.third, shadowElevation = 10.dp, modifier = Modifier.widthIn(max = 300.dp)) {
+            Surface(color = spec.first, shape = spec.third, shadowElevation = 0.dp, modifier = Modifier.widthIn(max = 300.dp)) {
                 Column(Modifier.clip(spec.third)) {
                     if (showMedia) {
                         if (m.mediaType == "sticker") {
@@ -6374,7 +6374,7 @@ private fun MessageActionSheet(
 @Composable
 private fun EditMessageDialog(m: GatewayClient.Msg, onDismiss: () -> Unit, onSave: (String) -> Unit) {
     var newText by remember(m.id) { mutableStateOf(m.text) }
-    AlertDialog(
+    AlertDialog(tonalElevation = 0.dp, 
         onDismissRequest = onDismiss,
         containerColor = dialogBg(),
         shape = uiShapeFor(24),
@@ -6406,7 +6406,7 @@ private fun MessageInfoDialog(m: GatewayClient.Msg, onDismiss: () -> Unit) {
         m.status == 2 -> "Sent"
         else -> "Pending"
     }
-    AlertDialog(
+    AlertDialog(tonalElevation = 0.dp, 
         onDismissRequest = onDismiss,
         containerColor = dialogBg(),
         shape = uiShapeFor(24),
@@ -6475,7 +6475,7 @@ private fun ChatGlassHeader(
     onDeleteSel: () -> Unit = {},
     onSelectAll: () -> Unit = {},
 ) {
-    val dark = isSystemInDarkTheme()
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val onBar = MaterialTheme.colorScheme.onSurface
     var menu by remember { mutableStateOf(false) }
     val pillOn = ChatStyle.headerPillEnabled.value
@@ -6526,8 +6526,8 @@ private fun ChatGlassHeader(
                             shape = RoundedCornerShape(22.dp),
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
                             tonalElevation = 0.dp,
-                            shadowElevation = 12.dp,
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                            shadowElevation = 0.dp,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
                         ) {
                             DropdownMenuItem(text = { Text("Info") }, leadingIcon = { AyxIcon(Icons.Filled.Info, null, tint = IOS_BLUE) }, onClick = { menu = false; onInfo() })
                             DropdownMenuItem(text = { Text("Search") }, leadingIcon = { AyxIcon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.onSurface) }, onClick = { menu = false; onSearch() })
@@ -6554,7 +6554,7 @@ private fun ChatGlassHeader(
                             }
                             Box {
                                 IconButton(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
-                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
                                     DropdownMenuItem(text = { Text("Info") }, onClick = { menu = false; onInfo() })
                                     DropdownMenuItem(text = { Text("Search") }, leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, onClick = { menu = false; onSearch() })
                                     DropdownMenuItem(text = { Text("Set name") }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null) }, onClick = { menu = false; onEdit() })
@@ -6583,7 +6583,7 @@ private fun ChatGlassHeader(
                     }
                     Box {
                         IconButton(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
                             DropdownMenuItem(text = { Text("Info") }, onClick = { menu = false; onInfo() })
                             DropdownMenuItem(text = { Text("Search") }, leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, onClick = { menu = false; onSearch() })
                             DropdownMenuItem(text = { Text("Set name") }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null) }, onClick = { menu = false; onEdit() })
@@ -6849,8 +6849,10 @@ private fun ChatInfoSheet(
         }
     }
     if (confirmClear) {
-        AlertDialog(
+        AlertDialog(tonalElevation = 0.dp, 
             onDismissRequest = { confirmClear = false },
+            containerColor = dialogBg(),
+            shape = uiShapeFor(24),
             title = { Text("Clear photos & videos?") },
             text = { Text("Delete $pvFileCount photos & videos (${AppStorage.fmtSize(pvBytes)}) saved for this chat? Messages, voice notes and stickers are not touched. Deleted media can be downloaded again from the chat.") },
             confirmButton = { TextButton(onClick = doClear) { Text("Clear") } },
@@ -6858,8 +6860,10 @@ private fun ChatInfoSheet(
         )
     }
     if (confirmDeleteContact) {
-        AlertDialog(
+        AlertDialog(tonalElevation = 0.dp, 
             onDismissRequest = { confirmDeleteContact = false },
+            containerColor = dialogBg(),
+            shape = uiShapeFor(24),
             title = { Text("Delete contact?") },
             text = { Text("Removes this contact and its chat from your WhatsApp and from this app.") },
             confirmButton = {
@@ -7112,7 +7116,7 @@ private fun ViewerTopBar(
             Spacer(Modifier.width(8.dp))
             Box {
                 ViewerRoundBtn({ menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = Color.White) }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
                     DropdownMenuItem(text = { Text("Forward") }, onClick = { menu = false; onForward() })
                     if (caption.isNotBlank()) DropdownMenuItem(text = { Text("Copy caption") }, onClick = {
                         menu = false
@@ -7217,7 +7221,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
     glarePhase: () -> Float = { 0f }) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val dark = isSystemInDarkTheme()
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val spec = bubbleSpec(m.fromMe, dark)
     val bubbleColor = spec.first
     val textColor = spec.second
@@ -7563,7 +7567,7 @@ private fun AlbumBubble(
     onToggleSelect: (GatewayClient.Msg) -> Unit = {},
     onLongClick: (GatewayClient.Msg) -> Unit = {},
 ) {
-    val dark = isSystemInDarkTheme()
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val newest = msgs.first()
     val spec = bubbleSpec(newest.fromMe, dark)
     val chrono = msgs.reversed()   // send order for the grid
@@ -8129,7 +8133,7 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
     }
 
     if (confirmClearData) {
-        AlertDialog(
+        AlertDialog(tonalElevation = 0.dp, 
             onDismissRequest = { confirmClearData = false },
             containerColor = dialogBg(),
             shape = uiShapeFor(24),
@@ -8519,8 +8523,8 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
             // Light card, header + body + footer, divider-separated buttons.
             Card(
                 shape = uiShapeFor(12),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFF0F2F5)),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp, pressedElevation = 0.dp, focusedElevation = 0.dp, hoveredElevation = 0.dp, disabledElevation = 0.dp),
                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
             ) {
                 Column(Modifier.fillMaxWidth()) {
@@ -8530,25 +8534,25 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
                             "Welcome to AI Reply",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF111B21)
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
                             "Please select your preferred language for AI replies. You can change this anytime in settings.",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFF111B21)
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
                             "AyX Business",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF667781)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     // Buttons — WhatsApp Business style (blue, centered, dividers)
                     listOf("English", "Bangla", "Hindi").forEachIndexed { i, label ->
-                        if (i > 0) HorizontalDivider(color = Color(0xFFD1D7DB), thickness = 0.5.dp)
-                        else HorizontalDivider(color = Color(0xFFD1D7DB), thickness = 0.5.dp)
+                        if (i > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), thickness = 0.5.dp)
+                        else HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), thickness = 0.5.dp)
                         Row(
                             Modifier.fillMaxWidth()
                                 .clickable { pickLang(label, label) }
@@ -8557,13 +8561,13 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
                         ) {
                             Text(
                                 label,
-                                color = Color(0xFF00A884),
+                                color = MaterialTheme.colorScheme.primary,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Normal
                             )
                         }
                     }
-                    HorizontalDivider(color = Color(0xFFD1D7DB), thickness = 0.5.dp)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), thickness = 0.5.dp)
                     Row(
                         Modifier.fillMaxWidth()
                             .clickable { showMoreLangs = true }
@@ -8572,7 +8576,7 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
                     ) {
                         Text(
                             "More languages",
-                            color = Color(0xFF00A884),
+                            color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.bodyMedium
                         )
                     }
@@ -8583,8 +8587,8 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
             // v220: More languages — Heyo business template style.
             Card(
                 shape = uiShapeFor(12),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFFF0F2F5)),
-                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp, pressedElevation = 0.dp, focusedElevation = 0.dp, hoveredElevation = 0.dp, disabledElevation = 0.dp),
                 modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
             ) {
                 Column(Modifier.fillMaxWidth()) {
@@ -8593,35 +8597,35 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
                             "Select Language",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF111B21)
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
                             "AyX Business",
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color(0xFF667781)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     listOf("Spanish", "French", "German", "Arabic", "Portuguese", "Russian",
                         "Japanese", "Korean", "Chinese", "Turkish", "Urdu", "Tamil", "Telugu").forEach { lang ->
-                        HorizontalDivider(color = Color(0xFFD1D7DB), thickness = 0.5.dp)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), thickness = 0.5.dp)
                         Row(
                             Modifier.fillMaxWidth()
                                 .clickable { pickLang(lang, lang) }
                                 .padding(vertical = 10.dp),
                             horizontalArrangement = Arrangement.Center
                         ) {
-                            Text(lang, color = Color(0xFF00A884), style = MaterialTheme.typography.bodyMedium)
+                            Text(lang, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
                         }
                     }
-                    HorizontalDivider(color = Color(0xFFD1D7DB), thickness = 0.5.dp)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), thickness = 0.5.dp)
                     Row(
                         Modifier.fillMaxWidth()
                             .clickable { showMoreLangs = false }
                             .padding(vertical = 10.dp),
                         horizontalArrangement = Arrangement.Center
                     ) {
-                        Text("Back", color = Color(0xFF667781), style = MaterialTheme.typography.bodyMedium)
+                        Text("Back", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -8882,7 +8886,7 @@ private fun DriveBackupSection() {
 
     if (accountOpen) {
         val email = status.accountEmail ?: ""
-        AlertDialog(
+        AlertDialog(tonalElevation = 0.dp, 
             onDismissRequest = { accountOpen = false },
             containerColor = dialogBg(),
             shape = uiShapeFor(24),
@@ -8925,7 +8929,7 @@ private fun DriveBackupSection() {
         val whenText = if (peek.createdAt > 0L)
             SimpleDateFormat("d MMM yyyy, h:mm a", Locale.US).format(Date(peek.createdAt))
         else "an unknown date"
-        AlertDialog(
+        AlertDialog(tonalElevation = 0.dp, 
             onDismissRequest = { restorePeek = null },
             containerColor = dialogBg(),
             shape = uiShapeFor(24),
@@ -9176,7 +9180,7 @@ private fun ImageAiSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
     }
 
     if (testResult != null) {
-        AlertDialog(
+        AlertDialog(tonalElevation = 0.dp, 
             onDismissRequest = { testResult = null },
             containerColor = dialogBg(),
             title = { Text("Image AI test") },
@@ -9211,7 +9215,7 @@ private fun WallpaperSettings(ctx: Context, version: Int, onPickWallpaper: () ->
 
 @Composable
 private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> Unit, onOpenAppearance: () -> Unit = {}) {
-    val dark = isSystemInDarkTheme()
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
     SettingsGroup("Wallpaper") {
         Row(Modifier.fillMaxWidth().clip(uiShapeFor(14)).clickable { onOpenWallpaper() }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -10041,7 +10045,7 @@ private fun BlurAnimationSettingsPage() {
 
     if (showElementsDialog) {
         var draft by remember { mutableStateOf(blurElements) }
-        AlertDialog(
+        AlertDialog(tonalElevation = 0.dp, 
             onDismissRequest = { showElementsDialog = false },
             containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
             titleContentColor = MaterialTheme.colorScheme.onSurface,
@@ -10090,7 +10094,7 @@ private fun BlurAnimationSettingsPage() {
 
     if (showStyleDialog) {
         var draft by remember { mutableStateOf(animStyle) }
-        AlertDialog(
+        AlertDialog(tonalElevation = 0.dp, 
             onDismissRequest = { showStyleDialog = false },
             containerColor = dialogBg(),   // v311: opaque, readable (was see-through over the settings text)
             titleContentColor = MaterialTheme.colorScheme.onSurface,
@@ -10406,7 +10410,7 @@ private fun TextAnimationSettings() {
     }
     if (spec != null) {
         var draft by remember(openSel) { mutableStateOf(spec.current) }
-        AlertDialog(
+        AlertDialog(tonalElevation = 0.dp, 
             onDismissRequest = { openSel = null },
             containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
             titleContentColor = MaterialTheme.colorScheme.onSurface,
@@ -10536,7 +10540,7 @@ private fun MessageMotionSettingsPage() {
     }
     if (spec != null) {
         var draft by remember(openSel) { mutableStateOf(spec.current) }
-        AlertDialog(
+        AlertDialog(tonalElevation = 0.dp, 
             onDismissRequest = { openSel = null },
             containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
             titleContentColor = MaterialTheme.colorScheme.onSurface,
@@ -10898,7 +10902,7 @@ private fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
         AyxIcon(Icons.AutoMirrored.Filled.Logout, null); Spacer(Modifier.width(8.dp)); Text("Unlink / reset")
     }
     if (showPrivacy) {
-        AlertDialog(onDismissRequest = { showPrivacy = false },
+        AlertDialog(tonalElevation = 0.dp, onDismissRequest = { showPrivacy = false },
             containerColor = dialogBg(),
             shape = uiShapeFor(22),
             icon = { AyxIcon(Icons.Filled.Shield, null, tint = AYX_GREEN) },
@@ -10909,7 +10913,7 @@ private fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
             confirmButton = { TextButton(onClick = { showPrivacy = false }) { Text("Close", color = AYX_GREEN) } })
     }
     if (confirm) {
-        AlertDialog(onDismissRequest = { confirm = false },
+        AlertDialog(tonalElevation = 0.dp, onDismissRequest = { confirm = false },
             containerColor = dialogBg(),
             icon = { AyxIcon(Icons.AutoMirrored.Filled.Logout, null, tint = ERR_RED) },
             title = { Text("Unlink this device?") },
@@ -11611,8 +11615,10 @@ private fun WebsitePairScreen(
     }
 
     if (phase == "number") {
-        AlertDialog(
+        AlertDialog(tonalElevation = 0.dp, 
             onDismissRequest = { onBack() },
+            containerColor = dialogBg(),
+            shape = uiShapeFor(24),
             title = { Text("WhatsApp number") },
             text = {
                 Column {
@@ -12065,9 +12071,8 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
 
     if (showMyStatusMenu) {
         val stLatest = mine.firstOrNull()
-        val dark = isSystemInDarkTheme()
-        val cardBg = if (dark) Color(0xFF1A1B1E).copy(alpha = 0.94f) else Color.White.copy(alpha = 0.96f)
-        val borderCol = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+        val cardBg = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
+        val borderCol = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
         val myActions = buildList {
             if (stLatest != null) add(IosMenuAction("Open latest status", IosGlyph.VIEW, onClick = { showMyStatusMenu = false; onOpen(stLatest) }))
             add(IosMenuAction("Manage My Status", IosGlyph.INFO, onClick = { showMyStatusMenu = false; onOpenMyStatusSheet() }))
@@ -12081,7 +12086,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
             onDismiss = { showMyStatusMenu = false },
             menuWidth = 236.dp,
             preview = { _ ->
-                Surface(shape = RoundedCornerShape(18.dp), color = cardBg, shadowElevation = 14.dp, border = BorderStroke(0.75.dp, borderCol), modifier = Modifier.fillMaxWidth()) {
+                Surface(shape = RoundedCornerShape(18.dp), color = cardBg, shadowElevation = 0.dp, border = BorderStroke(0.75.dp, borderCol), modifier = Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (stLatest != null) StatusThumbCircle(stLatest, size = 48.dp)
                         Spacer(Modifier.width(12.dp))
@@ -12205,9 +12210,8 @@ private fun StatusActionSheet(
 ) {
     val latest = list.maxByOrNull { it.ts } ?: list.first()
     val displayName = ContactStore.nameFor(sender) ?: latest.name.ifBlank { "Status" }
-    val dark = isSystemInDarkTheme()
-    val cardBg = if (dark) Color(0xFF1A1B1E).copy(alpha = 0.94f) else Color.White.copy(alpha = 0.96f)
-    val borderCol = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val cardBg = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
+    val borderCol = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
     val muted = StatusFlags.isMuted(sender)
     val hidden = StatusFlags.isHidden(sender)
     val locked = StatusFlags.isLocked(sender)
@@ -12230,7 +12234,7 @@ private fun StatusActionSheet(
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = cardBg,
-                shadowElevation = 14.dp,
+                shadowElevation = 0.dp,
                 tonalElevation = 0.dp,
                 border = BorderStroke(0.75.dp, borderCol),
                 modifier = Modifier.fillMaxWidth(),
@@ -13617,7 +13621,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
     )
     if (aiEditOpen && mediaUri != null) AiImageEditSheet(ctx, mediaUri!!, onDone = { editedBytes = it; aiEditOpen = false }, onCancel = { aiEditOpen = false }, onOpenSettings = { aiEditOpen = false; showAiSettingsDlg = true })
     // V5: AI Edit temporarily paused — show the exact paused message.
-    if (showAiPausedMsg) AlertDialog(
+    if (showAiPausedMsg) AlertDialog(tonalElevation = 0.dp, 
         onDismissRequest = { showAiPausedMsg = false },
         containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
         titleContentColor = MaterialTheme.colorScheme.onSurface,
@@ -13871,7 +13875,7 @@ private fun LyricsStyleChooserDialog(
                 shape = RoundedCornerShape(28.dp),
                 color = Color(0xFF0E1117).copy(alpha = 0.94f),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                shadowElevation = 22.dp,
+                shadowElevation = 0.dp,
             ) {
                 Column(Modifier.padding(18.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -14326,7 +14330,7 @@ private fun AiLyricsTranslateSheet(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
                             )
                         }
-                        DropdownMenu(expanded = langOpen, onDismissRequest = { langOpen = false }) {
+                        DropdownMenu(expanded = langOpen, onDismissRequest = { langOpen = false }, shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
                             TRANSLATE_LANGS.forEach { l ->
                                 DropdownMenuItem(
                                     text = { Text(l, fontWeight = if (l == lang) FontWeight.Bold else FontWeight.Normal) },
@@ -14395,7 +14399,7 @@ private fun LyricsApiDialog(onClose: () -> Unit) {
     var settings by remember { mutableStateOf<GatewayClient.Settings?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { runCatching { GatewayClient.getSettings() }.onSuccess { settings = it }.onFailure { error = it.message } }
-    AlertDialog(onDismissRequest = onClose, title = { Text("API configuration") }, text = {
+    AlertDialog(tonalElevation = 0.dp, onDismissRequest = onClose, containerColor = dialogBg(), shape = uiShapeFor(24), title = { Text("API configuration") }, text = {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             settings?.let { current ->
                 AiApiSettings(current, onSaved = { settings = it }) { patch ->
@@ -15545,8 +15549,8 @@ private fun StatusViewer(
                     shape = uiShapeFor(26),
                     color = dialogBg(),
                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
-                    tonalElevation = 10.dp,
-                    shadowElevation = 20.dp,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
                 ) {
                     Column(Modifier.fillMaxWidth()) {
                         Row(
@@ -15671,8 +15675,8 @@ private fun StatusViewer(
                     shape = uiShapeFor(24),
                     color = dialogBg(),
                     border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
-                    tonalElevation = 10.dp,
-                    shadowElevation = 20.dp,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
                 ) {
                     Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -15979,7 +15983,7 @@ private fun StatusUserPage(
                         .then(if (isLiveSlot && itemMotionBlurDp > 0.4.dp) Modifier.blur(itemMotionBlurDp) else Modifier)
                     Box(mediaMod) {
                         if (slotItem.mediaType == "audio" && slotItem.mediaName != null) {
-                            val darkSt = isSystemInDarkTheme()
+                            val darkSt = MaterialTheme.colorScheme.surface.luminance() < 0.5f
                             val stSpec = bubbleSpec(slotItem.mine, darkSt)
                             val stGlass = GlassBubblesStore.isActiveFor(slotItem.mine)
                             val stShape = stSpec.third
@@ -16294,7 +16298,7 @@ private fun StatusUserPage(
                         } else {
                             IconButton(onClick = { viewerMenu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = Color.White) }
                         }
-                        DropdownMenu(expanded = viewerMenu, onDismissRequest = { viewerMenu = false }) {
+                        DropdownMenu(expanded = viewerMenu, onDismissRequest = { viewerMenu = false }, shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
                             if (myMine) {
                                 if (st.id != null && !st.deleted) DropdownMenuItem(text = { Text("Forward status to anyone") }, onClick = { viewerMenu = false; onForwardStatus(st.id!!) })
                                 if (st.mediaName != null) DropdownMenuItem(text = { Text("Save") }, onClick = { viewerMenu = false; onDownload(st) })
@@ -16587,8 +16591,7 @@ private fun ProfileScreen(
     }
     LaunchedEffect(savedNote) { noteDraft = savedNote }
     val number = myJid?.substringBefore("@")?.let { if (it.isNotEmpty() && it.all(Char::isDigit)) "+$it" else it } ?: ""
-    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val noteBubbleBg = if (isDark) Color(0xFF2B2D31) else MaterialTheme.colorScheme.surfaceVariant
+    val noteBubbleBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val noteBubbleBorder = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -16600,7 +16603,7 @@ private fun ProfileScreen(
                     shape = RoundedCornerShape(22.dp),
                     color = noteBubbleBg,
                     border = androidx.compose.foundation.BorderStroke(1.dp, noteBubbleBorder),
-                    shadowElevation = 6.dp,
+                    shadowElevation = 0.dp,
                     modifier = Modifier
                         .widthIn(min = 96.dp, max = 230.dp)
                         .clip(RoundedCornerShape(22.dp))
@@ -16708,8 +16711,8 @@ private fun ProfileScreen(
                 shape = uiShapeFor(24),
                 color = dialogBg(),
                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
-                tonalElevation = 10.dp,
-                shadowElevation = 18.dp,
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
             ) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -17213,7 +17216,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
         Dialog(onDismissRequest = { showSaved = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                 Surface(shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp), color = dialogBg(),
-                    tonalElevation = 3.dp, shadowElevation = 16.dp,
+                    tonalElevation = 0.dp, shadowElevation = 0.dp,
                     modifier = Modifier.fillMaxWidth().fillMaxHeight(0.92f)) {
                     Column(Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 14.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -17295,7 +17298,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     ) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
             Surface(shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp), color = dialogBg(),
-                tonalElevation = 3.dp, shadowElevation = 16.dp,
+                tonalElevation = 0.dp, shadowElevation = 0.dp,
                 modifier = Modifier.fillMaxWidth().fillMaxHeight(0.92f)) {
                 Column(Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 14.dp)) {
                     // drag handle + title — swipe DOWN here to close

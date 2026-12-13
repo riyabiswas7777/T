@@ -242,7 +242,7 @@ fun AiSettingsFields(ctx: Context, dark: Boolean = true, onSaved: () -> Unit) {
         OutlinedTextField(key, { key = it }, label = { Text("OpenRouter API key", color = tDim) }, singleLine = true,
             visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
-                TextButton(onClick = { showKey = !showKey }) { Text(if (showKey) "Hide" else "Show", color = Color(0xFF4EA1FF)) }
+                TextButton(onClick = { showKey = !showKey }) { Text(if (showKey) "Hide" else "Show", color = MaterialTheme.colorScheme.primary) }
             },
             colors = fieldColors, modifier = Modifier.fillMaxWidth())
         OutlinedTextField(model, { model = it }, label = { Text("Image model", color = tDim) }, singleLine = true,
@@ -255,7 +255,7 @@ fun AiSettingsFields(ctx: Context, dark: Boolean = true, onSaved: () -> Unit) {
                 Toast.makeText(ctx, "AI settings saved", Toast.LENGTH_SHORT).show()
                 onSaved()
             }) { Text("Save") }
-            if (savedTick) Text("Saved ✓", color = Color(0xFF7ED957), style = MaterialTheme.typography.labelMedium)
+            if (savedTick) Text("Saved ✓", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
         }
     }
 }
@@ -263,12 +263,12 @@ fun AiSettingsFields(ctx: Context, dark: Boolean = true, onSaved: () -> Unit) {
 @Composable
 fun AiSettingsDialog(ctx: Context, onClose: () -> Unit) {
     Dialog(onDismissRequest = onClose) {
-        Surface(shape = androidx.compose.foundation.shape.RoundedCornerShape(18.dp), color = Color(0xFF161616)) {
+        Surface(shape = uiShapeFor(24), color = dialogBg(), tonalElevation = 0.dp, shadowElevation = 0.dp) {
             Column(Modifier.padding(18.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("AI Settings", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                AiSettingsFields(ctx, onSaved = {})
+                Text("AI Settings", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
+                AiSettingsFields(ctx, dark = false, onSaved = {})
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onClose) { Text("Close", color = Color(0xFF4EA1FF)) }
+                    TextButton(onClick = onClose) { Text("Close", color = MaterialTheme.colorScheme.primary) }
                 }
             }
         }

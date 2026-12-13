@@ -108,7 +108,7 @@ private fun CustomProviderFields(profile: CustomAiProfile, saving: Boolean, save
     if (picker) {
         var filter by remember { mutableStateOf("") }
         val visible = remember(models, filter) { models.filter { it.contains(filter, ignoreCase = true) } }
-        AlertDialog(onDismissRequest = { picker = false }, title = { Text("Available models") },
+        AlertDialog(tonalElevation = 0.dp, onDismissRequest = { picker = false }, containerColor = dialogBg(), shape = uiShapeFor(24), title = { Text("Available models") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Selected models are tried in order until one supports the request.")

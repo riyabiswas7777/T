@@ -18,7 +18,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -129,17 +128,23 @@ data class IosMenuAction(
     val onClick: () -> Unit,
 )
 
-private fun iosFrostedBg(dark: Boolean): Color =
-    if (dark) Color(0xFF202125).copy(alpha = 0.92f) else Color(0xFFF6F6F9).copy(alpha = 0.95f)
+// Long-press surfaces follow the APP theme (light/dusk/dark/OLED + palette),
+// never the system dark-mode flag: in a light app theme on a dark-mode phone
+// these used to stay black with unreadable dark text on top.
+@Composable
+private fun iosFrostedBg(): Color =
+    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
 
-private fun iosFrostedBorder(dark: Boolean): Color =
-    if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.09f)
+@Composable
+private fun iosFrostedBorder(): Color =
+    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
 
-private fun iosDividerColor(dark: Boolean): Color =
-    if (dark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
+@Composable
+private fun iosDividerColor(): Color =
+    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
 
-private fun iosTextColor(dark: Boolean): Color =
-    if (dark) Color(0xFFF5F5F7) else Color(0xFF111114)
+@Composable
+private fun iosTextColor(): Color = MaterialTheme.colorScheme.onSurface
 
 private val IOS_DESTRUCTIVE_RED = Color(0xFFFF453A)
 
@@ -429,7 +434,6 @@ fun IosContextOverlay(
     topPill: @Composable (progress: Float) -> Unit = {},
     preview: @Composable (progress: Float) -> Unit,
 ) {
-    val dark = isSystemInDarkTheme()
     val density = LocalDensity.current
 
     var shown by remember { mutableStateOf(false) }
@@ -536,10 +540,10 @@ fun IosContextOverlay(
 
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = iosFrostedBg(dark),
-                    shadowElevation = 18.dp,
+                    color = iosFrostedBg(),
+                    shadowElevation = 0.dp,
                     tonalElevation = 0.dp,
-                    border = BorderStroke(0.75.dp, iosFrostedBorder(dark)),
+                    border = BorderStroke(0.75.dp, iosFrostedBorder()),
                     modifier = Modifier
                         .width(menuWidth)
                         .onSizeChanged { menuHPx = it.height }
@@ -550,8 +554,8 @@ fun IosContextOverlay(
                             transformOrigin = TransformOrigin(originX, 0f)
                         },
                 ) {
-                    val divColor = iosDividerColor(dark)
-                    val txtColor = iosTextColor(dark)
+                    val divColor = iosDividerColor()
+                    val txtColor = iosTextColor()
                     Column {
                         if (!headerLabel.isNullOrBlank()) {
                             Text(
@@ -608,8 +612,7 @@ fun IosQuickReactionCapsule(
     selectedEmoji: String?,
     onReact: (String) -> Unit,
 ) {
-    val dark = isSystemInDarkTheme()
-    val txtColor = iosTextColor(dark)
+    val txtColor = iosTextColor()
     var expanded by remember { mutableStateOf(false) }
     val quickEmojis = listOf("❤️", "😂", "😮", "😢", "😡", "👍")
     val extraEmojis = listOf(
@@ -622,10 +625,10 @@ fun IosQuickReactionCapsule(
 
     Surface(
         shape = RoundedCornerShape(if (expanded) 22.dp else 50.dp),
-        color = iosFrostedBg(dark),
-        shadowElevation = 14.dp,
+        color = iosFrostedBg(),
+        shadowElevation = 0.dp,
         tonalElevation = 0.dp,
-        border = BorderStroke(0.75.dp, iosFrostedBorder(dark)),
+        border = BorderStroke(0.75.dp, iosFrostedBorder()),
         modifier = Modifier.animateContentSize(animationSpec = spring(dampingRatio = 0.85f, stiffness = 460f)),
     ) {
         if (!expanded) {
@@ -713,11 +716,10 @@ fun TelegramPinnedBar(
     if (pinned.isEmpty()) return
     val idx = activeIndex.coerceIn(0, pinned.lastIndex)
     val cur = pinned[idx]
-    val dark = isSystemInDarkTheme()
     val onBar = MaterialTheme.colorScheme.onSurface
     val fillAlpha = maxOf(ChatStyle.headerAlpha(), 0.72f)
     val bgColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = fillAlpha)
-    val borderColor = if (dark) Color.White.copy(alpha = 0.14f) else onBar.copy(alpha = 0.14f)
+    val borderColor = onBar.copy(alpha = 0.10f)
 
     Box(
         modifier
@@ -732,7 +734,7 @@ fun TelegramPinnedBar(
             Modifier.fillMaxWidth().heightIn(min = 38.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            TelegramVerticalPinTrack(total = pinned.size, activeIndex = idx, activeColor = if (dark) Color.White else IOS_BLUE, inactiveColor = onBar.copy(alpha = 0.28f))
+            TelegramVerticalPinTrack(total = pinned.size, activeIndex = idx, activeColor = MaterialTheme.colorScheme.primary, inactiveColor = onBar.copy(alpha = 0.28f))
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -810,9 +812,8 @@ fun TelegramPinnedMessagesSheet(
     onUnpinAll: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val dark = isSystemInDarkTheme()
-    val txtColor = iosTextColor(dark)
-    val divColor = iosDividerColor(dark)
+    val txtColor = iosTextColor()
+    val divColor = iosDividerColor()
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -837,9 +838,9 @@ fun TelegramPinnedMessagesSheet(
         ) {
             Surface(
                 shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                color = iosFrostedBg(dark),
-                border = BorderStroke(0.75.dp, iosFrostedBorder(dark)),
-                shadowElevation = 20.dp,
+                color = iosFrostedBg(),
+                border = BorderStroke(0.75.dp, iosFrostedBorder()),
+                shadowElevation = 0.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .fillMaxHeight(0.68f)
@@ -1006,14 +1007,9 @@ fun TelegramDatePill(
     modifier: Modifier = Modifier,
 ) {
     if (label.isBlank()) return
-    val dark = isSystemInDarkTheme()
-    val bg = if (dark) {
-        Color(0xFF1B1C20).copy(alpha = if (floating) 0.84f else 0.72f)
-    } else {
-        Color(0xFFF1F2F6).copy(alpha = if (floating) 0.92f else 0.86f)
-    }
-    val border = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
-    val txt = if (dark) Color(0xFFF2F2F7) else Color(0xFF1C1C1E)
+    val bg = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (floating) 0.92f else 0.86f)
+    val border = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
+    val txt = MaterialTheme.colorScheme.onSurface
     Box(
         modifier
             .clip(RoundedCornerShape(50))

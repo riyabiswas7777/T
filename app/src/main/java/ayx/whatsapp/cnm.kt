@@ -168,7 +168,7 @@ internal fun AiMemoryScreen() {
     }
 
     if (confirmClearAll) {
-        AlertDialog(
+        AlertDialog(tonalElevation = 0.dp, 
             onDismissRequest = { confirmClearAll = false },
             containerColor = dialogBg(),
             title = { Text("Clear all memory?") },
@@ -406,7 +406,7 @@ internal fun VoicePickerScreen(settings: GatewayClient.Settings, onToggle: (JSON
     }
 
     if (checkResult != null) {
-        AlertDialog(
+        AlertDialog(tonalElevation = 0.dp, 
             onDismissRequest = { checkResult = null },
             containerColor = dialogBg(),
             title = { Text("Voice check") },

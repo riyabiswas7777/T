@@ -397,13 +397,13 @@ fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false): Modifier {
         else -> raw
     }
     val tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = a)
-    // Flat hairline only — no white glow border (user order: no glow light).
-    val borderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = if (transparent) 0.08f else 0.10f)
+    // No border, no glow, no shadow line around the name pill/circles
+    // (user order: black shadow nahi hona chahiye) — the hard-frost tint
+    // alone defines the piece, identically on every header.
     return this
         .clip(shape)
         .ayxGlassBackdrop(state = backdrop, blurRadiusDp = headerBlurDp, enabled = blurOn)
         .background(tint)
-        .border(BorderStroke(1.dp, borderColor), shape)
 }
 
 /** 44dp round glass button with instant press-down response. */

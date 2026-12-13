@@ -1,12 +1,9 @@
 package ayx.whatsapp
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
@@ -18,11 +15,9 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -40,13 +35,8 @@ fun AyxCard(
 ) {
     val theme = AyxThemeProvider.current
     val shape = RoundedCornerShape(theme.shapes.cardCorner)
+    // Flat — no black shadow in any theme (user order).
     val cardMod = modifier
-        .shadow(
-            elevation = theme.elevation.card,
-            shape = shape,
-            ambientColor = Color.Black.copy(alpha = theme.elevation.shadowAlpha),
-            spotColor = Color.Black.copy(alpha = theme.elevation.shadowAlpha),
-        )
         .clip(shape)
         .background(
             if (theme.glass.enabled)
@@ -77,16 +67,15 @@ fun AyxButton(
 ) {
     val theme = AyxThemeProvider.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val elevation by animateDpAsState(
-        targetValue = if (pressed) 0.dp else theme.elevation.button,
-        animationSpec = tween(150), label = "ayx-btn-elev"
-    )
     val shape = RoundedCornerShape(theme.shapes.cornerMedium)
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.shadow(elevation, shape),
+        modifier = modifier,
+        elevation = ButtonDefaults.buttonElevation(
+            defaultElevation = 0.dp, pressedElevation = 0.dp,
+            focusedElevation = 0.dp, hoveredElevation = 0.dp, disabledElevation = 0.dp,
+        ),
         shape = shape,
         colors = ButtonDefaults.buttonColors(
             containerColor = theme.colors.primary,

@@ -156,7 +156,7 @@ internal fun ProtectionGate(activity: androidx.fragment.app.FragmentActivity, vi
             Surface(
                 shape = uiShapeFor(24),
                 color = dialogBg(),
-                tonalElevation = 2.dp,
+                tonalElevation = 0.dp,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -360,7 +360,7 @@ internal fun ProtectionSettings() {
             PinAction.DISABLE -> "Turn off protection"
             PinAction.BIOMETRICS -> if (biometric) "Turn off biometric unlock" else "Enable biometric unlock"
         }
-        AlertDialog(
+        AlertDialog(tonalElevation = 0.dp, 
             onDismissRequest = { if (!busy) action = null },
             shape = RoundedCornerShape(24.dp),
             containerColor = dialogBg(),

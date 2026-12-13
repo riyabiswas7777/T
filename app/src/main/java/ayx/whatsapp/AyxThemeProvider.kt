@@ -92,7 +92,7 @@ fun WhatsAyxTheme(content: @Composable () -> Unit) {
     val perfHigh = LookFeelStore.resolvedPerf(appCtx) != "lite" || LookFeelStore.smoothMotion.value
     val appFam = FontStore.appFamily(appCtx)
     val appTypo = remember(appFam) { FontStore.typographyFor(appFam) }
-    CompositionLocalProvider(LocalUiStyle provides rememberUiStyle()) {
+    CompositionLocalProvider(LocalUiStyle provides rememberUiStyle(), LocalAyxTheme provides rememberAyxTheme()) {
         MaterialTheme(colorScheme = scheme, typography = appTypo, shapes = rememberUiShapes()) {
             val view = LocalView.current
             val windowBgArgb = MaterialTheme.colorScheme.background.toArgb()

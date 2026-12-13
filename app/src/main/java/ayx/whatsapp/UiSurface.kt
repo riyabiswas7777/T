@@ -6,7 +6,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
@@ -34,29 +33,16 @@ fun Modifier.uiSurface(kind: String = "card"): Modifier {
         "chip" -> style.chipCorner
         else -> style.cardCorner
     }
-    val elevation: Dp = when (kind) {
-        "button" -> style.buttonElevation
-        "dialog" -> style.dialogElevation
-        else -> style.cardElevation
-    }
     val shape = RoundedCornerShape(corner)
 
     var mod = this
-    // shadow / elevation
-    if (elevation > 0.dp || style.useDualShadow) {
-        mod = mod.shadow(
-            elevation = if (style.useDualShadow) 8.dp else elevation,
-            shape = shape,
-            ambientColor = Color.Black.copy(alpha = style.shadowIntensity),
-            spotColor = Color.Black.copy(alpha = style.shadowIntensity),
-        )
-    }
+    // Flat in every style — no black shadow (user order).
     // glass translucency handled by caller via background alpha;
     // border for glass/skeuomorphism
     if (style.borderWidth > 0.dp) {
         mod = mod.border(
             width = style.borderWidth,
-            color = Color.White.copy(alpha = style.borderAlpha),
+            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurface.copy(alpha = style.borderAlpha),
             shape = shape
         )
     }

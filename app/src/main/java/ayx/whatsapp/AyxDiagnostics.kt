@@ -23,6 +23,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -154,7 +155,7 @@ fun AyxDiagDialog(onClose: () -> Unit) {
     var text by remember { mutableStateOf("Collecting...") }
     LaunchedEffect(Unit) { text = AyxDiagnostics.report(ctx) }
     val clip = LocalClipboardManager.current
-    AlertDialog(
+    AlertDialog(tonalElevation = 0.dp, 
         onDismissRequest = onClose,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         title = { Text("Connection diagnostics") },

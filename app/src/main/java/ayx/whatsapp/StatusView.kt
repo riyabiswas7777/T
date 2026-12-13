@@ -12,7 +12,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -157,7 +156,7 @@ fun StatusViewersSheet(statusIds: List<String>, dpCache: MutableMap<String, Imag
                         Text("Viewed by" + " " + viewers.size, color = Color.White, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                         Box {
                             IconButton(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "more", tint = Color.White) }
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
                                 DropdownMenuItem(text = { Text("Refresh") }, onClick = { menu = false; reload++ })
                             }
                         }
@@ -701,9 +700,8 @@ fun MyStatusSheet(
         }
 
         menuStatus?.let { st ->
-            val dark = isSystemInDarkTheme()
-            val cardBg = if (dark) Color(0xFF1A1B1E).copy(alpha = 0.94f) else Color.White.copy(alpha = 0.96f)
-            val borderCol = if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+            val cardBg = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
+            val borderCol = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
             val actions = buildList {
                 add(IosMenuAction("Open status", IosGlyph.VIEW, onClick = { menuStatus = null; onClose(); onOpenStatus(st) }))
                 if (st.id != null) add(IosMenuAction("Viewed by (${st.viewCount})", IosGlyph.INFO, onClick = { menuStatus = null; viewersForId = st.id }))
@@ -723,7 +721,7 @@ fun MyStatusSheet(
                     Surface(
                         shape = RoundedCornerShape(18.dp),
                         color = cardBg,
-                        shadowElevation = 14.dp,
+                        shadowElevation = 0.dp,
                         border = BorderStroke(0.75.dp, borderCol),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -753,7 +751,7 @@ fun MyStatusSheet(
             StatusViewersSheet(listOf(sid), dpCache, onClose = { viewersForId = null; onRefresh() })
         }
         confirmDeleteId?.let { did ->
-            AlertDialog(
+            AlertDialog(tonalElevation = 0.dp, 
                 onDismissRequest = { confirmDeleteId = null },
                 containerColor = dialogBg(),
                 shape = uiShapeFor(24),

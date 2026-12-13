@@ -18,7 +18,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -90,6 +89,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -293,8 +293,8 @@ fun AyxSupportChatHeader(
                         shape = RoundedCornerShape(22.dp),
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
                         tonalElevation = 0.dp,
-                        shadowElevation = 12.dp,
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                        shadowElevation = 0.dp,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
                     ) {
                         DropdownMenuItem(
                             text = { Text("Updates & announcements") },
@@ -325,7 +325,7 @@ fun AyxSupportChatHeader(
                         }
                         Box {
                             IconButton(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
                                 DropdownMenuItem(text = { Text("Updates & announcements") }, onClick = { menu = false; onOpenAnnouncements() })
                                 DropdownMenuItem(text = { Text("Create ticket") }, onClick = { menu = false; onOpenFeedback() })
                                 DropdownMenuItem(text = { Text("Refresh chat") }, onClick = { menu = false; onRefresh() })
@@ -343,7 +343,7 @@ fun AyxSupportChatHeader(
                 }
                 Box {
                     IconButton(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
                         DropdownMenuItem(text = { Text("Updates & announcements") }, onClick = { menu = false; onOpenAnnouncements() })
                         DropdownMenuItem(text = { Text("Create ticket") }, onClick = { menu = false; onOpenFeedback() })
                         DropdownMenuItem(text = { Text("Refresh chat") }, onClick = { menu = false; onRefresh() })
@@ -371,7 +371,7 @@ fun AyxSupportChatScreen(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val dark = isSystemInDarkTheme()
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val listState = rememberLazyListState()
     val localFiles = remember { mutableStateMapOf<String, File>() }
 
