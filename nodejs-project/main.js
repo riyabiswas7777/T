@@ -1,6 +1,13 @@
 // WA Gateway - Node/Baileys engine (Phase 1.1)
 // Link, send, always-online, auto-read, auto-reply, anti-delete (all msgs), message log.
 
+// Error handlers FIRST: they used to sit at the very bottom of this
+// file, so any throw during top-level setup / early socket work killed
+// node before they were registered — the app then sat on "gateway
+// isn't responding" with no recovery in-process. Log and stay up.
+process.on('uncaughtException', e => { try { console.log('[wagw] uncaughtException', e?.stack || e?.message) } catch (_) {} })
+process.on('unhandledRejection', e => { try { console.log('[wagw] unhandledRejection', e?.stack || e?.message || e) } catch (_) {} })
+
 const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
@@ -3270,11 +3277,11 @@ async function _startSocketInner() {
   // and no bare presence node is ever sent.
   try {
     const _emit = sock.ev.emit.bind(sock.ev)
-    sock.ev.emit = (event, data) => {
+    sock.ev.emit = (event, data, ...rest) => {
       if (event === 'creds.update' && data && data.me === undefined && state && state.creds && state.creds.me) {
-        return _emit(event, { ...data, me: state.creds.me })
+        return _emit(event, { ...data, me: state.creds.me }, ...rest)
       }
-      return _emit(event, data)
+      return _emit(event, data, ...rest)
     }
   } catch (_) {}
   sock.ev.on('creds.update', update => {
@@ -4007,6 +4014,13 @@ app.post('/react', async (req, res) => {
     const fromMe = !!req.body?.fromMe
     if (!sock || !jid || !id) return res.status(400).json({ error: 'jid,id required' })
     await sock.sendMessage(jid, { react: { text: emoji, key: { remoteJid: jid, id, fromMe } } })
+    // Show it locally NOW: our own reaction does not reliably echo back
+    // through messages.reaction, and without touching the stored entry
+    // (+ dataRev bump so the app refetches) the emoji never appeared on
+    // the message even though WhatsApp received it.
+    const entry = msgLog.find(e => e && e.id === id)
+    if (entry) { entry.reaction = emoji; saveMessagesDebounced() }
+    _dataRev++
     res.json({ ok: true })
   } catch (e) { res.status(500).json({ error: e?.message }) }
 })

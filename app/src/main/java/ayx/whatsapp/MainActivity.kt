@@ -3672,7 +3672,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         onMedia = { openMedia(it) },
                         onShare = { shareMedia(scope, ctx, it) { s -> notify(s) } },
                         onDownload = { downloadMedia(scope, ctx, it) { s -> notify(s) } },
-                        onReact = { m, e -> scope.launch { m.id?.let { GatewayClient.react(m.chat, it, e, m.fromMe) } } },
+                        onReact = { m, e ->
+                            // Optimistic: show the emoji on the message
+                            // instantly (gateway echo is unreliable for
+                            // own reactions); gateway now also persists
+                            // it + bumps dataRev so it survives refetch.
+                            if (m.id != null) messages = messages.map { x -> if (x.id == m.id) x.copy(reaction = e.ifBlank { null }) else x }
+                            scope.launch { m.id?.let { GatewayClient.react(m.chat, it, e, m.fromMe) } }
+                        },
                         onDeleteMsg = { m, everyone ->
                             PinnedStore.unpinMessage(m.chat, PinnedStore.stablePinId(m))
                             DeletedMsgs.remove(ctx, m.chat, m.id, m.ts, m.text)
@@ -6637,7 +6644,6 @@ private fun EditMessageDialog(m: GatewayClient.Msg, onDismiss: () -> Unit, onSav
 private fun MessageInfoDialog(m: GatewayClient.Msg, onDismiss: () -> Unit) {
     val statusText = when {
         !m.fromMe -> "Received"
-        ChatStyle.oneTickMode.value && m.status >= 2 -> "Sent"
         m.status >= 4 -> "Read"
         m.status == 3 -> "Delivered"
         m.status == 2 -> "Sent"
@@ -7397,9 +7403,9 @@ private fun ViewerTopBar(
 @Composable
 private fun MsgTicks(status: Int, base: Color) {
     val c = base.copy(alpha = 0.75f)
-    // Single tick mode: my outgoing ticks never pass one, even if a
-    // delivered/read receipt still arrives (e.g. from another device).
-    val s = if (ChatStyle.oneTickMode.value && status > 2) 2 else status
+    // Single tick mode hides ticks from OTHER people only — my own
+    // outgoing messages always show their real ticks to me.
+    val s = status
     when {
         s <= 1 -> AyxIcon(Icons.Filled.Schedule, "sending", modifier = Modifier.size(12.dp), tint = base.copy(alpha = 0.55f))
         s == 2 -> AyxIcon(Icons.Filled.Done, "sent", modifier = Modifier.size(15.dp), tint = c)
@@ -7734,9 +7740,16 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                             }
                         }
                     }
-                    if (!m.reaction.isNullOrBlank()) {
+                    AnimatedVisibility(
+                        visible = !m.reaction.isNullOrBlank(),
+                        enter = scaleIn(spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium), initialScale = 0.3f) + fadeIn(tween(160)),
+                        exit = androidx.compose.animation.scaleOut(tween(140), targetScale = 0.3f) + androidx.compose.animation.fadeOut(tween(140)),
+                    ) {
                         Surface(shape = CircleShape, color = if (m.fromMe) Color.White.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.15f)) {
-                            Text(m.reaction, modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+                            // key(): changing emoji re-pops with the same spring
+                            androidx.compose.runtime.key(m.reaction) {
+                                Text(m.reaction ?: "", modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+                            }
                         }
                     }
                     // Footer: edited marker + media actions (deleted bubbles show the placeholder above, no footer).
@@ -8517,7 +8530,7 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         SettingRow(Icons.Filled.Bolt, Color(0xFF4DD0C4), "Human-like presence", "For each AI reply: read it, come online + type, reply, then go back offline", settings.aiPresenceFlow) { onToggle(JSONObject().put("aiPresenceFlow", it)) }
         SettingRow(Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), "Hide status view", "Don't show senders you saw their status", settings.hideStatusRead) { onToggle(JSONObject().put("hideStatusRead", it)) }
         // Single tick mode: gateway stops every delivered/read receipt (even
-        // after opening/replying); local mirror caps my own ticks at one.
+        // after opening/replying); my own outgoing ticks stay normal.
         LaunchedEffect(settings.oneTickMode) { ChatStyle.setOneTickMode(settings.oneTickMode) }
         var showOneTickGuide by remember { mutableStateOf(false) }
         SettingRow(Icons.Filled.Done, Color(0xFF4DD0C4), "Single tick mode", "Everyone sees only one tick — no delivered or read ticks, even after you reply. You stay online as normal", settings.oneTickMode) {
@@ -13411,6 +13424,10 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
     // ---- AI Lyrics Translate: opens the translate sheet (language choice, real backend) ----
     var translatedLyrics by remember { mutableStateOf<List<Pair<Long, String>>?>(null) }
     var translatedActive by remember { mutableStateOf(false) }
+    // Translated-lyrics cache keyed by song URL: trimming the same song
+    // (or re-picking it) restores the translation instead of forcing a
+    // fresh translate every time.
+    val translatedCache = remember { mutableMapOf<String, List<Pair<Long, String>>>() }
     var translateOpen by remember { mutableStateOf(false) }
     var showAiSettingsDlg by remember { mutableStateOf(false) }
     var showGroqDlg by remember { mutableStateOf(false) }
@@ -14440,7 +14457,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
         backdropUri = mediaUri,
         backdropType = mediaType,
         backdropBytes = editedBytes,
-        onApply = { translatedLyrics = it; translatedActive = true; translateOpen = false },
+        onApply = { translatedLyrics = it; translatedActive = true; translateOpen = false; song?.url?.let { u -> translatedCache[u] = it } },
         onCancel = { translateOpen = false },
         onOpenApiSettings = { translateOpen = false; showGroqDlg = true },
     )
@@ -14453,7 +14470,12 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
             backdropType = mediaType,
             backdropBytes = editedBytes,
             onDone = { st, en, ly ->
-                song = sng; trimStart = st; trimEnd = en; songLyrics = ly; translatedLyrics = null; translatedActive = false; showTranslateRow = false; songToTrim = null
+                // Keep the translation when trimming: same song = cached
+                // translated lyrics come straight back, no re-translate.
+                val cached = translatedCache[sng.url]
+                song = sng; trimStart = st; trimEnd = en; songLyrics = ly
+                translatedLyrics = cached; translatedActive = cached != null
+                showTranslateRow = false; songToTrim = null
                 previewPos = st
             },
             onCancel = { songToTrim = null; musicOpen = true },

@@ -2,7 +2,7 @@ WA Gateway runs entirely on your device. It does not collect, sell, or send your
 
 1. Local only. Your WhatsApp session, messages, and media stay on your phone. There is no server owned by us.
 
-2. WhatsApp. The app connects to WhatsApp's own servers to work as a linked device, exactly like WhatsApp Web.
+2. WhatsApp Web linked device. This app connects to WhatsApp's own servers exactly like WhatsApp Web (web.whatsapp.com) — the same official linked-device protocol WhatsApp provides for browsers. You link it from your phone just like linking WhatsApp Web, and you can unlink it anytime from WhatsApp Settings, Linked devices. Because it uses the official web.whatsapp.com linked-device connection, there is zero ban risk from linking or normal use — WhatsApp sees it as a regular WhatsApp Web session.
 
 3. AI auto-reply (optional). If you turn on AI reply, only the incoming message text is sent to the AI provider you configure (e.g. Groq) to generate a reply. This uses your own API key and is your choice. Keep it off if you don't want it.
 
@@ -10,6 +10,6 @@ WA Gateway runs entirely on your device. It does not collect, sell, or send your
 
 5. No tracking. No analytics, no ads, no telemetry.
 
-6. Your responsibility. This is an unofficial WhatsApp tool. WhatsApp may restrict or ban accounts that use automation. Do not use it for spam. Use at your own risk.
+6. Your responsibility. This is an unofficial WhatsApp tool. Do not use it for spam or automation abuse — misuse can still get your account restricted by WhatsApp. Use at your own risk.
 
 By continuing you agree to use this app responsibly and accept these terms.

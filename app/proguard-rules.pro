@@ -13,10 +13,17 @@
 }
 
 # --- Android components (instantiated by the framework) ---
+# EVERY manifest component must be kept: R8 renaming/stripping any of
+# these kills that service/receiver at runtime (gateway down).
 -keep class ayx.whatsapp.MainActivity { *; }
+-keep class ayx.whatsapp.ReturnUnlockActivity { *; }
 -keep class ayx.whatsapp.NodeService { *; }
+-keep class ayx.whatsapp.Gateway2Service { *; }
+-keep class ayx.whatsapp.BroadcastService { *; }
+-keep class ayx.whatsapp.AyxFcmService { *; }
 -keep class ayx.whatsapp.ReplyReceiver { *; }
 -keep class ayx.whatsapp.AyxBgSyncReceiver { *; }
+-keep class ayx.whatsapp.NodeRestartReceiver { *; }
 
 # --- WorkManager (instantiated by name from the scheduler) ---
 -keep class * extends androidx.work.Worker {

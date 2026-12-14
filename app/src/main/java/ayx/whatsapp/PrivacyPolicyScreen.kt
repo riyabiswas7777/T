@@ -32,6 +32,15 @@ fun PrivacyGate(onAgree: () -> Unit) {
     // Live backend links on first start; empty = button gone.
     var links by remember { mutableStateOf<AyxSync.LinksConfig?>(null) }
     LaunchedEffect(Unit) {
+        // Pre-warm the local gateway while the policy is on screen:
+        // GatewayApp (which normally starts node) is not composed until
+        // Agree, so extraction + node boot all landed AFTER the tap and
+        // the user sat on "Connecting… / gateway isn't responding" for
+        // 20s+. Node is on-device only; starting it here changes no data
+        // flow, it just removes the dead wait after Agree.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { NodeRuntime.ensureStarted(ctx.applicationContext) }
+        }
         AyxSync.refreshConfigAsync(ctx)
         // Poll briefly for the fresh config to land.
         repeat(20) {
@@ -74,6 +83,11 @@ fun PrivacyGate(onAgree: () -> Unit) {
                 val tg = links?.telegram ?: ""
                 val web = links?.website ?: ""
                 val priv = links?.privacyPolicy ?: ""
+                // Always shown: the official WhatsApp Web linked-device
+                // page this app's connection is based on.
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { openLink("https://web.whatsapp.com") }, shape = uiShapeFor(14)) { Text("web.whatsapp.com") }
+                }
                 if (ig.isNotEmpty() || tg.isNotEmpty() || web.isNotEmpty() || priv.isNotEmpty()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (ig.isNotEmpty()) Button(onClick = { openLink(ig) }, shape = uiShapeFor(14)) { Text("Instagram") }
