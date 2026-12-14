@@ -326,6 +326,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.animation.animateContentSize
@@ -4014,7 +4015,12 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             ) {
             if (AyxHeaderSettings.floating.value) {
                 // v310: floating glass header — avatar | title pill | search + settings.
-                val hdrBackdrop = if (isSessionActive && (openChat == null || homeBlurKeepAlive) && screen == "chats" && !introVisible) homeBackdrop else null
+                // Settings pages share the Home header exactly: same
+                // glass pill/circles sampled from the same backdrop
+                // capture (settings content records into homeBackdrop
+                // below), so the pill frosts identically on every
+                // settings page, not just Home/Status.
+                val hdrBackdrop = if (isSessionActive && (openChat == null || homeBlurKeepAlive) && (screen == "chats" || screen == "settings") && !introVisible) homeBackdrop else null
                 CompositionLocalProvider(LocalAyxChromeBackdrop provides hdrBackdrop) {
                 AyxFloatingHeader(
                     homeChrome = true,
@@ -4333,6 +4339,33 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             CenterAlignedTopAppBar(
                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = Color.Transparent),
                 title = {
+                    // Settings search field in the title slot, same
+                    // animation as the floating header / Home search.
+                    AnimatedContent(
+                        targetState = headerInSettings && settingsSearchMode,
+                        transitionSpec = { (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.92f)) togetherWith fadeOut(tween(150)) },
+                        label = "flatSettingsHeaderSearch",
+                    ) { inSearch ->
+                    if (inSearch) {
+                        val searchFr = remember { FocusRequester() }
+                        LaunchedEffect(Unit) { delay(120); runCatching { searchFr.requestFocus() } }
+                        androidx.compose.foundation.text.BasicTextField(
+                            value = settingsSearchQuery, onValueChange = { settingsSearchQuery = it }, singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusRequester(searchFr),
+                            decorationBox = { inner ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    AyxIcon(Icons.Filled.Search, "search", tint = MaterialTheme.colorScheme.onSurface)
+                                    Spacer(Modifier.width(10.dp))
+                                    Box(Modifier.weight(1f)) {
+                                        if (settingsSearchQuery.isEmpty()) Text("Search settings", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                        inner()
+                                    }
+                                }
+                            },
+                        )
+                    } else
                     Text(headerTitle, fontWeight = FontWeight.Bold, modifier = Modifier.combinedClickable(
                         interactionSource = remember { MutableInteractionSource() }, indication = null,
                         onClick = {},
@@ -4354,6 +4387,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             }
                         },
                         onLongClick = {}))
+                    }
                 },
                 navigationIcon = {
                     if (headerInSettings || screen == "newchat" || screen == "profile" || screen == "ayxupdates")
@@ -4380,7 +4414,15 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         Box(Modifier.padding(start = 10.dp).clip(CircleShape).ayxPressClick(pressedScale = 0.93f, onClick = { screen = "profile" })) { Avatar(myJid!!, "Me", dpCache, 34.dp) }
                 },
                 actions = {
-                    if (isSessionActive && screen == "chats" && !settingsApproaching) {
+                    // Settings pages: same search slot as Home in flat
+                    // mode too (was missing — only chats had actions).
+                    if (isSessionActive && headerInSettings) {
+                        if (settingsSearchMode) {
+                            IconButton(onClick = { settingsSearchMode = false; settingsSearchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
+                        } else {
+                            IconButton(onClick = { settingsSearchMode = true }) { AyxIcon(Icons.Filled.Search, "search settings") }
+                        }
+                    } else if (isSessionActive && screen == "chats" && !settingsApproaching) {
                         if (searchMode) {
                             IconButton(onClick = { searchMode = false; searchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
                         } else if (AyxNaviSettings.naviStyle.value == "new") {
@@ -4478,8 +4520,29 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     // saved number) gets no back button; back exits as before.
                     onBack = if (AccountStore.activeId() == "2" && AccountStore.numberFor("1") != null) ({ switchAccount("1") }) else null) }
                 slotScreen == "settings" -> settingsPageState.SaveableStateProvider(slotPage) {
-                    Box(Modifier.padding(pad)) {
+                    // Same header treatment as Home: the settings content
+                    // records full-screen into the shared backdrop and the
+                    // original top edge-blur strip runs over it, so every
+                    // settings page (General, Appearance, AI, ...) gets the
+                    // identical glass pill + header blur as Home. Blur
+                    // radius/mask untouched — same values as the Home box.
+                    // Content scrolls under the header; each page takes
+                    // topInset as its first spacer instead of an outer pad.
+                    Box(
+                        Modifier.fillMaxSize().ayxEdgeBlurs(
+                            topStripHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp,
+                            topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
+                            topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                            backdropState = if (!introVisible) homeBackdrop else null,
+                            backdropCaptureEnabled = !introVisible &&
+                                (ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                                    ChatStyle.roundedBoxBlurDp.value > 0),
+                            backdropBackground = MaterialTheme.colorScheme.background,
+                        ),
+                    ) {
+                    Box(Modifier.fillMaxSize().padding(bottom = pad.calculateBottomPadding())) {
                         SettingsScreen(status, settings, page = slotPage, onPage = { settingsPage = it }, wallpaperVersion = wallpaperVersion,
+                            topInset = pad.calculateTopPadding(),
                             onApiSaved = { settings = it },
                             onToggle = { patch -> scope.launch { runCatching { GatewayClient.patchSettings(patch) }.onSuccess { settings = it }.onFailure { notify("save failed: " + (it.message ?: "gateway busy")) } } },
                             onRules = { r -> scope.launch { runCatching { GatewayClient.setRules(r) }.onSuccess { settings = it }.onFailure { notify("save failed: " + (it.message ?: "gateway busy")) } } },
@@ -4491,6 +4554,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             dpCache = dpCache,
                             messages = messages,
                             onOpenAyxChat = { openChat = AyxSync.AYX_ADMIN_SENDER; settingsPage = "home"; screen = "chats" })
+                    }
                     }
                 }
                 slotScreen == "newchat" -> Box(Modifier.padding(pad)) { NewChatScreen(deviceContacts, contactsLoading, dpCache,
@@ -8031,7 +8095,7 @@ private fun settingsTitle(page: String): String = when (page) {
 private fun settingsParent(page: String): String = when (page) { "protection" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; "styleblur" -> "appearance"; else -> "home" }
 
 @Composable
-private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient.Settings, page: String, onPage: (String) -> Unit, wallpaperVersion: Int,
+private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient.Settings, page: String, onPage: (String) -> Unit, wallpaperVersion: Int, topInset: Dp = 0.dp,
     onToggle: (JSONObject) -> Unit, onRules: (List<GatewayClient.Rule>) -> Unit, onLogout: () -> Unit, ctx: Context,
     onApiSaved: (GatewayClient.Settings) -> Unit, onSaveName: (String) -> Unit,
     onPickWallpaper: () -> Unit, onRemoveWallpaper: () -> Unit, onPickPhoto: () -> Unit,
@@ -8043,33 +8107,33 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
     // already animates on settingsPage (its key includes it), so a second
     // fade stacked on top made every settings open stutter. One transition.
     when (page) {
-            "general" -> SettingsSubPage { GeneralSettings(settings, onToggle) { onPage("protection") } }
-            "protection" -> SettingsSubPage { ProtectionSettings() }
-            "font" -> SettingsSubPage { FontSettings(ctx) }
-            "emoji" -> SettingsSubPage { EmojiSettings(ctx) }
-            "autoreply" -> SettingsSubPage { AutoReplySection(settings, onToggle, onRules) }
-            "broadcast" -> SettingsSubPage { BroadcastScreen(ctx) }
-            "apiconfig" -> SettingsSubPage { AiApiSettings(settings, onApiSaved, onToggle) }
-            "ai" -> SettingsSubPage { AiSettings(settings, onToggle, messages, dpCache, onOpenApi = { onPage("apiconfig") }, onOpenImageAi = { onPage("imageai") }, onOpenMemory = { onPage("aimemory") }) }
-            "imageai" -> SettingsSubPage { ImageAiSettings(settings, onToggle, ctx) }
-            "aimemory" -> AiMemoryScreen()   // has its OWN scroll — must NOT be wrapped in SettingsSubPage
-            "voice" -> VoicePickerScreen(settings, onToggle, ctx)
-            "chat" -> SettingsSubPage { ChatSettings(onOpenWallpaper = { onPage("wallpaper") }, onOpenGlassBubbles = { onPage("glassbubbles") }, onOpenAppearance = { onPage("appearance") }) }
-            "wallpaper" -> SettingsSubPage { WallpaperSettings(ctx, wallpaperVersion, onPickWallpaper, onRemoveWallpaper) }
-            "glassbubbles" -> SettingsSubPage { GlassBubblesSettingsPage() }
-            "appearance" -> SettingsSubPage { AppearanceSettings(onOpenTextAnim = { onPage("textanim") }, onOpenMsgMotion = { onPage("msgmotion") }, onOpenIconStyle = { onPage("iconstyle") }, onOpenBlurAnim = { onPage("bluranim") }, onOpenStyleBlur = { onPage("styleblur") }, onOpenFont = { onPage("font") }, onOpenEmoji = { onPage("emoji") }, onOpenLookFeel = { onPage("lookfeel") }) }
-            "styleblur" -> SettingsSubPage { StyleBlurSettingsPage() }
-            "lookfeel" -> SettingsSubPage { LookFeelScreen(onOpenFont = { onPage("font") }) }
-            "bluranim" -> SettingsSubPage { BlurAnimationSettingsPage() }
-            "textanim" -> SettingsSubPage { TextAnimationSettings() }
-            "msgmotion" -> SettingsSubPage { MessageMotionSettingsPage() }
-            "iconstyle" -> SettingsSubPage { IconStyleSettingsPage() }
-            "feedback" -> if (!AyxSync.feedbackUnavailable.value && AyxSync.feedbackEnabled(ctx)) SettingsSubPage { FeedbackTicketScreen(onTicketCreated = onOpenAyxChat, onOpenExistingChat = onOpenAyxChat) }
-                else SettingsHome(status) { onPage(it) }
-            "about" -> SettingsSubPage { AboutSettings(ctx, onLogout) }
-            "sync" -> SettingsSubPage { DriveBackupSection() }
-            "support" -> SettingsSubPage { SupportSettings(ctx) }
-            else -> SettingsHome(status) { onPage(it) }
+            "general" -> SettingsSubPage(topInset) { GeneralSettings(settings, onToggle) { onPage("protection") } }
+            "protection" -> SettingsSubPage(topInset) { ProtectionSettings() }
+            "font" -> SettingsSubPage(topInset) { FontSettings(ctx) }
+            "emoji" -> SettingsSubPage(topInset) { EmojiSettings(ctx) }
+            "autoreply" -> SettingsSubPage(topInset) { AutoReplySection(settings, onToggle, onRules) }
+            "broadcast" -> SettingsSubPage(topInset) { BroadcastScreen(ctx) }
+            "apiconfig" -> SettingsSubPage(topInset) { AiApiSettings(settings, onApiSaved, onToggle) }
+            "ai" -> SettingsSubPage(topInset) { AiSettings(settings, onToggle, messages, dpCache, onOpenApi = { onPage("apiconfig") }, onOpenImageAi = { onPage("imageai") }, onOpenMemory = { onPage("aimemory") }) }
+            "imageai" -> SettingsSubPage(topInset) { ImageAiSettings(settings, onToggle, ctx) }
+            "aimemory" -> AiMemoryScreen(topInset)   // has its OWN scroll — must NOT be wrapped in SettingsSubPage
+            "voice" -> VoicePickerScreen(settings, onToggle, ctx, topInset)
+            "chat" -> SettingsSubPage(topInset) { ChatSettings(onOpenWallpaper = { onPage("wallpaper") }, onOpenGlassBubbles = { onPage("glassbubbles") }, onOpenAppearance = { onPage("appearance") }) }
+            "wallpaper" -> SettingsSubPage(topInset) { WallpaperSettings(ctx, wallpaperVersion, onPickWallpaper, onRemoveWallpaper) }
+            "glassbubbles" -> SettingsSubPage(topInset) { GlassBubblesSettingsPage() }
+            "appearance" -> SettingsSubPage(topInset) { AppearanceSettings(onOpenTextAnim = { onPage("textanim") }, onOpenMsgMotion = { onPage("msgmotion") }, onOpenIconStyle = { onPage("iconstyle") }, onOpenBlurAnim = { onPage("bluranim") }, onOpenStyleBlur = { onPage("styleblur") }, onOpenFont = { onPage("font") }, onOpenEmoji = { onPage("emoji") }, onOpenLookFeel = { onPage("lookfeel") }) }
+            "styleblur" -> SettingsSubPage(topInset) { StyleBlurSettingsPage() }
+            "lookfeel" -> SettingsSubPage(topInset) { LookFeelScreen(onOpenFont = { onPage("font") }) }
+            "bluranim" -> SettingsSubPage(topInset) { BlurAnimationSettingsPage() }
+            "textanim" -> SettingsSubPage(topInset) { TextAnimationSettings() }
+            "msgmotion" -> SettingsSubPage(topInset) { MessageMotionSettingsPage() }
+            "iconstyle" -> SettingsSubPage(topInset) { IconStyleSettingsPage() }
+            "feedback" -> if (!AyxSync.feedbackUnavailable.value && AyxSync.feedbackEnabled(ctx)) SettingsSubPage(topInset) { FeedbackTicketScreen(onTicketCreated = onOpenAyxChat, onOpenExistingChat = onOpenAyxChat) }
+                else SettingsHome(status, contentPadding = PaddingValues(top = topInset + 6.dp, bottom = 24.dp)) { onPage(it) }
+            "about" -> SettingsSubPage(topInset) { AboutSettings(ctx, onLogout) }
+            "sync" -> SettingsSubPage(topInset) { DriveBackupSection() }
+            "support" -> SettingsSubPage(topInset) { SupportSettings(ctx) }
+            else -> SettingsHome(status, contentPadding = PaddingValues(top = topInset + 6.dp, bottom = 24.dp)) { onPage(it) }
     }
 }
 
@@ -8358,10 +8422,12 @@ private fun IconChip(icon: androidx.compose.ui.graphics.vector.ImageVector, tint
 }
 
 @Composable
-private fun SettingsSubPage(content: @Composable ColumnScope.() -> Unit) {
-    // title + the single back arrow are provided by the top app bar
+private fun SettingsSubPage(topInset: Dp = 0.dp, content: @Composable ColumnScope.() -> Unit) {
+    // title + the single back arrow are provided by the top app bar;
+    // content scrolls under the glass header like Home, topInset keeps
+    // the first item clear of the pill at rest.
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(topInset + 6.dp))
         content()
         Spacer(Modifier.height(20.dp))
     }

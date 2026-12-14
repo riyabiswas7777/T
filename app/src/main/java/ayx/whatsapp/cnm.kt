@@ -124,7 +124,7 @@ internal fun LanguageSelector(current: String, onSelect: (String) -> Unit) {
 
 // ---- AI Memory screen ----
 @Composable
-internal fun AiMemoryScreen() {
+internal fun AiMemoryScreen(topInset: Dp = 0.dp) {
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(true) }
     var items by remember { mutableStateOf<List<GatewayClient.MemContact>>(emptyList()) }
@@ -138,7 +138,7 @@ internal fun AiMemoryScreen() {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(topInset + 6.dp))
         Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
             Row(Modifier.padding(16.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
@@ -289,7 +289,7 @@ private val SARVAM_BANGLA = listOf(
 )
 
 @Composable
-internal fun VoicePickerScreen(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit, ctx: Context) {
+internal fun VoicePickerScreen(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit, ctx: Context, topInset: Dp = 0.dp) {
     val player = remember { MediaPlayer() }
     var playing by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf<String?>(null) }
@@ -335,7 +335,7 @@ internal fun VoicePickerScreen(settings: GatewayClient.Settings, onToggle: (JSON
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(topInset + 6.dp))
 
         // Voice feature switches (voice read + voice play) — moved out of AI Assistant
         Text("VOICE REPLY", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp))
