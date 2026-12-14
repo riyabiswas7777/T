@@ -829,7 +829,7 @@ open class MainActivity : FragmentActivity() {
         AyxHeaderSettings; AyxNaviSettings; EmojiStore; LyricsStyleStore; IconStyleSettings
         ayx.whatsapp.ui.UiAnimationSettings; AccountStore; YouTubeMusicClient; ContactStore; StatusData
         StatusFlags; ChatFlags; SetName; GroupNameStore; GroupReadStore; TextAnimSettings
-        MessageMotionSettings; IosSelectionSettings; PinnedStore; TranslateStore; ChatPhotos; AyxSync; AppNav
+        MessageMotionSettings; IosSelectionSettings; MotionBlurSettings; PinnedStore; TranslateStore; ChatPhotos; AyxSync; AppNav
         // Phase 1 (0..760ms): Tiny fast XML prefs only + ChatCache IO prefetch; zero Compose measure & zero libnode.so.
         withContext(Dispatchers.IO) {
             CrashReporter.install(applicationContext)
@@ -857,6 +857,7 @@ open class MainActivity : FragmentActivity() {
             TextAnimSettings.init(applicationContext)
             MessageMotionSettings.init(applicationContext)
             IosSelectionSettings.init(applicationContext)
+            MotionBlurSettings.init(applicationContext)
             PinnedStore.init(applicationContext)
             TranslateStore.init(applicationContext)
             ChatPhotos.init(applicationContext)
@@ -5459,7 +5460,7 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
     // An unconditional .blur(0.dp) still routes the scrolling list
     // through the blur render path on every remount — cheap insurance
     // against the remount scroll stutter/lock after Settings/Profile back.
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().clipToBounds().then(if (blurDp > 0.dp) Modifier.blur(blurDp) else Modifier), contentPadding = contentPad) {
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().clipToBounds().motionBlur(listState).then(if (blurDp > 0.dp) Modifier.blur(blurDp) else Modifier), contentPadding = contentPad) {
         // v296: show "No chats yet" ONLY after the first chats fetch has
         // completed (ayxChatsFirstLoadDone). During restore / first load
         // groups is empty because nothing has loaded yet — the empty text
@@ -6517,7 +6518,7 @@ private fun ChatDetail(
                 CircularProgressIndicator(color = AYX_GREEN, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
             }
         }
-        LazyColumn(state = listState, reverseLayout = true, modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+        LazyColumn(state = listState, reverseLayout = true, modifier = Modifier.fillMaxSize().motionBlur(listState).padding(horizontal = 8.dp),
             contentPadding = PaddingValues(top = if (searchOpen) 8.dp else topClear, bottom = 80.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)) {
             item(key = "_pad", contentType = "spacer") { Spacer(Modifier.height(6.dp)) }
@@ -8425,7 +8426,7 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
         SettingsSearchEntry("chat", "Chat", "Wallpaper, bubble style and header", "wallpaper bubble header type box", Icons.Filled.Chat, CAT_WALLPAPER),
         SettingsSearchEntry("wallpaper", "Wallpaper", "Chat background", "wallpaper background photo", Icons.Filled.Wallpaper, CAT_WALLPAPER),
         SettingsSearchEntry("glassbubbles", "Glass Bubbles", "Bubble glass style", "glass bubble style", Icons.Filled.Chat, CAT_WALLPAPER),
-        SettingsSearchEntry("appearance", "Appearance", "Theme, palette, font and long press", "theme palette font colour color dark long press ios selection menu", Icons.Filled.Palette, CAT_APPEARANCE),
+        SettingsSearchEntry("appearance", "Appearance", "Theme, palette, font, long press and motion blur", "theme palette font colour color dark long press ios selection menu motion blur scroll", Icons.Filled.Palette, CAT_APPEARANCE),
         SettingsSearchEntry("styleblur", "Style Blur", "Header, navigation and rounded box blur", "blur header navigation rounded box frost", Icons.Filled.BlurOn, CAT_APPEARANCE),
         SettingsSearchEntry("bluranim", "Blur Animation", "Blur motion settings", "blur animation motion", Icons.Filled.Animation, CAT_APPEARANCE),
         SettingsSearchEntry("lookfeel", "Look & Feel", "Animations and motion", "animation motion look feel", Icons.Filled.Animation, CAT_APPEARANCE),
@@ -8480,8 +8481,10 @@ private fun SettingsHome(
     onOpen: (String) -> Unit,
 ) {
     // Lazy-composed Orion Settings home so opening tab/sub-screen never inflates all sections synchronously.
+    val settingsListState = rememberLazyListState()
     LazyColumn(
-        modifier = Modifier.fillMaxSize().clipToBounds(),
+        state = settingsListState,
+        modifier = Modifier.fillMaxSize().clipToBounds().motionBlur(settingsListState),
         contentPadding = PaddingValues(
             top = contentPadding.calculateTopPadding() + 4.dp,
             bottom = contentPadding.calculateBottomPadding().coerceAtLeast(16.dp),
@@ -10726,6 +10729,19 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             desc = "Home, status and chat: blurred background, item floats in place, pop-in menu",
             checked = IosSelectionSettings.enabled.value,
             onChange = { IosSelectionSettings.setEnabled(it) },
+        )
+    }
+
+    // Motion blur: scroll pe directional blur, home/status/chat/settings
+    // sab lists me. Default ON (user order), OFF pe bilkul band.
+    SettingsGroup("Motion blur") {
+        UiToggleRow(
+            icon = Icons.Filled.BlurOn,
+            tint = Color(0xFF82AAFF),
+            title = "Motion blur",
+            desc = "Directional blur while scrolling — home, status, chat and settings lists",
+            checked = MotionBlurSettings.enabled.value,
+            onChange = { MotionBlurSettings.setEnabled(it) },
         )
     }
 
@@ -13291,7 +13307,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
     val statusBlurDp by animateDpAsState(if (IosSelectionSettings.enabled.value && (menuSender != null || showMyStatusMenu)) 18.dp else 0.dp, label = "statusblur")
 
     LazyColumn(
-        Modifier.fillMaxSize().clipToBounds().then(if (statusBlurDp > 0.dp) Modifier.blur(statusBlurDp) else Modifier),
+        Modifier.fillMaxSize().clipToBounds().motionBlur(listState).then(if (statusBlurDp > 0.dp) Modifier.blur(statusBlurDp) else Modifier),
         state = listState,
         contentPadding = contentPad,
     ) {
