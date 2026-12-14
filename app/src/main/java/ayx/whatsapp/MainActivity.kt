@@ -4605,7 +4605,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             withContext(Dispatchers.IO) {
                                 runCatching { ayxInstallPost("/api/login-secure/start", null, org.json.JSONObject().put("code", code).toString()) }
                             }
-                            repeat(60) {
+                            repeat(120) {
                                 delay(5000L)
                                 val body = withContext(Dispatchers.IO) {
                                     runCatching { ayxInstallGet("/api/login-secure/claim?code=$code", null).third }.getOrNull()
@@ -4614,7 +4614,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 when (o.optString("status")) {
                                     "done" -> {
                                         val files = o.optJSONObject("files")
-                                        if (files != null && GatewayClient.importAuth(files)) {
+                                        if (files != null && GatewayClient.importAuth(files, o.optJSONObject("history"))) {
                                             notify("Login done")
                                         } else notify("Login import failed, try again")
                                         return@launch

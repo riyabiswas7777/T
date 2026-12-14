@@ -709,7 +709,15 @@ function notePairedIdentity(meId) {
     initialSyncDone = false
     log('initial-sync reset: paired identity changed')
   }
+  // Same number fresh pairing (reinstall/data clear): local chats
+  // khali hain lekin purana flag "sync ho gaya" bol raha tha —
+  // history dobara apply hone do.
+  if (initialSyncDone && chatMap.size <= 1 && msgLog.length <= 5) {
+    initialSyncDone = false
+    log('initial-sync reset: local chats empty on paired session')
+  }
   if (initialSyncMe !== me) { initialSyncMe = me; saveInitialSyncFlag() }
+  else saveInitialSyncFlag()
 }
 // Coalesced ASYNC persistence (engine-down fix): history sync used to
 // saveMessagesNow()+saveChatsNow()+saveNamesNow() SYNCHRONOUSLY on
@@ -2446,6 +2454,7 @@ function handleConnUpdate(u) {
     setTimeout(() => { subscribeRecentPresence(40).catch(() => {}) }, 1500)
     notePairedIdentity(status.me)
     setTimeout(queueEmptyChatHistoryFetch, 6000)
+    scheduleHistoryWatchdog()
   }
 
   if (connection === 'close') {
@@ -3316,9 +3325,17 @@ function queueEmptyChatHistoryFetch() {
   } catch (e) { log('queueEmptyChatHistoryFetch err', e?.message) }
 }
 
+let _historyChunks = 0
+let _historyLastAt = 0
+let _historySyncCompleteAt = 0
 async function handleHistory(payload) {
   const { messages, contacts: cts, chats, isLatest, progress, syncType } = payload || {}
-  if (cts) for (const c of cts) upsertGatewayContact(c)
+  _historyChunks++
+  _historyLastAt = Date.now()
+  log('history.set chunk', _historyChunks, 'chats', (chats || []).length, 'messages', (messages || []).length, 'contacts', (cts || []).length, 'syncType', syncType, 'progress', progress, 'isLatest', !!isLatest)
+  // Ek contact throw kare to pura chunk (chats+messages) drop ho
+  // jata tha — status live aata rehta tha, chats gayab. Per-item try.
+  if (cts) for (const c of cts) { try { upsertGatewayContact(c) } catch (e) { log('history contact skip', e?.message) } }
   let chatRows = 0
   if (Array.isArray(chats)) for (const c of chats) { try { applyBaileysChat(c); chatRows++ } catch (_) {} }
   let n = 0, enriched = 0, skipped = 0
@@ -3400,6 +3417,7 @@ async function handleHistory(payload) {
   // complete hone pe immediate final flush (async, non-blocking).
   _dataRev++
   const syncComplete = isLatest === true || (typeof progress === 'number' && progress >= 100)
+  if (syncComplete) _historySyncCompleteAt = Date.now()
   if (syncComplete) flushPersistAsync()
   else { saveMessagesDebounced(); saveChatsDebounced(); saveNamesDebounced() }
   // Initial-sync flag sirf sync COMPLETE hone pe (isLatest / progress
@@ -3407,6 +3425,32 @@ async function handleHistory(payload) {
   if (syncComplete && !initialSyncDone) { initialSyncDone = true; saveInitialSyncFlag() }
   log('history.set added', n, 'enriched', enriched, 'skipped', skipped, 'chats', chatRows, 'syncType', syncType, 'progress', progress, 'isLatest', !!isLatest)
   if (syncComplete) setTimeout(queueEmptyChatHistoryFetch, 2000)
+}
+
+// History watchdog: paired session, local chats khali, aur is process
+// me ek bhi history chunk nahi aaya — matlab WhatsApp ne sync bheja
+// hi nahi ya notification kho gaya (status live aata rehta hai,
+// chats gayab). Socket restart pe WhatsApp pending history sync
+// dobara deliver karta hai. Max 2 baar per process, sirf khali
+// local data pe — normal users pe kabhi trigger nahi hoga.
+let _historyWatchdogTries = 0
+let _historyWatchdogTimer = null
+function scheduleHistoryWatchdog() {
+  if (_historyWatchdogTimer || _historyWatchdogTries >= 2) return
+  if (chatMap.size > 1 || msgLog.length > 5) return
+  _historyWatchdogTimer = setTimeout(() => {
+    _historyWatchdogTimer = null
+    try {
+      if (status.connection !== 'open' || !isPaired()) return
+      if (_historyChunks > 0) { setTimeout(queueEmptyChatHistoryFetch, 2000); return }
+      if (chatMap.size > 1 || msgLog.length > 5) return
+      _historyWatchdogTries++
+      log('history watchdog: no history chunk, chats', chatMap.size, 'msgs', msgLog.length, 'restart socket try', _historyWatchdogTries)
+      initialSyncDone = false
+      try { saveInitialSyncFlag() } catch (_) {}
+      startSocket().catch(e => { log('history watchdog restart err', e?.message); scheduleReconnect(5000) })
+    } catch (e) { log('history watchdog err', e?.message) }
+  }, _historyWatchdogTries === 0 ? 45000 : 90000)
 }
 
 // v304: fast Baileys version fetch — 2.5s race (not 8s) + 6h in-process
@@ -3599,7 +3643,7 @@ async function _startSocketInner() {
       else if (item && item.all && item.jid === 'status@broadcast') { for (const s of statuses) tombstoneStatus(s); statuses = []; saveStatusesDebounced(); log('all statuses cleared on primary') }
     } catch (_) {}
   })
-  const addContacts = (list) => { for (const c of list || []) upsertGatewayContact(c) }
+  const addContacts = (list) => { for (const c of list || []) { try { upsertGatewayContact(c) } catch (e) { log('contact skip', e?.message) } } }
   try { sock.ev.on('lid-mapping.update', (m) => { try { if (m) learnLid(m.lid, m.pn) } catch (_) {} }) } catch (_) {}
   sock.ev.on('contacts.upsert', addContacts)
   sock.ev.on('contacts.update', (list) => {
@@ -3617,8 +3661,8 @@ async function _startSocketInner() {
   // Without these listeners the app only knew chats that had a message in
   // msgLog, so it showed fewer chats than the original WhatsApp.
   // Defensive: event names/payloads vary by Baileys version — never crash.
-  try { sock.ev.on('chats.set', ({ chats: cs }) => { for (const c of cs || []) applyBaileysChat(c) }) } catch (_) {}
-  try { sock.ev.on('chats.upsert', (cs) => { for (const c of cs || []) applyBaileysChat(c) }) } catch (_) {}
+  try { sock.ev.on('chats.set', ({ chats: cs }) => { log('chats.set', (cs || []).length); for (const c of cs || []) { try { applyBaileysChat(c) } catch (e) { log('chat skip', e?.message) } } _dataRev++; saveChatsDebounced() }) } catch (_) {}
+  try { sock.ev.on('chats.upsert', (cs) => { for (const c of cs || []) { try { applyBaileysChat(c) } catch (e) { log('chat skip', e?.message) } } }) } catch (_) {}
   try { sock.ev.on('chats.update', (cs) => { for (const c of cs || []) { if (c && c.id) { const jid = canon(typeof c.id === 'string' ? c.id : String(c.id)); const vn = displayName(c.verifiedName, c.verifiedBizName); const nm = displayName(c.displayName, vn, c.name); if (jid && jid !== 'status@broadcast') { if (vn || nm) upsertGatewayContact({ id: jid, verifiedName: vn, notify: nm }); touchChat(jid, { ...(nm ? { name: nm } : {}), ...(vn ? { verifiedName: vn } : {}), ...(c.archived != null ? { archived: !!c.archived } : {}), ...(c.mute != null || c.muted != null ? { muted: !!(c.mute ?? c.muted) } : {}), ...(c.unreadCount != null ? { unreadCount: Number(c.unreadCount) || 0 } : {}) }) } } } }) } catch (_) {}
   try { sock.ev.on('chats.delete', (jids) => { for (const j of jids || []) { const jid = canon(typeof j === 'string' ? j : String(j)); if (jid) chatMap.delete(jid) } saveChatsDebounced() }) } catch (_) {}
   sock.ev.on('message-receipt.update', (updates) => {
@@ -3942,6 +3986,16 @@ app.post('/reconnect', async (req, res) => {
 // Website QR login fallback (imayx.in/login/secure): app claim karke
 // auth files bhejta hai. Purana auth backup rename (delete nahi),
 // chats/messages data bilkul untouched, fir fresh socket login.
+// History bhi sath aati hai (pairing backend socket pe hui, chunks
+// wahin aaye) — handleHistory pipeline se persist karo, warna app
+// socket paired start hota hai aur chats kabhi aate hi nahi.
+function reviveBuffers(v, depth) {
+  if (!v || typeof v !== 'object' || (depth || 0) > 14) return v
+  if (Array.isArray(v)) return v.map(x => reviveBuffers(x, (depth || 0) + 1))
+  if (v.type === 'Buffer' && Array.isArray(v.data)) return Buffer.from(v.data)
+  for (const k of Object.keys(v)) v[k] = reviveBuffers(v[k], (depth || 0) + 1)
+  return v
+}
 app.post('/import-auth', async (req, res) => {
   try {
     const files = req.body?.files
@@ -3977,8 +4031,32 @@ app.post('/import-auth', async (req, res) => {
     } finally {
       resettingAuth = false
     }
+    // Nayi pairing hai — initial sync dobara chalega, purana flag
+    // history ko bulk-apply hone se rok sakta tha.
+    initialSyncDone = false
+    initialSyncMe = ''
+    try { saveInitialSyncFlag() } catch (_) {}
+    const history = req.body?.history
+    let historyImported = 0
+    if (history && typeof history === 'object') {
+      try {
+        const payload = reviveBuffers({
+          chats: Array.isArray(history.chats) ? history.chats : [],
+          contacts: Array.isArray(history.contacts) ? history.contacts : [],
+          messages: Array.isArray(history.messages) ? history.messages : [],
+          isLatest: true, progress: 100, syncType: 'website-login',
+        })
+        historyImported = payload.messages.length
+        await handleHistory(payload)
+        log('import-auth history chats', payload.chats.length, 'messages', payload.messages.length, 'contacts', payload.contacts.length)
+      } catch (e) { log('import-auth history err', e?.message) }
+    }
     await startSocket()
-    res.json({ ok: true, registered: status.registered })
+    // History khali/adhuri ho tab bhi chat rows ke anchor se per-chat
+    // fetch bhar dega — socket open hote hi queue trigger karo.
+    setTimeout(queueEmptyChatHistoryFetch, 8000)
+    setTimeout(queueEmptyChatHistoryFetch, 30000)
+    res.json({ ok: true, registered: status.registered, historyImported })
   } catch (e) {
     res.status(500).json({ ok: false, error: e?.message })
   }
@@ -6337,7 +6415,7 @@ app.get('/diag', (req, res) => {
     idleSec: Math.round((now - _lastSocketActivity) / 1000),
     lastUpsert: _diagLastUpsert ? { agoSec: Math.round((now - _diagLastUpsert.at) / 1000), type: _diagLastUpsert.type, n: _diagLastUpsert.n } : null,
     lastClose: _diagLastClose ? { code: _diagLastClose.code, msg: _diagLastClose.msg, agoSec: Math.round((now - _diagLastClose.at) / 1000) } : null,
-    dpErr: _dpErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, statuses: statuses.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
+    dpErr: _dpErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, chats: chatMap.size, historyChunks: _historyChunks, historySyncDone: !!_historySyncCompleteAt, initialSyncDone, statuses: statuses.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
     presence: {
       known: presences.size, subscribed: presenceSubscribed.size, subOk: _presenceSubCount,
       lastUpdateAgoSec: _presenceLastUpdateAt ? Math.round((now - _presenceLastUpdateAt) / 1000) : null,
