@@ -1333,9 +1333,11 @@ object TranslateStore {
 }
 
 
+private fun cleanWaName(name: String?): String = name?.trim()?.trimStart('~')?.trim().orEmpty()
+
 private fun isUsableWaName(name: String?): Boolean {
-    val s = name?.trim() ?: return false
-    if (s.isEmpty() || s == "~" || s == "Unknown" || s == "Unknown contact" || s == "Group") return false
+    val s = cleanWaName(name)
+    if (s.isEmpty() || s == "Unknown" || s == "Unknown contact" || s == "Group") return false
     val phoneLike = s.all { it.isDigit() || it == '+' || it == ' ' || it == '-' || it == '(' || it == ')' }
     if (phoneLike && s.count { it.isDigit() } >= 6) return false
     return true
@@ -1348,7 +1350,7 @@ private fun syncPushNamesIntoStore(msgs: List<GatewayClient.Msg>, chats: List<Ga
     val pairs = ArrayList<Pair<String, String>>(msgs.size + chats.size)
     for (m in msgs) {
         if (m.fromMe || !isUsableWaName(m.name)) continue
-        val clean = m.name.trim()
+        val clean = cleanWaName(m.name)
         if (m.chat.endsWith("@g.us")) {
             val s = m.sender?.trim().orEmpty()
             if (s.isNotEmpty() && !s.endsWith("@g.us")) pairs.add(s to clean)
@@ -1361,8 +1363,8 @@ private fun syncPushNamesIntoStore(msgs: List<GatewayClient.Msg>, chats: List<Ga
         // v8.57: seed the verified business name too — business chats often
         // have no contact name/pushname, only the verified name.
         val seed = when {
-            isUsableWaName(c.name) -> c.name.trim()
-            isUsableWaName(c.verifiedName) -> c.verifiedName.trim()
+            isUsableWaName(c.name) -> cleanWaName(c.name)
+            isUsableWaName(c.verifiedName) -> cleanWaName(c.verifiedName)
             else -> continue
         }
         pairs.add(c.jid to seed)
@@ -1386,8 +1388,8 @@ private fun chatTitle(msgs: List<GatewayClient.Msg>, infoName: String? = null, i
         return "Group"
     }
     ContactStore.nameFor(chat)?.let { if (it.isNotBlank()) return it }
-    if (isUsableWaName(infoName)) return infoName!!.trim()
-    msgs.firstOrNull { !it.fromMe && isUsableWaName(it.name) }?.let { return it.name.trim() }
+    if (isUsableWaName(infoName)) return cleanWaName(infoName)
+    msgs.firstOrNull { !it.fromMe && isUsableWaName(it.name) }?.let { return cleanWaName(it.name) }
     return when {
         chat.endsWith("@lid") -> "Unknown contact"   // hidden WhatsApp id, not a phone number
         else -> { val n = chat.substringBefore("@").filter { it.isDigit() }; if (n.isNotBlank()) "+" + n else "Unknown" }
@@ -1428,10 +1430,10 @@ private fun chatHeaderTitle(jid: String, feedMsgs: List<GatewayClient.Msg>, chat
     }
     ContactStore.nameFor(jid)?.let { if (it.isNotBlank()) return it }
     chats.firstOrNull { it.jid == jid }?.let { info ->
-        if (isUsableWaName(info.verifiedName)) return info.verifiedName.trim()
-        if (isUsableWaName(info.name)) return info.name.trim()
+        if (isUsableWaName(info.verifiedName)) return cleanWaName(info.verifiedName)
+        if (isUsableWaName(info.name)) return cleanWaName(info.name)
     }
-    feedMsgs.firstOrNull { !it.fromMe && isUsableWaName(it.name) }?.let { return it.name.trim() }
+    feedMsgs.firstOrNull { !it.fromMe && isUsableWaName(it.name) }?.let { return cleanWaName(it.name) }
     if (jid.endsWith("@lid")) return "Unknown contact"
     val n = jid.substringBefore("@").filter { it.isDigit() }
     return if (n.isNotBlank()) "+$n" else "Unknown"
@@ -1441,11 +1443,11 @@ private fun chatHeaderTitle(jid: String, feedMsgs: List<GatewayClient.Msg>, chat
 private fun groupSenderName(m: GatewayClient.Msg): String {
     if (!m.sender.isNullOrBlank()) {
         ContactStore.nameFor(m.sender)?.let { if (it.isNotBlank()) return it }
-        if (isUsableWaName(m.name)) return m.name.trim()
+        if (isUsableWaName(m.name)) return cleanWaName(m.name)
         val n = m.sender.substringBefore("@").filter { it.isDigit() }
         if (n.isNotBlank()) return "+$n"
     }
-    if (isUsableWaName(m.name)) return m.name.trim()
+    if (isUsableWaName(m.name)) return cleanWaName(m.name)
     return "Someone"
 }
 
@@ -6020,7 +6022,7 @@ private fun ChatDetail(
         // the 185ms open slide + settle instead of mid-slide. Empty chats
         // fetch almost immediately so the spinner does not linger.
         delay(if (pagedMsgs.isNotEmpty() || messages.isNotEmpty()) 340L else 40L)
-        val fresh = GatewayClient.getChatMessages(chat, limit = 500)
+        val fresh = GatewayClient.getChatMessages(chat, limit = 2000)
         if (fresh.isNotEmpty()) {
             ChatCache.saveChatDisk(ctx, acctId, chat, fresh)
             pagedMsgs = fresh.filterNot { it.id != null && it.id in deletedIds }
@@ -6037,7 +6039,7 @@ private fun ChatDetail(
     LaunchedEffect(chat) {
         repeat(10) {
             delay(3000L)
-            val fresh = GatewayClient.getChatMessages(chat, limit = 500)
+            val fresh = GatewayClient.getChatMessages(chat, limit = 2000)
             if (fresh.isNotEmpty()) {
                 val cur = pagedMsgs
                 val ids = cur.mapNotNullTo(HashSet(cur.size)) { it.id }
@@ -6177,7 +6179,7 @@ private fun ChatDetail(
                     var oldest = curRows.minOf { it.ts }
                     while (true) {
                         val before = oldest
-                        val older = GatewayClient.getChatMessages(chat, before = before, limit = 500)
+                        val older = GatewayClient.getChatMessages(chat, before = before, limit = 2000)
                         val curPaged = pagedLive
                         val merged = withContext(Dispatchers.Default) {
                             val existingIds = curPaged.mapNotNullTo(HashSet(curPaged.size)) { it.id }
@@ -6198,7 +6200,7 @@ private fun ChatDetail(
                             // Partial page with new rows: WhatsApp fetch
                             // may still land more — probe again shortly
                             // instead of declaring history over.
-                            if (older.size >= 500) continue
+                            if (older.size >= 2000) continue
                             delay(1500L)
                             continue
                         }
@@ -6324,7 +6326,7 @@ private fun ChatDetail(
             loadingOlder = true
             try {
                 val before = rows.minOfOrNull { it.ts } ?: 0
-                val older = GatewayClient.getChatMessages(chat, before = before, limit = 500)
+                val older = GatewayClient.getChatMessages(chat, before = before, limit = 2000)
                 val merged = withContext(Dispatchers.Default) {
                     val existingIds = pagedMsgs.mapNotNullTo(HashSet(pagedMsgs.size)) { it.id }
                     val fresh = older.filter { o -> o.id == null || o.id !in existingIds }
@@ -18154,7 +18156,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     val searchFocus = remember { FocusRequester() }
     // "Replace song" opens the search directly — focus the field immediately.
     LaunchedEffect(autoFocus) { if (autoFocus) { kotlinx.coroutines.delay(350); runCatching { searchFocus.requestFocus() } } }
-    // ---- multi-provider search (JioSaavn full / iTunes preview / Spotify search-only; Deezer removed in v161) ----
+    // ---- multi-provider search (YT Music first/default, then JioSaavn) ----
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val musicPrefs = remember { ctx.getSharedPreferences("ayx_music", android.content.Context.MODE_PRIVATE) }
@@ -18173,7 +18175,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     }
     fun isFav(sg: GatewayClient.Song) = favourites.any { it.first == sg.title && it.second == sg.artist }
     // v192: Saved songs page state (own screen, opened from the icon
-    // beside the Spotify chip).
+    // beside the provider chips).
     var showSaved by remember { mutableStateOf(false) }
     // v192: Saved page opens — if Drive is signed in and this phone
     // has no favourites yet, adopt Drive's saved list (first-run
@@ -18191,17 +18193,19 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     var provider by remember {
         // A persisted provider that no longer exists (Deezer, removed in
         // v161) must not strand the picker on a dead tab — fall back to JioSaavn.
-        val savedProv = musicPrefs.getString("provider", MusicProviders.SAAVN) ?: MusicProviders.SAAVN
-        mutableStateOf(if (MusicProviders.PROVIDERS.any { it.first == savedProv }) savedProv else MusicProviders.SAAVN)
+        // YT Music first/default; purana saved Spotify (removed) ya
+        // unknown provider YT Music pe land karega.
+        val savedProv = musicPrefs.getString("provider", MusicProviders.YTMUSIC) ?: MusicProviders.YTMUSIC
+        mutableStateOf(if (MusicProviders.PROVIDERS.any { it.first == savedProv }) savedProv else MusicProviders.YTMUSIC)
     }
-    // v162 one-time cleanup: delete the leftover encrypted prefs file that
-    // held the removed Spotify Client ID/Secret (free route needs no keys).
+    // One-time cleanup: delete leftover encrypted prefs of removed
+    // music providers.
     var ytLoginOpen by remember { mutableStateOf(false) }
     var ytLoggedIn by remember { mutableStateOf(false) }
     var ytAccountText by remember { mutableStateOf("") }
     var ytRefreshSeq by remember { mutableStateOf(0) }
     LaunchedEffect(Unit) {
-        MusicProviders.wipeLegacySpotifyKeys(ctx)
+        MusicProviders.wipeLegacyMusicKeys(ctx)
         withContext(Dispatchers.IO) { YouTubeMusicClient.init(ctx) }
         ytLoggedIn = YouTubeMusicClient.isLoggedIn(ctx)
         ytAccountText = YouTubeMusicClient.accountLabel(ctx)
@@ -18211,8 +18215,8 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     var previewKey by remember { mutableStateOf<String?>(null) }
     var previewReqId by remember { mutableStateOf(0) }
     var selectReqId by remember { mutableStateOf(0) }
-    // Spotify rows carry no audio URL; resolved audio (JioSaavn match → iTunes
-    // preview) is cached per song so preview + apply share one resolution.
+    // Catalog rows may carry no audio URL; resolved audio is cached per
+    // song so preview + apply share one resolution.
     val resolvedSongs = remember { mutableStateMapOf<String, GatewayClient.Song>() }
     var resolvingKey by remember { mutableStateOf<String?>(null) }
     // v255: cover-art cache for song rows (URL -> bitmap). No image
@@ -18377,8 +18381,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
             return resolveYtmCached(sg)?.url
         }
         if (provider == MusicProviders.SAAVN && sg.url.isNotBlank()) return sg.url
-        val r = if (provider == MusicProviders.SPOTIFY) MusicProviders.resolveSpotifyAudio(ctx, sg)
-            else MusicProviders.resolveFullAudio(ctx, sg)
+        val r = MusicProviders.resolveFullAudio(ctx, sg)
         return r?.url?.takeIf { it.isNotBlank() } ?: sg.url.takeIf { it.isNotBlank() }
     }
     fun toggleFav(sg: GatewayClient.Song) {
@@ -18467,8 +18470,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                     ).show()
                 }
             } else {
-                val r = if (provider == MusicProviders.SPOTIFY) MusicProviders.resolveSpotifyAudio(ctx, sg)
-                    else MusicProviders.resolveFullAudio(ctx, sg)
+                val r = MusicProviders.resolveFullAudio(ctx, sg)
                 if (resolvingKey == key) resolvingKey = null
                 if (myReq != previewReqId) return@launch
                 if (r != null) { resolvedSongs[key] = r; playPreview(r.url, key) }
@@ -18490,14 +18492,12 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
         scope.launch {
             val r = when {
                 isYtm -> resolveYtmCached(sg)
-                provider == MusicProviders.SPOTIFY -> MusicProviders.resolveSpotifyAudio(ctx, sg)
                 else -> MusicProviders.resolveFullAudio(ctx, sg)
             }
             if (resolvingKey == key) resolvingKey = null
             if (myReq != selectReqId) return@launch
             if (r != null) { resolvedSongs[key] = r; runCatching { player.stop() }; previewUrl = null; previewKey = null; onSelect(r) }
             else if (isYtm) Toast.makeText(ctx, if (ytLoggedIn) "Couldn't load YT Music audio" else "Couldn't load YT Music audio — sign in & retry", Toast.LENGTH_LONG).show()
-            else if (provider == MusicProviders.SPOTIFY) Toast.makeText(ctx, "Couldn't find audio for this song", Toast.LENGTH_LONG).show()
             else { runCatching { player.stop() }; previewUrl = null; previewKey = null; onSelect(sg) }
         }
     }
@@ -18634,7 +18634,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     DisposableEffect(Unit) { onDispose { runCatching { player.release() }; onQueryChange(qState.value) } }
     LaunchedEffect(q, provider, ytRefreshSeq) {
         val query = q.trim()
-        // Spotify search is free-route only inside MusicProviders —
+        // Provider search lives inside MusicProviders —
         // no keys, no login, no gate here (v162).
         if (query.length >= 2) { loading = true; delay(450); val r = MusicProviders.search(provider, query, ctx); results = r.first; error = r.second; loading = false }
         else { results = emptyList(); error = ""; loading = false }   // v191: no default search — picker shows Favourites + Popular instead
@@ -18739,15 +18739,12 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                     }, label = { Text(p.second) })
                                 }
                             }
-                            // v192: saved-songs page (own screen) — icon beside the Spotify chip.
+                            // v192: saved-songs page (own screen) — icon beside the provider chips.
                             IconButton(onClick = { showSaved = true }) { AyxIcon(Icons.Filled.Bookmark, "Saved songs", tint = MaterialTheme.colorScheme.primary) }
                         }
                         Spacer(Modifier.height(8.dp))
                         OutlinedTextField(q, { q = it }, placeholder = { Text("Search songs…") }, leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, singleLine = true, shape = uiShapeFor(16), modifier = Modifier.fillMaxWidth().focusRequester(searchFocus))
-                        if (provider == MusicProviders.SPOTIFY) {
-                            Text("Spotify search is free — songs are matched to audio on JioSaavn.",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
-                        } else if (provider == MusicProviders.YTMUSIC) {
+                        if (provider == MusicProviders.YTMUSIC) {
                             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
                                     if (ytLoggedIn) "Your YT Music • tap to select" else "YouTube Music • sign in for Liked & Playlists",
@@ -18833,7 +18830,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                         }
                         // v161: a failed search shows its REAL reason in EVERY
                         // state — the Suggested (default) list used to fail
-                        // silently, so a broken provider (e.g. Spotify's
+                        // silently, so a broken provider (e.g. a search
                         // rate limit) looked like a dead, empty tab.
                         if (!loading && results.isEmpty() && error.isNotBlank()) {
                             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -19855,7 +19852,7 @@ private suspend fun getCachedLyrics(title: String, artist: String, durationSec: 
     return lyrics
 }
 
-/** Provider-aware lyrics fetch: routes YT Music tracks through YouTubeMusicClient synced sources without altering JioSaavn/Spotify. */
+/** Provider-aware lyrics fetch: routes YT Music tracks through YouTubeMusicClient synced sources without altering JioSaavn. */
 private suspend fun getSongLyrics(song: GatewayClient.Song, durationSec: Int = song.durationSec): List<Pair<Long, String>> {
     val isYtm = song.provider == MusicProviders.YTMUSIC || song.videoId.isNotBlank() || YouTubeMusicClient.isYtMusicUrl(song.url)
     if (!isYtm) return getCachedLyrics(song.title, song.artist, durationSec)

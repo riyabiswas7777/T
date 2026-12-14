@@ -1219,12 +1219,10 @@ object GatewayClient {
 
     /**
      * Per-chat history page (ChatDetail "load older"): messages of [jid]
-     * older than [before] (0 = newest page), newest-first, max 500.
-     * The global /messages feed only carries the newest 200 across ALL
-     * chats, so a long chat's older history must be paged this way —
-     * otherwise scrolling up hits a hard end and "stops".
+     * older than [before] (0 = newest page), newest-first, 2000/page.
+     * App pages until exhausted — pura history, 200-400 wala cap gaya.
      */
-    suspend fun getChatMessages(jid: String, before: Long = 0, limit: Int = 200): List<Msg> = withContext(Dispatchers.IO) {
+    suspend fun getChatMessages(jid: String, before: Long = 0, limit: Int = 2000): List<Msg> = withContext(Dispatchers.IO) {
         try {
             val enc = java.net.URLEncoder.encode(jid, "UTF-8")
             parseMsgs(get("/messages?chat=$enc&before=$before&limit=$limit"))

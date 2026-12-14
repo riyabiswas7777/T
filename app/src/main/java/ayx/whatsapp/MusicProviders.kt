@@ -15,21 +15,11 @@ import javax.crypto.spec.SecretKeySpec
 /**
  * Multi-provider song search for the status editor's music picker (v159).
  *
- * Providers (user-approved design):
- * - JioSaavn — full-length streams via the public web API + the standard
- *   encrypted_media_url DES decryption every open-source client uses
- *   (mirrors what the gateway's /music/search already did server-side;
- *   the picker now calls it directly so all providers behave the same).
- * - iTunes — keyless search, 30 s preview clips as the audio.
- * - Spotify — SEARCH ONLY, free route only (v162): no login, no user
- *   keys. The search runs on the free anonymous route (token read from
- *   the public embed player page; unofficial and fragile, see
- *   spotifyAnonToken). Spotify's API hands out no audio file, so a
- *   picked Spotify track is resolved to real audio by matching it on
- *   JioSaavn (closest duration wins), falling back to the iTunes preview
- *   for the same title+artist. iTunes picks resolve the same way on
- *   apply (v160) and fall back to their own 30 s preview when JioSaavn
- *   has no match. (Deezer was removed in v161 at the user's order.)
+ * Providers (user order): YT Music first/default (YouTubeMusicClient),
+ * then JioSaavn — full-length streams via the public web API + the
+ * standard encrypted_media_url DES decryption every open-source
+ * client uses. Catalog picks resolve to real audio by matching on
+ * JioSaavn (closest duration wins).
  *
  * Every result is a GatewayClient.Song, so the rest of the pipeline
  * (preview player, AudioTrimmer, download/trim/bake at send time) is
@@ -39,18 +29,16 @@ import javax.crypto.spec.SecretKeySpec
  */
 object MusicProviders {
     const val SAAVN = "saavn"
-    const val SPOTIFY = "spotify"
     const val YTMUSIC = "ytmusic"
+    // Order user ka hai: YT Music pehle (default), fir JioSaavn.
     val PROVIDERS: List<Pair<String, String>> = listOf(
-        SAAVN to "JioSaavn", SPOTIFY to "Spotify", YTMUSIC to "YT Music")
+        YTMUSIC to "YT Music", SAAVN to "JioSaavn")
 
     private const val UA = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
 
-    // v162: Spotify is free-route only — the user's own Client ID/Secret
-    // (v159–v161, stored in the dedicated encrypted "music_providers"
-    // prefs file) are gone. One-time cleanup: delete that leftover file
-    // so no orphaned keys sit on the device; guarded so it runs once.
-    fun wipeLegacySpotifyKeys(ctx: Context) {
+    // One-time cleanup: delete the leftover encrypted prefs file of
+    // removed music providers so no orphaned keys sit on the device.
+    fun wipeLegacyMusicKeys(ctx: Context) {
         try {
             val guard = ctx.getSharedPreferences("ayx_music", Context.MODE_PRIVATE)
             if (!guard.getBoolean("spotify_keys_wiped", false)) {
@@ -99,9 +87,8 @@ object MusicProviders {
         withContext(Dispatchers.IO) {
             try {
                 when (provider) {
-                    SPOTIFY -> searchSpotifyWithFallback(q) to ""
                     YTMUSIC -> YouTubeMusicClient.searchSongsResult(ctx, q)
-                    else -> searchSaavnList(q) to ""   // unknown/persisted ids (e.g. removed providers) land on JioSaavn
+                    else -> searchSaavnList(q) to ""   // JioSaavn; unknown/persisted ids bhi yahi
                 }
             } catch (e: Exception) {
                 emptyList<GatewayClient.Song>() to (e.message ?: "connection error")
@@ -224,187 +211,8 @@ object MusicProviders {
     }
 
     /**
-     * v163 — the Spotify tab must never dead-end (user: "Spotify
-     * unlimited free krde, bina error ke chalta rahe"). Spotify results
-     * when the anonymous route answers; on ANY failure (per-IP 429
-     * quota, token failure, network) or an empty result, SILENTLY fall
-     * back in the same search to JioSaavn, then iTunes, for the same
-     * query — deduped by normalized title+artist, JioSaavn first. The
-     * caller always gets an empty error string here, so no Spotify HTTP
-     * error can ever render on this tab; only when every source yields
-     * nothing does the sheet show its plain "No results". Fallback
-     * songs carry real audio URLs already, so preview/apply need no
-     * Spotify-style resolution for them.
-     */
-    private fun searchSpotifyWithFallback(q: String): List<GatewayClient.Song> {
-        val sp = runCatching { searchSpotifyList(q) }.getOrDefault(emptyList())
-        if (sp.isNotEmpty()) return sp
-        val out = ArrayList<GatewayClient.Song>()
-        val seen = HashSet<String>()
-        fun addAll(list: List<GatewayClient.Song>) {
-            for (s in list) if (seen.add(songKey(s))) out.add(s)
-        }
-        // v276: iTunes fallback removed with the provider — JioSaavn only.
-        addAll(runCatching { searchSaavnList(q) }.getOrDefault(emptyList()))
-        return out
-    }
-
-    private fun songKey(s: GatewayClient.Song) = normTitle(s.title) + "|" + normTitle(s.artist)
-
-    // ---------- Spotify (search only; audio resolved separately) ----------
-    // v162: the ONLY route is the free anonymous one below — no login,
-    // no user keys (the Client Credentials path was removed).
-    private fun searchSpotifyList(q: String): List<GatewayClient.Song> {
-        // v191: same 30-row page-1-only cap — paginate with offset.
-        // Spotify rows carry no audio URL, so dedupe is title+artist+duration.
-        val out = ArrayList<GatewayClient.Song>()
-        val seen = HashSet<String>()
-        for (page in 0 until MAX_SEARCH_PAGES) {
-            val rows = runCatching { spotifyAnonSearchPage(q, page * SEARCH_PAGE_SIZE) }.getOrDefault(emptyList())
-            for (s in rows) if (seen.add(songKey(s) + "|" + s.durationSec)) out.add(s)
-            if (rows.size < SEARCH_PAGE_SIZE) break
-        }
-        return out
-    }
-
-    // The Web API search parse path for the anonymous token.
-    private fun spotifySearchWithToken(token: String, q: String, offset: Int = 0): List<GatewayClient.Song> {
-        val url = Env.SPOTIFY_SEARCH_API + "?q=" + enc(q) + "&type=track&limit=" + SEARCH_PAGE_SIZE + "&offset=" + offset
-        val data = JSONObject(httpText(url, headers = mapOf("Authorization" to "Bearer $token")))
-        val items = data.optJSONObject("tracks")?.optJSONArray("items") ?: return emptyList()
-        val out = ArrayList<GatewayClient.Song>()
-        for (i in 0 until items.length()) {
-            val it = items.optJSONObject(i) ?: continue
-            val artists = it.optJSONArray("artists")
-            val artist = if (artists != null) (0 until artists.length())
-                .mapNotNull { j -> artists.optJSONObject(j)?.optString("name") }.joinToString(", ") else ""
-            val images = it.optJSONObject("album")?.optJSONArray("images")
-            var image: String? = null
-            var bestW = -1
-            if (images != null) for (j in 0 until images.length()) {
-                val im = images.optJSONObject(j) ?: continue
-                if (im.optInt("width", 0) >= bestW) { bestW = im.optInt("width", 0); image = im.optString("url") }
-            }
-            // url intentionally blank: Spotify serves no audio file. The
-            // picker resolves one via resolveSpotifyAudio() before the
-            // song can be previewed or applied.
-            out.add(GatewayClient.Song(
-                it.optString("name"),
-                artist,
-                image?.ifEmpty { null },
-                "",
-                (it.optLong("duration_ms", 0L) / 1000L).toInt()))
-        }
-        return out
-    }
-
-    // ---------- Spotify free (anonymous) route ----------
-    // UNOFFICIAL / FRAGILE (v160): the web player's classic token
-    // endpoints are walled off (open.spotify.com/get_access_token → 403,
-    // /api/token → 400 "not permitted under the Spotify Developer
-    // Terms"), but the public embed player page still ships an anonymous
-    // accessToken + its expiry timestamp in the page JSON — read it from
-    // there and call the same Web API search. Spotify can change or
-    // close this at any time; if it breaks, the Spotify tab surfaces
-    // the real error (v161).
-    //
-    // v161 live re-verification (2026-10-23), from evidence not memory:
-    // - Token extraction works with desktop, mobile AND no User-Agent
-    //   (HTTP 200, token + expiry in the page, all variants). The
-    //   open.spotify.com MAIN page carries NO accessToken — the embed
-    //   page is the only working source.
-    // - The fragile point is the SEARCH quota, not the token: from an
-    //   exhausted IP, /v1/search answers HTTP 429 QUOTA_EXCEEDED with
-    //   Retry-After ≈ 75142 s (~21 h). Fresh tokens and different
-    //   embed track ids do NOT help — the quota is per-IP (a carrier
-    //   NAT address is shared with thousands of other users, so on a
-    //   phone this route can be exhausted around the clock; the v160
-    //   one-time pass was a fresh-IP window). A 429 therefore becomes
-    //   a clear message + a cool-down instead of silent retries.
-    // - httpText audit: the headers map is applied AFTER the default
-    //   User-Agent, so the desktop UA below verifiably wins for the
-    //   embed request (setRequestProperty replaces); Accept-Encoding
-    //   is never set manually, so HttpURLConnection's transparent
-    //   gzip decoding stays active. Both were already correct.
-    @Volatile private var spAnonToken: String = ""
-    @Volatile private var spAnonExpMs: Long = 0L
-    @Volatile private var spAnonQuotaUntilMs: Long = 0L
-
-    private fun spotifyAnonSearchPage(q: String, offset: Int): List<GatewayClient.Song> {
-        if (System.currentTimeMillis() < spAnonQuotaUntilMs)
-            throw java.io.IOException("Spotify free search is rate-limited (HTTP 429) — try again later, or use the JioSaavn tab")
-        try {
-            return spotifySearchWithToken(spotifyAnonToken(), q, offset)
-        } catch (e: java.io.IOException) {
-            when {
-                e.message?.startsWith("HTTP 429") == true -> {
-                    // Shared anonymous quota exhausted for this IP
-                    // (Retry-After is measured in HOURS — retrying now
-                    // is pointless). Cool down and say so plainly.
-                    spAnonQuotaUntilMs = System.currentTimeMillis() + 10 * 60_000L
-                    throw java.io.IOException("Spotify free search is rate-limited (HTTP 429) — try again later, or use the JioSaavn tab")
-                }
-                e.message?.startsWith("HTTP 401") == true -> {
-                    // cached token rejected → drop it, refetch once, retry once
-                    synchronized(this) { spAnonToken = ""; spAnonExpMs = 0L }
-                    return spotifySearchWithToken(spotifyAnonToken(), q, offset)
-                }
-                else -> throw e
-            }
-        }
-    }
-
-    private fun spotifyAnonToken(): String {
-        val now = System.currentTimeMillis()
-        if (spAnonToken.isNotBlank() && now < spAnonExpMs) return spAnonToken
-        synchronized(this) {
-            val t2 = System.currentTimeMillis()
-            if (spAnonToken.isNotBlank() && t2 < spAnonExpMs) return spAnonToken
-            // The embed page is a desktop web-player surface — use the
-            // desktop browser UA the live verification used (it replaces
-            // httpText's default UA via the headers map).
-            val html = try {
-                httpText(Env.SPOTIFY_EMBED_TRACK,
-                    headers = mapOf("User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"))
-            } catch (e: java.io.IOException) {
-                throw java.io.IOException("Spotify token fetch failed — " + (e.message ?: "network error"))
-            }
-            val tok = Regex("""\\?"accessToken\\?"\s*:\s*\\?"([^"\\]+)""").find(html)?.groupValues?.get(1)
-                ?: throw java.io.IOException("Spotify token not found in the embed page — Spotify may have changed it")
-            val exp = Regex("""\\?"accessTokenExpirationTimestampMs\\?"\s*:\s*(\d+)""").find(html)?.groupValues?.get(1)?.toLongOrNull()
-            spAnonToken = tok
-            spAnonExpMs = when {
-                exp != null && exp > t2 + 60_000L -> exp - 60_000L   // honour the page's expiry, 60 s safety margin
-                exp != null && exp > t2 -> exp
-                else -> t2 + 30 * 60_000L                            // no usable expiry published → assume 30 min
-            }
-        }
-        return spAnonToken
-    }
-
-    /**
-     * A picked Spotify track → a Song with real audio: best JioSaavn
-     * match (same base title, closest duration), else null (picker
-     * toasts). v276: the iTunes-preview fallback is gone with iTunes.
-     */
-    suspend fun resolveSpotifyAudio(ctx: Context, song: GatewayClient.Song): GatewayClient.Song? =
-        withContext(Dispatchers.IO) {
-            try {
-                val q = (song.title + " " + song.artist).trim()
-                val saavn = runCatching { searchSaavnList(q) }.getOrDefault(emptyList())
-                val best = pickMatch(song, saavn)
-                if (best != null) return@withContext song.copy(
-                    url = best.url,
-                    durationSec = if (best.durationSec > 0) best.durationSec else song.durationSec)
-                null
-            } catch (e: Exception) { null }
-        }
-
-    /**
-     * iTunes rows carry only the 30 s preview URL — on APPLY, the
-     * same JioSaavn matcher used for Spotify finds the full-length song
-     * (v160). Null = no match; the caller then falls back to the row's
-     * own preview URL (the pre-v160 behavior).
+     * Catalog rows carry no full audio — on APPLY, the JioSaavn
+     * matcher finds the full-length song. Null = no match.
      */
     suspend fun resolveFullAudio(ctx: Context, song: GatewayClient.Song): GatewayClient.Song? =
         withContext(Dispatchers.IO) {

@@ -1,6 +1,7 @@
 package ayx.whatsapp
 
 import android.content.Context
+import android.telephony.TelephonyManager
 import android.util.Base64
 import android.util.Log
 import android.util.Xml
@@ -161,6 +162,7 @@ object YouTubeMusicClient {
         ),
     )
 
+    @Volatile private var appContext: Context? = null
     @Volatile private var authInitialized = false
     @Volatile private var authCookie: String = ""
     @Volatile private var authVisitorData: String = ""
@@ -200,6 +202,7 @@ object YouTubeMusicClient {
 
     @Synchronized
     fun init(ctx: Context) {
+        appContext = ctx.applicationContext
         if (authInitialized) return
         val prefs = ctx.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         authCookie = prefs.getString("cookie", "") ?: ""
@@ -316,8 +319,49 @@ object YouTubeMusicClient {
         return null
     }
 
-    private fun currentCountry(): String =
-        Locale.getDefault().country.uppercase(Locale.US).takeIf { it.length == 2 } ?: "IN"
+    // User jis country se hai usi ka feed: SIM/network country pehle,
+    // fir device locale country. Hardcoded India nahi — pata na chale
+    // to gl bhejte hi nahi, account/IP se YT khud decide karega.
+    private fun currentCountry(): String {
+        val ctx = appContext
+        if (ctx != null) {
+            runCatching {
+                val tm = ctx.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager
+                val sim = tm?.simCountryIso?.uppercase(Locale.US).orEmpty()
+                if (sim.length == 2) return sim
+                val net = tm?.networkCountryIso?.uppercase(Locale.US).orEmpty()
+                if (net.length == 2) return net
+            }
+            runCatching {
+                val locales = ctx.resources.configuration.locales
+                for (i in 0 until locales.size()) {
+                    val c = locales[i].country.uppercase(Locale.US)
+                    if (c.length == 2) return c
+                }
+            }
+        }
+        return Locale.getDefault().country.uppercase(Locale.US).takeIf { it.length == 2 } ?: ""
+    }
+
+    private fun currentLanguage(): String {
+        val ctx = appContext
+        if (ctx != null) {
+            runCatching {
+                val locales = ctx.resources.configuration.locales
+                if (locales.size() > 0) {
+                    val lang = locales[0].language.lowercase(Locale.US)
+                    if (lang.length in 2..3) return lang
+                }
+            }
+        }
+        return Locale.getDefault().language.lowercase(Locale.US).takeIf { it.length in 2..3 } ?: "en"
+    }
+
+    private fun acceptLanguage(): String {
+        val lang = currentLanguage()
+        val country = currentCountry()
+        return if (country.isNotEmpty()) "$lang-$country,$lang;q=0.9,en;q=0.8" else "$lang,en;q=0.8"
+    }
 
     private fun extractCookieValue(cookieHeader: String, name: String): String? {
         if (cookieHeader.isBlank()) return null
@@ -365,7 +409,7 @@ object YouTubeMusicClient {
             val resolved = if (fromSw.isNotEmpty()) fromSw else runCatching {
                 val html = httpGetString(
                     url = "https://music.youtube.com/",
-                    headers = mapOf("User-Agent" to USER_AGENT_WEB, "Accept-Language" to "en-US,en;q=0.9"),
+                    headers = mapOf("User-Agent" to USER_AGENT_WEB, "Accept-Language" to acceptLanguage()),
                 )
                 val quoted = quotedVisitorRegex.find(html)?.groupValues?.getOrNull(1)
                     ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
@@ -424,7 +468,11 @@ object YouTubeMusicClient {
     }
 
     /**
-     * Loads trending YouTube Music tracks via FEmusic_explore (or popular hits fallback).
+     * Feed songs: login hai to user ka APNA home feed (FEmusic_home —
+     * uske country/account ke hisab se), fir explore se supplement.
+     * Pehle sirf explore ke 25 gaane aate the, feed song aata hi nahi
+     * tha. Ab continuation page by page pura feed load hota hai,
+     * koi take() cap nahi.
      */
     suspend fun getTrending(ctx: Context? = null): List<GatewayClient.Song> = withContext(Dispatchers.IO) {
         if (ctx != null) init(ctx)
@@ -439,40 +487,27 @@ object YouTubeMusicClient {
                 return@withLock cachedTrending
             }
             val collected = LinkedHashMap<String, GatewayClient.Song>()
-            runCatching {
-                val visitor = getVisitorData()
-                val body = JSONObject().apply {
-                    put("context", webRemixContextJson(visitor))
-                    put("browseId", "FEmusic_explore")
+            fun addAll(items: List<GatewayClient.Song>) {
+                items.forEach { song ->
+                    if (song.videoId.isNotBlank()) collected.putIfAbsent(song.videoId, song)
                 }
-                val res = postJson(
-                    url = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false",
-                    body = body,
-                    headers = webRemixHeaders(visitor),
-                )
-                val explored = ArrayList<GatewayClient.Song>()
-                collectSongsRecursive(res, explored)
-                explored.forEach { song ->
-                    val id = song.videoId
-                    if (id.isNotBlank() && !collected.containsKey(id)) {
-                        collected[id] = song
-                    }
-                }
-            }.onFailure {
-                Log.w("YTM", "explore failed: ${it.message}")
             }
+            // 1) Apna feed (login pe personal, country account/device se)
+            if (authCookie.isNotEmpty()) {
+                runCatching { browsePagedSongs("FEmusic_home", maxPages = 30) }
+                    .onSuccess { addAll(it) }
+                    .onFailure { Log.w("YTM", "home feed failed: ${it.message}") }
+            }
+            // 2) Explore — feed ke sath supplement, akele bhi chalega
+            runCatching { browsePagedSongs("FEmusic_explore", maxPages = 30) }
+                .onSuccess { addAll(it) }
+                .onFailure { Log.w("YTM", "explore failed: ${it.message}") }
 
             if (collected.size < 12) {
-                val extra = executeSearch("top trending songs", SONGS_SEARCH_PARAMS).first
-                extra.forEach { song ->
-                    val id = song.videoId
-                    if (id.isNotBlank() && !collected.containsKey(id)) {
-                        collected[id] = song
-                    }
-                }
+                addAll(executeSearch("top trending songs", SONGS_SEARCH_PARAMS).first)
             }
 
-            val result = collected.values.take(25)
+            val result = collected.values.toList()
             if (result.isNotEmpty()) {
                 cachedTrending = result
                 trendingFetchedAt = System.currentTimeMillis()
@@ -497,12 +532,12 @@ object YouTubeMusicClient {
                 if (!forceRefresh && cachedLikedSongs.isNotEmpty() && recheck - likedFetchedAt < LIBRARY_TTL_MS) {
                     return@withLock cachedLikedSongs to ""
                 }
-                val res = runCatching { browsePagedSongs("FEmusic_liked_videos", maxPages = 5) }
+                val res = runCatching { browsePagedSongs("FEmusic_liked_videos", maxPages = 200) }
                 val primaryList = res.getOrDefault(emptyList())
                 val finalList = if (primaryList.isNotEmpty()) {
                     primaryList
                 } else {
-                    runCatching { browsePagedSongs("VLLM", maxPages = 5) }.getOrDefault(emptyList())
+                    runCatching { browsePagedSongs("VLLM", maxPages = 200) }.getOrDefault(emptyList())
                 }
                 if (finalList.isNotEmpty()) {
                     cachedLikedSongs = finalList
@@ -538,7 +573,7 @@ object YouTubeMusicClient {
                 var lastErr = ""
 
                 // 1) Recent listening history
-                runCatching { browsePagedSongs("FEmusic_history", maxPages = 2) }
+                runCatching { browsePagedSongs("FEmusic_history", maxPages = 50) }
                     .onSuccess { items -> items.forEach { if (it.videoId.isNotBlank()) collected.putIfAbsent(it.videoId, it) } }
                     .onFailure { lastErr = it.message ?: "history failed"; Log.w("YTM", "history failed: $lastErr") }
 
@@ -580,11 +615,11 @@ object YouTubeMusicClient {
                 val found = LinkedHashMap<String, YtmPlaylist>()
                 var lastErr = ""
                 for (browseId in listOf("FEmusic_liked_playlists", "FEmusic_library_landing")) {
-                    val res = runCatching { browseJson(browseId) }
+                    // Continuation page by page — saari playlists, pehle
+                    // page pe rukna nahi.
+                    val res = runCatching { browsePagedPlaylists(browseId) }
                     if (res.isSuccess) {
-                        val list = ArrayList<YtmPlaylist>()
-                        collectPlaylistsRecursive(res.getOrThrow(), list)
-                        list.forEach { pl ->
+                        res.getOrThrow().forEach { pl ->
                             if (!pl.id.equals("VLSE", true) && !pl.id.equals("SE", true) && !pl.id.equals("VLLM", true)) {
                                 found.putIfAbsent(pl.id, pl)
                             }
@@ -623,7 +658,7 @@ object YouTubeMusicClient {
         if (!forceRefresh) {
             playlistTracksCache[normId]?.takeIf { it.isNotEmpty() }?.let { return@withContext it to "" }
         }
-        val res = runCatching { browsePagedSongs(normId, maxPages = 6) }
+        val res = runCatching { browsePagedSongs(normId, maxPages = 200) }
         if (res.isSuccess) {
             val tracks = res.getOrDefault(emptyList())
             if (tracks.isNotEmpty()) playlistTracksCache[normId] = tracks
@@ -676,13 +711,31 @@ object YouTubeMusicClient {
             val nextRoot = runCatching { browseJson(null, cont) }.getOrNull() ?: break
             val nextBatch = ArrayList<GatewayClient.Song>()
             collectSongsRecursive(nextRoot, nextBatch)
-            var added = 0
             nextBatch.forEach {
-                if (it.videoId.isNotBlank() && collected.putIfAbsent(it.videoId, it) == null) added++
+                if (it.videoId.isNotBlank()) collected.putIfAbsent(it.videoId, it)
             }
-            if (added == 0) break
+            // Duplicate-only page pe rukna nahi — agli continuation page
+            // pe naye gaane ho sakte hain (liked 1500+ wala case).
             cont = findContinuationToken(nextRoot)
             page++
+        }
+        return collected.values.toList()
+    }
+
+    private suspend fun browsePagedPlaylists(browseId: String, maxPages: Int = 50): List<YtmPlaylist> {
+        val collected = LinkedHashMap<String, YtmPlaylist>()
+        val seenTokens = HashSet<String>()
+        var root = browseJson(browseId, null)
+        var page = 0
+        while (true) {
+            val batch = ArrayList<YtmPlaylist>()
+            collectPlaylistsRecursive(root, batch)
+            batch.forEach { collected.putIfAbsent(it.id, it) }
+            page++
+            if (page >= maxPages) break
+            val cont = findContinuationToken(root) ?: break
+            if (!seenTokens.add(cont)) break
+            root = runCatching { browseJson(null, cont) }.getOrNull() ?: break
         }
         return collected.values.toList()
     }
@@ -900,8 +953,8 @@ object YouTubeMusicClient {
                 put("deviceModel", profile.deviceModel)
                 if (profile.androidSdkVersion != null) put("androidSdkVersion", profile.androidSdkVersion)
                 if (profile.platform != null) put("platform", profile.platform)
-                put("hl", "en")
-                put("gl", gl)
+                put("hl", currentLanguage())
+                if (gl.isNotEmpty()) put("gl", gl)
                 if (effVisitor.isNotEmpty()) put("visitorData", effVisitor)
             }
             val contextObj = JSONObject().put("client", clientObj)
@@ -931,6 +984,7 @@ object YouTubeMusicClient {
                     put("Origin", "https://music.youtube.com")
                     put("X-Origin", "https://music.youtube.com")
                     put("Referer", "https://music.youtube.com/")
+        put("Accept-Language", acceptLanguage())
                     buildSapisidAuthHeader(authCookie)?.let { put("Authorization", it) }
                     put("X-Goog-AuthUser", authUserIdx)
                 }
@@ -1203,8 +1257,8 @@ object YouTubeMusicClient {
                 put("osName", "Android")
                 put("osVersion", "14")
                 put("androidSdkVersion", "34")
-                put("hl", "en")
-                put("gl", gl)
+                put("hl", currentLanguage())
+                if (gl.isNotEmpty()) put("gl", gl)
                 if (visitor.isNotEmpty()) put("visitorData", visitor)
             }
             val browseBody = JSONObject().apply {
@@ -1599,6 +1653,12 @@ object YouTubeMusicClient {
                     parseTwoRowItem(r)?.let(out::add)
                     return
                 }
+                node.optJSONObject("musicCardShelfRenderer")?.let { card ->
+                    parseCardShelf(card)?.let(out::add)
+                    // card ke andar ke rows bhi lo, sirf header nahi
+                    card.optJSONArray("contents")?.let { collectSongsRecursive(it, out) }
+                    return
+                }
                 val keys = node.keys()
                 while (keys.hasNext()) {
                     collectSongsRecursive(node.opt(keys.next()), out)
@@ -1831,8 +1891,9 @@ object YouTubeMusicClient {
         val client = JSONObject().apply {
             put("clientName", "WEB_REMIX")
             put("clientVersion", WEB_REMIX_VERSION)
-            put("hl", "en")
-            put("gl", currentCountry())
+            put("hl", currentLanguage())
+            val gl = currentCountry()
+            if (gl.isNotEmpty()) put("gl", gl)
             if (visitorData.isNotEmpty()) put("visitorData", visitorData)
         }
         return JSONObject().apply {

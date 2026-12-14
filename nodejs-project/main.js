@@ -692,11 +692,24 @@ const CHATS_FILE = path.join(DATA_DIR, 'chats.json')
 // Cleared on logout / cleardata.
 const INITIAL_SYNC_FILE = path.join(DATA_DIR, 'initial-sync.json')
 let initialSyncDone = false
+let initialSyncMe = ''
 function loadInitialSyncFlag() {
-  try { initialSyncDone = !!JSON.parse(fs.readFileSync(INITIAL_SYNC_FILE, 'utf8')).done } catch (_) { initialSyncDone = false }
+  try { const o = JSON.parse(fs.readFileSync(INITIAL_SYNC_FILE, 'utf8')); initialSyncDone = !!o.done; initialSyncMe = String(o.me || '') } catch (_) { initialSyncDone = false; initialSyncMe = '' }
 }
 function saveInitialSyncFlag() {
-  try { fs.writeFileSync(INITIAL_SYNC_FILE, JSON.stringify({ done: true })) } catch (_) {}
+  try { fs.writeFileSync(INITIAL_SYNC_FILE, JSON.stringify({ done: initialSyncDone, me: initialSyncMe })) } catch (_) {}
+}
+// Naya pairing (alag number/creds) pe purana flag history ko "ho gaya"
+// maan leta tha — identity badalte hi flag reset, taaki QR login ke baad
+// full history sync dobara apply ho.
+function notePairedIdentity(meId) {
+  const me = baseJid(meId || '')
+  if (!me) return
+  if (initialSyncMe && initialSyncMe !== me) {
+    initialSyncDone = false
+    log('initial-sync reset: paired identity changed')
+  }
+  if (initialSyncMe !== me) { initialSyncMe = me; saveInitialSyncFlag() }
 }
 const chatMap = new Map()
 function loadChats() {
@@ -706,9 +719,13 @@ function loadChats() {
   } catch (_) {}
 }
 let _chatsTimer = null
+function saveChatsNow() {
+  if (_chatsTimer) { clearTimeout(_chatsTimer); _chatsTimer = null }
+  try { fs.writeFileSync(CHATS_FILE, JSON.stringify([...chatMap.values()])) } catch (e) { log('saveChats err', e?.message) }
+}
 function saveChatsDebounced() {
   if (_chatsTimer) return
-  _chatsTimer = setTimeout(() => { _chatsTimer = null; try { fs.writeFileSync(CHATS_FILE, JSON.stringify([...chatMap.values()])) } catch (_) {} }, 1500)
+  _chatsTimer = setTimeout(() => { _chatsTimer = null; saveChatsNow() }, 1500)
 }
 function touchChat(jid, f) {
   if (!jid || jid === 'status@broadcast') return
@@ -750,10 +767,10 @@ function applyBaileysChat(c) {
   if (!c || !c.id) return
   const jid = canon(typeof c.id === 'string' ? c.id : String(c.id))
   if (!jid || jid === 'status@broadcast') return
-  const ts = c.conversationTimestamp ? Number(c.conversationTimestamp) * 1000 : (c.timestamp ? Number(c.timestamp) * 1000 : 0)
+  const ts = (c.conversationTimestamp || c.timestamp) ? tsMs(c.conversationTimestamp || c.timestamp) : 0
   const nm = jid.endsWith('@g.us') ? String(c.name || '').trim()
-    : displayName(c.displayName, c.verifiedName, c.name, c.username, nameOf(jid))
-  const vn = jid.endsWith('@g.us') ? '' : displayName(c.verifiedName)
+    : displayName(c.displayName, c.verifiedName, c.verifiedBizName, c.name, c.username, nameOf(jid))
+  const vn = jid.endsWith('@g.us') ? '' : displayName(c.verifiedName, c.verifiedBizName)
   // Last-message key = on-demand history anchor. Local chat khali ho
   // (ek bhi message nahi) to bhi WhatsApp se history mang sakte hain.
   const lk = (c.lastMessage && c.lastMessage.key) || (Array.isArray(c.messages) && c.messages[0] && ((c.messages[0].message && c.messages[0].message.key) || c.messages[0].key)) || null
@@ -931,13 +948,17 @@ let saveMsgTimer = null
 let nameStore = {}
 try { nameStore = JSON.parse(fs.readFileSync(NAMES_FILE, 'utf8')) } catch (_) { nameStore = {} }
 let _namesTimer = null
+function saveNamesNow() {
+  if (_namesTimer) { clearTimeout(_namesTimer); _namesTimer = null }
+  try { fs.writeFileSync(NAMES_FILE, JSON.stringify(nameStore)) } catch (e) { log('saveNames err', e?.message) }
+}
 function saveNamesDebounced() {
   if (_namesTimer) return
-  _namesTimer = setTimeout(() => { _namesTimer = null; try { fs.writeFileSync(NAMES_FILE, JSON.stringify(nameStore)) } catch (_) {} }, 1500)
+  _namesTimer = setTimeout(() => { _namesTimer = null; saveNamesNow() }, 1500)
 }
 function rememberName(jid, name) {
-  const s = name ? String(name).trim() : ''
-  if (!jid || !s || s === '~') return
+  const s = displayName(name)
+  if (!jid || !s) return
   const kj = canon(baseJid(jid)) || baseJid(jid)
   if (!kj) return
   if (nameStore[kj] !== s) {
@@ -1012,13 +1033,14 @@ async function fetchGroupSubject(jid) {
   return p
 }
 
+function saveMessagesNow() {
+  if (saveMsgTimer) { clearTimeout(saveMsgTimer); saveMsgTimer = null }
+  try { fs.writeFileSync(MESSAGES_FILE, JSON.stringify(msgLog.slice(0, MSGLOG_CAP))) }
+  catch (e) { log('saveMsg err', e?.message) }
+}
 function saveMessagesDebounced() {
   if (saveMsgTimer) return
-  saveMsgTimer = setTimeout(() => {
-    saveMsgTimer = null
-    try { fs.writeFileSync(MESSAGES_FILE, JSON.stringify(msgLog.slice(0, MSGLOG_CAP))) }
-    catch (e) { log('saveMsg err', e?.message) }
-  }, 2000)
+  saveMsgTimer = setTimeout(() => { saveMsgTimer = null; saveMessagesNow() }, 2000)
 }
 function loadMessages() {
   try {
@@ -1244,8 +1266,10 @@ function extractText(m) {
 function displayName(...candidates) {
   for (const value of candidates) {
     if (typeof value !== 'string') continue
-    const s = value.trim()
-    if (!s || s === '~' || /^(unknown( contact)?|group)$/i.test(s)) continue
+    // WhatsApp pushnames arrive as "~JioMart" — the ~ is a marker, not
+    // part of the name. Strip it so business names show clean.
+    const s = value.trim().replace(/^~+\s*/, '').trim()
+    if (!s || /^(unknown( contact)?|group)$/i.test(s)) continue
     if (/^[+\d ().-]+$/.test(s) && s.replace(/\D/g, '').length >= 6) continue
     if (/^[\d:.-]+@(s\.whatsapp\.net|lid)$/.test(s)) continue
     return s
@@ -2342,6 +2366,8 @@ function handleConnUpdate(u) {
     // v8.58: subscribe presence for recent 1:1 chats right away so the
     // online/last-seen/typing indicators refill without waiting for polls.
     setTimeout(() => { subscribeRecentPresence(40).catch(() => {}) }, 1500)
+    notePairedIdentity(status.me)
+    setTimeout(queueEmptyChatHistoryFetch, 6000)
   }
 
   if (connection === 'close') {
@@ -2792,7 +2818,9 @@ async function handleMessagesBatch({ messages, type }) {
         await ingestStatusMessage(msg)
         continue
       }
-      const ts = msg.messageTimestamp ? Number(msg.messageTimestamp) * 1000 : Date.now()
+      // Long object timestamp pe Number() NaN deta tha — live path wala
+      // tsMs() hi use karo (Long/low-high/string sab handle).
+      const ts = tsMs(msg.messageTimestamp)
       const nameTarget = (chatJid && String(chatJid).endsWith('@g.us') && sender) ? sender : chatJid
       const altJid = canon(msg.key.remoteJidAlt || msg.key.senderPn || '') || ''
       const entry = { chat: chatJid, name: resolveName(msg, nameTarget), sender, alt: (altJid && altJid !== chatJid) ? altJid : '', fromMe, text: extractText(msg.message), buttons: extractButtons(msg.message), ts, id }
@@ -3125,19 +3153,78 @@ function historyMediaMeta(msg, entry) {
 // Payload pura lo: chats array (puri chat list) pehle ignore hoti thi,
 // isliye kuch chats missing rehte the. progress/isLatest track hota hai,
 // initial-sync flag sirf sync complete hone pe set hota hai.
+// Khali chats (chat row hai, ek bhi local message nahi) ke liye anchor
+// se proactively history fetch — chat open kiye bina list bhar jaye.
+// Throttled sequential queue, per-chat retry gap, lid/pn alias retry,
+// fail log hota hai (silent nahi).
+const _emptyFetchQueue = []
+const _emptyFetchQueued = new Set()
+const _emptyFetchAt = new Map()
+let _emptyFetchRunning = false
+async function fetchHistoryWithAlias(chatJid, anchor, count) {
+  const variants = [...new Set([anchor.chat, chatJid, canon(chatJid), pnToLid.get(canon(chatJid)), lidToPn.get(baseJid(chatJid))].filter(Boolean))]
+  let lastErr = null
+  for (const remoteJid of variants) {
+    try {
+      await sock.fetchMessageHistory(count, {
+        remoteJid, id: anchor.id, fromMe: !!anchor.fromMe,
+        ...(anchor.sender ? { participant: anchor.sender } : {}),
+      }, anchor.ts || Date.now())
+      return true
+    } catch (e) { lastErr = e; log('history fetch fail', remoteJid, e?.message || e) }
+  }
+  if (lastErr) log('history fetch gave up', chatJid, lastErr?.message || lastErr)
+  return false
+}
+function queueEmptyChatHistoryFetch() {
+  try {
+    if (!sock || status.connection !== 'open' || typeof sock.fetchMessageHistory !== 'function') return
+    const have = new Set()
+    for (const e of msgLog) if (e && e.chat) have.add(e.chat)
+    const now = Date.now()
+    for (const row of chatMap.values()) {
+      if (!row || !row.jid || row.jid === 'status@broadcast') continue
+      const aliases = [row.jid, canon(row.jid), pnToLid.get(row.jid), lidToPn.get(row.jid)].filter(Boolean)
+      if (aliases.some(a => have.has(a))) continue
+      const lk = row.lastKey
+      if (!lk || !lk.id) continue
+      if (_emptyFetchQueued.has(row.jid)) continue
+      if (now - (_emptyFetchAt.get(row.jid) || 0) < 10 * 60 * 1000) continue
+      _emptyFetchQueued.add(row.jid)
+      _emptyFetchQueue.push({ jid: row.jid, anchor: { chat: lk.remoteJid || row.jid, id: lk.id, fromMe: !!lk.fromMe, sender: lk.participant || '', ts: lk.ts || 0 } })
+    }
+    if (_emptyFetchQueue.length) log('empty-chat history queue', _emptyFetchQueue.length)
+    if (_emptyFetchRunning) return
+    _emptyFetchRunning = true
+    ;(async () => {
+      try {
+        while (_emptyFetchQueue.length) {
+          if (!sock || status.connection !== 'open') break
+          const item = _emptyFetchQueue.shift()
+          _emptyFetchQueued.delete(item.jid)
+          _emptyFetchAt.set(item.jid, Date.now())
+          await fetchHistoryWithAlias(item.jid, item.anchor, 500)
+          await new Promise(r => setTimeout(r, 700))
+        }
+      } catch (e) { log('empty-chat fetch queue err', e?.message) }
+      _emptyFetchRunning = false
+    })()
+  } catch (e) { log('queueEmptyChatHistoryFetch err', e?.message) }
+}
+
 async function handleHistory(payload) {
   const { messages, contacts: cts, chats, isLatest, progress, syncType } = payload || {}
   if (cts) for (const c of cts) upsertGatewayContact(c)
   let chatRows = 0
   if (Array.isArray(chats)) for (const c of chats) { try { applyBaileysChat(c); chatRows++ } catch (_) {} }
-  let n = 0, enriched = 0
+  let n = 0, enriched = 0, skipped = 0
   for (const msg of messages || []) {
     try {
-      if (!msg.message || !msg.key) continue
+      if (!msg.message || !msg.key) { skipped++; continue }
       msg.message = unwrapInner(msg.message) || msg.message
       learnLid(msg.key.remoteJid, msg.key.remoteJidAlt); learnLid(msg.key.participant, msg.key.participantAlt)
       const from0 = msg.key.remoteJid
-      if (!from0) continue
+      if (!from0) { skipped++; continue }
       const from = from0 === 'status@broadcast' ? from0 : canon(from0)
       if (from === 'status@broadcast') {
         await ingestStatusMessage(msg)
@@ -3158,7 +3245,14 @@ async function handleHistory(payload) {
         if (old && old.media) storeRawPersist(msg.key.id, msg.key, msg.message)
         else if (msg.key.id) storeRaw(msg.key.id, msg.key, msg.message)
         if (changed) enriched++
-        if (msg.verifiedBizName && !fromMe) resolveName(msg, from.endsWith('@g.us') ? msg.key.participant : from)
+        // Dedupe path pe bhi verified business name / pushname seekho —
+        // pehle sirf verifiedBizName wale pe hota tha, khali business
+        // chat number hi dikhata rehta tha.
+        if (!fromMe) {
+          const nm = resolveName(msg, from.endsWith('@g.us') ? msg.key.participant : from)
+          if (nm && old && !displayName(old.name)) { old.name = nm; enriched++ }
+        }
+        skipped++
         continue
       }
       const nameTarget = (from && String(from).endsWith('@g.us') && sender) ? sender : from
@@ -3168,7 +3262,7 @@ async function handleHistory(payload) {
       // same blank/internal guard as live ingest: protocol/system entries
       // in history (esp. self-chat app-state sync) must not become empty
       // pills. Captionless media keeps its entry (media meta present).
-      if (!entry.text && !(entry.buttons && entry.buttons.length) && !hasMedia) continue
+      if (!entry.text && !(entry.buttons && entry.buttons.length) && !hasMedia) { skipped++; continue }
       if (from && String(from).endsWith('@g.us')) entry.chatName = cachedGroupSubject(from)
       if (fromMe) entry.status = (typeof msg.status === 'number' ? msg.status : 0)
       if (msg.key.id) {
@@ -3189,22 +3283,23 @@ async function handleHistory(payload) {
         ...(entry.chatName ? { chatName: entry.chatName } : {}),
       })
       n++
-    } catch (_) {}
+    } catch (e) { skipped++; log('history msg skip', e?.message) }
   }
   if (n > 0 || enriched > 0) {
     msgLog.sort((a, b) => b.ts - a.ts)
     if (msgLog.length > MSGLOG_CAP) msgLog = msgLog.slice(0, MSGLOG_CAP)
-    // Persist history too: without this, history-sync messages lived only
-    // in memory and vanished on the next gateway restart.
-    saveMessagesDebounced()
-    _dataRev++
   }
-  if (chatRows > 0) _dataRev++
+  // Har chunk turant persist + dataRev bump — debounced save ke beech
+  // restart ho to chunk gayab ho jata tha, aur dedupe-only chunk pe app
+  // ko refresh ka pata hi nahi chalta tha (QR login pe empty chat).
+  saveMessagesNow(); saveChatsNow(); saveNamesNow()
+  _dataRev++
   // Initial-sync flag sirf sync COMPLETE hone pe (isLatest / progress
   // 100). Pehle pehle chunk pe hi set ho jata tha chahe sync adhura ho.
   const syncComplete = isLatest === true || (typeof progress === 'number' && progress >= 100)
   if (syncComplete && !initialSyncDone) { initialSyncDone = true; saveInitialSyncFlag() }
-  log('history.set added', n, 'enriched', enriched, 'chats', chatRows, 'syncType', syncType, 'progress', progress, 'isLatest', !!isLatest)
+  log('history.set added', n, 'enriched', enriched, 'skipped', skipped, 'chats', chatRows, 'syncType', syncType, 'progress', progress, 'isLatest', !!isLatest)
+  if (syncComplete) setTimeout(queueEmptyChatHistoryFetch, 2000)
 }
 
 // v304: fast Baileys version fetch — 2.5s race (not 8s) + 6h in-process
@@ -3338,6 +3433,9 @@ async function _startSocketInner() {
     // today's messages existed. On-demand per-chat fetch (see /messages)
     // covers older pages for an already-linked session.
     syncFullHistory: true,
+    // Har history message sync karo — default filter kuch types rok
+    // sakta tha, QR login ke baad chats empty reh jate the.
+    shouldSyncHistoryMessage: () => true,
     keepAliveIntervalMs: 15000,   // 15s websocket keepalive so mobile 5G/NAT doesn't idle-drop with 428
     connectTimeoutMs: CONNECT_TIMEOUT_MS,
     defaultQueryTimeoutMs: 60000,
@@ -3411,7 +3509,7 @@ async function _startSocketInner() {
   // Defensive: event names/payloads vary by Baileys version — never crash.
   try { sock.ev.on('chats.set', ({ chats: cs }) => { for (const c of cs || []) applyBaileysChat(c) }) } catch (_) {}
   try { sock.ev.on('chats.upsert', (cs) => { for (const c of cs || []) applyBaileysChat(c) }) } catch (_) {}
-  try { sock.ev.on('chats.update', (cs) => { for (const c of cs || []) { if (c && c.id) { const jid = canon(typeof c.id === 'string' ? c.id : String(c.id)); const nm = c.name ? String(c.name).trim() : ''; const vn = displayName(c.verifiedName); if (jid && jid !== 'status@broadcast') touchChat(jid, { ...(nm && nm !== '~' ? { name: nm } : {}), ...(vn ? { verifiedName: vn } : {}), ...(c.archived != null ? { archived: !!c.archived } : {}), ...(c.mute != null || c.muted != null ? { muted: !!(c.mute ?? c.muted) } : {}), ...(c.unreadCount != null ? { unreadCount: Number(c.unreadCount) || 0 } : {}) }) } } }) } catch (_) {}
+  try { sock.ev.on('chats.update', (cs) => { for (const c of cs || []) { if (c && c.id) { const jid = canon(typeof c.id === 'string' ? c.id : String(c.id)); const vn = displayName(c.verifiedName, c.verifiedBizName); const nm = displayName(c.displayName, vn, c.name); if (jid && jid !== 'status@broadcast') { if (vn || nm) upsertGatewayContact({ id: jid, verifiedName: vn, notify: nm }); touchChat(jid, { ...(nm ? { name: nm } : {}), ...(vn ? { verifiedName: vn } : {}), ...(c.archived != null ? { archived: !!c.archived } : {}), ...(c.mute != null || c.muted != null ? { muted: !!(c.mute ?? c.muted) } : {}), ...(c.unreadCount != null ? { unreadCount: Number(c.unreadCount) || 0 } : {}) }) } } } }) } catch (_) {}
   try { sock.ev.on('chats.delete', (jids) => { for (const j of jids || []) { const jid = canon(typeof j === 'string' ? j : String(j)); if (jid) chatMap.delete(jid) } saveChatsDebounced() }) } catch (_) {}
   sock.ev.on('message-receipt.update', (updates) => {
     if (updates && updates.length) markSocketActive()  // F3: receipts prove the socket is alive
@@ -6103,14 +6201,15 @@ app.post('/ensure-live', async (req, res) => {
 app.get('/messages', (req, res) => {
   // Per-chat pagination for the open chat (ChatDetail "load older"):
   // ?chat=<jid>&before=<ts>&limit=<n> returns that chat's messages older
-  // than `before` (newest-first, max 500). Without ?chat, behaviour is
-  // unchanged (newest 200 across all chats — the 3s poll feed).
+  // than `before` (newest-first, max 2000/page, app pages until exhausted
+  // — 200-400 pe atka hua limit gaya). Without ?chat: newest 2000 across
+  // all chats (poll feed).
   // ?since=<ts> (v307, notification fallback poll): only entries newer
   // than the watermark — a tiny payload instead of the full 200 feed.
   const chat = String(req.query.chat || '')
   if (chat) {
     const before = Number(req.query.before || 0) || Infinity
-    const limit = Math.min(Math.max(Number(req.query.limit || 200) || 200, 1), 500)
+    const limit = Math.min(Math.max(Number(req.query.limit || 2000) || 2000, 1), 2000)
     // Alias-aware: the app may open by phone JID while stored entries are
     // still under the @lid id (or the reverse) — exact match alone made
     // such chats open completely empty.
@@ -6137,17 +6236,17 @@ app.get('/messages', (req, res) => {
       if (anchor && sock && status.connection === 'open' && typeof sock.fetchMessageHistory === 'function'
           && now - (_histFetchAt.get(key) || 0) > 5000) {
         _histFetchAt.set(key, now)
-        sock.fetchMessageHistory(500, {
-          remoteJid: anchor.chat, id: anchor.id, fromMe: !!anchor.fromMe,
-          ...(anchor.sender ? { participant: anchor.sender } : {}),
-        }, anchor.ts || now).catch(() => {})
+        // Alias retry + fail log — pehle silent catch tha, fetch fail
+        // hota to chat empty hi rehta tha bina kisi nishan ke.
+        fetchHistoryWithAlias(chat, { chat: anchor.chat, id: anchor.id, fromMe: !!anchor.fromMe, sender: anchor.sender || '', ts: anchor.ts || now }, 500)
+          .catch(e => log('history fetch err', chat, e?.message))
       }
     }
     return res.json({ items })
   }
   const since = Number(req.query.since || 0) || 0
-  if (since > 0) return res.json({ items: msgLog.filter(m => m && (m.ts || 0) > since).slice(0, 200) })
-  res.json({ items: msgLog.slice(0, 200) })
+  if (since > 0) return res.json({ items: msgLog.filter(m => m && (m.ts || 0) > since) })
+  res.json({ items: msgLog.slice(0, 2000) })
 })
 // FULL CHAT LIST: every chat Baileys knows (1:1 + groups, incl. chats
 // with no messages yet + archived/muted), newest activity first.
@@ -6213,7 +6312,7 @@ app.post('/logout', async (req, res) => {
       msgStore.clear(); rawStore.clear(); deletedList = []; msgLog = []; chatHistory.clear(); dpCache.clear(); presences.clear(); statuses = []
       _outgoingRawIds.length = 0
       chatMap.clear()
-      initialSyncDone = false // v297: logout → next pairing re-does the one bulk history sync
+      initialSyncDone = false; initialSyncMe = '' // v297: logout → next pairing re-does the one bulk history sync
       try { fs.rmSync(MESSAGES_FILE, { force: true }) } catch (_) {}
       try { fs.rmSync(CHATS_FILE, { force: true }) } catch (_) {}
       try { fs.rmSync(INITIAL_SYNC_FILE, { force: true }) } catch (_) {} // v297: logout → next pairing re-does the one bulk history sync

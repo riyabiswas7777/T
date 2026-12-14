@@ -40,8 +40,9 @@ object ContactStore {
     }
 
     private fun usableWa(raw: String?): String? {
-        val s = raw?.trim() ?: return null
-        if (s.isEmpty() || s == "~" || s == "Unknown" || s == "Unknown contact" || s == "Group") return null
+        // "~JioMart" pushname marker saaf — naam hi bache.
+        val s = raw?.trim()?.trimStart('~')?.trim() ?: return null
+        if (s.isEmpty() || s == "Unknown" || s == "Unknown contact" || s == "Group") return null
         val phoneLike = s.all { it.isDigit() || it == '+' || it == ' ' || it == '-' || it == '(' || it == ')' }
         if (phoneLike && s.count { it.isDigit() } >= 6) return null
         return s
