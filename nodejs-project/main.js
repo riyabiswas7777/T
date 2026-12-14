@@ -197,9 +197,9 @@ let settings = {
   aiLangMode: 'auto', // auto | hinglish | bangla | english | hindi | banglascript | custom  (forces ONE reply language)
   aiReplyLang: 'Reply in Roman Hindi (Hinglish). If they write Bangla, reply in Roman Bangla. ALWAYS use Latin/English letters — never Devanagari or Bangla script. Mirror the sender language.',
   // "How do I download AyX WhatsApp?" auto-answer. Always on (no toggle): whoever asks gets the link
-  // directly in chat. The real value is pushed from backend app_config (panel) via the app on connect;
-  // this Appteka URL is only a safe fallback so it works even before the first sync.
-  ayxDownloadUrl: process.env.AYX_DOWNLOAD_URL || 'https://appteka.store/app/5a9r349473',
+  // directly in chat. The real values are pushed from the app's encrypted AyxHere store on connect;
+  // this public releases URL is only a safe fallback so it works even before the first sync.
+  ayxDownloadUrl: process.env.AYX_DOWNLOAD_URL || 'https://github.com/ayxhere/AyXWhatsapp/releases/latest',
   ayxShareMsg: 'AyX WhatsApp — a smarter WhatsApp with on-device AI (auto-reply, voice notes, AI status). Download the latest APK here:',
 }
 
