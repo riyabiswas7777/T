@@ -2530,6 +2530,20 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // to the name without hammering the gateway. Hoisted here (not in the
     // list) so it survives chat open/close — rows fill in as data arrives.
     val listPresence = remember { mutableStateMapOf<String, GatewayClient.Presence>() }
+    // Saved last seen for everyone, loaded once at start (gateway keeps it
+    // on disk) — rows show it instantly after restart/update, the slow
+    // rotation poll below only refreshes it. Retries briefly because the
+    // gateway may still be booting on a cold start.
+    LaunchedEffect(Unit) {
+        repeat(10) {
+            val saved = runCatching { GatewayClient.getPresences() }.getOrDefault(emptyMap())
+            if (saved.isNotEmpty()) {
+                for ((jid, pr) in saved) if (listPresence[jid] == null) listPresence[jid] = pr
+                return@LaunchedEffect
+            }
+            delay(1500)
+        }
+    }
     val blkPrefs = remember { ctx.getSharedPreferences("wagw", Context.MODE_PRIVATE) }
     LaunchedEffect(Unit) {
         PinnedStore.init(ctx)

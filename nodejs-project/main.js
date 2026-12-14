@@ -45,6 +45,7 @@ const STATUS_LIKES_FILE = path.join(DATA_DIR, 'status-likes.json')
 const MY_STATUS_LIKES_FILE = path.join(DATA_DIR, 'my-status-likes.json')
 const STATUS_RAW_FILE = path.join(DATA_DIR, 'status-raw.json')
 const PROFILE_FILE = path.join(DATA_DIR, 'profile.json')
+const PRESENCE_FILE = path.join(DATA_DIR, 'presence.json')
 const AIMEM_FILE = path.join(DATA_DIR, 'aimemory.json')
 // v204: website pairing — custom linked-device name. Stored OUTSIDE AUTH_DIR
 // so the name can be reused across pairing attempts.
@@ -389,6 +390,65 @@ const dpCache = new Map()      // jid -> profile picture url (or null)
 const contacts = new Map()     // jid -> { name, notify }
 const presences = new Map()
 const presenceSubscribed = new Map()   // jid -> last subscribe timestamp (re-subscribes on reconnect or if still empty)
+// Freeze-last-seen fix: contacts' last seen is PERSISTED to disk so it
+// shows instantly after an app restart/update instead of waiting for the
+// server to re-send presence (which it may never do while we stay
+// 'unavailable' for freeze). Loaded once at boot, saved debounced.
+let _presenceSaveTimer = null
+function savePresencesDebounced() {
+  if (_presenceSaveTimer) return
+  _presenceSaveTimer = setTimeout(() => {
+    _presenceSaveTimer = null
+    try {
+      const out = {}
+      for (const [jid, rec] of presences) {
+        if (rec && (rec.lastSeen || rec.presence === 'available')) out[jid] = rec
+      }
+      fs.writeFileSync(PRESENCE_FILE, JSON.stringify(out))
+    } catch (_) {}
+  }, 2000)
+}
+function loadPresences() {
+  try {
+    const o = JSON.parse(fs.readFileSync(PRESENCE_FILE, 'utf8'))
+    for (const [jid, rec] of Object.entries(o || {})) {
+      if (!rec || typeof rec !== 'object') continue
+      // A saved 'available' is stale after a restart: show it as
+      // last seen at the moment we last knew, never as live online.
+      const ls = rec.lastSeen || (rec.updatedAt ? Math.floor(rec.updatedAt / 1000) : null)
+      presences.set(jid, { presence: 'unavailable', lastSeen: ls, updatedAt: rec.updatedAt || 0 })
+    }
+    if (presences.size) log('presence loaded', presences.size, 'contacts')
+  } catch (_) {}
+}
+// While Freeze Last Seen keeps us 'unavailable', WhatsApp's servers stop
+// pushing other contacts' presence updates to us — that is why a live
+// contact showed nothing with freeze ON and appeared when freeze went
+// OFF (we became 'available' again). An incoming message is proof the
+// sender is active right now, so derive their presence from it: fresh
+// message = online, older = last seen at message time. This works in
+// BOTH freeze states and never broadcasts anything about us.
+function noteContactActivity(chatJid, tsMs) {
+  try {
+    const b = baseJid(chatJid)
+    if (!b || b.endsWith('@g.us') || b === 'status@broadcast') return
+    if (!b.endsWith('@s.whatsapp.net') && !b.endsWith('@lid')) return
+    const tsSec = Math.floor((tsMs || 0) / 1000)
+    if (!tsSec) return
+    const prev = presences.get(canon(b)) || presences.get(b)
+    if (prev && prev.lastSeen && prev.lastSeen > tsSec && prev.presence !== 'available') return
+    const fresh = Date.now() - tsMs < 90000
+    const rec = {
+      presence: fresh ? 'available' : 'unavailable',
+      lastSeen: Math.max(tsSec, (prev && prev.lastSeen) || 0),
+      updatedAt: Date.now(),
+    }
+    presences.set(b, rec)
+    const cb = canon(b)
+    if (cb && cb !== b) presences.set(cb, rec)
+    savePresencesDebounced()
+  } catch (_) {}
+}
 let _presenceLastUpdateAt = 0          // last presence.update received (diag)
 let _presenceLastSubErr = null         // last presenceSubscribe error (diag)
 let _presenceSubCount = 0              // successful subscribes on this socket (diag)
@@ -2063,6 +2123,8 @@ function adoptPendingStatus(e) {
   } catch (_) {}
 }
 function remember(id, entry) {
+  // Incoming 1:1 message = sender active at entry.ts (freeze-safe presence).
+  if (entry && !entry.fromMe && entry.chat) noteContactActivity(entry.chat, entry.ts || 0)
   // Group entries stored by other paths (echoes, edits): fill chatName from
   // the cached subject so group rows always have a group name to show.
   if (entry && entry.chat && String(entry.chat).endsWith('@g.us') && !entry.chatName) {
@@ -2178,18 +2240,26 @@ setInterval(() => {
         const cur = presences.get(canon(b)) || presences.get(b)
         const hasReal = !!(cur && (cur.presence !== 'unavailable' || cur.lastSeen))
         const lastSub = presenceSubscribed.get(b) || 0
-        if (hasReal && now - lastSub < 300000) continue
-        if (!hasReal && now - lastSub < 60000) continue
+        // Freeze ON: server does not push presence to an 'unavailable'
+        // client, so re-subscribing is the only refresh — do it far
+        // more often so live contacts still show. Freeze OFF keeps the
+        // old slow cadence (push updates arrive on their own).
+        const freshMs = settings.stayOffline ? 45000 : 300000
+        const emptyMs = settings.stayOffline ? 20000 : 60000
+        if (hasReal && now - lastSub < freshMs) continue
+        if (!hasReal && now - lastSub < emptyMs) continue
         await subscribePresenceFor(b)
         await new Promise(r => setTimeout(r, 120))
       }
     })()
   } catch (_) {}
-}, 90000)
+}, 30000)
 
 // Human-like presence for AI replies: come online, read, "type", then go back offline after sending.
 async function presenceBefore(jid, key) {
-  if (!settings.aiPresenceFlow || !sock) return
+  // Freeze Last Seen wins over the AI presence flow: never go online
+  // while stayOffline is ON, not even briefly for an AI reply.
+  if (!settings.aiPresenceFlow || settings.stayOffline || !sock) return
   try { if (key) await readReceipts([key]) } catch (_) {}
   try { await sock.sendPresenceUpdate('available') } catch (_) {}
   try { await sock.sendPresenceUpdate('composing', jid) } catch (_) {}
@@ -2238,6 +2308,14 @@ function handleConnUpdate(u) {
     // (see note above) and flushes on its own poll loop.
     setTimeout(async () => { try { const ls = new Set(); for (const e of msgLog) if (e && String(e.chat).endsWith('@lid')) ls.add(e.chat); for (const st of statuses) if (st && !st.mine && String(st.sender).endsWith('@lid')) ls.add(baseJid(st.sender)); for (const l of ls) await resolveLid(l) } catch (_) {} }, 4000)
     applyPresence()
+    if (settings.stayOffline) {
+      // Freeze re-assert burst right after (re)connect — an app update
+      // kills the process and the fresh socket must never sit 'online'
+      // while key churn / history sync settles.
+      for (const ms of [1500, 4000, 8000]) {
+        setTimeout(() => { try { if (settings.stayOffline) sock.sendPresenceUpdate('unavailable') } catch (_) {} }, ms)
+      }
+    }
     // v8.58: subscribe presence for recent 1:1 chats right away so the
     // online/last-seen/typing indicators refill without waiting for polls.
     setTimeout(() => { subscribeRecentPresence(40).catch(() => {}) }, 1500)
@@ -3182,6 +3260,23 @@ async function _startSocketInner() {
     msgRetryCounterCache,            // F1: retry backoff counter
   })
   const activeSocket = sock
+  // Baileys 7.0.0 leak: its internal creds.update handler announces the
+  // push name with a presence node on EVERY partial creds update. When
+  // the partial update carries no `me`, the name is undefined, the node
+  // goes out bare (<presence/>) and WhatsApp reads that as AVAILABLE —
+  // so after an app update/restart (fresh socket, key churn) our last
+  // seen showed to everyone even with Freeze Last Seen ON. Inject the
+  // stored `me` into partial creds updates so the name always matches
+  // and no bare presence node is ever sent.
+  try {
+    const _emit = sock.ev.emit.bind(sock.ev)
+    sock.ev.emit = (event, data) => {
+      if (event === 'creds.update' && data && data.me === undefined && state && state.creds && state.creds.me) {
+        return _emit(event, { ...data, me: state.creds.me })
+      }
+      return _emit(event, data)
+    }
+  } catch (_) {}
   sock.ev.on('creds.update', update => {
     if (activeSocket !== sock || resettingAuth || status.needRelogin) return
     try { persistCreds(update) } catch (e) { log('session save failed:', e?.code || 'write error') }
@@ -3342,6 +3437,7 @@ async function _startSocketInner() {
       } else if (!ls && prev && prev.lastSeen) {
         ls = prev.lastSeen
       }
+      if (prev && prev.lastSeen && ls && ls < prev.lastSeen) ls = prev.lastSeen
       const rec = { presence: state, lastSeen: ls, updatedAt: Date.now() }
       presences.set(b, rec)
       const cb = canon(b)
@@ -3356,6 +3452,7 @@ async function _startSocketInner() {
     }
     const first = Object.values(p)[0]
     if (first) await savePres(id, first)
+    savePresencesDebounced()
   })
 }
 
@@ -3650,7 +3747,11 @@ app.get('/presence', async (req, res) => {
     } catch (_) {}
   }
   if (lid) lid = baseJid(lid)
-  const needSub = status.connection === 'open' && (!lastSub || (now - lastSub > 20000) || (!hasReal && now - lastSub > 12000))
+  // Freeze ON: re-subscribe on nearly every poll of the open chat — the
+  // subscribe snapshot is the only presence refresh an 'unavailable'
+  // client gets, so the open chat's online/last seen stays live.
+  const subGapMs = settings.stayOffline ? 8000 : 20000
+  const needSub = status.connection === 'open' && (!lastSub || (now - lastSub > subGapMs) || (!hasReal && now - lastSub > 12000))
   if (needSub) await subscribePresenceFor(jid)
   const altLid = lid || pnToLid.get(canon(jid)) || pnToLid.get(baseJid(jid))
   const rawP = presences.get(canon(jid)) || presences.get(baseJid(jid)) || presences.get(jid) || (altLid && (presences.get(altLid) || presences.get(baseJid(altLid)))) || { presence: 'unavailable', lastSeen: null, updatedAt: 0 }
@@ -3663,6 +3764,23 @@ app.get('/presence', async (req, res) => {
     state = 'unavailable'
   }
   res.json({ presence: state, lastSeen: ls })
+})
+
+// Bulk saved presence: the app loads this ONCE at startup so every row
+// shows its saved online/last seen instantly after a restart/update,
+// instead of filling in one-by-one through the list rotation poll.
+app.get('/presences', (req, res) => {
+  const now = Date.now()
+  const out = {}
+  for (const [jid, rec] of presences) {
+    if (!rec) continue
+    let state = rec.presence || 'unavailable'
+    const age = rec.updatedAt ? (now - rec.updatedAt) : 0
+    if ((state === 'composing' || state === 'recording') && age > 15000) state = 'unavailable'
+    else if (state === 'available' && age > 90000) state = 'unavailable'
+    out[jid] = { presence: state, lastSeen: rec.lastSeen || null }
+  }
+  res.json({ presences: out })
 })
 
 // Group subject (group name) for a group jid — the app's group rows and
@@ -5978,6 +6096,7 @@ app.post('/logout', async (req, res) => {
       try { fs.rmSync(RAWSTORE_FILE, { force: true }) } catch (_) {}  // A+: auth wiped → persisted outgoing msgs are stale
       try { fs.rmSync(STATUS_RAW_FILE, { force: true }) } catch (_) {}
       try { fs.rmSync(PROFILE_FILE, { force: true }) } catch (_) {}
+      try { fs.rmSync(PRESENCE_FILE, { force: true }) } catch (_) {}
       savedProfile = { name: '', bio: '', bioSetAt: 0, lastRemoteBio: '' }
       _statusRawOrder.length = 0
     })
@@ -5990,7 +6109,10 @@ app.use((err, req, res, next) => { log('http err', err?.message); res.status(500
 
 const srv = app.listen(PORT, '127.0.0.1', async () => {
   log('server on 127.0.0.1:' + PORT, 'auth=', AUTH_DIR)
-  loadSettings(); loadChats(); loadMessages(); loadInitialSyncFlag(); loadAiMem(); loadRawStoreDisk(); loadStatusRawDisk(); await loadAuth()
+  // Settings (incl. freeze stayOffline) + saved contacts' last seen load
+  // BEFORE the socket connects, so an app update/restart can never
+  // broadcast us online first and apply freeze later.
+  loadSettings(); loadPresences(); loadChats(); loadMessages(); loadInitialSyncFlag(); loadAiMem(); loadRawStoreDisk(); loadStatusRawDisk(); await loadAuth()
   startSocket().catch(e => { log('initial start err', e?.message); scheduleReconnect(5000) })
 })
 srv.timeout = 0

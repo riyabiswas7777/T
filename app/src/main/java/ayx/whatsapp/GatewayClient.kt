@@ -1445,6 +1445,22 @@ object GatewayClient {
         } catch (e: Exception) { Presence(false, 0L) }
     }
 
+    // Saved presence for ALL contacts in one call — loaded once at app
+    // start so last seen shows instantly after a restart/update.
+    suspend fun getPresences(): Map<String, Presence> = withContext(Dispatchers.IO) {
+        try {
+            val o = get("/presences").optJSONObject("presences") ?: return@withContext emptyMap()
+            val out = HashMap<String, Presence>()
+            val keys = o.keys()
+            while (keys.hasNext()) {
+                val jid = keys.next()
+                val v = o.optJSONObject(jid) ?: continue
+                out[jid] = Presence(v.optString("presence") == "available", v.optLong("lastSeen", 0L), v.optString("presence"))
+            }
+            out
+        } catch (e: Exception) { emptyMap() }
+    }
+
     suspend fun dpBytes(jid: String, fresh: Boolean = false): ByteArray? = dpBytesOn(activePort, jid, fresh)
 
     private val photoLoads = Array(32) { kotlinx.coroutines.sync.Mutex() }
