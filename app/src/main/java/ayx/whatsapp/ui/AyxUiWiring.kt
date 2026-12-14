@@ -87,6 +87,7 @@ fun <T> AyxAnimatedScreen(
     targetState: T,
     isChat: Boolean = false,
     instantWhenTarget: (T) -> Boolean = { false },
+    instantWhen: (T, T) -> Boolean = { _, _ -> false },
     content: @Composable (T) -> Unit,
 ) {
     val style = UiAnimationSettings.animationStyle.value
@@ -94,7 +95,7 @@ fun <T> AyxAnimatedScreen(
     AnimatedContent(
         targetState = targetState,
         transitionSpec = {
-            val base = if (disabled || instantWhenTarget(targetState)) EnterTransition.None togetherWith ExitTransition.None
+            val base = if (disabled || instantWhenTarget(targetState) || instantWhen(initialState, targetState)) EnterTransition.None togetherWith ExitTransition.None
             else ayxTransitionFor(if (isChat) AnimationStyle.FADE else style)
             base.using(SizeTransform(clip = false) { _, _ -> snap() })
         },

@@ -101,6 +101,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.graphics.StrokeCap
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withTimeout
 import androidx.compose.ui.text.style.TextAlign
@@ -4002,6 +4003,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             val settingsDominant by remember(screen, AyxNaviSettings.naviStyle.value) {
                 derivedStateOf { settingsProgress() >= 0.5f }
             }
+            // Header layers: at rest only the visible layer is composed.
+            // Both title/avatar/action layers used to stay in the tree at
+            // alpha 0 forever, so every header frame recorded two glass
+            // layers + two texts — the visible "text lag" while swiping
+            // Home <-> Settings. During the swipe both still crossfade.
+            val headerHomeLayerVisible by remember(screen, AyxNaviSettings.naviStyle.value) {
+                derivedStateOf { settingsProgress() < 0.999f }
+            }
+            val headerSettingsLayerVisible by remember(screen, AyxNaviSettings.naviStyle.value) {
+                derivedStateOf { settingsProgress() > 0.001f }
+            }
             val headerCompactActive by remember {
                 derivedStateOf {
                     screen == "chats" && chatsPage < 2 && scrollCompactState.value > 0.001f
@@ -4145,12 +4157,16 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         // Vertically sliding crossfade inside the same
                         // capsule, both layers stable and independent.
                         Box(contentAlignment = Alignment.Center) {
-                            Box(
+                            if (headerHomeLayerVisible) Box(
                                 Modifier
                                     .graphicsLayer {
                                         val p = easedSettingsProgress()
-                                        alpha = 1f - p
-                                        translationY = -10.dp.toPx() * p
+                                        // Sharper crossfade: the old linear
+                                        // alpha kept both titles ghosting
+                                        // over each other for most of the
+                                        // swipe (read as text lag).
+                                        alpha = ((0.65f - p) / 0.65f).coerceIn(0f, 1f)
+                                        translationY = -6.dp.toPx() * p
                                     }
                                     .then(
                                         if (settingsDominant) Modifier.clearAndSetSemantics {}
@@ -4179,7 +4195,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                                         AyxIcon(Icons.Filled.Search, "search", tint = MaterialTheme.colorScheme.onSurface)
                                                         Spacer(Modifier.width(10.dp))
                                                         Box(Modifier.weight(1f)) {
-                                                            if (searchQuery.isEmpty()) Text("Search chats", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                                            if (searchQuery.isEmpty()) Text(if (chatsPage == 1) "Search status" else "Search chats", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                                             inner()
                                                         }
                                                     }
@@ -4189,12 +4205,12 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     }
                                 } else titleC()
                             }
-                            Box(
+                            if (headerSettingsLayerVisible) Box(
                                 Modifier
                                     .graphicsLayer {
                                         val p = easedSettingsProgress()
-                                        alpha = p
-                                        translationY = 10.dp.toPx() * (1f - p)
+                                        alpha = ((p - 0.35f) / 0.65f).coerceIn(0f, 1f)
+                                        translationY = 6.dp.toPx() * (1f - p)
                                     }
                                     .then(
                                         if (!settingsDominant) Modifier.clearAndSetSemantics {}
@@ -4482,7 +4498,15 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 status.needRelogin || status.hasQr -> "link"
                 else -> "restoring"
             }
-            AyxAnimatedScreen<String>(targetState = "$screen|$settingsPage|$linkState", instantWhenTarget = { it.startsWith("chats|") }) { slot ->
+            // Settings sub-page <-> settings home is INSTANT both ways:
+            // animating it composed BOTH heavy SettingsScreens (each with
+            // its own full-screen edge-blur backdrop capture) at once,
+            // which made Back from a settings page land 1-2s late.
+            AyxAnimatedScreen<String>(
+                targetState = "$screen|$settingsPage|$linkState",
+                instantWhenTarget = { it.startsWith("chats|") },
+                instantWhen = { from, to -> from.startsWith("settings|") && to.startsWith("settings|") },
+            ) { slot ->
             val slotParts = slot.split("|")
             val slotScreen = slotParts.getOrNull(0) ?: "chats"
             val slotPage = slotParts.getOrNull(1) ?: "home"
@@ -12822,22 +12846,44 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
             latestOnPagerScrollingChange(false)
         }
     }
+    // Programmatic page target (tab tap / Settings Back). While one is
+    // pending, a pager settle on some OTHER page must not overwrite it:
+    // Back tapped while the pager was still settling into Settings set
+    // page=0, the settle then reported page=2 back up, and the Back was
+    // lost — the user had to wait 1-2s and press Back again.
+    val pendingPageTarget = remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(pager) {
         snapshotFlow { if (!pager.isScrollInProgress) pager.currentPage else -1 }
             .filter { it >= 0 }
             .distinctUntilChanged()
             .collect { settled ->
-                if (settled != latestClamped) latestOnPageChange(settled)
+                val pending = pendingPageTarget.value
+                if (pending != null) {
+                    if (settled == pending) pendingPageTarget.value = null
+                    // else: stale settle from before the tap — ignore it,
+                    // the effect below drives the pager to the target.
+                } else if (settled != latestClamped) latestOnPageChange(settled)
             }
     }
     LaunchedEffect(clampedPage, pageCount) {
         if (pager.currentPage >= pageCount) {
             pager.scrollToPage(pageCount - 1)
-        } else if (!pager.isScrollInProgress && pager.currentPage != clampedPage) {
-            pager.animateScrollToPage(
-                page = clampedPage,
-                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
-            )
+        } else if (pager.currentPage != clampedPage) {
+            pendingPageTarget.value = clampedPage
+            // If a swipe/settle is still running, wait for it to finish
+            // instead of silently dropping the navigation (old bug).
+            if (pager.isScrollInProgress) {
+                withTimeoutOrNull(900L) {
+                    snapshotFlow { pager.isScrollInProgress }.first { !it }
+                }
+            }
+            if (latestClamped == clampedPage && pager.currentPage != clampedPage) {
+                pager.animateScrollToPage(
+                    page = clampedPage,
+                    animationSpec = tween(280, easing = AyxMotion.EaseOutStrong),
+                )
+            }
+            if (pager.currentPage == clampedPage) pendingPageTarget.value = null
         }
     }
     LaunchedEffect(pager, paused) {
@@ -12929,7 +12975,7 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
                 // .blur(0.dp) still routes the list through the blur layer).
                 val pickerBlur = if (pickerOpen) 20.dp else 0.dp
                 Box(Modifier.fillMaxSize().then(if (pickerBlur > 0.dp) Modifier.blur(pickerBlur) else Modifier)) {
-                    StatusScreen(statuses, contentPad, onOpenStatus, dpCache, onToggleStatusReveal, onOpenMyStatusSheet, onAddStatus, statusListState)
+                    StatusScreen(statuses, contentPad, onOpenStatus, dpCache, onToggleStatusReveal, onOpenMyStatusSheet, onAddStatus, statusListState, searchQuery = if (searchMode) query else "")
                 }
             } else {
                 SettingsHome(
@@ -12949,7 +12995,7 @@ private object StatusCascadeKey { val key: Long = System.nanoTime(); val at: Lon
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: androidx.compose.foundation.layout.PaddingValues, onOpen: (GatewayClient.StatusItem) -> Unit, dpCache: MutableMap<String, ImageBitmap?>, onToggleReveal: () -> Unit, onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}, listState: LazyListState = rememberLazyListState()) {
+private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: androidx.compose.foundation.layout.PaddingValues, onOpen: (GatewayClient.StatusItem) -> Unit, dpCache: MutableMap<String, ImageBitmap?>, onToggleReveal: () -> Unit, onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}, listState: LazyListState = rememberLazyListState(), searchQuery: String = "") {
     val version = StatusData.seenVersion.value            // recompose + reorder the moment a status is viewed
     val uploads by GatewayClient.statusUploads.collectAsState()
     val pendingUploads = uploads.filter { it.state == "pending" }
@@ -12968,6 +13014,22 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
         Triple(u, r, m)
     }
     val groups = unread + read + muted
+    // Status search (header search on the Status tab): filter sender
+    // groups by display name / saved contact name / number. The query
+    // used to reach only the chat list, so typing a name here did
+    // nothing at all.
+    val statusSearchQ = searchQuery.trim()
+    fun statusMatches(entry: Map.Entry<String, List<GatewayClient.StatusItem>>): Boolean {
+        if (statusSearchQ.isEmpty()) return true
+        val latest = entry.value.maxByOrNull { it.ts }
+        val displayName = if (entry.key == AyxSync.AYX_ADMIN_SENDER) "AyX"
+            else ContactStore.nameFor(entry.key) ?: latest?.name.orEmpty()
+        return displayName.contains(statusSearchQ, ignoreCase = true) ||
+            entry.key.substringBefore("@").contains(statusSearchQ)
+    }
+    val fUnread = remember(unread, statusSearchQ) { unread.filter { statusMatches(it) } }
+    val fRead = remember(read, statusSearchQ) { read.filter { statusMatches(it) } }
+    val fMuted = remember(muted, statusSearchQ) { muted.filter { statusMatches(it) } }
 
     val statusHaptics = LocalHapticFeedback.current
     var menuSender by remember { mutableStateOf<String?>(null) }
@@ -12981,7 +13043,8 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
         state = listState,
         contentPadding = contentPad,
     ) {
-        item {
+        // While searching by name, only matching senders show.
+        if (statusSearchQ.isEmpty()) item {
             Text(if (StatusFlags.reveal) "My Status · showing hidden" else "My Status",
                 style = MaterialTheme.typography.labelMedium, color = IOS_BLUE,
                 modifier = Modifier.combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
@@ -13115,7 +13178,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                 }
             }
         }
-        if (unread.isNotEmpty()) itemsIndexed(unread.toList(), key = { _, e -> "u:" + e.key }) { idx, entry ->
+        if (fUnread.isNotEmpty()) itemsIndexed(fUnread.toList(), key = { _, e -> "u:" + e.key }) { idx, entry ->
             AyxFadeInListItem(key = "$statusMountKey:u:${entry.key}", index = idx, delayMs = statusStaggerMs(idx)) {
                 StatusRow(entry.key, entry.value, seen = false, dpCache = dpCache, onOpen = onOpen, onLongPress = { s, rect ->
                     statusHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -13124,8 +13187,8 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                 })
             }
         }
-        if (read.isNotEmpty()) item { StatusSectionHeader("Viewed updates") }
-        itemsIndexed(read.toList(), key = { _, e -> "v:" + e.key }) { idx, entry ->
+        if (fRead.isNotEmpty()) item { StatusSectionHeader("Viewed updates") }
+        itemsIndexed(fRead.toList(), key = { _, e -> "v:" + e.key }) { idx, entry ->
             AyxFadeInListItem(key = "$statusMountKey:v:${entry.key}", index = unread.size + idx, delayMs = statusStaggerMs(unread.size + idx)) {
                 StatusRow(entry.key, entry.value, seen = true, dpCache = dpCache, onOpen = onOpen, onLongPress = { s, rect ->
                     statusHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -13134,8 +13197,8 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                 })
             }
         }
-        if (muted.isNotEmpty()) item { StatusSectionHeader("Muted updates") }
-        itemsIndexed(muted.toList(), key = { _, e -> "m:" + e.key }) { idx, entry ->
+        if (fMuted.isNotEmpty()) item { StatusSectionHeader("Muted updates") }
+        itemsIndexed(fMuted.toList(), key = { _, e -> "m:" + e.key }) { idx, entry ->
             AyxFadeInListItem(key = "$statusMountKey:m:${entry.key}", index = unread.size + read.size + idx, delayMs = statusStaggerMs(unread.size + read.size + idx)) {
                 StatusRow(entry.key, entry.value, seen = StatusData.groupSeen(entry.value), dpCache = dpCache, onOpen = onOpen, onLongPress = { s, rect ->
                     statusHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -13144,7 +13207,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                 })
             }
         }
-        if (unread.isEmpty() && read.isEmpty() && muted.isEmpty()) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { Text("No recent updates", color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+        if (fUnread.isEmpty() && fRead.isEmpty() && fMuted.isEmpty()) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { Text(if (statusSearchQ.isNotEmpty()) "No status found" else "No recent updates", color = MaterialTheme.colorScheme.onSurfaceVariant) } }
     }
 
     if (showMyStatusMenu) {
