@@ -13,10 +13,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -29,8 +26,6 @@ import androidx.compose.ui.unit.dp
 fun PrivacyGate(onAgree: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val ctx = LocalContext.current
-    // Live backend links on first start; empty = button gone.
-    var links by remember { mutableStateOf<AyxSync.LinksConfig?>(null) }
     LaunchedEffect(Unit) {
         // Pre-warm the local gateway while the policy is on screen:
         // GatewayApp (which normally starts node) is not composed until
@@ -42,18 +37,6 @@ fun PrivacyGate(onAgree: () -> Unit) {
             runCatching { NodeRuntime.ensureStarted(ctx.applicationContext) }
         }
         AyxSync.refreshConfigAsync(ctx)
-        // Poll briefly for the fresh config to land.
-        repeat(20) {
-            val cfg = AyxSync.appConfig(ctx)
-            if (cfg != null) { links = cfg.links; return@LaunchedEffect }
-            kotlinx.coroutines.delay(500)
-        }
-    }
-    fun openLink(url: String) {
-        if (url.isBlank()) return
-        runCatching {
-            ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
-        }
     }
     Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
         Column(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
@@ -78,23 +61,6 @@ fun PrivacyGate(onAgree: () -> Unit) {
                 }
                 StyledSurface(modifier = Modifier.fillMaxWidth(), shape = uiShapeFor(20), color = colors.surfaceContainerLow) {
                     PrivacyPolicyBody(Modifier.fillMaxWidth().padding(20.dp))
-                }
-                val ig = links?.instagram ?: ""
-                val tg = links?.telegram ?: ""
-                val web = links?.website ?: ""
-                val priv = links?.privacyPolicy ?: ""
-                // Always shown: the official WhatsApp Web linked-device
-                // page this app's connection is based on.
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { openLink("https://web.whatsapp.com") }, shape = uiShapeFor(14)) { Text("web.whatsapp.com") }
-                }
-                if (ig.isNotEmpty() || tg.isNotEmpty() || web.isNotEmpty() || priv.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (ig.isNotEmpty()) Button(onClick = { openLink(ig) }, shape = uiShapeFor(14)) { Text("Instagram") }
-                        if (tg.isNotEmpty()) Button(onClick = { openLink(tg) }, shape = uiShapeFor(14)) { Text("Telegram") }
-                        if (web.isNotEmpty()) Button(onClick = { openLink(web) }, shape = uiShapeFor(14)) { Text("Website") }
-                        if (priv.isNotEmpty()) Button(onClick = { openLink(priv) }, shape = uiShapeFor(14)) { Text("Privacy Policy") }
-                    }
                 }
             }
             HorizontalDivider(color = colors.outlineVariant)
