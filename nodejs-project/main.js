@@ -3171,12 +3171,24 @@ function fetchWaRevFromUrl(url) {
         return fetchWaRevFromUrl(res.headers.location).then(resolve, reject)
       }
       let body = ''
-      res.on('data', (c) => { body += c; if (body.length > 400000) res.destroy() })
+      let settled = false
+      const done = (fn, v) => { if (!settled) { settled = true; fn(v) } }
+      res.on('data', (c) => {
+        body += c
+        const m = body.match(/2\.3000\.(\d{7,12})/) || body.match(/"client_revision"\s*:\s*(\d{7,12})/)
+        if (m) { done(resolve, [2, 3000, Number(m[1])]); res.destroy(); return }
+        // Destroying an oversized body used to leave this promise
+        // unsettled forever ('end' never fires after destroy) — the
+        // socket start hung with it and login/QR never appeared.
+        if (body.length > 400000) { done(reject, new Error('wa rev body too large')); res.destroy() }
+      })
       res.on('end', () => {
         const m = body.match(/2\.3000\.(\d{7,12})/) || body.match(/"client_revision"\s*:\s*(\d{7,12})/)
-        if (m) resolve([2, 3000, Number(m[1])])
-        else reject(new Error('no wa rev in ' + url))
+        if (m) done(resolve, [2, 3000, Number(m[1])])
+        else done(reject, new Error('no wa rev in ' + url))
       })
+      res.on('error', (e) => done(reject, e))
+      res.on('close', () => done(reject, new Error('wa rev stream closed')))
     })
     req.on('timeout', () => { req.destroy(); reject(new Error('timeout')) })
     req.on('error', reject)
@@ -3188,8 +3200,11 @@ async function getBaileysVersionFast() {
   }
   try {
     let ver = null
-    try { ver = await fetchWaRevFromUrl('https://web.whatsapp.com/sw.js') } catch (_) {}
-    if (!ver) { try { ver = await fetchWaRevFromUrl('https://wppconnect.io/whatsapp-versions/') } catch (_) {} }
+    // Hard cap each fetch: a hung version lookup must never hang socket
+    // start (login/QR dead while HTTP stays up).
+    const capped = (p) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 7000))])
+    try { ver = await capped(fetchWaRevFromUrl('https://web.whatsapp.com/sw.js')) } catch (_) {}
+    if (!ver) { try { ver = await capped(fetchWaRevFromUrl('https://wppconnect.io/whatsapp-versions/')) } catch (_) {} }
     if (!ver) {
       const v = await Promise.race([
         fetchLatestBaileysVersion(),
@@ -6126,7 +6141,13 @@ const srv = app.listen(PORT, '127.0.0.1', async () => {
   // Settings (incl. freeze stayOffline) + saved contacts' last seen load
   // BEFORE the socket connects, so an app update/restart can never
   // broadcast us online first and apply freeze later.
-  loadSettings(); loadPresences(); loadChats(); loadMessages(); loadInitialSyncFlag(); loadAiMem(); loadRawStoreDisk(); loadStatusRawDisk(); await loadAuth()
+  // Each loader is isolated: one throwing loader must NEVER stop the
+  // socket from starting (that left the gateway HTTP-up but login-dead:
+  // no QR, no pairing, forever). Socket start is unconditional.
+  for (const [name, fn] of [['settings', loadSettings], ['presences', loadPresences], ['chats', loadChats], ['messages', loadMessages], ['initialSync', loadInitialSyncFlag], ['aiMem', loadAiMem], ['rawStore', loadRawStoreDisk], ['statusRaw', loadStatusRawDisk]]) {
+    try { fn() } catch (e) { log('boot load failed:', name, e?.message) }
+  }
+  try { await loadAuth() } catch (e) { log('loadAuth failed:', e?.message) }
   startSocket().catch(e => { log('initial start err', e?.message); scheduleReconnect(5000) })
 })
 srv.timeout = 0
