@@ -11003,7 +11003,7 @@ private fun StyleBlurSettingsPage() {
 
     SettingsGroup("Navigation Bar Blur") {
         StyleBlurNavPreview(navState)
-        StyleBlurStrengthChips(
+        StyleBlurStrengthSlider(
             value = ChatStyle.navigationBlurDp.value,
             onSelect = { ChatStyle.setNavigationBlurDp(it) },
         )
@@ -11011,7 +11011,7 @@ private fun StyleBlurSettingsPage() {
 
     SettingsGroup("Rounded Box Blur") {
         StyleBlurRoundedPreview(roundedState)
-        StyleBlurStrengthChips(
+        StyleBlurStrengthSlider(
             value = ChatStyle.roundedBoxBlurDp.value,
             onSelect = { ChatStyle.setRoundedBoxBlurDp(it) },
         )
@@ -11021,7 +11021,7 @@ private fun StyleBlurSettingsPage() {
         StyleBlurHeaderPreview(homeHeaderState, chat = false)
         Spacer(Modifier.height(10.dp))
         StyleBlurHeaderPreview(chatHeaderState, chat = true)
-        StyleBlurStrengthChips(
+        StyleBlurStrengthSlider(
             value = ChatStyle.headerBackgroundBlurDp.value,
             onSelect = { ChatStyle.setHeaderBackgroundBlurDp(it) },
         )
@@ -11036,9 +11036,9 @@ private fun StyleBlurSettingsPage() {
     }
 }
 
-/** Value label + genuine strength chips (Off, 5..50dp) for one setting. */
+/** Value label + strength slider (Off, 5..50dp) for one setting. */
 @Composable
-private fun StyleBlurStrengthChips(value: Int, onSelect: (Int) -> Unit) {
+private fun StyleBlurStrengthSlider(value: Int, onSelect: (Int) -> Unit) {
     Text(
         if (value <= 0) "Off" else "${value}dp",
         style = MaterialTheme.typography.titleMedium,
@@ -11046,8 +11046,8 @@ private fun StyleBlurStrengthChips(value: Int, onSelect: (Int) -> Unit) {
         modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
         textAlign = TextAlign.Center,
     )
-    // Slider over the same steps as the chips — dragging it updates the
-    // value (and preview) live; chips stay in sync both ways.
+    // Slider over the strength steps — dragging it updates the
+    // value (and preview) live.
     val stepIndex = ChatStyle.styleBlurSteps.indexOf(value).coerceAtLeast(0)
     Slider(
         value = stepIndex.toFloat(),
@@ -11062,21 +11062,6 @@ private fun StyleBlurStrengthChips(value: Int, onSelect: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
         Text("Off", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
         Text("50dp", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        ChatStyle.styleBlurSteps.chunked(4).forEach { row ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.forEach { dp ->
-                    FilterChip(
-                        selected = value == dp,
-                        onClick = { onSelect(dp) },
-                        label = { Text(if (dp == 0) "Off" else dp.toString()) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
-            }
-        }
     }
 }
 
