@@ -2144,27 +2144,30 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     var bootQuietDone by remember { mutableStateOf(!ayxBootQuiet()) }
     var homePagerScrolling by remember { mutableStateOf(false) }
     var chatTransitionUntil by remember { mutableStateOf(0L) }
-    // Home header/Navi blur stays ON through the whole chat open slide:
-    // switching it off the frame openChat flipped made the header blur
-    // vanish on the still-visible Home strip, then "come back" once the
-    // chat covered the screen (user video). It only pauses once the
-    // chat fully covers Home; Back re-enables it instantly.
-    var homeBlurKeepAlive by remember { mutableStateOf(false) }
-    // Home backdrop capture frozen during chat open/back slide: Home is
-    // static behind the chat, re-recording it full-screen every frame
-    // alongside the chat's own capture was the transition jank.
+    // Home header/Navi blur NEVER switches off for a chat. The old
+    // keep-alive flag was set from LaunchedEffect, so on the very frame
+    // openChat flipped it was still false: hdrBackdrop went null and
+    // ayxEdgeBlurs hit its !needRecord early-return, disposing the
+    // backdrop (clear()) and shifting the remember slots. Next frame
+    // the flag landed, fresh empty layers re-recorded — header pill +
+    // Navi blur gayab, fir wapas (user video). Same on Back after the
+    // settled chat had torn the capture down. Now the Home chrome
+    // stays composed with its backdrop bound the whole time; the chat
+    // overlay (opaque, zIndex 25) simply covers/reveals it during the
+    // slide, so header + navigation bar are visible every frame until
+    // covered and the instant Back uncovers them. No flicker.
+    // Home backdrop capture frozen while a chat is open / sliding:
+    // Home is static behind the chat, re-recording it full-screen
+    // every frame alongside the chat's own capture was the jank.
+    // freezeCapture derives synchronously from openChat at the call
+    // site (frozen from the first open frame); this flag only extends
+    // the freeze through the Back slide.
     var homeCaptureFrozen by remember { mutableStateOf(false) }
     LaunchedEffect(openChat) {
         // Keep the 1s data poll from landing a full list recomposition in
         // the middle of the chat open/close slide (185ms slide + settle).
         chatTransitionUntil = System.currentTimeMillis() + 520L
-        if (openChat != null) {
-            homeBlurKeepAlive = true
-            homeCaptureFrozen = true
-            delay(300L)
-            homeBlurKeepAlive = false
-        } else {
-            homeBlurKeepAlive = false
+        if (openChat == null) {
             homeCaptureFrozen = true
             delay(280L)
             homeCaptureFrozen = false
@@ -3844,9 +3847,12 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     Scaffold(
         floatingActionButton = {
             // Hidden on Settings from the pager halfway point, with the same
-            // smooth fade/slide exit as the Navi bar.
+            // smooth fade/slide exit as the Navi bar. openChat is not part
+            // of the condition: the fade exit made the FAB vanish in place
+            // before the chat slide covered it and return late on Back —
+            // now the opaque chat overlay covers/reveals it frame by frame.
             AnimatedVisibility(
-                visible = isSessionActive && openChat == null && screen == "chats" && !settingsApproaching,
+                visible = isSessionActive && screen == "chats" && !settingsApproaching,
                 enter = fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
                     slideInVertically(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 2 } +
                     scaleIn(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), initialScale = 0.85f),
@@ -3863,7 +3869,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         scaleX = fabScale
                         scaleY = fabScale
                         translationY = p * 3f
-                    },
+                    }.then(if (openChat != null) Modifier.clearAndSetSemantics {} else Modifier),
                 ) {
                     AnimatedVisibility(
                         visible = chatsPage == 1,
@@ -4049,7 +4055,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 // capture (settings content records into homeBackdrop
                 // below), so the pill frosts identically on every
                 // settings page, not just Home/Status.
-                val hdrBackdrop = if (isSessionActive && (openChat == null || homeBlurKeepAlive) && (screen == "chats" || screen == "settings") && !introVisible) homeBackdrop else null
+                // Never null for an open chat: dropping the backdrop for
+                // even one frame made the glass pill vanish and return
+                // (see homeCaptureFrozen note). The chat overlay covers
+                // this header; it does not need to unbind.
+                val hdrBackdrop = if (isSessionActive && (screen == "chats" || screen == "settings") && !introVisible) homeBackdrop else null
                 CompositionLocalProvider(
                     LocalAyxChromeBackdrop provides hdrBackdrop,
                     LocalAyxBlurRadiusOverride provides if (screen == "settings") {
@@ -4680,11 +4690,15 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     Box(
                         Modifier.fillMaxSize().ayxEdgeBlurs(
                             topStripHeight = homeTopBlurH,
-                            topEnabled = (openChat == null || homeBlurKeepAlive) &&
-                                ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
+                            // top/bottom stay enabled while a chat covers
+                            // Home (capture frozen below): toggling them
+                            // off disposed the backdrop + layers, so the
+                            // header/Navi blur flickered out and back on
+                            // every chat open and Back (user video).
+                            topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
                             topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
                             bottomStripHeight = homeBotBlurH,
-                            bottomEnabled = (openChat == null || homeBlurKeepAlive) && !settingsApproaching &&
+                            bottomEnabled = !settingsApproaching &&
                                 ChatStyle.navigationBlurDp.value > 0 && !introVisible,
                             bottomMaxRadius = ayxNavigationBlurRadiusDp(),
                             // Anchor = Navi label TEXT center line: new
@@ -4698,13 +4712,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 homeBotBlurH - 69.dp
                             },
                             bottomBoxEdgeOffset = if (activeNaviStyle == "new") 19.5.dp else 17.dp,
-                            backdropState = if ((openChat == null || homeBlurKeepAlive) && !introVisible) homeBackdrop else null,
-                            backdropCaptureEnabled = (openChat == null || homeBlurKeepAlive) && !introVisible &&
+                            backdropState = if (!introVisible) homeBackdrop else null,
+                            backdropCaptureEnabled = !introVisible &&
                                 (ChatStyle.headerBackgroundBlurDp.value > 0 ||
                                     ChatStyle.roundedBoxBlurDp.value > 0 ||
                                     (ChatStyle.navigationBlurDp.value > 0 && !settingsApproaching)),
                             backdropBackground = MaterialTheme.colorScheme.background,
-                            freezeCapture = homeCaptureFrozen,
+                            // Frozen from the FIRST open frame (derived
+                            // synchronously, not via LaunchedEffect) and
+                            // through the Back slide: last recorded
+                            // layers draw as-is, identical pixels.
+                            freezeCapture = homeCaptureFrozen || openChat != null,
                         ),
                     ) {
                     ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
@@ -4834,7 +4852,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             var ytLoginOpen by remember { mutableStateOf(false) }
             // Settings page par navigation bar nahi (user order): hide from
             // the pager halfway point, not after settle.
-            val showFloatingNavi = isSessionActive && openChat == null && screen == "chats" &&
+            // openChat is NOT part of this condition any more: the old
+            // fade/slide exit made the navigation bar vanish in place
+            // the frame a chat opened (before the slide covered it) and
+            // fade back late on Back (user video). The bar now stays
+            // fully composed under the opaque chat overlay — the slide
+            // covers it frame by frame on open and reveals it frame by
+            // frame on Back, visible every frame until covered.
+            val showFloatingNavi = isSessionActive && screen == "chats" &&
                 !settingsApproaching
             AnimatedVisibility(
                 visible = showFloatingNavi,
@@ -4842,7 +4867,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     slideInVertically(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 2 },
                 exit = fadeOut(tween(140, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
                     slideOutVertically(tween(160, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 2 },
-                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp)
+                    // Composed under the chat overlay: keep it out of
+                    // the accessibility tree while a chat covers it.
+                    .then(if (openChat != null) Modifier.clearAndSetSemantics {} else Modifier),
             ) {
                 CompositionLocalProvider(LocalAyxChromeBackdrop provides (if (!settingsApproaching && !introVisible) homeBackdrop else null)) {
                     AyxFloatingNaviBar(
