@@ -383,7 +383,8 @@ patchFile(path.join('Socket', 'messages-send.js'), [
 patchFile(path.join('Utils', 'messages-media.js'), [
   {
     name: 'pass onProgress and stat file size in uploadWithNodeHttp',
-    marker: 'export const uploadWithNodeHttp = async ({ url, filePath, headers, timeoutMs, agent, onProgress }',
+    optional: true,
+    marker: 'onProgress }, redirectCount = 0) => {',
     target: 'export const uploadWithNodeHttp = async ({ url, filePath, headers, timeoutMs = DEFAULT_UPLOAD_IDLE_TIMEOUT_MS, agent }, redirectCount = 0) => {',
     replace:
       'export const uploadWithNodeHttp = async ({ url, filePath, headers, timeoutMs = DEFAULT_UPLOAD_IDLE_TIMEOUT_MS, agent, onProgress }, redirectCount = 0) => {\n' +

@@ -12414,10 +12414,10 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
         } else {
             TextButton(onClick = onRefreshQr) { Text("Get a fresh QR code") }
         }
-        if (needsRelink || (qr == null && qrTimedOut)) {
-            Spacer(Modifier.height(8.dp))
-            Button(onClick = onWebsiteLogin) { Text("QR didn't loading - try this") }
-        }
+        // Website login option hamesha dikhega QR screen pe — user ko
+        // dhundna na pade. QR fail ho to yahi raasta hai.
+        Spacer(Modifier.height(8.dp))
+        Button(onClick = onWebsiteLogin) { Text("QR didn't loading - try this") }
         Spacer(Modifier.height(30.dp))
     }
 
