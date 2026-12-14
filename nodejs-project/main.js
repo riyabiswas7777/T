@@ -402,7 +402,16 @@ let msgLog = []             // [{ chat, fromMe, text, ts }]
 const MSGLOG_CAP = 500000   // full history: app-side limit nahi (server jo bheje sab)
 const _histFetchAt = new Map()  // canon chat jid -> last on-demand history fetch ms (throttle)
 const chatHistory = new Map()  // jid -> [{ role:'user'|'assistant', content }] for AI context
-const dpCache = new Map()      // jid -> profile picture url (or null)
+const dpCache = new Map()      // jid -> {url, ts} | {url:null, ts} negative
+// DP cache persist: restart pe sabki DP dobara fetch nahi, home
+// list me turant dikhe. URL expire ho to fetch fail pe refresh.
+const DP_CACHE_FILE = path.join(DATA_DIR, 'dp-cache.json')
+try { const o = JSON.parse(fs.readFileSync(DP_CACHE_FILE, 'utf8')); for (const [k, v] of Object.entries(o || {})) if (v && v.url) dpCache.set(k, v) } catch (_) {}
+let _dpCacheTimer = null
+function saveDpCacheDebounced() {
+  if (_dpCacheTimer) return
+  _dpCacheTimer = setTimeout(() => { _dpCacheTimer = null; try { fs.writeFileSync(DP_CACHE_FILE, JSON.stringify(Object.fromEntries([...dpCache].filter(([, v]) => v && v.url)))) } catch (_) {} }, 2000)
+}
 const contacts = new Map()     // jid -> { name, notify }
 const presences = new Map()
 const presenceSubscribed = new Map()   // jid -> last subscribe timestamp (re-subscribes on reconnect or if still empty)
@@ -895,7 +904,67 @@ function deriveChatsFromMessages() {
 // Groups recovery: history chats array me groups na aayein to bhi
 // participating groups chatMap me lao (subject ke sath). Connect ke
 // baad ek baar; fail ho to chup — agli connect pe phir try.
+// Personal 1:1 chats recovery (2026-12-15): is account pe history
+// chunk ka chats/messages array khali aata hai (lastChunk chats:0),
+// sirf groups groupFetch se aaye — personal chats gayab. Jo 1:1
+// log hamein pehle se pata hain (contacts, saved names, status
+// senders, presence) unke chat rows banao, LID ko phone JID pe
+// resolve karke. Messages server jitne dega utne hi, lekin chat
+// list me personal chats dikhenge pakka.
+let _personalDerivedLast = 0
+function derivePersonalChats() {
+  try {
+    const me = baseJid(status.me || (sock && sock.user && sock.user.id) || '')
+    const cand = new Map()  // phoneJid -> {name, ts}
+    const add = (raw, name, ts) => {
+      let j = baseJid(String(raw || ''))
+      if (j.endsWith('@lid')) { const pn = lidToPn.get(j); if (pn) j = baseJid(pn) }
+      if (!/^\d{7,15}@s\.whatsapp\.net$/.test(j) || j === me) return
+      const cur = cand.get(j) || { name: '', ts: 0 }
+      if (name && !cur.name) cur.name = name
+      if (ts && ts > cur.ts) cur.ts = ts
+      cand.set(j, cur)
+    }
+    for (const [j, c] of contacts) add(j, displayName(c?.name, c?.verifiedName, c?.notify), 0)
+    for (const j of Object.keys(nameStore)) add(j, nameStore[j], 0)
+    for (const st of statuses) { if (st && !st.mine) add(st.sender, st.name || '', st.ts || 0) }
+    for (const j of presences.keys()) add(j, '', 0)
+    let made = 0
+    for (const [j, v] of cand) {
+      const row = chatMap.get(j)
+      if (row && (row.name || !v.name)) continue
+      touchChat(j, { ...(v.name ? { name: v.name } : {}), ...(!row && v.ts ? { lastTs: v.ts } : {}) })
+      if (!row) made++
+    }
+    _personalDerivedLast += made
+    if (made) { log('derivePersonal: ', made, 'personal chat rows bane, total chats', chatMap.size); setTimeout(queueEmptyChatHistoryFetch, 3000) }
+    return made
+  } catch (e) { log('derivePersonal err', e?.message); return 0 }
+}
+// App-state resync: chats/contacts/name patches app-state se aate
+// hain. Key missing ho to Baileys key-share request bhejta hai;
+// fail ho to diag me dikhega, chup nahi.
+let _appStateDiag = null
+let _appStateTriedAt = 0
+async function resyncAppStateOnce(force) {
+  try {
+    if (!sock || status.connection !== 'open' || typeof sock.resyncAppState !== 'function') return false
+    if (!force && Date.now() - _appStateTriedAt < 10 * 60 * 1000) return false
+    _appStateTriedAt = Date.now()
+    const names = ['critical_block', 'critical_unblock_low', 'regular_high', 'regular_low', 'regular']
+    await withTimeout(sock.resyncAppState(names, false), 30000, 'resyncAppState')
+    _appStateDiag = { ok: true, at: Date.now() }
+    log('appState resync ok, chats', chatMap.size, 'contacts', contacts.size)
+    derivePersonalChats()
+    return true
+  } catch (e) {
+    _appStateDiag = { ok: false, err: String((e && e.message) || e).slice(0, 80), at: Date.now() }
+    log('appState resync fail', _appStateDiag.err)
+    return false
+  }
+}
 let _groupFetchAt = 0
+let _groupFetchDiag = null
 async function fetchAllGroupChats() {
   try {
     if (!sock || status.connection !== 'open' || typeof sock.groupFetchAllParticipating !== 'function') return
@@ -916,8 +985,9 @@ async function fetchAllGroupChats() {
         touchChat(jid, { ...(subject ? { name: subject, chatName: subject } : {}) })
       }
     }
+    _groupFetchDiag = { ok: true, groups: Object.keys(groups || {}).length, made, at: Date.now() }
     if (made) log('groupFetch: ', made, 'group chat rows bane, total chats', chatMap.size)
-  } catch (e) { log('groupFetch err', e?.message) }
+  } catch (e) { _groupFetchDiag = { ok: false, err: String((e && e.message) || e).slice(0, 80), at: Date.now() }; log('groupFetch err', e?.message) }
 }
 let _statusTimer = null
 function saveStatusesDebounced() {
@@ -2523,8 +2593,10 @@ function handleConnUpdate(u) {
     notePairedIdentity(status.me)
     // Connect pe hi messages se chat rows derive + groups lao —
     // history chunk aaye ya na aaye, home khali nahi rahega.
-    setTimeout(() => { deriveChatsFromMessages() }, 3000)
+    setTimeout(() => { deriveChatsFromMessages(); derivePersonalChats() }, 3000)
     setTimeout(() => { fetchAllGroupChats().catch(() => {}) }, 8000)
+    setTimeout(() => { resyncAppStateOnce(false).catch(() => {}) }, 12000)
+    setTimeout(() => { prefetchChatDps().catch(() => {}) }, 15000)
     setTimeout(queueEmptyChatHistoryFetch, 6000)
     scheduleHistoryWatchdog()
   }
@@ -3537,7 +3609,7 @@ async function handleHistory(payload) {
   log('history.set added', n, 'enriched', enriched, 'skipped', skipped, 'chats', chatRows, 'syncType', syncType, 'progress', progress, 'isLatest', !!isLatest)
   // Chunk ke baad messages se chat rows derive — chats array khali
   // aaya ho tab bhi home pe sab chats dikhenge.
-  deriveChatsFromMessages()
+  deriveChatsFromMessages(); derivePersonalChats()
   if (syncComplete) { setTimeout(queueEmptyChatHistoryFetch, 2000); setTimeout(() => { fetchAllGroupChats().catch(() => {}) }, 4000) }
 }
 
@@ -4566,13 +4638,30 @@ app.post('/block', async (req, res) => {
 app.post('/profile/name', async (req, res) => {
   try {
     const name = String(req.body?.name || '').trim()
-    if (!sock || !name) return res.status(400).json({ error: 'name required' })
-    await sock.updateProfileName(name)
-    try { if (sock.user) sock.user.name = name } catch (_) {}
+    if (!name) return res.status(400).json({ ok: false, error: 'name required' })
+    // updateProfileName app-state patch hai — fresh pairing pe app
+    // state key na ho to "App state key not present!" throw hota
+    // tha aur raw error toast me dikhta tha. Pehle resync se key
+    // mangao, retry karo; phir bhi na ho to naam local save +
+    // presence se announce, saaf jawab — raw error kabhi nahi.
+    let synced = false
+    if (sock && status.connection === 'open') {
+      try { await withTimeout(sock.updateProfileName(name), 10000, 'updateProfileName'); synced = true }
+      catch (e) {
+        log('profile name first try fail', e?.message)
+        if (/app state key/i.test(String(e?.message || ''))) {
+          await resyncAppStateOnce(true).catch(() => {})
+          try { await withTimeout(sock.updateProfileName(name), 10000, 'updateProfileName'); synced = true } catch (e2) { log('profile name retry fail', e2?.message) }
+        }
+      }
+    }
+    try { if (sock && sock.user) sock.user.name = name } catch (_) {}
+    try { if (state && state.creds && state.creds.me) sock.ev.emit('creds.update', { me: { ...state.creds.me, name } }) } catch (_) {}
     savedProfile.name = name
     saveProfileFile()
-    res.json({ ok: true, name })
-  } catch (e) { res.status(500).json({ error: e?.message }) }
+    _dataRev++
+    res.json({ ok: true, name, synced, ...(synced ? {} : { error: 'Name saved. WhatsApp sync will complete shortly.' }) })
+  } catch (e) { res.json({ ok: false, error: 'Name could not be saved. Try again.' }) }
 })
 
 app.post('/profile/bio', async (req, res) => {
@@ -4602,12 +4691,25 @@ app.post('/profile/bio', async (req, res) => {
 app.post('/profile/picture', async (req, res) => {
   try {
     const b64 = String(req.body?.data || '')
-    if (!sock || !b64 || !sock.user?.id) return res.status(400).json({ error: 'data required' })
-    await sock.updateProfilePicture(sock.user.id, Buffer.from(b64, 'base64'))
-    dpCache.delete(sock.user.id)
-    try { const me = sock.user.id; dpCache.delete(me.includes(':') ? me.split(':')[0] + me.slice(me.indexOf('@')) : me) } catch (_) {}   // v311: the app asks with the normalised jid
+    if (!b64 || !sock || !sock.user?.id) return res.status(400).json({ ok: false, error: 'data required' })
+    const buf = Buffer.from(b64, 'base64')
+    if (!buf.length) return res.status(400).json({ ok: false, error: 'empty image' })
+    try { await ensureLive() } catch (_) {}
+    // Sahi JID: device part hata ke phone JID; fail ho to LID form
+    // pe ek retry. Timeout pakka, warna query latak jati thi.
+    const mePhone = baseJid(sock.user.id)
+    const meLid = sock.user.lid ? baseJid(sock.user.lid) : ''
+    let lastErr = null
+    for (const jid of [...new Set([mePhone, meLid].filter(Boolean))]) {
+      try { await withTimeout(sock.updateProfilePicture(jid, buf), 20000, 'updateProfilePicture'); lastErr = null; break }
+      catch (e) { lastErr = e; log('profile picture fail', jid, e?.message) }
+    }
+    if (lastErr) return res.json({ ok: false, error: 'Profile photo could not be updated. Try again.' })
+    dpCache.delete(sock.user.id); dpCache.delete(mePhone); if (meLid) dpCache.delete(meLid)
+    saveDpCacheDebounced()
+    _dataRev++
     res.json({ ok: true })
-  } catch (e) { res.status(500).json({ error: e?.message }) }
+  } catch (e) { res.json({ ok: false, error: 'Profile photo could not be updated. Try again.' }) }
 })
 
 // C2: media upload tracking — /sendmedia accepts immediately and uploads in the
@@ -4744,6 +4846,51 @@ app.post('/sendvoice', async (req, res) => {
 })
 
 let _dpErr = null
+let _dpPrefetch = { running: false, done: 0, total: 0, ok: 0 }
+// Ek JID ki DP URL lao: preview pehle (tez), phir image; har query
+// 8s timeout — pehle query latak ke dpErr timeout deti thi aur
+// sabki DP empty dikhti thi. LID ho to phone JID bhi try.
+async function fetchDpUrl(nj) {
+  const cands = [nj]
+  if (nj.endsWith('@lid')) { const pn = lidToPn.get(nj); if (pn) cands.push(baseJid(pn)) }
+  try {
+    const me = sock && sock.user && sock.user.id ? baseJid(sock.user.id) : ''
+    if (me && me === nj && sock.user.lid) cands.push(baseJid(sock.user.lid))
+  } catch (_) {}
+  for (const c of [...new Set(cands)]) {
+    for (const type of ['preview', 'image']) {
+      try {
+        const url = await withTimeout(sock.profilePictureUrl(c, type), 8000, 'profilePictureUrl')
+        if (url) return url
+      } catch (e) { _dpErr = String((e && e.message) || e).slice(0, 80) }
+    }
+  }
+  return null
+}
+// Connect ke baad chat list ki DP batch me prefetch (sequential,
+// halka gap) taaki home pe sabki DP dikhe, app ke ek-ek request
+// pe timeout na ho.
+async function prefetchChatDps() {
+  try {
+    if (!sock || status.connection !== 'open' || _dpPrefetch.running) return
+    const now = Date.now()
+    const todo = [...chatMap.keys()].filter(j => { const c = dpCache.get(baseJid(j)); return !c || !c.url || (now - c.ts) > 3600000 })
+    if (!todo.length) return
+    _dpPrefetch = { running: true, done: 0, total: todo.length, ok: 0 }
+    for (const j of todo) {
+      if (!sock || status.connection !== 'open') break
+      const nj = baseJid(j)
+      const url = await fetchDpUrl(nj)
+      dpCache.set(nj, { url: url || null, ts: Date.now() })
+      _dpPrefetch.done++; if (url) _dpPrefetch.ok++
+      await new Promise(r => setTimeout(r, 300))
+    }
+    _dpPrefetch.running = false
+    saveDpCacheDebounced()
+    _dataRev++
+    log('dp prefetch done', _dpPrefetch.ok, '/', _dpPrefetch.total)
+  } catch (e) { _dpPrefetch.running = false; log('dp prefetch err', e?.message) }
+}
 app.get('/dp', async (req, res) => {
   const jid = String(req.query.jid || '')
   if (!jid) return res.status(404).end()
@@ -4757,31 +4904,25 @@ app.get('/dp', async (req, res) => {
     const cached = fresh ? null : dpCache.get(nj)
     const now = Date.now()
     let url = null
-    if (cached && cached.url && (now - cached.ts) < 3600000) {
+    if (cached && cached.url && (now - cached.ts) < 86400000) {
       url = cached.url
+    } else if (cached && !cached.url && (now - cached.ts) < 600000) {
+      return res.status(404).end()  // negative cache 10 min, query storm nahi
     } else {
-      // own picture: also try the LID form; every jid: full image, then preview
-      const cands = [nj]
-      try {
-        const me = sock.user && sock.user.id ? sock.user.id : ''
-        const meN = me.includes(':') ? me.split(':')[0] + me.slice(me.indexOf('@')) : me
-        if (meN && meN === nj && sock.user.lid) {
-          const l = sock.user.lid; cands.push(l.includes(':') ? l.split(':')[0] + l.slice(l.indexOf('@')) : l)
-        }
-      } catch (_) {}
-      for (const c of cands) {
-        for (const type of ['image', 'preview']) {
-          url = await sock.profilePictureUrl(c, type).catch(e => { _dpErr = String((e && e.message) || e).slice(0, 80); return null })
-          if (url) break
-        }
-        if (url) break
-      }
-      if (url) dpCache.set(nj, { url, ts: now })
-      // null is not cached — the next request retries
+      url = await fetchDpUrl(nj)
+      dpCache.set(nj, { url: url || null, ts: now })
+      if (url) saveDpCacheDebounced()
     }
     if (!url) return res.status(404).end()
-    const r = await fetch(url)
-    if (!r.ok) return res.status(404).end()
+    let r = await fetch(url).catch(() => null)
+    if (!r || !r.ok) {
+      // Cached URL expire — ek baar fresh lao
+      const url2 = await fetchDpUrl(nj)
+      if (!url2) { dpCache.set(nj, { url: null, ts: Date.now() }); return res.status(404).end() }
+      dpCache.set(nj, { url: url2, ts: Date.now() }); saveDpCacheDebounced()
+      r = await fetch(url2).catch(() => null)
+      if (!r || !r.ok) return res.status(404).end()
+    }
     const buf = Buffer.from(await r.arrayBuffer())
     res.setHeader('Content-Type', 'image/jpeg')
     res.setHeader('Cache-Control', 'max-age=3600')
@@ -6533,7 +6674,7 @@ app.get('/diag', (req, res) => {
     idleSec: Math.round((now - _lastSocketActivity) / 1000),
     lastUpsert: _diagLastUpsert ? { agoSec: Math.round((now - _diagLastUpsert.at) / 1000), type: _diagLastUpsert.type, n: _diagLastUpsert.n } : null,
     lastClose: _diagLastClose ? { code: _diagLastClose.code, msg: _diagLastClose.msg, agoSec: Math.round((now - _diagLastClose.at) / 1000) } : null,
-    dpErr: _dpErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, chats: chatMap.size, msgChats: _msgChatsDistinct, derivedChats: _derivedChatsLast, lastChunk: _lastChunk ? { chats: _lastChunk.chats, messages: _lastChunk.messages, contacts: _lastChunk.contacts, added: _lastChunk.added, skipped: _lastChunk.skipped, chatRows: _lastChunk.chatRows, syncType: _lastChunk.syncType, progress: _lastChunk.progress, agoSec: Math.round((now - _lastChunk.at) / 1000) } : null, historyChunks: _historyChunks, historySyncDone: !!_historySyncCompleteAt, initialSyncDone, syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total }, statuses: statuses.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
+    dpErr: _dpErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, chats: chatMap.size, msgChats: _msgChatsDistinct, derivedChats: _derivedChatsLast, lastChunk: _lastChunk ? { chats: _lastChunk.chats, messages: _lastChunk.messages, contacts: _lastChunk.contacts, added: _lastChunk.added, skipped: _lastChunk.skipped, chatRows: _lastChunk.chatRows, syncType: _lastChunk.syncType, progress: _lastChunk.progress, agoSec: Math.round((now - _lastChunk.at) / 1000) } : null, historyChunks: _historyChunks, historySyncDone: !!_historySyncCompleteAt, initialSyncDone, personalChats: [...chatMap.keys()].filter(j => String(j).endsWith('@s.whatsapp.net')).length, groupChats: [...chatMap.keys()].filter(j => String(j).endsWith('@g.us')).length, personalDerived: _personalDerivedLast, contacts: contacts.size, groupFetch: _groupFetchDiag, appState: _appStateDiag, dpPrefetch: _dpPrefetch, dpCached: [...dpCache.values()].filter(v => v && v.url).length, syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total }, statuses: statuses.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
     presence: {
       known: presences.size, subscribed: presenceSubscribed.size, subOk: _presenceSubCount,
       lastUpdateAgoSec: _presenceLastUpdateAt ? Math.round((now - _presenceLastUpdateAt) / 1000) : null,
@@ -6694,7 +6835,7 @@ const srv = app.listen(PORT, '127.0.0.1', async () => {
   for (const [name, fn] of [['settings', loadSettings], ['presences', loadPresences], ['chats', loadChats], ['messages', loadMessages], ['initialSync', loadInitialSyncFlag], ['aiMem', loadAiMem], ['rawStore', loadRawStoreDisk], ['statusRaw', loadStatusRawDisk]]) {
     try { fn() } catch (e) { log('boot load failed:', name, e?.message) }
   }
-  try { deriveChatsFromMessages() } catch (_) {}  // boot pe hi rows pakke
+  try { deriveChatsFromMessages(); derivePersonalChats() } catch (_) {}  // boot pe hi rows pakke
   try { await loadAuth() } catch (e) { log('loadAuth failed:', e?.message) }
   startSocket().catch(e => { log('initial start err', e?.message); scheduleReconnect(5000) })
 })
