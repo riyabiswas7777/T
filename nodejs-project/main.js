@@ -33,7 +33,7 @@ const {
 } = require('@whiskeysockets/baileys')
 
 const PORT = parseInt(process.env.WAGW_PORT || '8765', 10)
-const CONNECT_TIMEOUT_MS = 20000
+const CONNECT_TIMEOUT_MS = 60000
 const AUTH_DIR = process.env.WAGW_AUTH_DIR || './auth'
 // v290: multi-account data dir. Account 1 leaves WAGW_DATA_DIR unset, so
 // DATA_DIR is the historic dirname(AUTH_DIR) and every file stays exactly
@@ -2476,7 +2476,7 @@ function handleConnUpdate(u) {
     let wait = Math.min(2000 * Math.pow(1.6, _retry - 1), 30000)
     if (code === DisconnectReason.restartRequired) wait = 0
     else if (code === DisconnectReason.connectionReplaced) wait = 20000
-    else if (code === 428) wait = _retry <= 2 ? 300 : 1500
+    else if (code === 428 || code === 408) wait = _retry <= 2 ? 300 : 1500
     scheduleReconnect(wait)
   }
 }
