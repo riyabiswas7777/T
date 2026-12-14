@@ -2155,7 +2155,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         chatTransitionUntil = System.currentTimeMillis() + 520L
         if (openChat != null) {
             homeBlurKeepAlive = true
-            delay(750L)
+            delay(300L)
             homeBlurKeepAlive = false
         } else {
             homeBlurKeepAlive = false
@@ -3346,15 +3346,24 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         targetState = storyView,
         transitionSpec = {
             val ease = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+            // Strong zoom-in on open (0.88 -> 1), zoom-out on Back.
+            // 260ms + slide/scale only: the old 320ms with vertical
+            // rise + Home scale layer janked (extra full-screen layers
+            // over the live blur capture). Home only parallax-slides.
             val tx = if (LookFeelStore.disableAnimations.value) {
                 EnterTransition.None togetherWith ExitTransition.None
             } else if (targetState != null && initialState == null) {
-                // Opaque quick zoom-in (no fade-in ghosting Home|Status through the video)
-                scaleIn(tween(185, easing = ease), initialScale = 0.93f) togetherWith ExitTransition.None
+                (slideInHorizontally(tween(260, easing = ease)) { it } +
+                    scaleIn(tween(260, easing = ease), initialScale = 0.88f)) togetherWith
+                    slideOutHorizontally(tween(260, easing = ease)) { -it / 4 }
             } else if (targetState == null && initialState != null) {
-                EnterTransition.None togetherWith (scaleOut(tween(165, easing = ease), targetScale = 0.94f) + fadeOut(tween(155)))
+                slideInHorizontally(tween(240, easing = ease)) { -it / 4 } togetherWith
+                    (slideOutHorizontally(tween(240, easing = ease)) { it } +
+                        scaleOut(tween(240, easing = ease), targetScale = 0.88f))
             } else {
-                EnterTransition.None togetherWith ExitTransition.None
+                (slideInHorizontally(tween(260, easing = ease)) { it } +
+                    scaleIn(tween(260, easing = ease), initialScale = 0.88f)) togetherWith
+                    slideOutHorizontally(tween(240, easing = ease)) { -it / 3 }
             }
             tx.using(SizeTransform(clip = false) { _, _ -> snap() })
         },
@@ -4752,8 +4761,12 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 SettingsSearchResults(settingsSearchQuery) { page ->
                     settingsSearchMode = false
                     settingsSearchQuery = ""
+                    // Device-settings style: a result opens that exact
+                    // settings page directly. Staying on screen="chats"
+                    // with chatsPage=2 only showed the settings tab home
+                    // (or bounced back Home) — the sub-page never opened.
                     settingsPage = page
-                    if (screen == "chats") chatsPage = 2 else screen = "settings"
+                    screen = "settings"
                 }
             }
             // Floating rounded glass Home/Status(/Settings) navigation — overlaid on Home/Status only
@@ -6222,8 +6235,11 @@ private fun ChatDetail(
               // Composer: same bottom gradient as the Navi bar —
               // alpha 0 at the message text center line, light at the
               // card bottom edge, deep to the screen bottom.
-              bottomStripHeight = composerBottomInset + 98.dp,
-              bottomEnabled = ChatStyle.navigationBlurDp.value > 0,
+              // No blur under/behind the type box in chat (user
+              // order): composer area stays clear. Header blur above
+              // is untouched.
+              bottomStripHeight = 0.dp,
+              bottomEnabled = false,
               bottomMaxRadius = ayxNavigationBlurRadiusDp(),
               bottomCenterFromBottom = composerBottomInset + 38.dp,
               bottomBoxEdgeOffset = 32.dp,
@@ -8158,7 +8174,17 @@ private data class SettingsSearchEntry(
 @Composable
 private fun SettingsSearchResults(query: String, onOpen: (String) -> Unit) {
     val entries = listOf(
-        SettingsSearchEntry("general", "General", "Online, privacy and messages", "freeze last seen single tick online privacy read receipts", Icons.Filled.Tune, CAT_GENERAL),
+        // Single settings first, device-settings style: searching
+        // "freeze"/"last"/"tick" shows the setting itself, tap opens
+        // its page directly.
+        SettingsSearchEntry("general", "Freeze last seen", "General · Your last seen stays frozen, never show online", "freeze last seen offline hide", Icons.Filled.CloudOff, Color(0xFFFF7EB6)),
+        SettingsSearchEntry("general", "Single tick mode", "General · Everyone sees only one tick", "single tick one tick delivered read receipt", Icons.Filled.Done, Color(0xFF4DD0C4)),
+        SettingsSearchEntry("general", "Always online", "General · Stay online all the time", "always online presence", Icons.Filled.Bolt, CAT_GENERAL),
+        SettingsSearchEntry("general", "Hide status view", "General · View status without showing seen", "hide status view seen", Icons.Filled.RemoveRedEye, Color(0xFF82AAFF)),
+        SettingsSearchEntry("general", "Auto-read messages", "General · Mark messages read automatically", "auto read blue tick", Icons.Filled.DoneAll, CAT_WALLPAPER),
+        SettingsSearchEntry("general", "Save media", "General · Download incoming photos/videos", "save media download photo video", Icons.Filled.PermMedia, CAT_AUTOREPLY),
+        SettingsSearchEntry("general", "Run in background", "General · Auto-restart gateway after reboot", "background battery restart gateway", Icons.Filled.CloudOff, CAT_AI),
+        SettingsSearchEntry("general", "General", "Online, privacy and messages", "online privacy messages", Icons.Filled.Tune, CAT_GENERAL),
         SettingsSearchEntry("protection", "Application protection", "App passcode, fingerprint and face unlock", "passcode fingerprint lock pin", Icons.Filled.Lock, CAT_GENERAL),
         SettingsSearchEntry("autoreply", "Auto-reply", "Keyword rules and automatic replies", "keyword rule auto reply", Icons.Filled.QuestionAnswer, CAT_AUTOREPLY),
         SettingsSearchEntry("ai", "AI Assistant", "AI replies, groups and language", "ai reply gemini groq language", Icons.Filled.AutoAwesome, CAT_AI),

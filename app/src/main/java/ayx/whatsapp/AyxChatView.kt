@@ -477,8 +477,9 @@ fun AyxSupportChatScreen(
                 topCenterFromTop = WindowInsets.statusBars.asPaddingValues()
                     .calculateTopPadding() + 35.dp,
                 // Composer bottom gradient, same as ChatDetail/Navi.
-                bottomStripHeight = composerBottomInset + 98.dp,
-                bottomEnabled = ChatStyle.navigationBlurDp.value > 0,
+                // No blur under the type box in chat (user order).
+                bottomStripHeight = 0.dp,
+                bottomEnabled = false,
                 bottomMaxRadius = ayxNavigationBlurRadiusDp(),
                 bottomCenterFromBottom = composerBottomInset + 38.dp,
                 bottomBoxEdgeOffset = 32.dp,
