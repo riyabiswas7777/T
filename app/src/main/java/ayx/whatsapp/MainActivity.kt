@@ -829,7 +829,7 @@ open class MainActivity : FragmentActivity() {
         AyxHeaderSettings; AyxNaviSettings; EmojiStore; LyricsStyleStore; IconStyleSettings
         ayx.whatsapp.ui.UiAnimationSettings; AccountStore; YouTubeMusicClient; ContactStore; StatusData
         StatusFlags; ChatFlags; SetName; GroupNameStore; GroupReadStore; TextAnimSettings
-        MessageMotionSettings; IosSelectionSettings; MotionBlurSettings; PinnedStore; TranslateStore; ChatPhotos; AyxSync; AppNav
+        MessageMotionSettings; IosSelectionSettings; MotionBlurSettings; IosSwipeSettings; PinnedStore; TranslateStore; ChatPhotos; AyxSync; AppNav
         // Phase 1 (0..760ms): Tiny fast XML prefs only + ChatCache IO prefetch; zero Compose measure & zero libnode.so.
         withContext(Dispatchers.IO) {
             CrashReporter.install(applicationContext)
@@ -858,6 +858,7 @@ open class MainActivity : FragmentActivity() {
             MessageMotionSettings.init(applicationContext)
             IosSelectionSettings.init(applicationContext)
             MotionBlurSettings.init(applicationContext)
+            IosSwipeSettings.init(applicationContext)
             PinnedStore.init(applicationContext)
             TranslateStore.init(applicationContext)
             ChatPhotos.init(applicationContext)
@@ -5487,6 +5488,19 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
             AyxFadeInListItem(key = "$homeMountKey:${entry.jid}", index = itemIndex, delayMs = 0) {
             val rowCoords = remember(entry.jid) { arrayOfNulls<LayoutCoordinates>(1) }
             val rowPressSource = remember(entry.jid) { MutableInteractionSource() }
+            // iOS swipe (home only, status nahi): left-swipe pe round
+            // Pin/Mute/Delete buttons spring se, full swipe = pin/unpin.
+            // Existing actions hi hain (long-press menu wale). OFF pe plain row.
+            val swipePinned = PinnedStore.isChatPinned(entry.jid)
+            val swipeMuted = ChatFlags.isMuted(entry.jid)
+            val togglePinSwipe = {
+                when (PinnedStore.togglePinChat(entry.jid)) {
+                    PinnedStore.PinChatResult.PINNED -> Toast.makeText(ctx, "Chat pinned (${PinnedStore.pinnedChatCount()}/${PinnedStore.MAX_PINNED_CHATS})", Toast.LENGTH_SHORT).show()
+                    PinnedStore.PinChatResult.UNPINNED -> Toast.makeText(ctx, "Chat unpinned", Toast.LENGTH_SHORT).show()
+                    PinnedStore.PinChatResult.LIMIT_REACHED -> Toast.makeText(ctx, "Only 5 chats can be pinned. Unpin another chat first.", Toast.LENGTH_SHORT).show()
+                }
+            }
+            val rowContent: @Composable () -> Unit = {
             Row(
                 Modifier.fillMaxWidth()
                     .onGloballyPositioned { rowCoords[0] = it }
@@ -5601,6 +5615,21 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
                         }
                     }
                 }
+            }
+            }
+            if (IosSwipeSettings.enabled.value) {
+                IosSwipeRow(
+                    actions = listOf(
+                        IosSwipeAction(Icons.Filled.PushPin, if (swipePinned) "Unpin" else "Pin", Color(0xFF5E9BFF)) { togglePinSwipe() },
+                        IosSwipeAction(Icons.Filled.NotificationsOff, if (swipeMuted) "Unmute" else "Mute", Color(0xFFFF9F0A)) {
+                            if (swipeMuted) ChatFlags.unmute(entry.jid) else mutePick = entry.jid
+                        },
+                        IosSwipeAction(Icons.Filled.Delete, "Delete", Color(0xFFFF3B30)) { onDelete(entry.jid) },
+                    ),
+                    onFullSwipe = { togglePinSwipe() },
+                ) { rowContent() }
+            } else {
+                rowContent()
             }
             }
             // // HIDDEN
@@ -7936,6 +7965,22 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
     val isStickerMsg = m.mediaType == "sticker"
 
     var swipeX by remember(m.id) { mutableStateOf(0f) }
+    // iOS swipe (chat screen): right-swipe reply spring se wapas aata hai
+    // aur peeche round reply button pop hota hai. OFF pe purana instant.
+    val iosSwipe = IosSwipeSettings.enabled.value
+    val swipeAnim = remember(m.id) { androidx.compose.animation.core.Animatable(0f) }
+    Box(Modifier.fillMaxWidth()) {
+    if (iosSwipe && swipeX > 4f) {
+        val btnScale = (swipeX / 55f).coerceIn(0.3f, 1f)
+        Box(
+            Modifier.align(Alignment.CenterStart).padding(start = 10.dp).size(40.dp)
+                .graphicsLayer { scaleX = btnScale; scaleY = btnScale; alpha = btnScale }
+                .clip(CircleShape).background(AYX_GREEN),
+            contentAlignment = Alignment.Center,
+        ) {
+            AyxIcon(Icons.AutoMirrored.Filled.Reply, "Reply", tint = Color.White, modifier = Modifier.size(20.dp))
+        }
+    }
     Row(Modifier.fillMaxWidth()
         .background(when {
             highlighted -> AYX_GREEN.copy(alpha = 0.30f)
@@ -7944,11 +7989,24 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
         })
         .then(if (selMode) Modifier.clickable { onToggleSelect(m) } else Modifier)
         .padding(vertical = 1.dp)
-        .pointerInput(m.id, selMode) {
+        .pointerInput(m.id, selMode, iosSwipe) {
             if (!selMode) detectHorizontalDragGestures(
-                onDragEnd = { if (swipeX > 55f) onReply(m); swipeX = 0f },
+                onDragEnd = {
+                    if (swipeX > 55f) onReply(m)
+                    if (iosSwipe) {
+                        scope.launch {
+                            swipeAnim.snapTo(swipeX)
+                            swipeAnim.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.65f, stiffness = 420f)) { swipeX = value }
+                            swipeX = 0f
+                        }
+                    } else swipeX = 0f
+                },
                 onDragCancel = { swipeX = 0f },
-                onHorizontalDrag = { _, amt -> swipeX = (swipeX + amt).coerceIn(0f, 130f) }
+                onHorizontalDrag = { _, amt ->
+                    // iOS rubber-band: threshold ke baad resistance.
+                    val eff = if (iosSwipe && swipeX > 55f && amt > 0) amt * 0.4f else amt
+                    swipeX = (swipeX + eff).coerceIn(0f, 130f)
+                }
             )
         }
         .offset { IntOffset(swipeX.roundToInt(), 0) },
@@ -8181,6 +8239,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                 }
             }
         }
+    }
     }
 }
 
@@ -8426,7 +8485,7 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
         SettingsSearchEntry("chat", "Chat", "Wallpaper, bubble style and header", "wallpaper bubble header type box", Icons.Filled.Chat, CAT_WALLPAPER),
         SettingsSearchEntry("wallpaper", "Wallpaper", "Chat background", "wallpaper background photo", Icons.Filled.Wallpaper, CAT_WALLPAPER),
         SettingsSearchEntry("glassbubbles", "Glass Bubbles", "Bubble glass style", "glass bubble style", Icons.Filled.Chat, CAT_WALLPAPER),
-        SettingsSearchEntry("appearance", "Appearance", "Theme, palette, font, long press and motion blur", "theme palette font colour color dark long press ios selection menu motion blur scroll", Icons.Filled.Palette, CAT_APPEARANCE),
+        SettingsSearchEntry("appearance", "Appearance", "Theme, palette, font, long press, motion blur and swipe", "theme palette font colour color dark long press ios selection menu motion blur scroll swipe actions", Icons.Filled.Palette, CAT_APPEARANCE),
         SettingsSearchEntry("styleblur", "Style Blur", "Header, navigation and rounded box blur", "blur header navigation rounded box frost", Icons.Filled.BlurOn, CAT_APPEARANCE),
         SettingsSearchEntry("bluranim", "Blur Animation", "Blur motion settings", "blur animation motion", Icons.Filled.Animation, CAT_APPEARANCE),
         SettingsSearchEntry("lookfeel", "Look & Feel", "Animations and motion", "animation motion look feel", Icons.Filled.Animation, CAT_APPEARANCE),
@@ -10742,6 +10801,19 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             desc = "Directional blur while scrolling — home, status, chat and settings lists",
             checked = MotionBlurSettings.enabled.value,
             onChange = { MotionBlurSettings.setEnabled(it) },
+        )
+    }
+
+    // iOS swipe: home chat left-swipe round buttons + chat right-swipe
+    // reply spring. Status me nahi. Default ON, OFF pe purana behaviour.
+    SettingsGroup("Swipe") {
+        UiToggleRow(
+            icon = Icons.Filled.Gesture,
+            tint = Color(0xFF82AAFF),
+            title = "iOS swipe",
+            desc = "Home chats: swipe left for round actions. In chat: swipe right to reply with spring",
+            checked = IosSwipeSettings.enabled.value,
+            onChange = { IosSwipeSettings.setEnabled(it) },
         )
     }
 
