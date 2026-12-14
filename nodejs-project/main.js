@@ -234,9 +234,9 @@ async function baileysGetMessage(key) {
 // here (was 500/400 scattered inline), and OUTGOING sends additionally
 // persist to disk (debounced) so decrypt-retries (getMessage above) keep
 // working after a gateway restart.
-const RAWSTORE_CAP = 2000
+const RAWSTORE_CAP = 100000  // history sync: app-side limit nahi — jo server bheje sab rahe
 const RAWSTORE_FILE = path.join(DATA_DIR, 'rawstore.json')
-const RAWSTORE_DISK_CAP = 500
+const RAWSTORE_DISK_CAP = 20000  // outgoing + history-media raw disk pe (restart ke baad bhi on-demand download)
 const _outgoingRawIds = []   // oldest-first ids of OUTGOING sends (the disk list)
 let _rawStoreDirty = false
 let _rawStoreTimer = null
@@ -247,30 +247,37 @@ function storeRaw(id, key, message) {
     while (rawStore.size > RAWSTORE_CAP) { const rk = rawStore.keys().next().value; rawStore.delete(rk) }
   } catch (_) {}
 }
+function _persistRawId(id) {
+  const i = _outgoingRawIds.indexOf(id)
+  if (i >= 0) _outgoingRawIds.splice(i, 1)
+  _outgoingRawIds.push(id)
+  while (_outgoingRawIds.length > RAWSTORE_DISK_CAP) _outgoingRawIds.shift()
+  markRawStoreDirty()
+}
 function storeRawSent(id, key, message) {
   // Outgoing send: in-memory entry (quotes/forwards/decrypt-retry) PLUS
   // a slot in the disk-persistence list (post-restart decrypt-retry).
   storeRaw(id, key, message)
-  try {
-    if (!id) return
-    const i = _outgoingRawIds.indexOf(id)
-    if (i >= 0) _outgoingRawIds.splice(i, 1)
-    _outgoingRawIds.push(id)
-    while (_outgoingRawIds.length > RAWSTORE_DISK_CAP) _outgoingRawIds.shift()
-    markRawStoreDirty()
-  } catch (_) {}
+  try { if (id) _persistRawId(id) } catch (_) {}
+}
+// History media: raw message disk pe persist, taaki gateway restart ke
+// baad bhi /media/:name on-demand download ho sake (thumbnail entry me
+// pehle se hai; pura media sync pe download nahi hota — phone hang hoga).
+function storeRawPersist(id, key, message) {
+  storeRaw(id, key, message)
+  try { if (id) _persistRawId(id) } catch (_) {}
 }
 function markRawStoreDirty() {
   _rawStoreDirty = true
   if (_rawStoreTimer) return
-  // trailing-edge debounce: at most one disk write per 5s even under a
-  // send storm — no I/O storm, at most 5s of sends lost on a crash.
+  // trailing-edge debounce: at most one disk write per 15s even under a
+  // bulk history sync / send storm — no I/O storm.
   _rawStoreTimer = setTimeout(() => {
     _rawStoreTimer = null
     if (!_rawStoreDirty) return
     _rawStoreDirty = false
     writeRawStoreDisk()
-  }, 5000)
+  }, 15000)
 }
 function writeRawStoreDisk() {
   try {
@@ -392,6 +399,7 @@ let _lastBioFetchAt = 0
 let _bioFetchFlight = null
 let deletedList = []        // [{ chat, fromMe, text, ts }]
 let msgLog = []             // [{ chat, fromMe, text, ts }]
+const MSGLOG_CAP = 500000   // full history: app-side limit nahi (server jo bheje sab)
 const _histFetchAt = new Map()  // canon chat jid -> last on-demand history fetch ms (throttle)
 const chatHistory = new Map()  // jid -> [{ role:'user'|'assistant', content }] for AI context
 const dpCache = new Map()      // jid -> profile picture url (or null)
@@ -700,7 +708,7 @@ function loadChats() {
 let _chatsTimer = null
 function saveChatsDebounced() {
   if (_chatsTimer) return
-  _chatsTimer = setTimeout(() => { _chatsTimer = null; try { fs.writeFileSync(CHATS_FILE, JSON.stringify([...chatMap.values()].slice(0, 2000))) } catch (_) {} }, 1500)
+  _chatsTimer = setTimeout(() => { _chatsTimer = null; try { fs.writeFileSync(CHATS_FILE, JSON.stringify([...chatMap.values()])) } catch (_) {} }, 1500)
 }
 function touchChat(jid, f) {
   if (!jid || jid === 'status@broadcast') return
@@ -716,21 +724,25 @@ function touchChat(jid, f) {
   // a newer last message already recorded for this chat.
   if (f && f.lastTs != null && f.lastTs < (prev.lastTs || 0)) {
     next.lastTs = prev.lastTs; next.lastText = prev.lastText; next.lastFromMe = prev.lastFromMe; next.lastMediaType = prev.lastMediaType
+    if (prev.lastKey) next.lastKey = prev.lastKey
   }
+  // lastKey (on-demand history anchor) bhi peeche nahi jayega
+  if (f && f.lastKey && prev.lastKey && (f.lastKey.ts || 0) < (prev.lastKey.ts || 0)) next.lastKey = prev.lastKey
   chatMap.set(jid, next)
   _dataRev++  // v304: a chat row changed — the app's poll re-fetches on this
   saveChatsDebounced()
 }
 function chatsList() {
   return [...chatMap.values()].map(c => {
-    if (c && c.jid && !String(c.jid).endsWith('@g.us')) {
+    const { lastKey, ...row } = c || {}  // internal history anchor, app ko nahi
+    if (row.jid && !String(row.jid).endsWith('@g.us')) {
       // v8.57: always resolve the best display name (contact name ->
       // verified business name -> pushname) so business chats never fall
       // back to a bare number in the app list.
-      const nm = displayName(c.name, c.verifiedName, nameOf(c.jid))
-      if (nm) return { ...c, name: nm }
+      const nm = displayName(row.name, row.verifiedName, nameOf(row.jid))
+      if (nm) return { ...row, name: nm }
     }
-    return c
+    return row
   }).sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0))
 }
 // Map one Baileys chat object -> chatMap row (defensive: fields vary by version).
@@ -742,7 +754,11 @@ function applyBaileysChat(c) {
   const nm = jid.endsWith('@g.us') ? String(c.name || '').trim()
     : displayName(c.displayName, c.verifiedName, c.name, c.username, nameOf(jid))
   const vn = jid.endsWith('@g.us') ? '' : displayName(c.verifiedName)
+  // Last-message key = on-demand history anchor. Local chat khali ho
+  // (ek bhi message nahi) to bhi WhatsApp se history mang sakte hain.
+  const lk = (c.lastMessage && c.lastMessage.key) || (Array.isArray(c.messages) && c.messages[0] && ((c.messages[0].message && c.messages[0].message.key) || c.messages[0].key)) || null
   touchChat(jid, {
+    ...(lk && lk.id ? { lastKey: { id: lk.id, fromMe: !!lk.fromMe, remoteJid: jid, ...(lk.participant ? { participant: canon(lk.participant) } : {}), ts: ts || 0 } } : {}),
     ...(nm ? { name: nm } : {}),
     ...(vn ? { verifiedName: vn } : {}),
     ...(ts ? { lastTs: ts } : {}),
@@ -1000,7 +1016,7 @@ function saveMessagesDebounced() {
   if (saveMsgTimer) return
   saveMsgTimer = setTimeout(() => {
     saveMsgTimer = null
-    try { fs.writeFileSync(MESSAGES_FILE, JSON.stringify(msgLog.slice(0, 20000))) }
+    try { fs.writeFileSync(MESSAGES_FILE, JSON.stringify(msgLog.slice(0, MSGLOG_CAP))) }
     catch (e) { log('saveMsg err', e?.message) }
   }, 2000)
 }
@@ -2158,11 +2174,10 @@ function remember(id, entry) {
   if (id) {
     entry.id = id
     adoptPendingStatus(entry)   // I: receipt that beat the entry
-    msgStore.set(id, entry)
-    if (msgStore.size > 1500) { const k = msgStore.keys().next().value; msgStore.delete(k) }
+    msgStore.set(id, entry)  // dedupe eviction band: purana id bhulne se duplicate/gap banta tha
   }
   msgLog.unshift(entry)
-  if (msgLog.length > 20000) msgLog = msgLog.slice(0, 20000)
+  if (msgLog.length > MSGLOG_CAP) msgLog = msgLog.slice(0, MSGLOG_CAP)
   touchChat(entry.chat, { lastTs: entry.ts || 0, lastText: entry.text || '', lastFromMe: !!entry.fromMe, lastMediaType: (entry.media && entry.media.type) || '', ...(peerName ? { name: peerName } : {}), ...(entry.chatName ? { chatName: entry.chatName } : {}) })
   saveMessagesDebounced()
   return true   // brand-new message
@@ -3090,22 +3105,40 @@ function handleUpdates(updates) {
   }
 }
 
-// history sync on link -> fill the message log
-async function handleHistory({ messages, contacts: cts }) {
+// History media meta (sync, no download): thumbnail turant dikhe,
+// pura media /media/:name pe on-demand download ho (raw persist hai).
+function historyMediaMeta(msg, entry) {
+  const kind = mediaKind(msg.message)
+  if (!kind) return false
+  const [type, node, ext] = kind
+  const name = (msg.key.id || Date.now()) + '.' + ext
+  const thumb = node.jpegThumbnail ? Buffer.from(node.jpegThumbnail).toString('base64') : null
+  const caption = cleanText(node.caption) || cleanText(node.fileName)
+  let saved = false
+  try { const fp = path.join(MEDIA_DIR, name); saved = fs.existsSync(fp) && fs.statSync(fp).size > 0 } catch (_) {}
+  entry.media = { name, type, thumb, saved }
+  if (!entry.text && caption) entry.text = caption
+  return true
+}
+
+// history sync on link -> fill the message log + FULL chat list.
+// Payload pura lo: chats array (puri chat list) pehle ignore hoti thi,
+// isliye kuch chats missing rehte the. progress/isLatest track hota hai,
+// initial-sync flag sirf sync complete hone pe set hota hai.
+async function handleHistory(payload) {
+  const { messages, contacts: cts, chats, isLatest, progress, syncType } = payload || {}
   if (cts) for (const c of cts) upsertGatewayContact(c)
-  let n = 0
+  let chatRows = 0
+  if (Array.isArray(chats)) for (const c of chats) { try { applyBaileysChat(c); chatRows++ } catch (_) {} }
+  let n = 0, enriched = 0
   for (const msg of messages || []) {
     try {
-      if (!msg.message) continue
+      if (!msg.message || !msg.key) continue
       msg.message = unwrapInner(msg.message) || msg.message
       learnLid(msg.key.remoteJid, msg.key.remoteJidAlt); learnLid(msg.key.participant, msg.key.participantAlt)
       const from0 = msg.key.remoteJid
       if (!from0) continue
       const from = from0 === 'status@broadcast' ? from0 : canon(from0)
-      if (msg.key.id && msgStore.has(msg.key.id) && from !== 'status@broadcast') {
-        if (msg.verifiedBizName && !msg.key.fromMe) resolveName(msg, from.endsWith('@g.us') ? msg.key.participant : from)
-        continue
-      }
       if (from === 'status@broadcast') {
         await ingestStatusMessage(msg)
         continue
@@ -3113,45 +3146,65 @@ async function handleHistory({ messages, contacts: cts }) {
       const fromMe = !!msg.key.fromMe
       const sender = msg.key.participant ? canon(msg.key.participant) : ''
       const ts = msg.messageTimestamp ? Number(msg.messageTimestamp) * 1000 : Date.now()
+      // Dedupe merge: pehle se stored blank/media-less entry ko history
+      // wali puri copy se enrich karo — skip karne se media hamesha
+      // ke liye gayab reh jata tha.
+      if (msg.key.id && msgStore.has(msg.key.id)) {
+        const old = msgStore.get(msg.key.id)
+        let changed = false
+        if (old && !old.media && historyMediaMeta(msg, old)) changed = true
+        if (old && !old.text) { const t = extractText(msg.message); if (t) { old.text = t; changed = true } }
+        if (old && !(old.buttons && old.buttons.length)) { const b = extractButtons(msg.message); if (b && b.length) { old.buttons = b; changed = true } }
+        if (old && old.media) storeRawPersist(msg.key.id, msg.key, msg.message)
+        else if (msg.key.id) storeRaw(msg.key.id, msg.key, msg.message)
+        if (changed) enriched++
+        if (msg.verifiedBizName && !fromMe) resolveName(msg, from.endsWith('@g.us') ? msg.key.participant : from)
+        continue
+      }
       const nameTarget = (from && String(from).endsWith('@g.us') && sender) ? sender : from
       const resolvedName = resolveName(msg, nameTarget)
       const entry = { chat: from, name: resolvedName, ...(sender ? { sender } : {}), fromMe, text: extractText(msg.message), buttons: extractButtons(msg.message), ts, id: msg.key.id }
+      const hasMedia = historyMediaMeta(msg, entry)
       // same blank/internal guard as live ingest: protocol/system entries
       // in history (esp. self-chat app-state sync) must not become empty
-      // pills. Captionless media keeps its entry (mediaKind present).
-      if (!entry.text && !(entry.buttons && entry.buttons.length) && !mediaKind(msg.message)) continue
+      // pills. Captionless media keeps its entry (media meta present).
+      if (!entry.text && !(entry.buttons && entry.buttons.length) && !hasMedia) continue
       if (from && String(from).endsWith('@g.us')) entry.chatName = cachedGroupSubject(from)
       if (fromMe) entry.status = (typeof msg.status === 'number' ? msg.status : 0)
-      if (msg.key.id) msgStore.set(msg.key.id, entry)
+      if (msg.key.id) {
+        msgStore.set(msg.key.id, entry)
+        // Raw persist media ke liye (restart ke baad on-demand download),
+        // baaki raw in-memory (quotes/forward).
+        if (hasMedia) storeRawPersist(msg.key.id, msg.key, msg.message)
+        else storeRaw(msg.key.id, msg.key, msg.message)
+      }
       msgLog.push(entry)
       touchChat(from, {
         lastTs: ts,
         lastText: entry.text || '',
         lastFromMe: fromMe,
-        lastMediaType: '',
+        lastMediaType: (entry.media && entry.media.type) || '',
+        ...(msg.key.id ? { lastKey: { id: msg.key.id, fromMe, remoteJid: from, ...(sender ? { participant: sender } : {}), ts } } : {}),
         ...(!from.endsWith('@g.us') && resolvedName ? { name: resolvedName } : {}),
         ...(entry.chatName ? { chatName: entry.chatName } : {}),
       })
       n++
     } catch (_) {}
   }
-  // v297: only re-sort when something new actually arrived — on a
-  // restart the payload is almost entirely already-known ids (skipped
-  // by the dedupe above), so the sort + slice is pure churn.
-  if (n > 0) {
+  if (n > 0 || enriched > 0) {
     msgLog.sort((a, b) => b.ts - a.ts)
-    if (msgLog.length > 20000) msgLog = msgLog.slice(0, 20000)
+    if (msgLog.length > MSGLOG_CAP) msgLog = msgLog.slice(0, MSGLOG_CAP)
     // Persist history too: without this, history-sync messages lived only
-    // in memory and vanished on the next gateway restart (chat opened
-    // empty / only today's live messages left) unless an unrelated live
-    // message happened to trigger a save first.
+    // in memory and vanished on the next gateway restart.
     saveMessagesDebounced()
     _dataRev++
   }
-  // v297: the first history sync is done — persist the flag so later
-  // restarts know the bulk history was already applied once.
-  if (!initialSyncDone) { initialSyncDone = true; saveInitialSyncFlag() }
-  log('history.set added', n)
+  if (chatRows > 0) _dataRev++
+  // Initial-sync flag sirf sync COMPLETE hone pe (isLatest / progress
+  // 100). Pehle pehle chunk pe hi set ho jata tha chahe sync adhura ho.
+  const syncComplete = isLatest === true || (typeof progress === 'number' && progress >= 100)
+  if (syncComplete && !initialSyncDone) { initialSyncDone = true; saveInitialSyncFlag() }
+  log('history.set added', n, 'enriched', enriched, 'chats', chatRows, 'syncType', syncType, 'progress', progress, 'isLatest', !!isLatest)
 }
 
 // v304: fast Baileys version fetch — 2.5s race (not 8s) + 6h in-process
@@ -6069,8 +6122,16 @@ app.get('/messages', (req, res) => {
     // messaging-history.set -> handleHistory (persisted + dataRev bump),
     // and the app's chat refetch / load-older retry picks them up.
     // Throttled per chat so scroll paging never spams the socket.
-    if (items.length < limit && mine.length) {
-      const anchor = mine.filter(m => m.id).sort((a, b) => (a.ts || 0) - (b.ts || 0))[0]
+    if (items.length < limit) {
+      let anchor = mine.length ? mine.filter(m => m.id).sort((a, b) => (a.ts || 0) - (b.ts || 0))[0] : null
+      if (!anchor) {
+        // Local chat bilkul khali: chat row ke saved last-message key se
+        // anchor banao, warna WhatsApp se history mang hi nahi sakte the
+        // ("kuch aata hai kuch nahi" wala gap).
+        const row = chatMap.get(canon(chat)) || chatMap.get(chat)
+        const lk = row && row.lastKey
+        if (lk && lk.id) anchor = { chat: lk.remoteJid || canon(chat), id: lk.id, fromMe: !!lk.fromMe, sender: lk.participant || '', ts: lk.ts || 0 }
+      }
       const key = canon(chat)
       const now = Date.now()
       if (anchor && sock && status.connection === 'open' && typeof sock.fetchMessageHistory === 'function'
