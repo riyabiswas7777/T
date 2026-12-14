@@ -1000,7 +1000,7 @@ function saveMessagesDebounced() {
   if (saveMsgTimer) return
   saveMsgTimer = setTimeout(() => {
     saveMsgTimer = null
-    try { fs.writeFileSync(MESSAGES_FILE, JSON.stringify(msgLog.slice(0, 3000))) }
+    try { fs.writeFileSync(MESSAGES_FILE, JSON.stringify(msgLog.slice(0, 20000))) }
     catch (e) { log('saveMsg err', e?.message) }
   }, 2000)
 }
@@ -2162,7 +2162,7 @@ function remember(id, entry) {
     if (msgStore.size > 1500) { const k = msgStore.keys().next().value; msgStore.delete(k) }
   }
   msgLog.unshift(entry)
-  if (msgLog.length > 3000) msgLog = msgLog.slice(0, 3000)
+  if (msgLog.length > 20000) msgLog = msgLog.slice(0, 20000)
   touchChat(entry.chat, { lastTs: entry.ts || 0, lastText: entry.text || '', lastFromMe: !!entry.fromMe, lastMediaType: (entry.media && entry.media.type) || '', ...(peerName ? { name: peerName } : {}), ...(entry.chatName ? { chatName: entry.chatName } : {}) })
   saveMessagesDebounced()
   return true   // brand-new message
@@ -3140,7 +3140,7 @@ async function handleHistory({ messages, contacts: cts }) {
   // by the dedupe above), so the sort + slice is pure churn.
   if (n > 0) {
     msgLog.sort((a, b) => b.ts - a.ts)
-    if (msgLog.length > 3000) msgLog = msgLog.slice(0, 3000)
+    if (msgLog.length > 20000) msgLog = msgLog.slice(0, 20000)
     // Persist history too: without this, history-sync messages lived only
     // in memory and vanished on the next gateway restart (chat opened
     // empty / only today's live messages left) unless an unrelated live
@@ -6074,9 +6074,9 @@ app.get('/messages', (req, res) => {
       const key = canon(chat)
       const now = Date.now()
       if (anchor && sock && status.connection === 'open' && typeof sock.fetchMessageHistory === 'function'
-          && now - (_histFetchAt.get(key) || 0) > 20000) {
+          && now - (_histFetchAt.get(key) || 0) > 5000) {
         _histFetchAt.set(key, now)
-        sock.fetchMessageHistory(100, {
+        sock.fetchMessageHistory(500, {
           remoteJid: anchor.chat, id: anchor.id, fromMe: !!anchor.fromMe,
           ...(anchor.sender ? { participant: anchor.sender } : {}),
         }, anchor.ts || now).catch(() => {})

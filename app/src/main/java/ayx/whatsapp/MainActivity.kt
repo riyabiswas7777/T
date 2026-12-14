@@ -6003,7 +6003,7 @@ private fun ChatDetail(
             val disk = withContext(Dispatchers.IO) { ChatCache.loadChatDisk(ctx, acctId, chat) }
             if (disk.isNotEmpty()) {
                 pagedMsgs = disk.filterNot { it.id != null && it.id in deletedIds }
-                hasMoreHistory = disk.size >= 200
+                hasMoreHistory = true
                 disk.maxByOrNull { it.ts }?.let(onLatestMsg)
                 initialPageDone = true
             }
@@ -6012,11 +6012,11 @@ private fun ChatDetail(
         // the 185ms open slide + settle instead of mid-slide. Empty chats
         // fetch almost immediately so the spinner does not linger.
         delay(if (pagedMsgs.isNotEmpty() || messages.isNotEmpty()) 340L else 40L)
-        val fresh = GatewayClient.getChatMessages(chat, limit = 200)
+        val fresh = GatewayClient.getChatMessages(chat, limit = 500)
         if (fresh.isNotEmpty()) {
             ChatCache.saveChatDisk(ctx, acctId, chat, fresh)
             pagedMsgs = fresh.filterNot { it.id != null && it.id in deletedIds }
-            hasMoreHistory = fresh.size >= 200
+            hasMoreHistory = true
             fresh.maxByOrNull { it.ts }?.let(onLatestMsg)
         }
         initialPageDone = true
@@ -6029,7 +6029,7 @@ private fun ChatDetail(
     LaunchedEffect(chat) {
         repeat(10) {
             delay(3000L)
-            val fresh = GatewayClient.getChatMessages(chat, limit = 200)
+            val fresh = GatewayClient.getChatMessages(chat, limit = 500)
             if (fresh.isNotEmpty()) {
                 val cur = pagedMsgs
                 val ids = cur.mapNotNullTo(HashSet(cur.size)) { it.id }
@@ -6037,7 +6037,7 @@ private fun ChatDetail(
                 if (added.isNotEmpty()) {
                     pagedMsgs = (cur + added.filterNot { it.id != null && it.id in deletedIds })
                         .sortedByDescending { it.ts }
-                    if (pagedMsgs.size >= 200) hasMoreHistory = true
+                    hasMoreHistory = true
                 }
             }
         }
@@ -6159,25 +6159,44 @@ private fun ChatDetail(
             if (lastVisible >= (totalItems - 6).coerceAtLeast(1)) {
                 loadingOlder = true
                 try {
-                    val before = curRows.minOf { it.ts }
-                    var older = GatewayClient.getChatMessages(chat, before = before, limit = 200)
-                    // Empty page may just mean the gateway's on-demand
-                    // history fetch to WhatsApp is still in flight — retry
-                    // a few times before declaring history exhausted.
+                    // Scroll up = ALL older messages, page after page,
+                    // until truly exhausted. A partial/empty page does
+                    // NOT mean history ended: the gateway answers from
+                    // local store first and fetches older from WhatsApp
+                    // on demand, so keep probing while new messages keep
+                    // landing; only repeated no-new pages end it.
                     var tries = 0
-                    while (older.isEmpty() && tries < 3) {
+                    var oldest = curRows.minOf { it.ts }
+                    while (true) {
+                        val before = oldest
+                        val older = GatewayClient.getChatMessages(chat, before = before, limit = 500)
+                        val curPaged = pagedLive
+                        val merged = withContext(Dispatchers.Default) {
+                            val existingIds = curPaged.mapNotNullTo(HashSet(curPaged.size)) { it.id }
+                            val fresh = older.filter { o -> o.id == null || o.id !in existingIds }
+                            if (fresh.isEmpty()) null else (curPaged + fresh).sortedByDescending { it.ts }
+                        }
+                        if (merged != null) {
+                            pagedMsgs = merged
+                            val newOldest = merged.minOf { it.ts }
+                            if (newOldest >= oldest) {
+                                if (++tries >= 4) { hasMoreHistory = false; break }
+                                delay(2500L)
+                                continue
+                            }
+                            oldest = newOldest
+                            tries = 0
+                            // Full page: more may follow immediately.
+                            // Partial page with new rows: WhatsApp fetch
+                            // may still land more — probe again shortly
+                            // instead of declaring history over.
+                            if (older.size >= 500) continue
+                            delay(1500L)
+                            continue
+                        }
+                        if (++tries >= 4) { hasMoreHistory = false; break }
                         delay(2500L)
-                        older = GatewayClient.getChatMessages(chat, before = before, limit = 200)
-                        tries++
                     }
-                    val curPaged = pagedLive
-                    val merged = withContext(Dispatchers.Default) {
-                        val existingIds = curPaged.mapNotNullTo(HashSet(curPaged.size)) { it.id }
-                        val fresh = older.filter { o -> o.id == null || o.id !in existingIds }
-                        if (fresh.isEmpty()) null else (curPaged + fresh).sortedByDescending { it.ts }
-                    }
-                    if (merged != null) pagedMsgs = merged
-                    if (older.size < 200) hasMoreHistory = false
                 } finally {
                     loadingOlder = false
                 }
@@ -6297,14 +6316,14 @@ private fun ChatDetail(
             loadingOlder = true
             try {
                 val before = rows.minOfOrNull { it.ts } ?: 0
-                val older = GatewayClient.getChatMessages(chat, before = before, limit = 200)
+                val older = GatewayClient.getChatMessages(chat, before = before, limit = 500)
                 val merged = withContext(Dispatchers.Default) {
                     val existingIds = pagedMsgs.mapNotNullTo(HashSet(pagedMsgs.size)) { it.id }
                     val fresh = older.filter { o -> o.id == null || o.id !in existingIds }
                     if (fresh.isEmpty()) null else (pagedMsgs + fresh).sortedByDescending { it.ts }
                 }
                 if (merged != null) pagedMsgs = merged
-                if (older.size < 200 || merged == null) hasMoreHistory = false
+                if (merged == null && older.isEmpty()) hasMoreHistory = false
             } finally {
                 loadingOlder = false
             }
