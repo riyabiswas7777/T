@@ -2150,16 +2150,24 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // chat covered the screen (user video). It only pauses once the
     // chat fully covers Home; Back re-enables it instantly.
     var homeBlurKeepAlive by remember { mutableStateOf(false) }
+    // Home backdrop capture frozen during chat open/back slide: Home is
+    // static behind the chat, re-recording it full-screen every frame
+    // alongside the chat's own capture was the transition jank.
+    var homeCaptureFrozen by remember { mutableStateOf(false) }
     LaunchedEffect(openChat) {
         // Keep the 1s data poll from landing a full list recomposition in
         // the middle of the chat open/close slide (185ms slide + settle).
         chatTransitionUntil = System.currentTimeMillis() + 520L
         if (openChat != null) {
             homeBlurKeepAlive = true
+            homeCaptureFrozen = true
             delay(300L)
             homeBlurKeepAlive = false
         } else {
             homeBlurKeepAlive = false
+            homeCaptureFrozen = true
+            delay(280L)
+            homeCaptureFrozen = false
         }
     }
     LaunchedEffect(Unit) {
@@ -2540,6 +2548,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     var searchMode by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var settingsSearchMode by remember { mutableStateOf(false) }
+    var settingsSearchJump by remember { mutableStateOf(false) }
     var settingsSearchQuery by remember { mutableStateOf("") }
     var chatPresence by remember { mutableStateOf<GatewayClient.Presence?>(null) }
     // v278: presence for the CHAT LIST rows (1:1 chats only) — a slow rotation
@@ -3549,21 +3558,20 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             val tx = if (LookFeelStore.disableAnimations.value) {
                 EnterTransition.None togetherWith ExitTransition.None
             } else if (targetState != null && initialState == null) {
-                (slideInHorizontally(tween(320, easing = ease)) { it } +
-                    slideInVertically(tween(320, easing = ease)) { it / 28 } +
-                    scaleIn(tween(320, easing = ease), initialScale = 0.97f)) togetherWith
-                    (slideOutHorizontally(tween(320, easing = ease)) { -it / 4 } +
-                        scaleOut(tween(320, easing = ease), targetScale = 0.985f))
+                // Zoom-in open: slide + 0.88 scale, 260ms, no vertical
+                // rise (extra full-screen transform layer over the live
+                // blur captures janked).
+                (slideInHorizontally(tween(260, easing = ease)) { it } +
+                    scaleIn(tween(260, easing = ease), initialScale = 0.88f)) togetherWith
+                    slideOutHorizontally(tween(260, easing = ease)) { -it / 4 }
             } else if (targetState == null && initialState != null) {
-                (slideInHorizontally(tween(300, easing = ease)) { -it / 4 } +
-                    scaleIn(tween(300, easing = ease), initialScale = 0.985f)) togetherWith
-                    (slideOutHorizontally(tween(300, easing = ease)) { it } +
-                        slideOutVertically(tween(300, easing = ease)) { it / 28 } +
-                        scaleOut(tween(300, easing = ease), targetScale = 0.97f))
+                slideInHorizontally(tween(240, easing = ease)) { -it / 4 } togetherWith
+                    (slideOutHorizontally(tween(240, easing = ease)) { it } +
+                        scaleOut(tween(240, easing = ease), targetScale = 0.88f))
             } else {
-                (slideInHorizontally(tween(320, easing = ease)) { it } +
-                    scaleIn(tween(320, easing = ease), initialScale = 0.97f)) togetherWith
-                    slideOutHorizontally(tween(300, easing = ease)) { -it / 3 }
+                (slideInHorizontally(tween(260, easing = ease)) { it } +
+                    scaleIn(tween(260, easing = ease), initialScale = 0.88f)) togetherWith
+                    slideOutHorizontally(tween(240, easing = ease)) { -it / 3 }
             }
             tx.using(SizeTransform(clip = false) { _, _ -> snap() })
         },
@@ -4042,7 +4050,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 // below), so the pill frosts identically on every
                 // settings page, not just Home/Status.
                 val hdrBackdrop = if (isSessionActive && (openChat == null || homeBlurKeepAlive) && (screen == "chats" || screen == "settings") && !introVisible) homeBackdrop else null
-                CompositionLocalProvider(LocalAyxChromeBackdrop provides hdrBackdrop) {
+                CompositionLocalProvider(
+                    LocalAyxChromeBackdrop provides hdrBackdrop,
+                    LocalAyxBlurRadiusOverride provides if (screen == "settings") {
+                        val d = maxOf(ChatStyle.headerBackgroundBlurDp.value, ChatStyle.roundedBoxBlurDp.value)
+                        if (d <= 0) null else maxOf(d + 6, 32).dp
+                    } else null,
+                ) {
                 AyxFloatingHeader(
                     homeChrome = true,
                     leading = {
@@ -4505,7 +4519,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             AyxAnimatedScreen<String>(
                 targetState = "$screen|$settingsPage|$linkState",
                 instantWhenTarget = { it.startsWith("chats|") },
-                instantWhen = { from, to -> from.startsWith("settings|") && to.startsWith("settings|") },
+                instantWhen = { from, to ->
+                    (from.startsWith("settings|") && to.startsWith("settings|")) ||
+                        // Search-result tap opens the page instantly:
+                        // animating composed Home pager + settings blur
+                        // capture together = lag/delay on open.
+                        (settingsSearchJump && to.startsWith("settings|"))
+                },
             ) { slot ->
             val slotParts = slot.split("|")
             val slotScreen = slotParts.getOrNull(0) ?: "chats"
@@ -4561,11 +4581,19 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     // radius/mask untouched — same values as the Home box.
                     // Content scrolls under the header; each page takes
                     // topInset as its first spacer instead of an outer pad.
+                    // Original build-100/120 deep blur ONLY on Settings
+                    // pages (user correction): unified radius
+                    // max(slider + 6, 32dp floor) like d269d54, so
+                    // content text under the header pill is fully
+                    // frosted, never readable through it. Other screens
+                    // keep their current blur exactly.
+                    val settingsBlurDp = maxOf(ChatStyle.headerBackgroundBlurDp.value, ChatStyle.roundedBoxBlurDp.value)
+                    val settingsBlurRadius = if (settingsBlurDp <= 0) 0.dp else maxOf(settingsBlurDp + 6, 32).dp
                     Box(
                         Modifier.fillMaxSize().ayxEdgeBlurs(
                             topStripHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp,
-                            topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
-                            topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                            topEnabled = settingsBlurDp > 0 && !introVisible,
+                            topMaxRadius = settingsBlurRadius,
                             backdropState = if (!introVisible) homeBackdrop else null,
                             backdropCaptureEnabled = !introVisible &&
                                 (ChatStyle.headerBackgroundBlurDp.value > 0 ||
@@ -4676,6 +4704,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     ChatStyle.roundedBoxBlurDp.value > 0 ||
                                     (ChatStyle.navigationBlurDp.value > 0 && !settingsApproaching)),
                             backdropBackground = MaterialTheme.colorScheme.background,
+                            freezeCapture = homeCaptureFrozen,
                         ),
                     ) {
                     ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
@@ -4779,10 +4808,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 visible = settingsSearchMode && (settingsApproaching || screen == "settings"),
                 enter = fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
                     slideInVertically(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 12 },
-                exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 12 },
+                exit = if (settingsSearchJump) ExitTransition.None
+                    else fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 12 },
                 modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding() + 8.dp),
             ) {
+                val kb = LocalSoftwareKeyboardController.current
                 SettingsSearchResults(settingsSearchQuery) { page ->
+                    kb?.hide()
+                    settingsSearchJump = true
                     settingsSearchMode = false
                     settingsSearchQuery = ""
                     // Device-settings style: a result opens that exact
@@ -4792,6 +4825,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     settingsPage = page
                     screen = "settings"
                 }
+            }
+            LaunchedEffect(screen, settingsPage) {
+                if (settingsSearchJump) { delay(120L); settingsSearchJump = false }
             }
             // Floating rounded glass Home/Status(/Settings) navigation — overlaid on Home/Status only
             // (never rendered inside Settings screens) and smoothly compacted via GPU-only scroll state.

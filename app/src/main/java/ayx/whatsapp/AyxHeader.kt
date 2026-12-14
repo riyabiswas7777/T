@@ -294,6 +294,15 @@ class AyxChromeBackdropState {
 
 val LocalAyxChromeBackdrop = compositionLocalOf<AyxChromeBackdropState?> { null }
 
+/**
+ * Settings-pages-only original deep blur (user correction): when set,
+ * glass pills/circles use this radius instead of the rounded-box
+ * slider. Value = original build-100/120 unified radius
+ * max(slider + 6, 32dp floor) from d269d54. Null everywhere else —
+ * Home/chat/Status blur stays exactly as it is.
+ */
+val LocalAyxBlurRadiusOverride = compositionLocalOf<Dp?> { null }
+
 @Composable
 fun rememberAyxChromeBackdropState(): AyxChromeBackdropState = remember { AyxChromeBackdropState() }
 
@@ -475,7 +484,7 @@ fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false, homeChrome: Bo
     // the matching circles. It works even when Header Background Blur
     // is Off, and never blurs the foreground drawn on top.
     val roundedDp = ChatStyle.roundedBoxBlurDp.value
-    val blurSettingOn = !transparent && roundedDp > 0
+    val blurSettingOn = !transparent && (roundedDp > 0 || LocalAyxBlurRadiusOverride.current != null)
     val blurOn = blurSettingOn &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop != null
@@ -498,7 +507,7 @@ fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false, homeChrome: Bo
     // alone defines the piece, identically on every header.
     return this
         .clip(shape)
-        .ayxGlassBackdrop(state = backdrop, blurRadiusDp = ayxRoundedBoxBlurRadiusDp(), enabled = blurOn)
+        .ayxGlassBackdrop(state = backdrop, blurRadiusDp = LocalAyxBlurRadiusOverride.current ?: ayxRoundedBoxBlurRadiusDp(), enabled = blurOn)
         .background(tint)
 }
 
@@ -682,6 +691,8 @@ private class AyxEdgeBlurCache {
     var bottomEffect: BlurEffect? = null
     var topMask: Brush? = null
     var bottomMask: Brush? = null
+    var recordedW = -1f
+    var recordedH = -1f
 }
 
 /**
@@ -736,6 +747,11 @@ fun Modifier.ayxEdgeBlurs(
     // wallpaper is inside the recording. Callers pass the exact colour
     // already behind the content, so the sharp draw is unchanged.
     backdropBackground: Color = Color.Transparent,
+    // During the chat open/back slide Home is static behind the chat:
+    // re-recording its full-screen content + strips every frame (while
+    // the chat records its own) was the transition jank. Frozen = draw
+    // the last recorded layers, identical pixels, no re-record.
+    freezeCapture: Boolean = false,
 ): Modifier {
     val activeTop = topEnabled && topMaxRadius.value > 0f && topStripHeight.value > 0f
     val activeBot = bottomEnabled && bottomMaxRadius.value > 0f && bottomStripHeight.value > 0f
@@ -874,13 +890,15 @@ fun Modifier.ayxEdgeBlurs(
         val botRect = Rect(0f, botLayerStartY, w, totalH)
         val botSize = androidx.compose.ui.geometry.Size(w, bRecordH + 2f)
 
+        val hasTop = tH > 1f && topEffect != null
+        val hasBot = bH > 1f && botEffect != null
+        val frozen = freezeCapture && cache.recordedW == w && cache.recordedH == totalH
+        if (!frozen) {
         content.record {
             if (backdropBackground.alpha > 0f) drawRect(backdropBackground)
             this@drawWithContent.drawContent()
         }
         backdropState?.let { it.contentGeneration++ }
-        val hasTop = tH > 1f && topEffect != null
-        val hasBot = bH > 1f && botEffect != null
         if (hasTop) {
             topBlurred.record(this, layoutDirection, IntSize(tIntW, tIntH)) {
                 scale(topScale, topScale, Offset.Zero) { drawLayer(content) }
@@ -898,6 +916,9 @@ fun Modifier.ayxEdgeBlurs(
         // Bind AFTER recording the strips so sibling header/Navi pills
         // drawn later in this same frame sample current-frame blur; pills
         // drawn earlier (Scaffold topBar) redraw via the version bump.
+        cache.recordedW = w
+        cache.recordedH = totalH
+        }
         backdropState?.bind(
             layer = content,
             topBlur = if (hasTop) topBlurred else null,
