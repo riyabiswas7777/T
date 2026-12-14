@@ -443,7 +443,7 @@ fun IosContextOverlay(
     LaunchedEffect(Unit) { shown = true }
     val pop by animateFloatAsState(
         targetValue = if (shown) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 460f),
+        animationSpec = spring(dampingRatio = 0.92f, stiffness = 320f),
         label = "iosCtxPop",
     )
     fun stag(start: Float, end: Float): Float = ((pop - start) / (end - start)).coerceIn(0f, 1f)
@@ -497,7 +497,7 @@ fun IosContextOverlay(
                 }
             }
         }
-        val scrimMax = (if (anchored) 0.38f else 0.44f) * pop.coerceIn(0f, 1f)
+        val scrimMax = (if (anchored) 0.26f else 0.32f) * pop.coerceIn(0f, 1f)
         Box(
             Modifier
                 .fillMaxSize()
@@ -550,8 +550,8 @@ fun IosContextOverlay(
                         Modifier
                             .onSizeChanged { pillHPx = it.height }
                             .graphicsLayer {
-                                scaleX = 0.74f + 0.26f * pillP
-                                scaleY = 0.74f + 0.26f * pillP
+                                scaleX = 0.88f + 0.12f * pillP
+                                scaleY = 0.88f + 0.12f * pillP
                                 alpha = pillP
                                 transformOrigin = TransformOrigin(originX, 1f)
                             },
@@ -565,8 +565,8 @@ fun IosContextOverlay(
                     Modifier
                         .onSizeChanged { previewHPx = it.height }
                         .graphicsLayer {
-                            scaleX = 0.94f + 0.06f * copyP
-                            scaleY = 0.94f + 0.06f * copyP
+                            scaleX = 0.97f + 0.03f * copyP
+                            scaleY = 0.97f + 0.03f * copyP
                             alpha = copyP
                             transformOrigin = TransformOrigin(originX, 0.5f)
                         },
@@ -586,8 +586,8 @@ fun IosContextOverlay(
                         .width(menuWidth)
                         .onSizeChanged { menuHPx = it.height }
                         .graphicsLayer {
-                            scaleX = 0.78f + 0.22f * menuP
-                            scaleY = 0.78f + 0.22f * menuP
+                            scaleX = 0.90f + 0.10f * menuP
+                            scaleY = 0.90f + 0.10f * menuP
                             alpha = menuP
                             transformOrigin = TransformOrigin(originX, 0f)
                         },
@@ -667,7 +667,7 @@ fun IosQuickReactionCapsule(
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
         border = BorderStroke(0.75.dp, iosFrostedBorder()),
-        modifier = Modifier.animateContentSize(animationSpec = spring(dampingRatio = 0.85f, stiffness = 460f)),
+        modifier = Modifier.animateContentSize(animationSpec = spring(dampingRatio = 0.92f, stiffness = 320f)),
     ) {
         if (!expanded) {
             Row(

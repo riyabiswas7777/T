@@ -98,7 +98,7 @@ fun IosSwipeRow(
     val openPx = with(density) { (BUTTON * actions.size + GAP * (actions.size + 1)).toPx() }
     val fullPx = openPx + with(density) { 90.dp.toPx() }
     val offset = remember { Animatable(0f) }
-    val springSpec = spring<Float>(dampingRatio = 0.72f, stiffness = 420f)
+    val springSpec = spring<Float>(dampingRatio = 0.88f, stiffness = 300f)
 
     fun close() { scope.launch { offset.animateTo(0f, springSpec) } }
 
@@ -107,7 +107,7 @@ fun IosSwipeRow(
             val cur = offset.value
             // Overswipe resistance past the open width (iOS rubber-band),
             // but still reachable for the full-swipe trigger.
-            val eff = if (cur < -openPx && delta < 0) delta * 0.45f else delta
+            val eff = if (cur < -openPx && delta < 0) delta * 0.32f else delta
             offset.snapTo((cur + eff).coerceIn(-fullPx - 60f, 0f))
         }
     }
@@ -123,10 +123,10 @@ fun IosSwipeRow(
                 // Each button pops with its own spring as the reveal
                 // passes its slot — iOS stagger feel.
                 val slot = (i + 1).toFloat() / actions.size
-                val target = if (-offset.value / openPx >= slot - 0.35f) 1f else 0.3f
+                val target = if (-offset.value / openPx >= slot - 0.35f) 1f else 0.65f
                 val scale by animateFloatAsState(
                     targetValue = target,
-                    animationSpec = spring(dampingRatio = 0.55f, stiffness = 500f),
+                    animationSpec = spring(dampingRatio = 0.85f, stiffness = 320f),
                     label = "iosSwipeBtn$i",
                 )
                 // Round button + label neeche (screenshot style).

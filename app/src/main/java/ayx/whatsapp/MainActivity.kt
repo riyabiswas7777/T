@@ -5455,7 +5455,7 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
     var menuChat by remember { mutableStateOf<String?>(null) }
     var menuChatAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var mutePick by remember { mutableStateOf<String?>(null) }
-    val blurDp by animateDpAsState(if (IosSelectionSettings.enabled.value && (menuChat != null || mutePick != null)) 18.dp else 0.dp, label = "homeblur")
+    val blurDp by animateDpAsState(if (IosSelectionSettings.enabled.value && (menuChat != null || mutePick != null)) 11.dp else 0.dp, label = "homeblur")
 
     // v268: blur ONLY when actually blurring (long-press menu open).
     // An unconditional .blur(0.dp) still routes the scrolling list
@@ -5996,7 +5996,7 @@ private fun ChatDetail(
     // U2: selMode/selIds are hoisted (parent params) so the glass header renders selection mode.
     // blur the chat behind the long-press action sheet (iOS-style selection;
     // part of that effect, so it only applies while the setting is on)
-    val menuBlur by animateDpAsState(if (IosSelectionSettings.enabled.value && reactMsg != null) 18.dp else 0.dp, label = "msgblur")
+    val menuBlur by animateDpAsState(if (IosSelectionSettings.enabled.value && reactMsg != null) 11.dp else 0.dp, label = "msgblur")
     // message translation (double-tap). Ask the target language once, then translate directly.
     val transScope = rememberCoroutineScope()
     var askTransFor by remember { mutableStateOf<GatewayClient.Msg?>(null) }
@@ -7970,7 +7970,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
     val swipeAnim = remember(m.id) { androidx.compose.animation.core.Animatable(0f) }
     Box(Modifier.fillMaxWidth()) {
     if (iosSwipe && swipeX > 4f) {
-        val btnScale = (swipeX / 55f).coerceIn(0.3f, 1f)
+        val btnScale = (0.65f + 0.35f * (swipeX / 55f)).coerceIn(0.65f, 1f)
         Box(
             Modifier.align(Alignment.CenterStart).padding(start = 10.dp).size(40.dp)
                 .graphicsLayer { scaleX = btnScale; scaleY = btnScale; alpha = btnScale }
@@ -7995,7 +7995,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                     if (iosSwipe) {
                         scope.launch {
                             swipeAnim.snapTo(swipeX)
-                            swipeAnim.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.65f, stiffness = 420f)) { swipeX = value }
+                            swipeAnim.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.88f, stiffness = 300f)) { swipeX = value }
                             swipeX = 0f
                         }
                     } else swipeX = 0f
@@ -8003,7 +8003,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                 onDragCancel = { swipeX = 0f },
                 onHorizontalDrag = { _, amt ->
                     // iOS rubber-band: threshold ke baad resistance.
-                    val eff = if (iosSwipe && swipeX > 55f && amt > 0) amt * 0.4f else amt
+                    val eff = if (iosSwipe && swipeX > 55f && amt > 0) amt * 0.3f else amt
                     swipeX = (swipeX + eff).coerceIn(0f, 130f)
                 }
             )
@@ -13375,7 +13375,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
     var menuAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var myStatusMenuAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var showMyStatusMenu by remember { mutableStateOf(false) }
-    val statusBlurDp by animateDpAsState(if (IosSelectionSettings.enabled.value && (menuSender != null || showMyStatusMenu)) 18.dp else 0.dp, label = "statusblur")
+    val statusBlurDp by animateDpAsState(if (IosSelectionSettings.enabled.value && (menuSender != null || showMyStatusMenu)) 11.dp else 0.dp, label = "statusblur")
 
     LazyColumn(
         Modifier.fillMaxSize().clipToBounds().motionBlur(listState).then(if (statusBlurDp > 0.dp) Modifier.blur(statusBlurDp) else Modifier),
