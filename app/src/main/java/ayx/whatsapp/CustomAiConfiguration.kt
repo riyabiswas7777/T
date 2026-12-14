@@ -1,5 +1,9 @@
 package ayx.whatsapp
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -8,7 +12,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -44,22 +52,61 @@ internal fun ApiConfiguration(profile: CustomAiProfile, save: suspend (JSONObjec
             finally { saving = false }
         }
     }
-    Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(!custom, enabled = !saving, onClick = {
-                if (profile.active) apply(JSONObject().put("mode", "default")) else custom = false
-            }, label = { Text("Default") })
-            FilterChip(custom, enabled = !saving, onClick = {
-                if (!profile.active && profile.configured) apply(JSONObject().put("mode", "custom")) else custom = true
-            }, label = { Text("Custom") })
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // Full-width segmented control — the old pair of small chips sat
+        // lost at the left of the dialog.
+        Row(
+            Modifier.fillMaxWidth()
+                .clip(uiShapeFor(16))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            listOf(false to "Default", true to "Custom").forEach { (isCustom, label) ->
+                val selected = custom == isCustom
+                val bg by animateColorAsState(
+                    targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    animationSpec = tween(240),
+                    label = "apiSegment",
+                )
+                Box(
+                    Modifier.weight(1f).height(42.dp)
+                        .clip(uiShapeFor(12))
+                        .background(bg)
+                        .clickable(enabled = !saving && !selected) {
+                            if (isCustom) {
+                                if (!profile.active && profile.configured) apply(JSONObject().put("mode", "custom")) else custom = true
+                            } else {
+                                if (profile.active) apply(JSONObject().put("mode", "default")) else custom = false
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
-        if (saving) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (saving) LinearProgressIndicator(Modifier.fillMaxWidth().clip(uiShapeFor(4)))
         if (custom) {
             key(profile, revision) { CustomProviderFields(profile, saving, ::apply) }
         } else {
             defaultFields()
         }
-        notice?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        notice?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.primary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
     }
 }
 
@@ -75,17 +122,20 @@ private fun CustomProviderFields(profile: CustomAiProfile, saving: Boolean, save
     var picker by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     fun invalidate() { token = ""; models = emptyList(); error = null }
+    StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
+    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Text("Custom provider", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
     Text("Use an OpenAI-compatible provider for replies, images, lyrics and voice. Select models that support the features you use.",
-        style = MaterialTheme.typography.bodyMedium)
-    if (profile.active) Text("Active models · " + profile.models.joinToString(), style = MaterialTheme.typography.bodySmall)
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (profile.active) Text("Active models · " + profile.models.joinToString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
     OutlinedTextField(base, { base = it; invalidate() }, label = { Text("Base URL") },
         placeholder = { Text("https://provider.example/v1") }, enabled = !saving && !testing,
-        singleLine = true, modifier = Modifier.fillMaxWidth())
+        singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
     OutlinedTextField(keyText, { keyText = it; invalidate() }, label = { Text("API key") },
         placeholder = { if (profile.configured && base.trim() == profile.base) Text("Use saved key") },
-        visualTransformation = PasswordVisualTransformation(), singleLine = true, enabled = !saving && !testing, modifier = Modifier.fillMaxWidth())
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalButton(enabled = !saving && !testing && base.isNotBlank() &&
+        visualTransformation = PasswordVisualTransformation(), singleLine = true, shape = uiShapeFor(14), enabled = !saving && !testing, modifier = Modifier.fillMaxWidth())
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Button(modifier = Modifier.weight(1f).height(48.dp), shape = uiShapeFor(14), enabled = !saving && !testing && base.isNotBlank() &&
             (keyText.isNotBlank() || (profile.configured && base.trim() == profile.base)), onClick = {
             testing = true
             invalidate()
@@ -100,11 +150,13 @@ private fun CustomProviderFields(profile: CustomAiProfile, saving: Boolean, save
                 catch (e: Exception) { error = e.message ?: "Could not list models." }
                 finally { testing = false }
             }
-        }) { Text(if (testing) "Testing…" else "Test") }
-        if (token.isNotBlank()) TextButton(enabled = !saving, onClick = { picker = true }) { Text("Select models") }
+        }) { Text(if (testing) "Testing…" else "Test connection", fontWeight = FontWeight.SemiBold) }
+        if (token.isNotBlank()) OutlinedButton(modifier = Modifier.height(48.dp), shape = uiShapeFor(14), enabled = !saving, onClick = { picker = true }) { Text("Select models") }
     }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-    if (profile.configured) TextButton(enabled = !saving, onClick = { save(JSONObject().put("remove", true)) }) { Text("Remove saved provider") }
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+    if (profile.configured) TextButton(enabled = !saving, onClick = { save(JSONObject().put("remove", true)) }) { Text("Remove saved provider", color = MaterialTheme.colorScheme.error) }
+    }
+    }
     if (picker) {
         var filter by remember { mutableStateOf("") }
         val visible = remember(models, filter) { models.filter { it.contains(filter, ignoreCase = true) } }

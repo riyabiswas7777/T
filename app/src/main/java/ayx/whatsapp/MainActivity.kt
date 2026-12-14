@@ -9632,11 +9632,17 @@ private fun AiApiSettings(settings: GatewayClient.Settings, onSaved: (GatewayCli
             Toast.makeText(ctx, "AI settings saved", Toast.LENGTH_SHORT).show()
         }
         StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                // header row: title left, Save button on the right
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // header row: title + subtitle left, Save button on the right
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Default text and voice provider", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                    FilledTonalButton(onClick = { saveApi() }) { Text("Save") }
+                    Column(Modifier.weight(1f)) {
+                        Text("Default provider", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text("Text, voice and lyrics translation", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Button(onClick = { saveApi() }, shape = uiShapeFor(14), modifier = Modifier.height(42.dp)) {
+                        Text("Save", fontWeight = FontWeight.SemiBold)
+                    }
                 }
                 LinkRow(Icons.Filled.Language, Color(0xFF4DD07A), "Get Groq key", "console.groq.com → tap to create key") { openUrl(ctx, "https://console.groq.com/keys") }
                 OutlinedTextField(url, { url = it }, label = { Text("API URL (text/voice)") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
@@ -9659,7 +9665,7 @@ private fun AiApiSettings(settings: GatewayClient.Settings, onSaved: (GatewayCli
                     }
                 }
                 OutlinedTextField(model, { model = it }, label = { Text("Model (text)") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(sys, { sys = it }, label = { Text("System prompt (optional)") }, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(sys, { sys = it }, label = { Text("System prompt (optional)") }, shape = uiShapeFor(14), minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
             }
         }
 
@@ -15745,16 +15751,61 @@ private fun LyricsApiDialog(onClose: () -> Unit) {
     var settings by remember { mutableStateOf<GatewayClient.Settings?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) { runCatching { GatewayClient.getSettings() }.onSuccess { settings = it }.onFailure { error = it.message } }
-    AlertDialog(tonalElevation = 0.dp, onDismissRequest = onClose, containerColor = dialogBg(), shape = uiShapeFor(24), title = { Text("API configuration") }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState())) {
-            settings?.let { current ->
-                AiApiSettings(current, onSaved = { settings = it }) { patch ->
-                    scope.launch { runCatching { GatewayClient.patchSettings(patch) }.onSuccess { settings = it }.onFailure { error = it.message } }
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        StyledSurface(
+            shape = uiShapeFor(28),
+            color = dialogBg().copy(alpha = ayxDialogAlpha()),
+            modifier = Modifier.fillMaxWidth(0.94f).widthIn(max = 560.dp).fillMaxHeight(0.88f),
+        ) {
+            Column(Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("API configuration", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            "Provider for lyrics translation, replies and voice",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = onClose) { AyxIcon(Icons.Filled.Close, "close") }
                 }
+                Spacer(Modifier.height(16.dp))
+                Column(
+                    Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    val current = settings
+                    when {
+                        current != null -> AiApiSettings(current, onSaved = { settings = it }) { patch ->
+                            scope.launch { runCatching { GatewayClient.patchSettings(patch) }.onSuccess { settings = it }.onFailure { error = it.message } }
+                        }
+                        error == null -> Row(
+                            Modifier.fillMaxWidth().padding(vertical = 36.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Text("Loading…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    error?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                }
+                Spacer(Modifier.height(14.dp))
+                Button(
+                    onClick = onClose,
+                    shape = uiShapeFor(16),
+                    modifier = Modifier.fillMaxWidth().height(54.dp),
+                ) { Text("Done", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+                Spacer(Modifier.height(20.dp))
             }
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
-    }, confirmButton = { TextButton(onClick = onClose) { Text("Done") } })
+    }
 }
 
 /** Manual lyrics entry (used when the provider has no lyrics for a song). */
