@@ -294,15 +294,6 @@ class AyxChromeBackdropState {
 
 val LocalAyxChromeBackdrop = compositionLocalOf<AyxChromeBackdropState?> { null }
 
-/**
- * Settings-pages-only original deep blur (user correction): when set,
- * glass pills/circles use this radius instead of the rounded-box
- * slider. Value = original build-100/120 unified radius
- * max(slider + 6, 32dp floor) from d269d54. Null everywhere else —
- * Home/chat/Status blur stays exactly as it is.
- */
-val LocalAyxBlurRadiusOverride = compositionLocalOf<Dp?> { null }
-
 @Composable
 fun rememberAyxChromeBackdropState(): AyxChromeBackdropState = remember { AyxChromeBackdropState() }
 
@@ -484,7 +475,7 @@ fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false, homeChrome: Bo
     // the matching circles. It works even when Header Background Blur
     // is Off, and never blurs the foreground drawn on top.
     val roundedDp = ChatStyle.roundedBoxBlurDp.value
-    val blurSettingOn = !transparent && (roundedDp > 0 || LocalAyxBlurRadiusOverride.current != null)
+    val blurSettingOn = !transparent && roundedDp > 0
     val blurOn = blurSettingOn &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop != null
@@ -497,13 +488,6 @@ fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false, homeChrome: Bo
         // blur pass of its own). All blur off, or below Android 12
         // where there is no RenderEffect, uses a readable near-solid
         // tint so sharp content can never bleed through the pill.
-        // Settings pages (blur-radius override active): same defined
-        // round box as Home/chat. Over dark settings cards the 0.42
-        // tint washed the pill/circles out to a ghost (user
-        // screenshot: Appearance header invisible over the cards);
-        // a stronger tint keeps the exact same blur radius but the
-        // box reads clearly, title text sharp on top.
-        LocalAyxBlurRadiusOverride.current != null -> 0.62f
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             (roundedDp > 0 || ChatStyle.headerBackgroundBlurDp.value > 0) -> 0.42f
         else -> 0.96f
@@ -514,7 +498,7 @@ fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false, homeChrome: Bo
     // alone defines the piece, identically on every header.
     return this
         .clip(shape)
-        .ayxGlassBackdrop(state = backdrop, blurRadiusDp = LocalAyxBlurRadiusOverride.current ?: ayxRoundedBoxBlurRadiusDp(), enabled = blurOn)
+        .ayxGlassBackdrop(state = backdrop, blurRadiusDp = ayxRoundedBoxBlurRadiusDp(), enabled = blurOn)
         .background(tint)
 }
 
@@ -768,12 +752,19 @@ fun Modifier.ayxEdgeBlurs(
     // when every blur setting is off.
     val needRecord = (activeTop || activeBot || (backdropState != null && backdropCaptureEnabled))
     if (!needRecord || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
+    val content = rememberGraphicsLayer()
     if (backdropState != null) {
         DisposableEffect(backdropState) {
-            onDispose { backdropState.clear() }
+            // Clear only if the shared backdrop still points at THIS
+            // recorder's layer. Settings search records into the same
+            // backdrop over the frozen settings page; disposing the
+            // search recorder must not wipe the page's binding (that
+            // was a one-frame header flicker on close).
+            onDispose {
+                if (backdropState.contentLayer === content) backdropState.clear()
+            }
         }
     }
-    val content = rememberGraphicsLayer()
     val topBlurred = rememberGraphicsLayer()
     val botBlurred = rememberGraphicsLayer()
     val p2 = remember { Paint() }

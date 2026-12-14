@@ -4062,12 +4062,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 // (see homeCaptureFrozen note). The chat overlay covers
                 // this header; it does not need to unbind.
                 val hdrBackdrop = if (isSessionActive && (screen == "chats" || screen == "settings") && !introVisible) homeBackdrop else null
+                // ONE header style everywhere (user order, repeated):
+                // Settings/search use the exact Home blur + tint, no
+                // settings-only radius or tint override.
                 CompositionLocalProvider(
                     LocalAyxChromeBackdrop provides hdrBackdrop,
-                    LocalAyxBlurRadiusOverride provides if (screen == "settings") {
-                        val d = maxOf(ChatStyle.headerBackgroundBlurDp.value, ChatStyle.roundedBoxBlurDp.value)
-                        if (d <= 0) null else maxOf(d + 6, 32).dp
-                    } else null,
                 ) {
                 AyxFloatingHeader(
                     homeChrome = true,
@@ -4593,24 +4592,26 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     // radius/mask untouched — same values as the Home box.
                     // Content scrolls under the header; each page takes
                     // topInset as its first spacer instead of an outer pad.
-                    // Original build-100/120 deep blur ONLY on Settings
-                    // pages (user correction): unified radius
-                    // max(slider + 6, 32dp floor) like d269d54, so
-                    // content text under the header pill is fully
-                    // frosted, never readable through it. Other screens
-                    // keep their current blur exactly.
-                    val settingsBlurDp = maxOf(ChatStyle.headerBackgroundBlurDp.value, ChatStyle.roundedBoxBlurDp.value)
-                    val settingsBlurRadius = if (settingsBlurDp <= 0) 0.dp else maxOf(settingsBlurDp + 6, 32).dp
+                    // Exact Home top strip: same height, same
+                    // header-background radius, same mask. No
+                    // settings-only deep radius (user order: jo Home
+                    // pe hai wahi har jagah).
                     Box(
                         Modifier.fillMaxSize().ayxEdgeBlurs(
                             topStripHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp,
-                            topEnabled = settingsBlurDp > 0 && !introVisible,
-                            topMaxRadius = settingsBlurRadius,
+                            topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
+                            topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
                             backdropState = if (!introVisible) homeBackdrop else null,
                             backdropCaptureEnabled = !introVisible &&
                                 (ChatStyle.headerBackgroundBlurDp.value > 0 ||
                                     ChatStyle.roundedBoxBlurDp.value > 0),
                             backdropBackground = MaterialTheme.colorScheme.background,
+                            // While settings search covers this page,
+                            // the search screen records into the shared
+                            // backdrop instead (its own Home-style top
+                            // strip + pill frost); frozen here so the
+                            // two recorders never fight.
+                            freezeCapture = settingsSearchMode,
                         ),
                     ) {
                     Box(Modifier.fillMaxSize().padding(bottom = pad.calculateBottomPadding())) {
@@ -4724,7 +4725,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             // synchronously, not via LaunchedEffect) and
                             // through the Back slide: last recorded
                             // layers draw as-is, identical pixels.
-                            freezeCapture = homeCaptureFrozen || openChat != null,
+                            freezeCapture = homeCaptureFrozen || openChat != null || settingsSearchMode,
                         ),
                     ) {
                     ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
@@ -4837,6 +4838,18 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 modifier = Modifier.fillMaxSize(),
             ) {
                 val kb = LocalSoftwareKeyboardController.current
+                Box(
+                    Modifier.fillMaxSize().ayxEdgeBlurs(
+                        topStripHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp,
+                        topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
+                        topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                        backdropState = if (!introVisible) homeBackdrop else null,
+                        backdropCaptureEnabled = !introVisible &&
+                            (ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                                ChatStyle.roundedBoxBlurDp.value > 0),
+                        backdropBackground = MaterialTheme.colorScheme.background,
+                    ),
+                ) {
                 SettingsSearchResults(
                     settingsSearchQuery,
                     topInset = pad.calculateTopPadding() + 8.dp,
@@ -4851,6 +4864,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     SettingsSearchHighlight.key = highlight
                     settingsPage = page
                     screen = "settings"
+                }
                 }
             }
             LaunchedEffect(screen, settingsPage) {
@@ -8365,8 +8379,18 @@ private fun SettingsHome(
         ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        // No second big "Settings" title under the header pill —
-        // one header only, exactly like Home/chat.
+        item(key = "hdr") {
+            Row(Modifier.ayxAppear(risePx = 14f).fillMaxWidth().padding(start = 8.dp, top = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(72.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
+                    AyxIcon(Icons.Filled.Settings, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
+                }
+                Spacer(Modifier.width(16.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("Settings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text("Everything about AyX, in one place", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
         item(key = "status") {
             Box(Modifier.ayxAppear(risePx = 16f)) { StatusCard(status) }
         }
