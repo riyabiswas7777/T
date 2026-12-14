@@ -392,6 +392,7 @@ let _lastBioFetchAt = 0
 let _bioFetchFlight = null
 let deletedList = []        // [{ chat, fromMe, text, ts }]
 let msgLog = []             // [{ chat, fromMe, text, ts }]
+const _histFetchAt = new Map()  // canon chat jid -> last on-demand history fetch ms (throttle)
 const chatHistory = new Map()  // jid -> [{ role:'user'|'assistant', content }] for AI context
 const dpCache = new Map()      // jid -> profile picture url (or null)
 const contacts = new Map()     // jid -> { name, notify }
@@ -3140,6 +3141,12 @@ async function handleHistory({ messages, contacts: cts }) {
   if (n > 0) {
     msgLog.sort((a, b) => b.ts - a.ts)
     if (msgLog.length > 3000) msgLog = msgLog.slice(0, 3000)
+    // Persist history too: without this, history-sync messages lived only
+    // in memory and vanished on the next gateway restart (chat opened
+    // empty / only today's live messages left) unless an unrelated live
+    // message happened to trigger a save first.
+    saveMessagesDebounced()
+    _dataRev++
   }
   // v297: the first history sync is done — persist the flag so later
   // restarts know the bulk history was already applied once.
@@ -3273,7 +3280,11 @@ async function _startSocketInner() {
     // 'Chrome' there keeps the Chrome logo explicit instead of fallback.
     browser: [readDeviceName(), 'Chrome', '22.04.4'],
     markOnlineOnConnect: settings.alwaysOnline && !settings.stayOffline,
-    syncFullHistory: false,
+    // Full history on (re)link: with false WhatsApp only sends a recent
+    // slice, so after a reinstall/relink old chats opened empty and only
+    // today's messages existed. On-demand per-chat fetch (see /messages)
+    // covers older pages for an already-linked session.
+    syncFullHistory: true,
     keepAliveIntervalMs: 15000,   // 15s websocket keepalive so mobile 5G/NAT doesn't idle-drop with 428
     connectTimeoutMs: CONNECT_TIMEOUT_MS,
     defaultQueryTimeoutMs: 60000,
@@ -6047,7 +6058,30 @@ app.get('/messages', (req, res) => {
   if (chat) {
     const before = Number(req.query.before || 0) || Infinity
     const limit = Math.min(Math.max(Number(req.query.limit || 200) || 200, 1), 500)
-    const items = msgLog.filter(m => m && m.chat === chat && (m.ts || 0) < before).slice(0, limit)
+    // Alias-aware: the app may open by phone JID while stored entries are
+    // still under the @lid id (or the reverse) — exact match alone made
+    // such chats open completely empty.
+    const aliases = new Set([chat, canon(chat), pnToLid.get(chat), lidToPn.get(chat)].filter(Boolean))
+    const mine = msgLog.filter(m => m && aliases.has(m.chat))
+    const items = mine.filter(m => (m.ts || 0) < before).slice(0, limit)
+    // Local history exhausted before filling the page -> ask WhatsApp for
+    // older messages of this chat (on-demand history). Results land via
+    // messaging-history.set -> handleHistory (persisted + dataRev bump),
+    // and the app's chat refetch / load-older retry picks them up.
+    // Throttled per chat so scroll paging never spams the socket.
+    if (items.length < limit && mine.length) {
+      const anchor = mine.filter(m => m.id).sort((a, b) => (a.ts || 0) - (b.ts || 0))[0]
+      const key = canon(chat)
+      const now = Date.now()
+      if (anchor && sock && status.connection === 'open' && typeof sock.fetchMessageHistory === 'function'
+          && now - (_histFetchAt.get(key) || 0) > 20000) {
+        _histFetchAt.set(key, now)
+        sock.fetchMessageHistory(100, {
+          remoteJid: anchor.chat, id: anchor.id, fromMe: !!anchor.fromMe,
+          ...(anchor.sender ? { participant: anchor.sender } : {}),
+        }, anchor.ts || now).catch(() => {})
+      }
+    }
     return res.json({ items })
   }
   const since = Number(req.query.since || 0) || 0

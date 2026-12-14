@@ -6021,6 +6021,27 @@ private fun ChatDetail(
         }
         initialPageDone = true
     }
+    // History can land AFTER the chat opened (history sync still running,
+    // or the gateway's on-demand older-history fetch answering seconds
+    // later) — the one-shot initial fetch left such chats empty / today-
+    // only until reopened. Refetch-merge for ~30s while open; union by id
+    // so older paged history is never clobbered.
+    LaunchedEffect(chat) {
+        repeat(10) {
+            delay(3000L)
+            val fresh = GatewayClient.getChatMessages(chat, limit = 200)
+            if (fresh.isNotEmpty()) {
+                val cur = pagedMsgs
+                val ids = cur.mapNotNullTo(HashSet(cur.size)) { it.id }
+                val added = fresh.filter { it.id != null && it.id !in ids }
+                if (added.isNotEmpty()) {
+                    pagedMsgs = (cur + added.filterNot { it.id != null && it.id in deletedIds })
+                        .sortedByDescending { it.ts }
+                    if (pagedMsgs.size >= 200) hasMoreHistory = true
+                }
+            }
+        }
+    }
     // Merge paged history + live poll messages for this chat (new arrivals
     // while the chat is open), deduped by Baileys id — never shown twice.
     val serverMsgs = remember(pagedMsgs, messages, deletedIds) {
@@ -6123,8 +6144,7 @@ private fun ChatDetail(
     // index — reverseLayout puts the oldest messages there). Older pages
     // are APPENDED at the end, so visible indices never shift and the
     // scroll NEVER jumps or resets. Poll refreshes only merge by id.
-    // No auto-scroll-to-bottom anywhere: a new message arriving while the
-    // user is scrolled up reading history must not hijack their scroll.
+    // (New-message auto-scroll to latest lives below, user order.)
     val rowsLive by rememberUpdatedState(rows)
     val pagedLive by rememberUpdatedState(pagedMsgs)
     val hasMoreLive by rememberUpdatedState(hasMoreHistory)
@@ -6140,7 +6160,16 @@ private fun ChatDetail(
                 loadingOlder = true
                 try {
                     val before = curRows.minOf { it.ts }
-                    val older = GatewayClient.getChatMessages(chat, before = before, limit = 200)
+                    var older = GatewayClient.getChatMessages(chat, before = before, limit = 200)
+                    // Empty page may just mean the gateway's on-demand
+                    // history fetch to WhatsApp is still in flight — retry
+                    // a few times before declaring history exhausted.
+                    var tries = 0
+                    while (older.isEmpty() && tries < 3) {
+                        delay(2500L)
+                        older = GatewayClient.getChatMessages(chat, before = before, limit = 200)
+                        tries++
+                    }
                     val curPaged = pagedLive
                     val merged = withContext(Dispatchers.Default) {
                         val existingIds = curPaged.mapNotNullTo(HashSet(curPaged.size)) { it.id }
@@ -6183,7 +6212,13 @@ private fun ChatDetail(
     // scroll (see the no-auto-scroll note above) — only the user's own
     // typing/send does.
     fun scrollChatToBottom() {
-        jumpScope.launch { listState.animateScrollToItem(0) }
+        jumpScope.launch {
+            // Deep in history a straight animate-to-0 crawls through every
+            // bubble (looks locked/laggy) — hop near the bottom first,
+            // then animate the last stretch smoothly.
+            if (listState.firstVisibleItemIndex > 24) listState.scrollToItem(16)
+            listState.animateScrollToItem(0)
+        }
     }
     var prevInputEmpty by remember(chat) { mutableStateOf(true) }
     LaunchedEffect(input) {
@@ -6330,6 +6365,19 @@ private fun ChatDetail(
         val itemIdx = 1 + uploading.size + dIdx
         val total = 1 + uploading.size + displayGroups.size
         if (itemIdx in 0 until total) listState.scrollToItem(itemIdx)
+    }
+    // New message while the chat is open -> smoothly scroll to the latest
+    // (user order; previously incoming messages never moved the list, so
+    // it felt locked and the new bubble stayed hidden below). Only a
+    // genuinely newer newest-message triggers it — initial load, older
+    // paging and the saved-position restore never do.
+    var prevNewestTs by remember(chat) { mutableStateOf(0L) }
+    LaunchedEffect(rows.firstOrNull()?.id, rows.firstOrNull()?.ts) {
+        val newest = rows.firstOrNull() ?: return@LaunchedEffect
+        val prev = prevNewestTs
+        prevNewestTs = newest.ts
+        if (prev == 0L || !initialPageDone || !posRestored) return@LaunchedEffect
+        if (newest.ts > prev) scrollChatToBottom()
     }
 
     Box(Modifier.fillMaxSize()) {
