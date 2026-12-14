@@ -908,7 +908,15 @@ open class MainActivity : FragmentActivity() {
                     Surface(Modifier.fillMaxSize()) {
                         val ctx = LocalContext.current
                         var agreed by remember { mutableStateOf(AyxPrivacy.accepted(ctx)) }
-                        if (!agreed) PrivacyGate {
+                        // First launch only: Telegram-style onboarding before
+                        // the privacy gate. Anyone who already agreed (or saw
+                        // it once) never sees it again.
+                        var onboarded by remember { mutableStateOf(agreed || AyxOnboarding.seen(ctx)) }
+                        if (!onboarded) OnboardingGate {
+                            AyxOnboarding.markSeen(ctx)
+                            onboarded = true
+                        }
+                        else if (!agreed) PrivacyGate {
                             AyxPrivacy.accept(ctx)
                             agreed = true
                             registerAyxInstallation(ctx)
