@@ -851,6 +851,74 @@ function applyBaileysChat(c) {
     ...(c.unreadCount != null ? { unreadCount: Number(c.unreadCount) || 0 } : {}),
   })
 }
+// Chats recovery (2026-12-15, diag chats:1 / msgLog:100 / chunks:9):
+// history chunk ka chats array khali aaye, ya messages dedupe/blank
+// guard pe skip hon, to chat row banta hi nahi tha — messages hote
+// hue bhi home khali. Pakka recovery: msgLog me jin chats ke
+// messages hain unke rows yahin se derive karo. Row pehle se hai aur
+// lastTs fresh hai to kuch nahi karte (dataRev spam nahi).
+let _derivedChatsLast = 0
+let _msgChatsDistinct = 0
+function deriveChatsFromMessages() {
+  try {
+    const latest = new Map()
+    for (const e of msgLog) {
+      if (!e || !e.chat) continue
+      const jid = canon(e.chat)
+      if (!jid || jid === 'status@broadcast') continue
+      if (!(/@(s\.whatsapp\.net|g\.us|lid)$/.test(jid))) continue
+      const cur = latest.get(jid)
+      if (!cur || (e.ts || 0) > (cur.ts || 0)) latest.set(jid, e)
+    }
+    _msgChatsDistinct = latest.size
+    let made = 0
+    for (const [jid, e] of latest) {
+      const row = chatMap.get(jid)
+      const wantName = jid.endsWith('@g.us') ? (e.chatName || '') : (e.name || '')
+      if (row && (row.lastTs || 0) >= (e.ts || 0) && row.lastText && (row.name || !wantName)) continue
+      touchChat(jid, {
+        lastTs: e.ts || 0,
+        lastText: e.text || '',
+        lastFromMe: !!e.fromMe,
+        lastMediaType: (e.media && e.media.type) || '',
+        ...(e.id ? { lastKey: { id: e.id, fromMe: !!e.fromMe, remoteJid: jid, ...(e.sender ? { participant: e.sender } : {}), ts: e.ts || 0 } } : {}),
+        ...(!jid.endsWith('@g.us') && e.name ? { name: e.name } : {}),
+        ...(jid.endsWith('@g.us') && e.chatName ? { name: e.chatName, chatName: e.chatName } : {}),
+      })
+      if (!row) made++
+    }
+    _derivedChatsLast += made  // is process me kul derived rows
+    if (made) log('deriveChats: msgLog se', made, 'chat rows bane, total chats', chatMap.size)
+    return made
+  } catch (err) { log('deriveChats err', err?.message); return 0 }
+}
+// Groups recovery: history chats array me groups na aayein to bhi
+// participating groups chatMap me lao (subject ke sath). Connect ke
+// baad ek baar; fail ho to chup — agli connect pe phir try.
+let _groupFetchAt = 0
+async function fetchAllGroupChats() {
+  try {
+    if (!sock || status.connection !== 'open' || typeof sock.groupFetchAllParticipating !== 'function') return
+    if (Date.now() - _groupFetchAt < 10 * 60 * 1000) return
+    _groupFetchAt = Date.now()
+    const groups = await Promise.race([
+      sock.groupFetchAllParticipating(),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('group fetch timeout')), 20000)),
+    ])
+    let made = 0
+    for (const g of Object.values(groups || {})) {
+      if (!g || !g.id || !String(g.id).endsWith('@g.us')) continue
+      const jid = canon(g.id)
+      const row = chatMap.get(jid)
+      const subject = String(g.subject || '').trim()
+      if (!row) made++
+      if (!row || (subject && row.name !== subject)) {
+        touchChat(jid, { ...(subject ? { name: subject, chatName: subject } : {}) })
+      }
+    }
+    if (made) log('groupFetch: ', made, 'group chat rows bane, total chats', chatMap.size)
+  } catch (e) { log('groupFetch err', e?.message) }
+}
 let _statusTimer = null
 function saveStatusesDebounced() {
   if (_statusTimer) return
@@ -1148,7 +1216,7 @@ function loadMessages() {
       for (const e of msgLog) { if (e && e.chat && String(e.chat).endsWith('@lid') && lidToPn.has(baseJid(e.chat))) e.chat = lidToPn.get(baseJid(e.chat)); if (e && e.id) msgStore.set(e.id, e) }
       // Rebuild chat last-* from the persisted log so the chat list is
       // complete even before Baileys re-syncs chats on reconnect.
-      for (const e of msgLog) if (e && e.chat) touchChat(e.chat, { lastTs: e.ts || 0, lastText: e.text || '', lastFromMe: !!e.fromMe, lastMediaType: (e.media && e.media.type) || '', ...(e.chatName ? { chatName: e.chatName } : {}) })
+      for (const e of msgLog) if (e && e.chat) touchChat(e.chat, { lastTs: e.ts || 0, lastText: e.text || '', lastFromMe: !!e.fromMe, lastMediaType: (e.media && e.media.type) || '', ...(e.chatName ? { chatName: e.chatName } : {}), ...(!String(e.chat).endsWith('@g.us') && e.name ? { name: e.name } : {}), ...(String(e.chat).endsWith('@g.us') && e.chatName ? { name: e.chatName } : {}) })
       log('loaded', arr.length, 'messages from disk')
     }
   } catch (_) {}
@@ -2453,6 +2521,10 @@ function handleConnUpdate(u) {
     // online/last-seen/typing indicators refill without waiting for polls.
     setTimeout(() => { subscribeRecentPresence(40).catch(() => {}) }, 1500)
     notePairedIdentity(status.me)
+    // Connect pe hi messages se chat rows derive + groups lao —
+    // history chunk aaye ya na aaye, home khali nahi rahega.
+    setTimeout(() => { deriveChatsFromMessages() }, 3000)
+    setTimeout(() => { fetchAllGroupChats().catch(() => {}) }, 8000)
     setTimeout(queueEmptyChatHistoryFetch, 6000)
     scheduleHistoryWatchdog()
   }
@@ -3288,6 +3360,7 @@ async function fetchHistoryWithAlias(chatJid, anchor, count) {
 function queueEmptyChatHistoryFetch() {
   try {
     if (!sock || status.connection !== 'open' || typeof sock.fetchMessageHistory !== 'function') return
+    deriveChatsFromMessages()  // sync job sab derived rows ko bhi cover kare
     // Sabse purana local message per chat = older-history anchor.
     const oldest = new Map()
     for (const e of msgLog) {
@@ -3359,6 +3432,7 @@ function queueEmptyChatHistoryFetch() {
 let _historyChunks = 0
 let _historyLastAt = 0
 let _historySyncCompleteAt = 0
+let _lastChunk = null  // diag: last history chunk ke counts
 async function handleHistory(payload) {
   const { messages, contacts: cts, chats, isLatest, progress, syncType } = payload || {}
   _historyChunks++
@@ -3403,6 +3477,11 @@ async function handleHistory(payload) {
         if (!fromMe) {
           const nm = resolveName(msg, from.endsWith('@g.us') ? msg.key.participant : from)
           if (nm && old && !displayName(old.name)) { old.name = nm; enriched++ }
+        }
+        // Dedupe pe bhi chat row pakka karo — pehle yahan continue ho
+        // jata tha aur row na ho to chat home pe dikhta hi nahi tha.
+        if (!chatMap.has(from)) {
+          touchChat(from, { lastTs: ts, lastText: (old && old.text) || extractText(msg.message) || '', lastFromMe: fromMe, lastMediaType: (old && old.media && old.media.type) || '' })
         }
         skipped++
         continue
@@ -3454,8 +3533,12 @@ async function handleHistory(payload) {
   // Initial-sync flag sirf sync COMPLETE hone pe (isLatest / progress
   // 100). Pehle pehle chunk pe hi set ho jata tha chahe sync adhura ho.
   if (syncComplete && !initialSyncDone) { initialSyncDone = true; saveInitialSyncFlag() }
+  _lastChunk = { chats: (chats || []).length, messages: (messages || []).length, contacts: (cts || []).length, added: n, skipped, chatRows, syncType: syncType ?? null, progress: progress ?? null, at: Date.now() }
   log('history.set added', n, 'enriched', enriched, 'skipped', skipped, 'chats', chatRows, 'syncType', syncType, 'progress', progress, 'isLatest', !!isLatest)
-  if (syncComplete) setTimeout(queueEmptyChatHistoryFetch, 2000)
+  // Chunk ke baad messages se chat rows derive — chats array khali
+  // aaya ho tab bhi home pe sab chats dikhenge.
+  deriveChatsFromMessages()
+  if (syncComplete) { setTimeout(queueEmptyChatHistoryFetch, 2000); setTimeout(() => { fetchAllGroupChats().catch(() => {}) }, 4000) }
 }
 
 // History watchdog: paired session, local chats khali, aur is process
@@ -3695,7 +3778,10 @@ async function _startSocketInner() {
   try { sock.ev.on('chats.set', ({ chats: cs }) => { log('chats.set', (cs || []).length); for (const c of cs || []) { try { applyBaileysChat(c) } catch (e) { log('chat skip', e?.message) } } _dataRev++; saveChatsDebounced() }) } catch (_) {}
   try { sock.ev.on('chats.upsert', (cs) => { for (const c of cs || []) { try { applyBaileysChat(c) } catch (e) { log('chat skip', e?.message) } } }) } catch (_) {}
   try { sock.ev.on('chats.update', (cs) => { for (const c of cs || []) { if (c && c.id) { const jid = canon(typeof c.id === 'string' ? c.id : String(c.id)); const vn = displayName(c.verifiedName, c.verifiedBizName); const nm = displayName(c.displayName, vn, c.name); if (jid && jid !== 'status@broadcast') { if (vn || nm) upsertGatewayContact({ id: jid, verifiedName: vn, notify: nm }); touchChat(jid, { ...(nm ? { name: nm } : {}), ...(vn ? { verifiedName: vn } : {}), ...(c.archived != null ? { archived: !!c.archived } : {}), ...(c.mute != null || c.muted != null ? { muted: !!(c.mute ?? c.muted) } : {}), ...(c.unreadCount != null ? { unreadCount: Number(c.unreadCount) || 0 } : {}) }) } } } }) } catch (_) {}
-  try { sock.ev.on('chats.delete', (jids) => { for (const j of jids || []) { const jid = canon(typeof j === 'string' ? j : String(j)); if (jid) chatMap.delete(jid) } saveChatsDebounced() }) } catch (_) {}
+  // chats.delete pe row tabhi hatao jab us chat ke messages local me
+  // na hon — warna history-sync ke beech aaya delete event pure chat
+  // ko home se gayab kar deta tha, messages hote hue bhi.
+  try { sock.ev.on('chats.delete', (jids) => { for (const j of jids || []) { const jid = canon(typeof j === 'string' ? j : String(j)); if (jid && !msgLog.some(e => e && canon(e.chat) === jid)) chatMap.delete(jid) } saveChatsDebounced() }) } catch (_) {}
   sock.ev.on('message-receipt.update', (updates) => {
     if (updates && updates.length) markSocketActive()  // F3: receipts prove the socket is alive
     for (const u of updates || []) {
@@ -6447,7 +6533,7 @@ app.get('/diag', (req, res) => {
     idleSec: Math.round((now - _lastSocketActivity) / 1000),
     lastUpsert: _diagLastUpsert ? { agoSec: Math.round((now - _diagLastUpsert.at) / 1000), type: _diagLastUpsert.type, n: _diagLastUpsert.n } : null,
     lastClose: _diagLastClose ? { code: _diagLastClose.code, msg: _diagLastClose.msg, agoSec: Math.round((now - _diagLastClose.at) / 1000) } : null,
-    dpErr: _dpErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, chats: chatMap.size, historyChunks: _historyChunks, historySyncDone: !!_historySyncCompleteAt, initialSyncDone, syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total }, statuses: statuses.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
+    dpErr: _dpErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, chats: chatMap.size, msgChats: _msgChatsDistinct, derivedChats: _derivedChatsLast, lastChunk: _lastChunk ? { chats: _lastChunk.chats, messages: _lastChunk.messages, contacts: _lastChunk.contacts, added: _lastChunk.added, skipped: _lastChunk.skipped, chatRows: _lastChunk.chatRows, syncType: _lastChunk.syncType, progress: _lastChunk.progress, agoSec: Math.round((now - _lastChunk.at) / 1000) } : null, historyChunks: _historyChunks, historySyncDone: !!_historySyncCompleteAt, initialSyncDone, syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total }, statuses: statuses.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
     presence: {
       known: presences.size, subscribed: presenceSubscribed.size, subOk: _presenceSubCount,
       lastUpdateAgoSec: _presenceLastUpdateAt ? Math.round((now - _presenceLastUpdateAt) / 1000) : null,
@@ -6608,6 +6694,7 @@ const srv = app.listen(PORT, '127.0.0.1', async () => {
   for (const [name, fn] of [['settings', loadSettings], ['presences', loadPresences], ['chats', loadChats], ['messages', loadMessages], ['initialSync', loadInitialSyncFlag], ['aiMem', loadAiMem], ['rawStore', loadRawStoreDisk], ['statusRaw', loadStatusRawDisk]]) {
     try { fn() } catch (e) { log('boot load failed:', name, e?.message) }
   }
+  try { deriveChatsFromMessages() } catch (_) {}  // boot pe hi rows pakke
   try { await loadAuth() } catch (e) { log('loadAuth failed:', e?.message) }
   startSocket().catch(e => { log('initial start err', e?.message); scheduleReconnect(5000) })
 })
