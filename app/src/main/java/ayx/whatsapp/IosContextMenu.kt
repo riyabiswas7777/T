@@ -138,6 +138,11 @@ data class IosMenuAction(
 private fun iosFrostedBg(): Color =
     MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
 
+// Plugin wala Liquid Glass (ios_message_menu): glass 85% alpha.
+@Composable
+private fun iosPluginGlassBg(): Color =
+    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+
 @Composable
 private fun iosFrostedBorder(): Color =
     MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
@@ -434,6 +439,9 @@ fun IosContextOverlay(
     menuWidth: Dp = 236.dp,
     horizontalPadding: Dp = 16.dp,
     showTopPill: Boolean = false,
+    // Plugin style (chat message long-press): menu radius 26, Liquid
+    // Glass 85%, spring bounce halka. Home/status pe false = halka wala.
+    pluginStyle: Boolean = false,
     topPill: @Composable (progress: Float) -> Unit = {},
     preview: @Composable (progress: Float) -> Unit,
 ) {
@@ -443,7 +451,8 @@ fun IosContextOverlay(
     LaunchedEffect(Unit) { shown = true }
     val pop by animateFloatAsState(
         targetValue = if (shown) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.92f, stiffness = 320f),
+        animationSpec = if (pluginStyle) spring(dampingRatio = 0.85f, stiffness = 380f)
+            else spring(dampingRatio = 0.92f, stiffness = 320f),
         label = "iosCtxPop",
     )
     fun stag(start: Float, end: Float): Float = ((pop - start) / (end - start)).coerceIn(0f, 1f)
@@ -565,8 +574,8 @@ fun IosContextOverlay(
                     Modifier
                         .onSizeChanged { previewHPx = it.height }
                         .graphicsLayer {
-                            scaleX = 0.97f + 0.03f * copyP
-                            scaleY = 0.97f + 0.03f * copyP
+                            scaleX = (if (pluginStyle) 0.94f else 0.97f) + (if (pluginStyle) 0.06f else 0.03f) * copyP
+                            scaleY = (if (pluginStyle) 0.94f else 0.97f) + (if (pluginStyle) 0.06f else 0.03f) * copyP
                             alpha = copyP
                             transformOrigin = TransformOrigin(originX, 0.5f)
                         },
@@ -577,8 +586,8 @@ fun IosContextOverlay(
                 Spacer(Modifier.height(10.dp))
 
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = iosFrostedBg(),
+                    shape = RoundedCornerShape(if (pluginStyle) 26.dp else 16.dp),
+                    color = if (pluginStyle) iosPluginGlassBg() else iosFrostedBg(),
                     shadowElevation = 0.dp,
                     tonalElevation = 0.dp,
                     border = BorderStroke(0.75.dp, iosFrostedBorder()),

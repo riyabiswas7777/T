@@ -3262,6 +3262,14 @@ const _emptyFetchQueue = []
 const _emptyFetchQueued = new Set()
 const _emptyFetchAt = new Map()
 let _emptyFetchRunning = false
+// Message sync job (build 100-150 wala behaviour wapas): login/connect
+// ke baad background job SAB chats ke messages batch me sync karta hai
+// — sirf khali chats nahi. Sequential queue, batch cap, 2s gap, taaki
+// engine lag na kare. Har chat ek process me ek baar; progress /status
+// + /diag me dikhta hai. Purana job is repo ki git history me nahi
+// mila (history versionCode ~316 se shuru hai), ye equivalent hai.
+const _syncJobDone = new Set()
+const _syncJob = { running: false, total: 0, done: 0, startedAt: 0, finishedAt: 0 }
 async function fetchHistoryWithAlias(chatJid, anchor, count) {
   const variants = [...new Set([anchor.chat, chatJid, canon(chatJid), pnToLid.get(canon(chatJid)), lidToPn.get(baseJid(chatJid))].filter(Boolean))]
   let lastErr = null
@@ -3280,8 +3288,13 @@ async function fetchHistoryWithAlias(chatJid, anchor, count) {
 function queueEmptyChatHistoryFetch() {
   try {
     if (!sock || status.connection !== 'open' || typeof sock.fetchMessageHistory !== 'function') return
-    const have = new Set()
-    for (const e of msgLog) if (e && e.chat) have.add(e.chat)
+    // Sabse purana local message per chat = older-history anchor.
+    const oldest = new Map()
+    for (const e of msgLog) {
+      if (!e || !e.chat || !e.id) continue
+      const cur = oldest.get(e.chat)
+      if (!cur || (e.ts || 0) < (cur.ts || 0)) oldest.set(e.chat, e)
+    }
     const now = Date.now()
     // Cap per run: har khali chat ka fetch ek naya history chunk
     // laata hai — bina cap ke login pe sync storm ban jata tha aur
@@ -3292,19 +3305,31 @@ function queueEmptyChatHistoryFetch() {
     for (const row of chatMap.values()) {
       if (added >= BATCH_CAP) break
       if (!row || !row.jid || row.jid === 'status@broadcast') continue
+      if (_syncJobDone.has(row.jid)) continue
       const aliases = [row.jid, canon(row.jid), pnToLid.get(row.jid), lidToPn.get(row.jid)].filter(Boolean)
-      if (aliases.some(a => have.has(a))) continue
-      const lk = row.lastKey
-      if (!lk || !lk.id) continue
+      // Anchor: sabse purana local message (older page aayega), warna
+      // chat row ka lastKey (khali chat ka pehla page).
+      let anchor = null
+      for (const a of aliases) { const e = oldest.get(a); if (e) { anchor = { chat: e.chat, id: e.id, fromMe: !!e.fromMe, sender: e.sender || '', ts: e.ts || 0 }; break } }
+      if (!anchor) {
+        const lk = row.lastKey
+        if (!lk || !lk.id) continue
+        anchor = { chat: lk.remoteJid || row.jid, id: lk.id, fromMe: !!lk.fromMe, sender: lk.participant || '', ts: lk.ts || 0 }
+      }
       if (_emptyFetchQueued.has(row.jid)) continue
       if (now - (_emptyFetchAt.get(row.jid) || 0) < 10 * 60 * 1000) continue
       _emptyFetchQueued.add(row.jid)
-      _emptyFetchQueue.push({ jid: row.jid, anchor: { chat: lk.remoteJid || row.jid, id: lk.id, fromMe: !!lk.fromMe, sender: lk.participant || '', ts: lk.ts || 0 } })
+      _emptyFetchQueue.push({ jid: row.jid, anchor })
       added++
     }
-    if (_emptyFetchQueue.length) log('empty-chat history queue', _emptyFetchQueue.length)
+    if (_emptyFetchQueue.length) {
+      if (!_syncJob.running) { _syncJob.startedAt = Date.now(); _syncJob.finishedAt = 0 }
+      _syncJob.total = _syncJobDone.size + _emptyFetchQueue.length
+      log('message sync job queue', _emptyFetchQueue.length, 'done', _syncJobDone.size, 'total', _syncJob.total)
+    }
     if (_emptyFetchRunning) return
     _emptyFetchRunning = true
+    _syncJob.running = true
     const batchWasFull = added >= BATCH_CAP
     ;(async () => {
       try {
@@ -3313,11 +3338,17 @@ function queueEmptyChatHistoryFetch() {
           const item = _emptyFetchQueue.shift()
           _emptyFetchQueued.delete(item.jid)
           _emptyFetchAt.set(item.jid, Date.now())
-          await fetchHistoryWithAlias(item.jid, item.anchor, 500)
+          const ok = await fetchHistoryWithAlias(item.jid, item.anchor, 500)
+          if (ok) { _syncJobDone.add(item.jid); _syncJob.done = _syncJobDone.size }
           await new Promise(r => setTimeout(r, 2000))
         }
-      } catch (e) { log('empty-chat fetch queue err', e?.message) }
+      } catch (e) { log('message sync job err', e?.message) }
       _emptyFetchRunning = false
+      _syncJob.running = false
+      if (!_emptyFetchQueue.length && !batchWasFull) {
+        _syncJob.finishedAt = Date.now()
+        log('message sync job done', _syncJob.done, '/', _syncJob.total)
+      }
       // Batch cap hit hua tha to baaki khali chats agli batch me —
       // fetched walo pe 10-min guard hai, unfetched ab queue honge.
       if (batchWasFull && status.connection === 'open') setTimeout(queueEmptyChatHistoryFetch, 30000)
@@ -3965,6 +3996,7 @@ app.get('/status', (req, res) => res.json({
   pairingCode: pairingCode,
   needRelogin: !!status.needRelogin,
   dataRev: _dataRev,  // v304: increments on every message/chat/receipt change
+  syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total },
 }))
 
 // v223: Force reconnection (for "Reconnecting..." stuck state)
@@ -6415,7 +6447,7 @@ app.get('/diag', (req, res) => {
     idleSec: Math.round((now - _lastSocketActivity) / 1000),
     lastUpsert: _diagLastUpsert ? { agoSec: Math.round((now - _diagLastUpsert.at) / 1000), type: _diagLastUpsert.type, n: _diagLastUpsert.n } : null,
     lastClose: _diagLastClose ? { code: _diagLastClose.code, msg: _diagLastClose.msg, agoSec: Math.round((now - _diagLastClose.at) / 1000) } : null,
-    dpErr: _dpErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, chats: chatMap.size, historyChunks: _historyChunks, historySyncDone: !!_historySyncCompleteAt, initialSyncDone, statuses: statuses.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
+    dpErr: _dpErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, chats: chatMap.size, historyChunks: _historyChunks, historySyncDone: !!_historySyncCompleteAt, initialSyncDone, syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total }, statuses: statuses.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
     presence: {
       known: presences.size, subscribed: presenceSubscribed.size, subOk: _presenceSubCount,
       lastUpdateAgoSec: _presenceLastUpdateAt ? Math.round((now - _presenceLastUpdateAt) / 1000) : null,

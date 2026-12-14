@@ -829,7 +829,7 @@ open class MainActivity : FragmentActivity() {
         AyxHeaderSettings; AyxNaviSettings; EmojiStore; LyricsStyleStore; IconStyleSettings
         ayx.whatsapp.ui.UiAnimationSettings; AccountStore; YouTubeMusicClient; ContactStore; StatusData
         StatusFlags; ChatFlags; SetName; GroupNameStore; GroupReadStore; TextAnimSettings
-        MessageMotionSettings; IosSelectionSettings; MotionBlurSettings; IosSwipeSettings; PinnedStore; TranslateStore; ChatPhotos; AyxSync; AppNav
+        MessageMotionSettings; IosSelectionSettings; MotionBlurSettings; PinnedStore; TranslateStore; ChatPhotos; AyxSync; AppNav
         // Phase 1 (0..760ms): Tiny fast XML prefs only + ChatCache IO prefetch; zero Compose measure & zero libnode.so.
         withContext(Dispatchers.IO) {
             CrashReporter.install(applicationContext)
@@ -858,7 +858,6 @@ open class MainActivity : FragmentActivity() {
             MessageMotionSettings.init(applicationContext)
             IosSelectionSettings.init(applicationContext)
             MotionBlurSettings.init(applicationContext)
-            IosSwipeSettings.init(applicationContext)
             PinnedStore.init(applicationContext)
             TranslateStore.init(applicationContext)
             ChatPhotos.init(applicationContext)
@@ -5488,18 +5487,6 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
             AyxFadeInListItem(key = "$homeMountKey:${entry.jid}", index = itemIndex, delayMs = 0) {
             val rowCoords = remember(entry.jid) { arrayOfNulls<LayoutCoordinates>(1) }
             val rowPressSource = remember(entry.jid) { MutableInteractionSource() }
-            // iOS swipe (home only, status nahi): left-swipe pe sirf round
-            // Pin/Mute buttons spring se, full swipe = pin/unpin. Delete
-            // swipe me nahi — sirf long-press menu me hai. OFF pe plain row.
-            val swipePinned = PinnedStore.isChatPinned(entry.jid)
-            val swipeMuted = ChatFlags.isMuted(entry.jid)
-            val togglePinSwipe = {
-                when (PinnedStore.togglePinChat(entry.jid)) {
-                    PinnedStore.PinChatResult.PINNED -> Toast.makeText(ctx, "Chat pinned (${PinnedStore.pinnedChatCount()}/${PinnedStore.MAX_PINNED_CHATS})", Toast.LENGTH_SHORT).show()
-                    PinnedStore.PinChatResult.UNPINNED -> Toast.makeText(ctx, "Chat unpinned", Toast.LENGTH_SHORT).show()
-                    PinnedStore.PinChatResult.LIMIT_REACHED -> Toast.makeText(ctx, "Only 5 chats can be pinned. Unpin another chat first.", Toast.LENGTH_SHORT).show()
-                }
-            }
             val rowContent: @Composable () -> Unit = {
             Row(
                 Modifier.fillMaxWidth()
@@ -5617,19 +5604,7 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
                 }
             }
             }
-            if (IosSwipeSettings.enabled.value) {
-                IosSwipeRow(
-                    actions = listOf(
-                        IosSwipeAction(Icons.Filled.PushPin, if (swipePinned) "Unpin" else "Pin", AYX_GREEN) { togglePinSwipe() },
-                        IosSwipeAction(Icons.Filled.NotificationsOff, if (swipeMuted) "Unmute" else "Mute", Color(0xFFFF9F0A)) {
-                            if (swipeMuted) ChatFlags.unmute(entry.jid) else mutePick = entry.jid
-                        },
-                    ),
-                    onFullSwipe = { togglePinSwipe() },
-                ) { rowContent() }
-            } else {
-                rowContent()
-            }
+            rowContent()
             }
             // // HIDDEN
         }
@@ -5996,7 +5971,7 @@ private fun ChatDetail(
     // U2: selMode/selIds are hoisted (parent params) so the glass header renders selection mode.
     // blur the chat behind the long-press action sheet (iOS-style selection;
     // part of that effect, so it only applies while the setting is on)
-    val menuBlur by animateDpAsState(if (IosSelectionSettings.enabled.value && reactMsg != null) 11.dp else 0.dp, label = "msgblur")
+    val menuBlur by animateDpAsState(if (reactMsg != null) 11.dp else 0.dp, label = "msgblur")
     // message translation (double-tap). Ask the target language once, then translate directly.
     val transScope = rememberCoroutineScope()
     var askTransFor by remember { mutableStateOf<GatewayClient.Msg?>(null) }
@@ -7005,8 +6980,14 @@ private fun MessageActionSheet(
         add(IosMenuAction("Delete for me", IosGlyph.DELETE, destructive = true, onClick = onDeleteMe))
     }
 
+    // iOS message menu (plugin wala): chat message long-press pe hamesha
+    // yahi dikhta hai — reaction pill upar, message float, Liquid Glass
+    // menu neeche. Purana plain centered style message pe remove hai;
+    // Appearance Long press setting home/status ko control karti hai.
     IosContextOverlay(
         anchor = anchor,
+        anchored = anchor != null,
+        pluginStyle = true,
         alignEnd = m.fromMe,
         headerLabel = fmt(m.ts).ifBlank { null },
         actions = actions,
@@ -7964,22 +7945,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
     val isStickerMsg = m.mediaType == "sticker"
 
     var swipeX by remember(m.id) { mutableStateOf(0f) }
-    // iOS swipe (chat screen): right-swipe reply spring se wapas aata hai
-    // aur peeche round reply button pop hota hai. OFF pe purana instant.
-    val iosSwipe = IosSwipeSettings.enabled.value
-    val swipeAnim = remember(m.id) { androidx.compose.animation.core.Animatable(0f) }
     Box(Modifier.fillMaxWidth()) {
-    if (iosSwipe && swipeX > 4f) {
-        val btnScale = (0.65f + 0.35f * (swipeX / 55f)).coerceIn(0.65f, 1f)
-        Box(
-            Modifier.align(Alignment.CenterStart).padding(start = 10.dp).size(40.dp)
-                .graphicsLayer { scaleX = btnScale; scaleY = btnScale; alpha = btnScale }
-                .clip(CircleShape).background(AYX_GREEN),
-            contentAlignment = Alignment.Center,
-        ) {
-            AyxIcon(Icons.AutoMirrored.Filled.Reply, "Reply", tint = Color.White, modifier = Modifier.size(20.dp))
-        }
-    }
     Row(Modifier.fillMaxWidth()
         .background(when {
             highlighted -> AYX_GREEN.copy(alpha = 0.30f)
@@ -7988,23 +7954,15 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
         })
         .then(if (selMode) Modifier.clickable { onToggleSelect(m) } else Modifier)
         .padding(vertical = 1.dp)
-        .pointerInput(m.id, selMode, iosSwipe) {
+        .pointerInput(m.id, selMode) {
             if (!selMode) detectHorizontalDragGestures(
                 onDragEnd = {
                     if (swipeX > 55f) onReply(m)
-                    if (iosSwipe) {
-                        scope.launch {
-                            swipeAnim.snapTo(swipeX)
-                            swipeAnim.animateTo(0f, androidx.compose.animation.core.spring(dampingRatio = 0.88f, stiffness = 300f)) { swipeX = value }
-                            swipeX = 0f
-                        }
-                    } else swipeX = 0f
+                    swipeX = 0f
                 },
                 onDragCancel = { swipeX = 0f },
                 onHorizontalDrag = { _, amt ->
-                    // iOS rubber-band: threshold ke baad resistance.
-                    val eff = if (iosSwipe && swipeX > 55f && amt > 0) amt * 0.3f else amt
-                    swipeX = (swipeX + eff).coerceIn(0f, 130f)
+                    swipeX = (swipeX + amt).coerceIn(0f, 130f)
                 }
             )
         }
@@ -8426,11 +8384,11 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
             "msgmotion" -> SettingsSubPage(topInset) { MessageMotionSettingsPage() }
             "iconstyle" -> SettingsSubPage(topInset) { IconStyleSettingsPage() }
             "feedback" -> if (!AyxSync.feedbackUnavailable.value && AyxSync.feedbackEnabled(ctx)) SettingsSubPage(topInset) { FeedbackTicketScreen(onTicketCreated = onOpenAyxChat, onOpenExistingChat = onOpenAyxChat) }
-                else SettingsHome(status, contentPadding = PaddingValues(top = topInset + 6.dp, bottom = 24.dp)) { onPage(it) }
+                else SettingsHome(status, contentPadding = PaddingValues(top = topInset + 20.dp, bottom = 24.dp)) { onPage(it) }
             "about" -> SettingsSubPage(topInset) { AboutSettings(ctx, onLogout) }
             "sync" -> SettingsSubPage(topInset) { DriveBackupSection() }
             "support" -> SettingsSubPage(topInset) { SupportSettings(ctx) }
-            else -> SettingsHome(status, contentPadding = PaddingValues(top = topInset + 6.dp, bottom = 24.dp)) { onPage(it) }
+            else -> SettingsHome(status, contentPadding = PaddingValues(top = topInset + 20.dp, bottom = 24.dp)) { onPage(it) }
     }
 }
 
@@ -8748,8 +8706,10 @@ private fun SettingsSubPage(topInset: Dp = 0.dp, content: @Composable ColumnScop
     // title + the single back arrow are provided by the top app bar;
     // content scrolls under the glass header like Home, topInset keeps
     // the first item clear of the pill at rest.
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Spacer(Modifier.height(topInset + 6.dp))
+    Column(Modifier.fillMaxSize().clipToBounds().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // Header pill ke neeche se content start ho — Classic navi me
+        // pehla card pill ke peeche overlap/cut ho raha tha.
+        Spacer(Modifier.height(topInset + 20.dp))
         content()
         Spacer(Modifier.height(20.dp))
     }
@@ -10800,19 +10760,6 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             desc = "Directional blur while scrolling — home, status, chat and settings lists",
             checked = MotionBlurSettings.enabled.value,
             onChange = { MotionBlurSettings.setEnabled(it) },
-        )
-    }
-
-    // iOS swipe: home chat left-swipe round buttons + chat right-swipe
-    // reply spring. Status me nahi. Default ON, OFF pe purana behaviour.
-    SettingsGroup("Swipe") {
-        UiToggleRow(
-            icon = Icons.Filled.Gesture,
-            tint = Color(0xFF82AAFF),
-            title = "iOS swipe",
-            desc = "Home chats: swipe left for round actions. In chat: swipe right to reply with spring",
-            checked = IosSwipeSettings.enabled.value,
-            onChange = { IosSwipeSettings.setEnabled(it) },
         )
     }
 
@@ -13304,7 +13251,7 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
             } else {
                 SettingsHome(
                     status = settingsStatus,
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(top = topInset + 6.dp, bottom = 24.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(top = topInset + 20.dp, bottom = 24.dp),
                     onOpen = onOpenSettingsPage,
                 )
             }
