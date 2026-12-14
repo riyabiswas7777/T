@@ -2473,6 +2473,16 @@ function handleConnUpdate(u) {
       try { fs.unlinkSync(WA_VER_FILE) } catch (_) {}
     }
     _retry = Math.min(_retry + 1, 8)
+    // Stale session recovery: paired device pe 408/428 lagatar 8 baar
+    // matlab purana login atka hai (dusri device pe QR aata hai, ispe
+    // nahi). Sirf auth backup karke fresh QR lao — chats/messages/
+    // media data bilkul delete nahi hoga.
+    if ((code === 408 || code === 428) && alreadyLinked && _retry >= 8 && !resettingAuth) {
+      log('stale session — auth backup + fresh QR, local data kept')
+      _retry = 0
+      resetLogin(null).catch(e => { log('stale recovery err', e?.message); scheduleReconnect(5000) })
+      return
+    }
     let wait = Math.min(2000 * Math.pow(1.6, _retry - 1), 30000)
     if (code === DisconnectReason.restartRequired) wait = 0
     else if (code === DisconnectReason.connectionReplaced) wait = 20000
@@ -5358,8 +5368,10 @@ async function resetLogin(clearLocalData) {
     const old = detachSocket()
     try { await old?.logout() } catch (_) {}
     try { await old?.end(undefined) } catch (_) {}
-    fs.rmSync(AUTH_DIR, { recursive: true, force: true })
-    clearLocalData()
+    // Auth backup rename, delete nahi — stale-session recovery me
+    // purana login wapas la sakte hain, chats/messages untouched.
+    try { fs.renameSync(AUTH_DIR, AUTH_DIR + '-bak-' + Date.now()) } catch (_) { fs.rmSync(AUTH_DIR, { recursive: true, force: true }) }
+    if (clearLocalData) clearLocalData()
     status = { connection: 'close', registered: false, me: null, lastError: null, needRelogin: false }
     await loadAuth()
     _retry = 0
