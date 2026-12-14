@@ -987,11 +987,43 @@ object GatewayClient {
         parseSettings(get("/settings"))
     }
 
-    /** Post a partial settings patch; returns the updated settings. */
+    /**
+     * True while a settings save is queued waiting for the gateway to
+     * come up (extraction/boot after an update). StatusCard shows
+     * "Engine starting… · save queued" instead of a dead-looking card.
+     */
+    private val _saveWaiting = MutableStateFlow(false)
+    val saveWaiting = _saveWaiting.asStateFlow()
+
+    /**
+     * Post a partial settings patch; returns the updated settings.
+     * Gateway still starting (connect refused/timeout — extraction or
+     * node boot after an update) → wait and retry for up to ~90 s
+     * instead of failing the save with a 5 s toast. Re-applying the
+     * same patch is idempotent, so retrying is safe.
+     */
     suspend fun patchSettings(patch: JSONObject): Settings = withContext(Dispatchers.IO) {
-        val response = post("/settings", patch)
-        if (response.has("error")) throw IllegalArgumentException(response.optString("error"))
-        val updated = parseSettings(response)
+        val deadline = System.currentTimeMillis() + 90_000
+        var response: JSONObject? = null
+        while (response == null) {
+            try {
+                response = post("/settings", patch)
+            } catch (e: Exception) {
+                val connectFailure = e is java.net.ConnectException ||
+                    e is java.net.SocketTimeoutException ||
+                    e is java.net.NoRouteToHostException
+                if (!connectFailure || System.currentTimeMillis() >= deadline) {
+                    _saveWaiting.value = false
+                    throw e
+                }
+                _saveWaiting.value = true
+                delay(1500)
+            }
+        }
+        _saveWaiting.value = false
+        val resp = response!!
+        if (resp.has("error")) throw IllegalArgumentException(resp.optString("error"))
+        val updated = parseSettings(resp)
         // v170: THE settings-write choke point — every settings write in
         // the app flows through this one function (the only other
         // /settings POST is setRules, which carries no key/prompt fields).

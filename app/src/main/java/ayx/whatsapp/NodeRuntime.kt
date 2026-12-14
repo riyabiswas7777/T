@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipInputStream
 
@@ -182,13 +183,36 @@ object NodeRuntime {
             // release explicitly in finally.
             val lock = ch.lock()
             try {
+                // Hash marker, NOT lastUpdateTime: every app update used to
+                // delete + re-extract the whole project (node_modules
+                // included, 20 s+ on phone) even when the gateway code was
+                // byte-identical — port 8765 stayed closed that whole time
+                // ("Engine down · starting...", settings save 5 s timeout).
+                // Now extraction happens only when the bundled gateway
+                // actually changed: marker = "<rootJsSha256>:<pkgSha256>".
+                // CI writes assets/nodejs-project.hash (two lines:
+                // root=<sha> / pkg=<sha>); builds without it fall back to
+                // hashing the zip entries directly.
                 val marker = File(projectDir, ".version")
-                val current = ctx.packageManager.getPackageInfo(ctx.packageName, 0).lastUpdateTime.toString()
-                if (marker.exists() && marker.readText() == current) return
+                val bundled = bundledGatewayHash(ctx)
+                val existing = if (marker.exists()) marker.readText().trim() else ""
+                val mainJsPresent = File(projectDir, "main.js").exists()
+                if (existing == bundled && mainJsPresent) return
 
-                Log.i(TAG, "extracting nodejs-project.zip (v=$current)")
-                projectDir.deleteRecursively()
-                projectDir.mkdirs()
+                // Only the root JS changed and node_modules is already on
+                // disk → refresh root files only, keep node_modules. A
+                // package.json change (deps may differ), a missing
+                // node_modules, or no/legacy marker → full extract.
+                val bundledPkg = bundled.substringAfter(':', "")
+                val existingPkg = existing.substringAfter(':', "")
+                val rootOnly = existingPkg.isNotEmpty() && existingPkg == bundledPkg &&
+                    File(projectDir, "node_modules").isDirectory && mainJsPresent
+
+                Log.i(TAG, "extracting nodejs-project.zip (rootOnly=$rootOnly)")
+                if (!rootOnly) {
+                    projectDir.deleteRecursively()
+                    projectDir.mkdirs()
+                }
 
                 ctx.assets.open("nodejs-project.zip").use { raw ->
                     ZipInputStream(raw).use { zip ->
@@ -196,6 +220,11 @@ object NodeRuntime {
                         val buf = ByteArray(64 * 1024)
                         val baseCanonical = projectDir.canonicalPath + File.separator
                         while (e != null) {
+                            if (rootOnly && (e.name.startsWith("node_modules/") || e.name == "node_modules")) {
+                                zip.closeEntry()
+                                e = zip.nextEntry
+                                continue
+                            }
                             val out = File(projectDir, e.name)
                             if (!out.canonicalPath.startsWith(baseCanonical) && out.canonicalPath != projectDir.canonicalPath) {
                                 throw SecurityException("Blocked zip entry: ${e.name}")
@@ -214,11 +243,58 @@ object NodeRuntime {
                         }
                     }
                 }
-                marker.writeText(current)
+                marker.writeText(bundled)
                 Log.i(TAG, "extraction done")
             } finally {
                 lock.release()
             }
         }
     }
+
+    /**
+     * "<rootJsSha256>:<packageJsonSha256>" of the BUNDLED gateway.
+     * Fast path: CI writes assets/nodejs-project.hash next to the zip
+     * (root=<sha> / pkg=<sha>, root = sha256 of the sorted root *.js
+     * files concatenated). Fallback for builds without that asset:
+     * stream the zip and hash the same entries directly (slower, but
+     * still no disk writes — and only until the marker is written).
+     */
+    private fun bundledGatewayHash(ctx: Context): String {
+        try {
+            val lines = ctx.assets.open("nodejs-project.hash").bufferedReader().use { it.readLines() }
+            var root = ""
+            var pkg = ""
+            for (line in lines) {
+                val t = line.trim()
+                if (t.startsWith("root=")) root = t.removePrefix("root=").trim()
+                if (t.startsWith("pkg=")) pkg = t.removePrefix("pkg=").trim()
+            }
+            if (root.isNotEmpty() && pkg.isNotEmpty()) return "$root:$pkg"
+        } catch (_: Exception) {
+            // No hash asset in this build — fall through to zip scan.
+        }
+        val rootFiles = sortedMapOf<String, ByteArray>()
+        var pkgBytes: ByteArray? = null
+        ctx.assets.open("nodejs-project.zip").use { raw ->
+            ZipInputStream(raw).use { zip ->
+                var e = zip.nextEntry
+                while (e != null) {
+                    val name = e.name
+                    if (!e.isDirectory && !name.contains('/')) {
+                        if (name.endsWith(".js")) rootFiles[name] = zip.readBytes()
+                        else if (name == "package.json") pkgBytes = zip.readBytes()
+                    }
+                    zip.closeEntry()
+                    e = zip.nextEntry
+                }
+            }
+        }
+        val rootDigest = MessageDigest.getInstance("SHA-256")
+        for ((_, bytes) in rootFiles) rootDigest.update(bytes)
+        val pkgDigest = MessageDigest.getInstance("SHA-256")
+        pkgBytes?.let { pkgDigest.update(it) }
+        return rootDigest.digest().toHex() + ":" + pkgDigest.digest().toHex()
+    }
+
+    private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 }

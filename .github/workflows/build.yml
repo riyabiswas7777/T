@@ -189,6 +189,13 @@ jobs:
             cd nodejs-project
             zip -qr ../app/src/main/assets/nodejs-project.zip . \
               -x '*.git*' 'ayx-backend/*' 'ayx-backend/**'
+            # Hash marker so the app re-extracts the gateway only when
+            # the root JS / package.json actually changed (not on every
+            # app update). root = sha256 of sorted root *.js concatenated.
+            ROOT_SHA=$(cat $(ls *.js | sort) | sha256sum | cut -d' ' -f1)
+            PKG_SHA=$(sha256sum package.json | cut -d' ' -f1)
+            printf 'root=%s\npkg=%s\n' "$ROOT_SHA" "$PKG_SHA" \
+              > ../app/src/main/assets/nodejs-project.hash
           )
 
           ls -lh app/src/main/assets/

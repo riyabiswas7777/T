@@ -8094,7 +8094,11 @@ private fun StatusCard(status: GatewayClient.Status) {
         liveStatus.registered -> "Reconnecting…"
         else -> "Not linked"
     }
+    // Save queued while the gateway boots (extraction after an update):
+    // patchSettings waits/retries, so say so instead of looking dead.
+    val saveWaiting = GatewayClient.saveWaiting.collectAsState().value
     val subtitle = when {
+        saveWaiting && !liveStatus.reachable -> "Engine starting… · save queued"
         liveStatus.needRelogin -> "Scan the QR again to link"
         liveStatus.hasQr -> "Engine up · waiting for QR scan"
         graceReconnect -> "Engine up · connected · linked yes"

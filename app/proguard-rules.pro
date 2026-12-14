@@ -17,6 +17,11 @@
 # these kills that service/receiver at runtime (gateway down).
 -keep class ayx.whatsapp.MainActivity { *; }
 -keep class ayx.whatsapp.ReturnUnlockActivity { *; }
+-keep class ayx.whatsapp.IconAxAurora { *; }
+-keep class ayx.whatsapp.IconAyxAurora { *; }
+-keep class ayx.whatsapp.IconAyxGreen { *; }
+-keep class ayx.whatsapp.IconAyxPeri { *; }
+-keep class ayx.whatsapp.IconAxGreen { *; }
 -keep class ayx.whatsapp.NodeService { *; }
 -keep class ayx.whatsapp.Gateway2Service { *; }
 -keep class ayx.whatsapp.BroadcastService { *; }
