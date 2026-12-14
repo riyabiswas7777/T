@@ -2142,10 +2142,23 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     var bootQuietDone by remember { mutableStateOf(!ayxBootQuiet()) }
     var homePagerScrolling by remember { mutableStateOf(false) }
     var chatTransitionUntil by remember { mutableStateOf(0L) }
+    // Home header/Navi blur stays ON through the whole chat open slide:
+    // switching it off the frame openChat flipped made the header blur
+    // vanish on the still-visible Home strip, then "come back" once the
+    // chat covered the screen (user video). It only pauses once the
+    // chat fully covers Home; Back re-enables it instantly.
+    var homeBlurKeepAlive by remember { mutableStateOf(false) }
     LaunchedEffect(openChat) {
         // Keep the 1s data poll from landing a full list recomposition in
         // the middle of the chat open/close slide (185ms slide + settle).
         chatTransitionUntil = System.currentTimeMillis() + 520L
+        if (openChat != null) {
+            homeBlurKeepAlive = true
+            delay(750L)
+            homeBlurKeepAlive = false
+        } else {
+            homeBlurKeepAlive = false
+        }
     }
     LaunchedEffect(Unit) {
         while (!bootQuietDone) {
@@ -2524,6 +2537,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     var showNewChat by remember { mutableStateOf(false) }
     var searchMode by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
+    var settingsSearchMode by remember { mutableStateOf(false) }
+    var settingsSearchQuery by remember { mutableStateOf("") }
     var chatPresence by remember { mutableStateOf<GatewayClient.Presence?>(null) }
     // v278: presence for the CHAT LIST rows (1:1 chats only) — a slow rotation
     // poll, one JID per 1.5 s, so each row can show online / last seen next
@@ -3515,22 +3530,29 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     AnimatedContent(
         targetState = activeOverlayChat,
         transitionSpec = {
-            val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(185, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))
+            // Motion-graphics push: full-width slide + gentle scale/rise
+            // depth on the chat, parallax drift on Home behind it. No
+            // fade on the chat itself — a fading layer thins the header
+            // pill blur mid-transition (user video).
+            val ease = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
             val tx = if (LookFeelStore.disableAnimations.value) {
                 EnterTransition.None togetherWith ExitTransition.None
             } else if (targetState != null && initialState == null) {
-                // Full-width opaque push slide over live Home screen, with
-                // only a whisper of scale depth (no fade/ghosting).
-                (slideInHorizontally(slideSpec) { it } +
-                    scaleIn(tween(185, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), initialScale = 0.992f)) togetherWith ExitTransition.None
+                (slideInHorizontally(tween(320, easing = ease)) { it } +
+                    slideInVertically(tween(320, easing = ease)) { it / 28 } +
+                    scaleIn(tween(320, easing = ease), initialScale = 0.97f)) togetherWith
+                    (slideOutHorizontally(tween(320, easing = ease)) { -it / 4 } +
+                        scaleOut(tween(320, easing = ease), targetScale = 0.985f))
             } else if (targetState == null && initialState != null) {
-                EnterTransition.None togetherWith
-                    (slideOutHorizontally(tween(175, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it } +
-                        scaleOut(tween(175, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), targetScale = 0.992f))
+                (slideInHorizontally(tween(300, easing = ease)) { -it / 4 } +
+                    scaleIn(tween(300, easing = ease), initialScale = 0.985f)) togetherWith
+                    (slideOutHorizontally(tween(300, easing = ease)) { it } +
+                        slideOutVertically(tween(300, easing = ease)) { it / 28 } +
+                        scaleOut(tween(300, easing = ease), targetScale = 0.97f))
             } else {
-                (slideInHorizontally(slideSpec) { it } +
-                    scaleIn(tween(185, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), initialScale = 0.992f)) togetherWith
-                    slideOutHorizontally(tween(190)) { -it / 3 }
+                (slideInHorizontally(tween(320, easing = ease)) { it } +
+                    scaleIn(tween(320, easing = ease), initialScale = 0.97f)) togetherWith
+                    slideOutHorizontally(tween(300, easing = ease)) { -it / 3 }
             }
             tx.using(SizeTransform(clip = false) { _, _ -> snap() })
         },
@@ -3992,7 +4014,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             ) {
             if (AyxHeaderSettings.floating.value) {
                 // v310: floating glass header — avatar | title pill | search + settings.
-                val hdrBackdrop = if (isSessionActive && openChat == null && screen == "chats" && !introVisible) homeBackdrop else null
+                val hdrBackdrop = if (isSessionActive && (openChat == null || homeBlurKeepAlive) && screen == "chats" && !introVisible) homeBackdrop else null
                 CompositionLocalProvider(LocalAyxChromeBackdrop provides hdrBackdrop) {
                 AyxFloatingHeader(
                     homeChrome = true,
@@ -4165,12 +4187,41 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    settingsTitleText,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                )
+                                // Settings search: same in-pill field +
+                                // animation as Home search.
+                                AnimatedContent(
+                                    targetState = settingsSearchMode,
+                                    transitionSpec = { (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.92f)) togetherWith fadeOut(tween(150)) },
+                                    label = "settingsHeaderSearch",
+                                ) { inSearch ->
+                                    if (inSearch) {
+                                        val searchFr = remember { FocusRequester() }
+                                        LaunchedEffect(Unit) { delay(120); runCatching { searchFr.requestFocus() } }
+                                        androidx.compose.foundation.text.BasicTextField(
+                                            value = settingsSearchQuery, onValueChange = { settingsSearchQuery = it }, singleLine = true,
+                                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                                            cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusRequester(searchFr),
+                                            decorationBox = { inner ->
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    AyxIcon(Icons.Filled.Search, "search", tint = MaterialTheme.colorScheme.onSurface)
+                                                    Spacer(Modifier.width(10.dp))
+                                                    Box(Modifier.weight(1f)) {
+                                                        if (settingsSearchQuery.isEmpty()) Text("Search settings", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                                        inner()
+                                                    }
+                                                }
+                                            },
+                                        )
+                                    } else {
+                                        Text(
+                                            settingsTitleText,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
                         }
                     },
@@ -4178,6 +4229,16 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         // Actions fade/scale on the same progress; the slot
                         // width never collapses, so the title capsule does
                         // not jump. Reverse swipe restores them instantly.
+                        // Settings gets the SAME search circle in the SAME
+                        // slot/style as Home, crossfading on the same
+                        // progress (user order).
+                        Box(
+                            Modifier.size(
+                                width = if (AyxNaviSettings.naviStyle.value == "new") 44.dp else 96.dp,
+                                height = 44.dp,
+                            ),
+                            contentAlignment = Alignment.CenterEnd,
+                        ) {
                         Box(
                             Modifier
                                 .graphicsLayer {
@@ -4229,6 +4290,31 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     ),
                                 )
                             }
+                        }
+                        Box(
+                            Modifier
+                                .graphicsLayer {
+                                    val p = easedSettingsProgress()
+                                    alpha = p
+                                    val sc = 0.84f + 0.16f * p
+                                    scaleX = sc
+                                    scaleY = sc
+                                }
+                                .then(
+                                    if (!settingsDominant) Modifier.clearAndSetSemantics {}
+                                    else Modifier,
+                                ),
+                        ) {
+                            if (settingsSearchMode) {
+                                AyxGlassCircle(homeChrome = true, enabled = settingsDominant, onClick = {
+                                    if (settingsDominant) { settingsSearchMode = false; settingsSearchQuery = "" }
+                                }) { AyxIcon(Icons.Filled.Close, "close") }
+                            } else {
+                                AyxGlassCircle(homeChrome = true, enabled = settingsDominant, onClick = {
+                                    if (settingsDominant) settingsSearchMode = true
+                                }) { AyxIcon(Icons.Filled.Search, "search settings") }
+                            }
+                        }
                         }
                     },
                     // Settings name header uses the same glass/blur style
@@ -4469,11 +4555,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     Box(
                         Modifier.fillMaxSize().ayxEdgeBlurs(
                             topStripHeight = homeTopBlurH,
-                            topEnabled = openChat == null &&
+                            topEnabled = (openChat == null || homeBlurKeepAlive) &&
                                 ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
                             topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
                             bottomStripHeight = homeBotBlurH,
-                            bottomEnabled = openChat == null && !settingsApproaching &&
+                            bottomEnabled = (openChat == null || homeBlurKeepAlive) && !settingsApproaching &&
                                 ChatStyle.navigationBlurDp.value > 0 && !introVisible,
                             bottomMaxRadius = ayxNavigationBlurRadiusDp(),
                             // Anchor = Navi label TEXT center line: new
@@ -4487,8 +4573,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 homeBotBlurH - 69.dp
                             },
                             bottomBoxEdgeOffset = if (activeNaviStyle == "new") 19.5.dp else 17.dp,
-                            backdropState = if (openChat == null && !introVisible) homeBackdrop else null,
-                            backdropCaptureEnabled = openChat == null && !introVisible &&
+                            backdropState = if ((openChat == null || homeBlurKeepAlive) && !introVisible) homeBackdrop else null,
+                            backdropCaptureEnabled = (openChat == null || homeBlurKeepAlive) && !introVisible &&
                                 (ChatStyle.headerBackgroundBlurDp.value > 0 ||
                                     ChatStyle.roundedBoxBlurDp.value > 0 ||
                                     (ChatStyle.navigationBlurDp.value > 0 && !settingsApproaching)),
@@ -4590,6 +4676,22 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             }
             }
         }
+            // Settings search results: tap a result to jump straight to
+            // that settings page.
+            AnimatedVisibility(
+                visible = settingsSearchMode && (settingsApproaching || screen == "settings"),
+                enter = fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
+                    slideInVertically(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 12 },
+                exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 12 },
+                modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding() + 8.dp),
+            ) {
+                SettingsSearchResults(settingsSearchQuery) { page ->
+                    settingsSearchMode = false
+                    settingsSearchQuery = ""
+                    settingsPage = page
+                    if (screen == "chats") chatsPage = 2 else screen = "settings"
+                }
+            }
             // Floating rounded glass Home/Status(/Settings) navigation — overlaid on Home/Status only
             // (never rendered inside Settings screens) and smoothly compacted via GPU-only scroll state.
             var ytLoginOpen by remember { mutableStateOf(false) }
@@ -6235,7 +6337,17 @@ private fun ChatDetail(
                 contentColor = MaterialTheme.colorScheme.onSurface
             ) { AyxIcon(Icons.Filled.KeyboardArrowDown, "jump to latest") }
         }
-        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+        } // end v203 list Box
+        }
+      }
+        // Composer is a SIBLING of the blurred container (like the
+        // header): inside the recording, the bottom navigation-blur
+        // overlay drew OVER the type box and hid it (user video).
+        // Blur stays behind it; the card itself is always sharp.
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+        ) {
         // v177 (user): the swipe-reply preview is a SMOOTH BLURRED ROUNDED
         // BOX — the composer card's own frosted language (rounded clip +
         // translucent surface) — instead of a bare row floating over the
@@ -6459,9 +6571,6 @@ private fun ChatDetail(
             }
         }
         } // end floating bottom composer Column
-        } // end v203 list Box
-        }
-      }
     }
 }
 
@@ -7975,6 +8084,69 @@ private val CAT_SUPPORT = Color(0xFF4DD07A)
 private val OK_GREEN = Color(0xFF4DD07A)
 private val WARN_AMBER = Color(0xFFFFC24D)
 private val ERR_RED = Color(0xFFFF5A5A)
+
+
+private data class SettingsSearchEntry(
+    val page: String, val title: String, val desc: String, val keywords: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector, val tint: Color,
+)
+
+@Composable
+private fun SettingsSearchResults(query: String, onOpen: (String) -> Unit) {
+    val entries = listOf(
+        SettingsSearchEntry("general", "General", "Online, privacy and messages", "freeze last seen single tick online privacy read receipts", Icons.Filled.Tune, CAT_GENERAL),
+        SettingsSearchEntry("protection", "Application protection", "App passcode, fingerprint and face unlock", "passcode fingerprint lock pin", Icons.Filled.Lock, CAT_GENERAL),
+        SettingsSearchEntry("autoreply", "Auto-reply", "Keyword rules and automatic replies", "keyword rule auto reply", Icons.Filled.QuestionAnswer, CAT_AUTOREPLY),
+        SettingsSearchEntry("ai", "AI Assistant", "AI replies, groups and language", "ai reply gemini groq language", Icons.Filled.AutoAwesome, CAT_AI),
+        SettingsSearchEntry("apiconfig", "AI API", "API keys and providers", "api key provider gemini groq openrouter", Icons.Filled.AutoAwesome, CAT_AI),
+        SettingsSearchEntry("imageai", "Image AI", "AI image editing", "image edit ai photo", Icons.Filled.AutoAwesome, CAT_AI),
+        SettingsSearchEntry("aimemory", "AI Memory", "What the AI remembers", "memory remember ai", Icons.Filled.AutoAwesome, CAT_AI),
+        SettingsSearchEntry("voice", "AI Voice", "Voice reply, voice notes & voice artists", "voice note tts artist", Icons.Filled.GraphicEq, Color(0xFF4DD0C4)),
+        SettingsSearchEntry("chat", "Chat", "Wallpaper, bubble style and header", "wallpaper bubble header type box", Icons.Filled.Chat, CAT_WALLPAPER),
+        SettingsSearchEntry("wallpaper", "Wallpaper", "Chat background", "wallpaper background photo", Icons.Filled.Wallpaper, CAT_WALLPAPER),
+        SettingsSearchEntry("glassbubbles", "Glass Bubbles", "Bubble glass style", "glass bubble style", Icons.Filled.Chat, CAT_WALLPAPER),
+        SettingsSearchEntry("appearance", "Appearance", "Theme, palette and font", "theme palette font colour color dark", Icons.Filled.Palette, CAT_APPEARANCE),
+        SettingsSearchEntry("styleblur", "Style Blur", "Header, navigation and rounded box blur", "blur header navigation rounded box frost", Icons.Filled.BlurOn, CAT_APPEARANCE),
+        SettingsSearchEntry("bluranim", "Blur Animation", "Blur motion settings", "blur animation motion", Icons.Filled.Animation, CAT_APPEARANCE),
+        SettingsSearchEntry("lookfeel", "Look & Feel", "Animations and motion", "animation motion look feel", Icons.Filled.Animation, CAT_APPEARANCE),
+        SettingsSearchEntry("textanim", "Text Animation", "Typing animation", "text animation typing", Icons.Filled.Animation, CAT_APPEARANCE),
+        SettingsSearchEntry("msgmotion", "Message Motion", "Message entrance motion", "message motion animation", Icons.Filled.Animation, CAT_APPEARANCE),
+        SettingsSearchEntry("iconstyle", "Icon Style", "App icon and icon pack", "icon style pack app icon", Icons.Filled.Palette, CAT_APPEARANCE),
+        SettingsSearchEntry("font", "Font", "App font", "font text typeface", Icons.Filled.Palette, CAT_APPEARANCE),
+        SettingsSearchEntry("emoji", "Emoji", "Emoji style", "emoji style", Icons.Filled.Palette, CAT_APPEARANCE),
+        SettingsSearchEntry("sync", "Sync", "Drive backup of API keys & prompts", "drive backup sync google", Icons.Filled.Sync, CAT_AI),
+        SettingsSearchEntry("broadcast", "Broadcast", "Send bulk messages via JSON with timer", "broadcast bulk json timer", Icons.Filled.Share, CAT_AUTOREPLY),
+        SettingsSearchEntry("feedback", "Feedback", "Upload screenshot and report an issue to AyX", "feedback bug report screenshot", Icons.Filled.BugReport, CAT_SUPPORT),
+        SettingsSearchEntry("about", "About", "App information and reset", "about version reset unlink logout", Icons.Filled.Info, CAT_ABOUT),
+        SettingsSearchEntry("support", "Support Development", "Donate via UPI or crypto to support AyX", "donate upi crypto support", Icons.Filled.Favorite, CAT_SUPPORT),
+    )
+    val q = query.trim().lowercase()
+    val filtered = if (q.isEmpty()) entries else entries.filter {
+        it.title.lowercase().contains(q) || it.desc.lowercase().contains(q) || it.keywords.contains(q)
+    }
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        if (filtered.isEmpty()) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("No settings found", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+            ) {
+                StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(vertical = 4.dp, horizontal = 12.dp)) {
+                        filtered.forEachIndexed { i, e ->
+                            if (i > 0) UiDivider()
+                            SettingsHomeRow(e.icon, e.tint, e.title, e.desc) { onOpen(e.page) }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(24.dp))
+            }
+        }
+    }
+}
 
 @Composable
 private fun SettingsHome(

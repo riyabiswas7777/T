@@ -571,164 +571,172 @@ fun AyxSupportChatScreen(
                         ) { AyxIcon(Icons.Filled.KeyboardArrowDown, "jump to latest") }
                     }
 
-                    // Bottom floating composer matching ChatDetail identically.
-                    // Feedback OFF (live backend config) -> unavailable bar.
-                    if (AyxSync.feedbackUnavailable.value) {
-                        Box(
-                            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                                .clip(RoundedCornerShape(28.dp))
-                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
-                                .padding(horizontal = 18.dp, vertical = 16.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                "Currently unavailable",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    } else Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-                        val hasMedia = attachedUri != null
-                        val expanded = hasMedia || draft.contains('\n') || draft.length > 26
-                        LaunchedEffect(expanded) { if (fieldHadFocus) runCatching { fieldFocus.requestFocus() } }
+                }
+            }
+        }
 
-                        val inputAlpha = ChatStyle.inputBarAlphaFloat()
-                        val plusButton: @Composable () -> Unit = {
-                            IconButton(
-                                onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
-                                enabled = !sending,
-                                modifier = Modifier.size(48.dp),
-                            ) {
-                                AyxIcon(Icons.Filled.Add, "add", modifier = Modifier.size(24.dp))
-                            }
-                        }
-                        val sendButton: @Composable () -> Unit = {
-                            val canSend = !sending && (draft.isNotBlank() || attachedUri != null)
-                            FilledIconButton(
-                                onClick = {
-                                    if (!canSend) return@FilledIconButton
-                                    if (TextAnimSettings.enabled.value) textAnimBus.fireSend()
-                                    val txt = draft.trim()
-                                    val uri = attachedUri
-                                    sending = true
-                                    scope.launch {
-                                        val res = withContext(Dispatchers.IO) {
-                                            AyxSync.sendUserMessage(ctx, txt, kind = "feedback", mediaUri = uri)
-                                        }
-                                        sending = false
-                                        if (res.first) {
-                                            draft = ""
-                                            attachedUri = null
-                                            runCatching { listState.animateScrollToItem(0) }
-                                        } else if (res.second != "feedback_unavailable") {
-                                            onNotify(res.second)
-                                        }
-                                        // feedback_unavailable: unavailable bar
-                                        // shows via AyxSync.feedbackUnavailable.
-                                    }
-                                },
-                                enabled = canSend,
-                                modifier = Modifier.onGloballyPositioned { lc ->
-                                    textAnimBus.sendTargetWindow = lc.positionInWindow() + Offset(lc.size.width / 2f, lc.size.height / 2f)
-                                },
-                            ) {
-                                if (sending) {
-                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
-                                } else {
-                                    AyxIcon(Icons.AutoMirrored.Filled.Send, "send")
-                                }
-                            }
-                        }
-                        val composerTextStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 19.sp)
-                        val textField: @Composable (Modifier) -> Unit = { mod ->
-                            if (TextAnimSettings.enabled.value) {
-                                AnimatedComposerField(
-                                    value = draft,
-                                    onValueChange = { if (it.length <= 2000) draft = it },
-                                    modifier = mod,
-                                    maxLines = if (expanded) 8 else 4,
-                                    focusRequester = fieldFocus,
-                                    onFocusChanged = { fieldHadFocus = it.isFocused },
-                                    bus = textAnimBus,
-                                    textStyle = composerTextStyle,
-                                )
-                            } else {
-                                OutlinedTextField(
-                                    value = draft,
-                                    onValueChange = { if (it.length <= 2000) draft = it },
-                                    placeholder = { Text("Message", style = composerTextStyle) },
-                                    textStyle = composerTextStyle,
-                                    maxLines = if (expanded) 8 else 4,
-                                    colors = OutlinedTextFieldDefaults.colors(
-                                        focusedBorderColor = Color.Transparent,
-                                        unfocusedBorderColor = Color.Transparent,
-                                        focusedContainerColor = Color.Transparent,
-                                        unfocusedContainerColor = Color.Transparent,
-                                    ),
-                                    modifier = mod.focusRequester(fieldFocus).onFocusChanged { fieldHadFocus = it.isFocused },
-                                )
-                            }
-                        }
+        Box(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+        ) {
+        // Composer sibling of the blurred container (like the
+        // header): inside the recording the bottom blur overlay
+        // drew over the type box and hid it.
+        // Feedback OFF (live backend config) -> unavailable bar.
+        if (AyxSync.feedbackUnavailable.value) {
+            Box(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    "Currently unavailable",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        } else Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+            val hasMedia = attachedUri != null
+            val expanded = hasMedia || draft.contains('\n') || draft.length > 26
+            LaunchedEffect(expanded) { if (fieldHadFocus) runCatching { fieldFocus.requestFocus() } }
 
-                        Column(
-                            Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                                .animateContentSize()
-                                .clip(RoundedCornerShape(28.dp))
-                                .background(MaterialTheme.colorScheme.surface.copy(alpha = inputAlpha))
-                                .then(if (inputAlpha < 0.95f) Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)) else Modifier),
-                        ) {
-                            attachedUri?.let { uri ->
-                                var thumbState by remember(uri) { mutableStateOf<Pair<ImageBitmap?, Boolean>>(null to false) }
-                                LaunchedEffect(uri) {
-                                    thumbState = withContext(Dispatchers.IO) { ayxLoadLocalUriThumb(ctx, uri) }
-                                }
-                                val (thumb, isVid) = thumbState
-                                Box(
-                                    Modifier
-                                        .padding(start = 12.dp, top = 12.dp, end = 12.dp)
-                                        .size(104.dp)
-                                        .clip(uiShapeFor(18))
-                                        .background(MaterialTheme.colorScheme.surfaceVariant),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    if (thumb != null) Image(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                                    else AyxIcon(Icons.Filled.Image, null, tint = ayxGreen, modifier = Modifier.size(32.dp))
-                                    if (isVid) {
-                                        AyxIcon(Icons.Filled.PlayArrow, "play", tint = Color.White, modifier = Modifier.size(38.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape))
-                                    }
-                                    IconButton(
-                                        onClick = { attachedUri = null },
-                                        enabled = !sending,
-                                        modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(28.dp).background(Color.Black.copy(alpha = 0.55f), CircleShape),
-                                    ) { AyxIcon(Icons.Filled.Close, "remove", tint = Color.White, modifier = Modifier.size(16.dp)) }
-                                }
+            val inputAlpha = ChatStyle.inputBarAlphaFloat()
+            val plusButton: @Composable () -> Unit = {
+                IconButton(
+                    onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                    enabled = !sending,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    AyxIcon(Icons.Filled.Add, "add", modifier = Modifier.size(24.dp))
+                }
+            }
+            val sendButton: @Composable () -> Unit = {
+                val canSend = !sending && (draft.isNotBlank() || attachedUri != null)
+                FilledIconButton(
+                    onClick = {
+                        if (!canSend) return@FilledIconButton
+                        if (TextAnimSettings.enabled.value) textAnimBus.fireSend()
+                        val txt = draft.trim()
+                        val uri = attachedUri
+                        sending = true
+                        scope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                AyxSync.sendUserMessage(ctx, txt, kind = "feedback", mediaUri = uri)
                             }
-                            if (expanded) {
-                                textField(Modifier.fillMaxWidth())
-                                Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    plusButton()
-                                    Spacer(Modifier.weight(1f))
-                                    sendButton()
-                                }
-                            } else {
-                                Row(
-                                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    plusButton()
-                                    textField(Modifier.weight(1f))
-                                    sendButton()
-                                }
+                            sending = false
+                            if (res.first) {
+                                draft = ""
+                                attachedUri = null
+                                runCatching { listState.animateScrollToItem(0) }
+                            } else if (res.second != "feedback_unavailable") {
+                                onNotify(res.second)
                             }
+                            // feedback_unavailable: unavailable bar
+                            // shows via AyxSync.feedbackUnavailable.
                         }
+                    },
+                    enabled = canSend,
+                    modifier = Modifier.onGloballyPositioned { lc ->
+                        textAnimBus.sendTargetWindow = lc.positionInWindow() + Offset(lc.size.width / 2f, lc.size.height / 2f)
+                    },
+                ) {
+                    if (sending) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                    } else {
+                        AyxIcon(Icons.AutoMirrored.Filled.Send, "send")
                     }
                 }
             }
+            val composerTextStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 19.sp)
+            val textField: @Composable (Modifier) -> Unit = { mod ->
+                if (TextAnimSettings.enabled.value) {
+                    AnimatedComposerField(
+                        value = draft,
+                        onValueChange = { if (it.length <= 2000) draft = it },
+                        modifier = mod,
+                        maxLines = if (expanded) 8 else 4,
+                        focusRequester = fieldFocus,
+                        onFocusChanged = { fieldHadFocus = it.isFocused },
+                        bus = textAnimBus,
+                        textStyle = composerTextStyle,
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = draft,
+                        onValueChange = { if (it.length <= 2000) draft = it },
+                        placeholder = { Text("Message", style = composerTextStyle) },
+                        textStyle = composerTextStyle,
+                        maxLines = if (expanded) 8 else 4,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color.Transparent,
+                            unfocusedBorderColor = Color.Transparent,
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                        ),
+                        modifier = mod.focusRequester(fieldFocus).onFocusChanged { fieldHadFocus = it.isFocused },
+                    )
+                }
+            }
+
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .animateContentSize()
+                    .clip(RoundedCornerShape(28.dp))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = inputAlpha))
+                    .then(if (inputAlpha < 0.95f) Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)) else Modifier),
+            ) {
+                attachedUri?.let { uri ->
+                    var thumbState by remember(uri) { mutableStateOf<Pair<ImageBitmap?, Boolean>>(null to false) }
+                    LaunchedEffect(uri) {
+                        thumbState = withContext(Dispatchers.IO) { ayxLoadLocalUriThumb(ctx, uri) }
+                    }
+                    val (thumb, isVid) = thumbState
+                    Box(
+                        Modifier
+                            .padding(start = 12.dp, top = 12.dp, end = 12.dp)
+                            .size(104.dp)
+                            .clip(uiShapeFor(18))
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (thumb != null) Image(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        else AyxIcon(Icons.Filled.Image, null, tint = ayxGreen, modifier = Modifier.size(32.dp))
+                        if (isVid) {
+                            AyxIcon(Icons.Filled.PlayArrow, "play", tint = Color.White, modifier = Modifier.size(38.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape))
+                        }
+                        IconButton(
+                            onClick = { attachedUri = null },
+                            enabled = !sending,
+                            modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(28.dp).background(Color.Black.copy(alpha = 0.55f), CircleShape),
+                        ) { AyxIcon(Icons.Filled.Close, "remove", tint = Color.White, modifier = Modifier.size(16.dp)) }
+                    }
+                }
+                if (expanded) {
+                    textField(Modifier.fillMaxWidth())
+                    Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        plusButton()
+                        Spacer(Modifier.weight(1f))
+                        sendButton()
+                    }
+                } else {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        plusButton()
+                        textField(Modifier.weight(1f))
+                        sendButton()
+                    }
+                }
+            }
+        }
         }
 
         AyxSupportChatHeader(
