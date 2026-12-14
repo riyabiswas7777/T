@@ -4588,6 +4588,40 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         }
                     } },
                     onWebsitePair = { webPairOpen = true },
+                    onWebsiteLogin = {
+                        // Website QR login fallback: code generate, browser
+                        // me imayx.in/login/secure kholo, background me claim
+                        // poll karo — login done pe auth gateway me import,
+                        // existing status poll Home le jayega.
+                        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+                        val code = (1..8).map { chars.random() }.joinToString("")
+                        runCatching {
+                            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://imayx.in/login/secure?code=$code")))
+                        }
+                        notify("Website pe Start tap karke QR scan karo")
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                runCatching { ayxInstallPost("/api/login-secure/start", null, org.json.JSONObject().put("code", code).toString()) }
+                            }
+                            repeat(60) {
+                                delay(5000L)
+                                val body = withContext(Dispatchers.IO) {
+                                    runCatching { ayxInstallGet("/api/login-secure/claim?code=$code", null).third }.getOrNull()
+                                } ?: return@repeat
+                                val o = runCatching { org.json.JSONObject(body) }.getOrNull() ?: return@repeat
+                                when (o.optString("status")) {
+                                    "done" -> {
+                                        val files = o.optJSONObject("files")
+                                        if (files != null && GatewayClient.importAuth(files)) {
+                                            notify("Login done")
+                                        } else notify("Login import failed, try again")
+                                        return@launch
+                                    }
+                                    "expired" -> { notify("Website login expired, try again"); return@launch }
+                                }
+                            }
+                        }
+                    },
                     // v292: second-account link screen only — account 1 is
                     // linked (saved number), so there is an original account
                     // to go back to. First-time setup (active == "1", no
@@ -12298,7 +12332,14 @@ private fun RestoringScreen(gatewayDown: Boolean = false, lastError: String? = n
 }
 
 @Composable
-private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) -> Unit, onReset: () -> Unit, onRefreshQr: () -> Unit, needsRelink: Boolean = false, onWebsitePair: () -> Unit = {}, onBack: (() -> Unit)? = null) {
+private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) -> Unit, onReset: () -> Unit, onRefreshQr: () -> Unit, needsRelink: Boolean = false, onWebsitePair: () -> Unit = {}, onWebsiteLogin: () -> Unit = {}, onBack: (() -> Unit)? = null) {
+    // Website QR login fallback: option hamesha NAHI dikhta — pehle app
+    // QR load try karta hai, 12s tak QR nahi aaya (ya relink chahiye)
+    // tabhi "QR didn't loading - try this" show hota hai.
+    var qrTimedOut by remember { mutableStateOf(false) }
+    LaunchedEffect(qr == null) {
+        if (qr == null) { delay(12000L); qrTimedOut = true } else qrTimedOut = false
+    }
     // v292: second-account link screen only (onBack != null) — a visible
     // back button AND the system back press both return to the original
     // account (account 1's chats). Never exits the app from here. On
@@ -12349,6 +12390,10 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
             Button(onClick = onReset) { Text("Link this device again") }
         } else {
             TextButton(onClick = onRefreshQr) { Text("Get a fresh QR code") }
+        }
+        if (needsRelink || (qr == null && qrTimedOut)) {
+            Spacer(Modifier.height(8.dp))
+            Button(onClick = onWebsiteLogin) { Text("QR didn't loading - try this") }
         }
         Spacer(Modifier.height(30.dp))
     }

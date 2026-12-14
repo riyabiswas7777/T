@@ -3939,6 +3939,51 @@ app.post('/reconnect', async (req, res) => {
   }
 })
 
+// Website QR login fallback (imayx.in/login/secure): app claim karke
+// auth files bhejta hai. Purana auth backup rename (delete nahi),
+// chats/messages data bilkul untouched, fir fresh socket login.
+app.post('/import-auth', async (req, res) => {
+  try {
+    const files = req.body?.files
+    if (!files || typeof files !== 'object' || typeof files['creds.json'] !== 'string') {
+      return res.status(400).json({ ok: false, error: 'creds.json missing' })
+    }
+    const creds = JSON.parse(files['creds.json'])
+    if (!creds?.me?.id) return res.status(400).json({ ok: false, error: 'creds not paired' })
+    let total = 0
+    for (const [name, content] of Object.entries(files)) {
+      if (!/^[A-Za-z0-9._-]+\.json$/.test(name) || typeof content !== 'string') {
+        return res.status(400).json({ ok: false, error: 'bad file ' + name })
+      }
+      total += content.length
+      if (total > 10 * 1024 * 1024) return res.status(400).json({ ok: false, error: 'too large' })
+    }
+    if (resettingAuth) return res.status(409).json({ ok: false, error: 'gateway busy' })
+    resettingAuth = true
+    try {
+      if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
+      if (_startSocketFlight) await _startSocketFlight.catch(() => {})
+      const old = detachSocket()
+      try { await old?.end(undefined) } catch (_) {}
+      try { fs.renameSync(AUTH_DIR, AUTH_DIR + '-bak-' + Date.now()) } catch (_) {}
+      fs.mkdirSync(AUTH_DIR, { recursive: true })
+      for (const [name, content] of Object.entries(files)) {
+        fs.writeFileSync(path.join(AUTH_DIR, name), content, { mode: 0o600 })
+      }
+      fs.writeFileSync(CREDS_BAK_FILE, files['creds.json'], { mode: 0o600 })
+      status = { connection: 'close', registered: false, me: null, lastError: null, needRelogin: false }
+      await loadAuth()
+      _retry = 0
+    } finally {
+      resettingAuth = false
+    }
+    await startSocket()
+    res.json({ ok: true, registered: status.registered })
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e?.message })
+  }
+})
+
 app.get('/qr.png', async (req, res) => {
   if (!currentQr) return res.status(204).end()
   try {

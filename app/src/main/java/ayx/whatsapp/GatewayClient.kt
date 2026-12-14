@@ -171,6 +171,15 @@ object GatewayClient {
         }
     }
 
+    // Website QR login fallback: claim kiye hue auth files gateway me
+    // import karo — purana auth backup hota hai, chats data untouched.
+    suspend fun importAuth(files: JSONObject): Boolean = withContext(Dispatchers.IO) {
+        try {
+            post("/import-auth", JSONObject().put("files", files), readTimeoutMs = 60000)
+                .optBoolean("ok", false)
+        } catch (_: Exception) { false }
+    }
+
     suspend fun send(to: String, text: String): Boolean = withContext(Dispatchers.IO) {
         val o = post("/send", JSONObject().put("to", to).put("text", text))
         if (o.optBoolean("ok", false)) true else throw RuntimeException(o.optString("error", "send failed"))
