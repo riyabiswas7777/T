@@ -47,6 +47,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.activity.result.PickVisualMediaRequest
@@ -4822,24 +4824,31 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         }
             // Settings search results: tap a result to jump straight to
             // that settings page.
+            // Device-settings style: ONE single search screen. The
+            // overlay is full-size and opaque from the very top (the
+            // old top padding left a gap where the Settings title /
+            // content showed behind the search pill = "double
+            // screen"), and it appears instantly with no fade/slide
+            // revealing the page underneath.
             AnimatedVisibility(
                 visible = settingsSearchMode && (settingsApproaching || screen == "settings"),
-                enter = fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
-                    slideInVertically(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 12 },
-                exit = if (settingsSearchJump) ExitTransition.None
-                    else fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 12 },
-                modifier = Modifier.fillMaxSize().padding(top = pad.calculateTopPadding() + 8.dp),
+                enter = EnterTransition.None,
+                exit = ExitTransition.None,
+                modifier = Modifier.fillMaxSize(),
             ) {
                 val kb = LocalSoftwareKeyboardController.current
-                SettingsSearchResults(settingsSearchQuery) { page ->
+                SettingsSearchResults(
+                    settingsSearchQuery,
+                    topInset = pad.calculateTopPadding() + 8.dp,
+                ) { page, highlight ->
                     kb?.hide()
                     settingsSearchJump = true
                     settingsSearchMode = false
                     settingsSearchQuery = ""
-                    // Device-settings style: a result opens that exact
-                    // settings page directly. Staying on screen="chats"
-                    // with chatsPage=2 only showed the settings tab home
-                    // (or bounced back Home) — the sub-page never opened.
+                    // Tap a result -> straight to that setting, with
+                    // the exact row highlighted ("ye raha") like
+                    // Android device settings.
+                    SettingsSearchHighlight.key = highlight
                     settingsPage = page
                     screen = "settings"
                 }
@@ -8257,21 +8266,29 @@ private val ERR_RED = Color(0xFFFF5A5A)
 private data class SettingsSearchEntry(
     val page: String, val title: String, val desc: String, val keywords: String,
     val icon: androidx.compose.ui.graphics.vector.ImageVector, val tint: Color,
+    // Exact setting row to highlight on the target page (device
+    // settings "ye raha" line); null for plain page entries.
+    val highlight: String? = null,
 )
 
+/** Row title to highlight after a settings-search jump. */
+private object SettingsSearchHighlight {
+    var key by mutableStateOf<String?>(null)
+}
+
 @Composable
-private fun SettingsSearchResults(query: String, onOpen: (String) -> Unit) {
+private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (String, String?) -> Unit) {
     val entries = listOf(
         // Single settings first, device-settings style: searching
         // "freeze"/"last"/"tick" shows the setting itself, tap opens
         // its page directly.
-        SettingsSearchEntry("general", "Freeze last seen", "General · Your last seen stays frozen, never show online", "freeze last seen offline hide", Icons.Filled.CloudOff, Color(0xFFFF7EB6)),
-        SettingsSearchEntry("general", "Single tick mode", "General · Everyone sees only one tick", "single tick one tick delivered read receipt", Icons.Filled.Done, Color(0xFF4DD0C4)),
-        SettingsSearchEntry("general", "Always online", "General · Stay online all the time", "always online presence", Icons.Filled.Bolt, CAT_GENERAL),
-        SettingsSearchEntry("general", "Hide status view", "General · View status without showing seen", "hide status view seen", Icons.Filled.RemoveRedEye, Color(0xFF82AAFF)),
-        SettingsSearchEntry("general", "Auto-read messages", "General · Mark messages read automatically", "auto read blue tick", Icons.Filled.DoneAll, CAT_WALLPAPER),
-        SettingsSearchEntry("general", "Save media", "General · Download incoming photos/videos", "save media download photo video", Icons.Filled.PermMedia, CAT_AUTOREPLY),
-        SettingsSearchEntry("general", "Run in background", "General · Auto-restart gateway after reboot", "background battery restart gateway", Icons.Filled.CloudOff, CAT_AI),
+        SettingsSearchEntry("general", "Freeze last seen", "General · Your last seen stays frozen, never show online", "freeze last seen offline hide", Icons.Filled.CloudOff, Color(0xFFFF7EB6), highlight = "Freeze last seen"),
+        SettingsSearchEntry("general", "Single tick mode", "General · Everyone sees only one tick", "single tick one tick delivered read receipt", Icons.Filled.Done, Color(0xFF4DD0C4), highlight = "Single tick mode"),
+        SettingsSearchEntry("general", "Always online", "General · Stay online all the time", "always online presence", Icons.Filled.Bolt, CAT_GENERAL, highlight = "Always online"),
+        SettingsSearchEntry("general", "Hide status view", "General · View status without showing seen", "hide status view seen", Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), highlight = "Hide status view"),
+        SettingsSearchEntry("general", "Auto-read messages", "General · Mark messages read automatically", "auto read blue tick", Icons.Filled.DoneAll, CAT_WALLPAPER, highlight = "Auto-read messages"),
+        SettingsSearchEntry("general", "Save media", "General · Download incoming photos/videos", "save media download photo video", Icons.Filled.PermMedia, CAT_AUTOREPLY, highlight = "Save media"),
+        SettingsSearchEntry("general", "Run in background", "General · Auto-restart gateway after reboot", "background battery restart gateway", Icons.Filled.CloudOff, CAT_AI, highlight = "Run in background"),
         SettingsSearchEntry("general", "General", "Online, privacy and messages", "online privacy messages", Icons.Filled.Tune, CAT_GENERAL),
         SettingsSearchEntry("protection", "Application protection", "App passcode, fingerprint and face unlock", "passcode fingerprint lock pin", Icons.Filled.Lock, CAT_GENERAL),
         SettingsSearchEntry("autoreply", "Auto-reply", "Keyword rules and automatic replies", "keyword rule auto reply", Icons.Filled.QuestionAnswer, CAT_AUTOREPLY),
@@ -8302,21 +8319,26 @@ private fun SettingsSearchResults(query: String, onOpen: (String) -> Unit) {
     val filtered = if (q.isEmpty()) entries else entries.filter {
         it.title.lowercase().contains(q) || it.desc.lowercase().contains(q) || it.keywords.contains(q)
     }
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    // Opaque single screen: covers the settings page completely and
+    // consumes touches so nothing behind it can be tapped through.
+    Box(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+    ) {
         if (filtered.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().padding(top = topInset), contentAlignment = Alignment.Center) {
                 Text("No settings found", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
             Column(
                 Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = topInset, bottom = 8.dp),
             ) {
                 StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(vertical = 4.dp, horizontal = 12.dp)) {
                         filtered.forEachIndexed { i, e ->
                             if (i > 0) UiDivider()
-                            SettingsHomeRow(e.icon, e.tint, e.title, e.desc) { onOpen(e.page) }
+                            SettingsHomeRow(e.icon, e.tint, e.title, e.desc) { onOpen(e.page, e.highlight) }
                         }
                     }
                 }
@@ -8343,18 +8365,8 @@ private fun SettingsHome(
         ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        item(key = "hdr") {
-            Row(Modifier.ayxAppear(risePx = 14f).fillMaxWidth().padding(start = 8.dp, top = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(72.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
-                    AyxIcon(Icons.Filled.Settings, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
-                }
-                Spacer(Modifier.width(16.dp))
-                Column(Modifier.weight(1f)) {
-                    Text("Settings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    Text("Everything about AyX, in one place", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-        }
+        // No second big "Settings" title under the header pill —
+        // one header only, exactly like Home/chat.
         item(key = "status") {
             Box(Modifier.ayxAppear(risePx = 16f)) { StatusCard(status) }
         }
@@ -8565,15 +8577,35 @@ internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() ->
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SettingRow(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, title: String, desc: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
     val rowSrc = remember { MutableInteractionSource() }
+    // Settings-search jump highlight: scroll this exact row into view
+    // and mark it ("ye raha"), then clear after a few seconds.
+    val highlighted = SettingsSearchHighlight.key == title
+    val bringIntoView = remember { BringIntoViewRequester() }
+    LaunchedEffect(highlighted) {
+        if (highlighted) {
+            delay(180L)
+            runCatching { bringIntoView.bringIntoView() }
+            delay(3200L)
+            if (SettingsSearchHighlight.key == title) SettingsSearchHighlight.key = null
+        }
+    }
     Row(
         Modifier.fillMaxWidth()
+            .bringIntoViewRequester(bringIntoView)
             .clip(uiShapeFor(14))
+            .then(
+                if (highlighted) Modifier
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
+                    .border(1.5.dp, MaterialTheme.colorScheme.primary, uiShapeFor(14))
+                else Modifier,
+            )
             .ayxPress(rowSrc, 0.985f)
             .clickable(interactionSource = rowSrc, indication = androidx.compose.foundation.LocalIndication.current) { onChange(!checked) }
-            .padding(vertical = 10.dp),
+            .padding(horizontal = 8.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconChip(icon, tint)

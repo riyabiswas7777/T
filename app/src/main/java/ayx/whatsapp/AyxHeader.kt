@@ -497,6 +497,13 @@ fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false, homeChrome: Bo
         // blur pass of its own). All blur off, or below Android 12
         // where there is no RenderEffect, uses a readable near-solid
         // tint so sharp content can never bleed through the pill.
+        // Settings pages (blur-radius override active): same defined
+        // round box as Home/chat. Over dark settings cards the 0.42
+        // tint washed the pill/circles out to a ghost (user
+        // screenshot: Appearance header invisible over the cards);
+        // a stronger tint keeps the exact same blur radius but the
+        // box reads clearly, title text sharp on top.
+        LocalAyxBlurRadiusOverride.current != null -> 0.62f
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
             (roundedDp > 0 || ChatStyle.headerBackgroundBlurDp.value > 0) -> 0.42f
         else -> 0.96f
