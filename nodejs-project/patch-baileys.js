@@ -10,9 +10,10 @@ function patchFile(relPath, replacements) {
   }
   let src = fs.readFileSync(filePath, 'utf8')
   let changed = 0
-  for (const { name, marker, target, replace } of replacements) {
+  for (const { name, marker, target, replace, optional } of replacements) {
     if (marker && src.includes(marker)) continue
     if (!src.includes(target)) {
+      if (optional) { console.log('[patch-baileys] optional anchor absent (native upstream?): ' + name); continue }
       throw new Error('[patch-baileys] anchor not found for "' + name + '" in ' + relPath)
     }
     src = src.split(target).join(replace)
@@ -34,8 +35,19 @@ patchFile(path.join('Socket', 'messages-recv.js'), [
     // opened or replied to. Status receipts stay (hideStatusRead owns
     // those). Runs before the status-ack patch below; on installs where
     // that patch already landed, this target still matches its output.
-    name: 'single tick mode: suppress auto delivered receipt',
+    name: 'single tick mode: suppress auto delivered receipt (baileys 7.2)',
     marker: '__ayxOneTickMode',
+    target:
+      '                        acked = true;\n' +
+      '                        await sendReceipt(msg.key.remoteJid, participant, [msg.key.id], type, \n',
+    replace:
+      '                        acked = true;\n' +
+      "                        if (!(globalThis.__ayxOneTickMode && node.tag !== 'status')) await sendReceipt(msg.key.remoteJid, participant, [msg.key.id], type, \n"
+  },
+  {
+    name: 'single tick mode: suppress auto delivered receipt (legacy)',
+    marker: '__ayxOneTickMode',
+    optional: true,
     target:
       '                        acked = true;\n' +
       '                        await sendReceipt(msg.key.remoteJid, participant, [msg.key.id], type);',
@@ -46,6 +58,7 @@ patchFile(path.join('Socket', 'messages-recv.js'), [
       '                        }'
   },
   {
+    optional: true,
     name: 'status receipt + class=status ack',
     marker: "if (node.tag === 'status') {\n                            await sendMessageAck(node)",
     target:
@@ -63,6 +76,7 @@ patchFile(path.join('Socket', 'messages-recv.js'), [
       '                        }'
   },
   {
+    optional: true,
     name: 'status receipt + class=status ack (legacy anchor)',
     marker: "if (node.tag === 'status') {\n                            await sendMessageAck(node)",
     target:
@@ -76,6 +90,7 @@ patchFile(path.join('Socket', 'messages-recv.js'), [
       '                        }'
   },
   {
+    optional: true,
     name: 'normalize top-level status remoteJid',
     marker: "if (node.tag === 'status' && msg.key?.remoteJid && !isJidStatusBroadcast",
     target:
@@ -89,6 +104,7 @@ patchFile(path.join('Socket', 'messages-recv.js'), [
       '                cleanMessage(msg, authState.creds.me.id, authState.creds.me.lid);'
   },
   {
+    optional: true,
     name: 'handleStatus + offlineNodeProcessor',
     marker: "['status', handleStatus]",
     target:
@@ -122,6 +138,7 @@ patchFile(path.join('Socket', 'messages-recv.js'), [
       '    ]), {'
   },
   {
+    optional: true,
     name: 'handleReceipt status@broadcast list/item/participant support',
     marker: 'AYX_STATUS_RECEIPT_PATCH',
     target:
@@ -206,6 +223,7 @@ patchFile(path.join('Socket', 'messages-recv.js'), [
       '                        }'
   },
   {
+    optional: true,
     name: 'ws CB:status listener',
     marker: "ws.on('CB:status'",
     target:
@@ -345,18 +363,20 @@ patchFile(path.join('Socket', 'messages-send.js'), [
     name: 'skip exact sender device in status@broadcast senderKey recipients',
     marker: 'if (isStatus && (deviceJid === meId || (meLid && deviceJid === meLid)))',
     target:
-      '                const senderKeyRecipients = [];\n' +
-      '                for (const device of devices) {\n' +
-      '                    const deviceJid = device.jid;\n' +
-      '                    const hasKey = !!senderKeyMap[deviceJid];',
+      '                    const senderKeyRecipients = [];\n' +
+      '                    const anyDeviceHasKey = devices.some(device => !!senderKeyMap[device.jid]);\n' +
+      '                    for (const device of devices) {\n' +
+      '                        const deviceJid = device.jid;\n' +
+      '                        const hasKey = !!senderKeyMap[deviceJid];',
     replace:
-      '                const senderKeyRecipients = [];\n' +
-      '                for (const device of devices) {\n' +
-      '                    const deviceJid = device.jid;\n' +
-      '                    if (isStatus && (deviceJid === meId || (meLid && deviceJid === meLid))) {\n' +
-      '                        continue;\n' +
-      '                    }\n' +
-      '                    const hasKey = !!senderKeyMap[deviceJid];'
+      '                    const senderKeyRecipients = [];\n' +
+      '                    const anyDeviceHasKey = devices.some(device => !!senderKeyMap[device.jid]);\n' +
+      '                    for (const device of devices) {\n' +
+      '                        const deviceJid = device.jid;\n' +
+      '                        if (isStatus && (deviceJid === meId || (meLid && deviceJid === meLid))) {\n' +
+      '                            continue;\n' +
+      '                        }\n' +
+      '                        const hasKey = !!senderKeyMap[deviceJid];'
   }
 ])
 
@@ -364,9 +384,9 @@ patchFile(path.join('Utils', 'messages-media.js'), [
   {
     name: 'pass onProgress and stat file size in uploadWithNodeHttp',
     marker: 'export const uploadWithNodeHttp = async ({ url, filePath, headers, timeoutMs, agent, onProgress }',
-    target: 'export const uploadWithNodeHttp = async ({ url, filePath, headers, timeoutMs, agent }, redirectCount = 0) => {',
+    target: 'export const uploadWithNodeHttp = async ({ url, filePath, headers, timeoutMs = DEFAULT_UPLOAD_IDLE_TIMEOUT_MS, agent }, redirectCount = 0) => {',
     replace:
-      'export const uploadWithNodeHttp = async ({ url, filePath, headers, timeoutMs, agent, onProgress }, redirectCount = 0) => {\n' +
+      'export const uploadWithNodeHttp = async ({ url, filePath, headers, timeoutMs = DEFAULT_UPLOAD_IDLE_TIMEOUT_MS, agent, onProgress }, redirectCount = 0) => {\n' +
       '    let totalBytes = 0;\n' +
       "    if (typeof onProgress === 'function') {\n" +
       '        try {\n' +
@@ -400,9 +420,23 @@ patchFile(path.join('Utils', 'messages-media.js'), [
     marker: '// AYX_UPLOAD_PROGRESS_STREAM',
     target:
       '        const stream = createReadStream(filePath);\n' +
+      '        // pipe() leaves the source open when the request closes early (timeout, error), so a\n' +
+      '        // stalled upload would keep its file descriptor and buffered data\n' +
+      "        req.on('close', () => {\n" +
+      '            if (!stream.readableEnded) {\n' +
+      '                stream.destroy();\n' +
+      '            }\n' +
+      '        });\n' +
       '        stream.pipe(req);',
     replace:
       '        const stream = createReadStream(filePath);\n' +
+      '        // pipe() leaves the source open when the request closes early (timeout, error), so a\n' +
+      '        // stalled upload would keep its file descriptor and buffered data\n' +
+      "        req.on('close', () => {\n" +
+      '            if (!stream.readableEnded) {\n' +
+      '                stream.destroy();\n' +
+      '            }\n' +
+      '        });\n' +
       '        // AYX_UPLOAD_PROGRESS_STREAM\n' +
       "        if (typeof onProgress === 'function') {\n" +
       '            let sentBytes = 0;\n' +
@@ -419,7 +453,7 @@ patchFile(path.join('Utils', 'messages-media.js'), [
     marker: '{ mediaType, fileEncSha256B64, timeoutMs, onProgress }',
     target:
       'export const getWAUploadToServer = ({ customUploadHosts, fetchAgent, logger, options }, refreshMediaConn) => {\n' +
-      '    return async (filePath, { mediaType, fileEncSha256B64, timeoutMs }) => {',
+      '    return async (filePath, { mediaType, fileEncSha256B64, timeoutMs, newsletter }) => {',
     replace:
       'export const getWAUploadToServer = ({ customUploadHosts, fetchAgent, logger, options }, refreshMediaConn) => {\n' +
       '    return async (filePath, { mediaType, fileEncSha256B64, timeoutMs, onProgress }) => {'

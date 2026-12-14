@@ -3454,16 +3454,19 @@ async function getBaileysVersionFast() {
     let ver = null
     // Hard cap each fetch: a hung version lookup must never hang socket
     // start (login/QR dead while HTTP stays up).
-    const capped = (p) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 7000))])
-    try { ver = await capped(fetchWaRevFromUrl('https://web.whatsapp.com/sw.js')) } catch (_) {}
-    if (!ver) { try { ver = await capped(fetchWaRevFromUrl('https://wppconnect.io/whatsapp-versions/')) } catch (_) {} }
-    if (!ver) {
-      const v = await Promise.race([
-        fetchLatestBaileysVersion(),
-        new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 6000)),
+    const capped = (p) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 3000))])
+    // Parallel race, 3s hard cap — QR/socket start kabhi version lookup
+    // pe atke nahi. Floor fallback turant.
+    try {
+      ver = await Promise.any([
+        capped(fetchWaRevFromUrl('https://web.whatsapp.com/sw.js')),
+        capped(fetchWaRevFromUrl('https://wppconnect.io/whatsapp-versions/')),
+        capped(fetchLatestBaileysVersion()).then((v) => {
+          if (v && Array.isArray(v.version) && v.version[2] >= WA_VER_FLOOR[2]) return v.version
+          throw new Error('stale version')
+        }),
       ])
-      if (v && Array.isArray(v.version) && v.version[2] >= WA_VER_FLOOR[2]) ver = v.version
-    }
+    } catch (_) { ver = null }
     if (!ver) ver = WA_VER_FLOOR
     _baileysVersionCache = ver
     _baileysVersionCacheAt = Date.now()
