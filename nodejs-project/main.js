@@ -711,6 +711,63 @@ function notePairedIdentity(meId) {
   }
   if (initialSyncMe !== me) { initialSyncMe = me; saveInitialSyncFlag() }
 }
+// Coalesced ASYNC persistence (engine-down fix): history sync used to
+// saveMessagesNow()+saveChatsNow()+saveNamesNow() SYNCHRONOUSLY on
+// every chunk — full JSON.stringify of up to 500k messages + disk
+// write per chunk blocked the event loop for seconds, /status stopped
+// answering and the app showed "Engine down · starting... · linked
+// no" even though node was alive. Now: debounced schedule -> chunked
+// stringify (yields to the event loop) -> async tmp write + rename.
+// Overlapping schedules coalesce into one follow-up run. The sync
+// save*Now() path remains only for final flush on process exit.
+async function stringifyChunked(data) {
+  const yieldLoop = () => new Promise(r => setImmediate(r))
+  if (Array.isArray(data)) {
+    const parts = ['[']
+    for (let i = 0; i < data.length; i++) {
+      if (i) parts.push(',')
+      parts.push(JSON.stringify(data[i]) || 'null')
+      if (i % 1000 === 999) await yieldLoop()
+    }
+    parts.push(']')
+    return parts.join('')
+  }
+  const keys = Object.keys(data || {})
+  const parts = ['{']
+  for (let i = 0; i < keys.length; i++) {
+    if (i) parts.push(',')
+    parts.push(JSON.stringify(keys[i]) + ':' + (JSON.stringify(data[keys[i]]) || 'null'))
+    if (i % 1000 === 999) await yieldLoop()
+  }
+  parts.push('}')
+  return parts.join('')
+}
+function makeAsyncSaver(file, snapshot, label) {
+  let inflight = false
+  let dirty = false
+  let gen = 0
+  async function run() {
+    if (inflight) { dirty = true; return }
+    inflight = true
+    try {
+      do {
+        dirty = false
+        const myGen = gen
+        const text = await stringifyChunked(snapshot())
+        if (myGen !== gen) continue  // a sync flush superseded this snapshot
+        await fs.promises.writeFile(file + '.tmp', text)
+        if (myGen !== gen) continue
+        await fs.promises.rename(file + '.tmp', file)
+      } while (dirty)
+    } catch (e) { log(label + ' async save err', e?.message) }
+    inflight = false
+    if (dirty) run()
+  }
+  return {
+    schedule() { run() },
+    invalidate() { gen++; dirty = false },
+  }
+}
 const chatMap = new Map()
 function loadChats() {
   try {
@@ -719,13 +776,15 @@ function loadChats() {
   } catch (_) {}
 }
 let _chatsTimer = null
+const _chatsSaver = makeAsyncSaver(CHATS_FILE, () => [...chatMap.values()], 'saveChats')
 function saveChatsNow() {
   if (_chatsTimer) { clearTimeout(_chatsTimer); _chatsTimer = null }
+  _chatsSaver.invalidate()
   try { fs.writeFileSync(CHATS_FILE, JSON.stringify([...chatMap.values()])) } catch (e) { log('saveChats err', e?.message) }
 }
 function saveChatsDebounced() {
   if (_chatsTimer) return
-  _chatsTimer = setTimeout(() => { _chatsTimer = null; saveChatsNow() }, 1500)
+  _chatsTimer = setTimeout(() => { _chatsTimer = null; _chatsSaver.schedule() }, 1500)
 }
 function touchChat(jid, f) {
   if (!jid || jid === 'status@broadcast') return
@@ -948,13 +1007,15 @@ let saveMsgTimer = null
 let nameStore = {}
 try { nameStore = JSON.parse(fs.readFileSync(NAMES_FILE, 'utf8')) } catch (_) { nameStore = {} }
 let _namesTimer = null
+const _namesSaver = makeAsyncSaver(NAMES_FILE, () => ({ ...nameStore }), 'saveNames')
 function saveNamesNow() {
   if (_namesTimer) { clearTimeout(_namesTimer); _namesTimer = null }
+  _namesSaver.invalidate()
   try { fs.writeFileSync(NAMES_FILE, JSON.stringify(nameStore)) } catch (e) { log('saveNames err', e?.message) }
 }
 function saveNamesDebounced() {
   if (_namesTimer) return
-  _namesTimer = setTimeout(() => { _namesTimer = null; saveNamesNow() }, 1500)
+  _namesTimer = setTimeout(() => { _namesTimer = null; _namesSaver.schedule() }, 1500)
 }
 function rememberName(jid, name) {
   const s = displayName(name)
@@ -1033,15 +1094,32 @@ async function fetchGroupSubject(jid) {
   return p
 }
 
+const _messagesSaver = makeAsyncSaver(MESSAGES_FILE, () => msgLog.slice(0, MSGLOG_CAP), 'saveMsg')
 function saveMessagesNow() {
   if (saveMsgTimer) { clearTimeout(saveMsgTimer); saveMsgTimer = null }
+  _messagesSaver.invalidate()
   try { fs.writeFileSync(MESSAGES_FILE, JSON.stringify(msgLog.slice(0, MSGLOG_CAP))) }
   catch (e) { log('saveMsg err', e?.message) }
 }
 function saveMessagesDebounced() {
   if (saveMsgTimer) return
-  saveMsgTimer = setTimeout(() => { saveMsgTimer = null; saveMessagesNow() }, 2000)
+  saveMsgTimer = setTimeout(() => { saveMsgTimer = null; _messagesSaver.schedule() }, 2000)
 }
+// Final flush helpers. Async = immediate coalesced save without
+// blocking /status (sync-complete, socket close). Sync = process
+// exit only, where async work would never finish.
+function flushPersistAsync() {
+  if (saveMsgTimer) { clearTimeout(saveMsgTimer); saveMsgTimer = null }
+  if (_chatsTimer) { clearTimeout(_chatsTimer); _chatsTimer = null }
+  if (_namesTimer) { clearTimeout(_namesTimer); _namesTimer = null }
+  _messagesSaver.schedule(); _chatsSaver.schedule(); _namesSaver.schedule()
+}
+function flushPersistSync() {
+  try { saveMessagesNow(); saveChatsNow(); saveNamesNow() } catch (_) {}
+}
+process.on('beforeExit', flushPersistSync)
+process.on('SIGTERM', flushPersistSync)
+process.on('SIGINT', flushPersistSync)
 function loadMessages() {
   try {
     const arr = JSON.parse(fs.readFileSync(MESSAGES_FILE, 'utf8'))
@@ -2371,6 +2449,10 @@ function handleConnUpdate(u) {
   }
 
   if (connection === 'close') {
+    // Final async flush on socket close — jo history/messages abhi
+    // tak debounced the wo disk pe pakke ho jaye, bina event loop
+    // block kiye (reconnect/status jawab chalta rahe).
+    try { flushPersistAsync() } catch (_) {}
     const code = lastDisconnect?.error?.output?.statusCode
     status.lastError = code || (lastDisconnect?.error?.message ?? 'closed')
     const alreadyLinked = isPaired()
@@ -3182,7 +3264,14 @@ function queueEmptyChatHistoryFetch() {
     const have = new Set()
     for (const e of msgLog) if (e && e.chat) have.add(e.chat)
     const now = Date.now()
+    // Cap per run: har khali chat ka fetch ek naya history chunk
+    // laata hai — bina cap ke login pe sync storm ban jata tha aur
+    // engine /status ka jawab nahi de pata tha. Baaki chats agli
+    // batch me (queue drain ke baad re-trigger) aayenge.
+    const BATCH_CAP = 30
+    let added = 0
     for (const row of chatMap.values()) {
+      if (added >= BATCH_CAP) break
       if (!row || !row.jid || row.jid === 'status@broadcast') continue
       const aliases = [row.jid, canon(row.jid), pnToLid.get(row.jid), lidToPn.get(row.jid)].filter(Boolean)
       if (aliases.some(a => have.has(a))) continue
@@ -3192,10 +3281,12 @@ function queueEmptyChatHistoryFetch() {
       if (now - (_emptyFetchAt.get(row.jid) || 0) < 10 * 60 * 1000) continue
       _emptyFetchQueued.add(row.jid)
       _emptyFetchQueue.push({ jid: row.jid, anchor: { chat: lk.remoteJid || row.jid, id: lk.id, fromMe: !!lk.fromMe, sender: lk.participant || '', ts: lk.ts || 0 } })
+      added++
     }
     if (_emptyFetchQueue.length) log('empty-chat history queue', _emptyFetchQueue.length)
     if (_emptyFetchRunning) return
     _emptyFetchRunning = true
+    const batchWasFull = added >= BATCH_CAP
     ;(async () => {
       try {
         while (_emptyFetchQueue.length) {
@@ -3204,10 +3295,13 @@ function queueEmptyChatHistoryFetch() {
           _emptyFetchQueued.delete(item.jid)
           _emptyFetchAt.set(item.jid, Date.now())
           await fetchHistoryWithAlias(item.jid, item.anchor, 500)
-          await new Promise(r => setTimeout(r, 700))
+          await new Promise(r => setTimeout(r, 2000))
         }
       } catch (e) { log('empty-chat fetch queue err', e?.message) }
       _emptyFetchRunning = false
+      // Batch cap hit hua tha to baaki khali chats agli batch me —
+      // fetched walo pe 10-min guard hai, unfetched ab queue honge.
+      if (batchWasFull && status.connection === 'open') setTimeout(queueEmptyChatHistoryFetch, 30000)
     })()
   } catch (e) { log('queueEmptyChatHistoryFetch err', e?.message) }
 }
@@ -3232,7 +3326,7 @@ async function handleHistory(payload) {
       }
       const fromMe = !!msg.key.fromMe
       const sender = msg.key.participant ? canon(msg.key.participant) : ''
-      const ts = msg.messageTimestamp ? Number(msg.messageTimestamp) * 1000 : Date.now()
+      const ts = tsMs(msg.messageTimestamp)
       // Dedupe merge: pehle se stored blank/media-less entry ko history
       // wali puri copy se enrich karo — skip karne se media hamesha
       // ke liye gayab reh jata tha.
@@ -3289,14 +3383,17 @@ async function handleHistory(payload) {
     msgLog.sort((a, b) => b.ts - a.ts)
     if (msgLog.length > MSGLOG_CAP) msgLog = msgLog.slice(0, MSGLOG_CAP)
   }
-  // Har chunk turant persist + dataRev bump — debounced save ke beech
-  // restart ho to chunk gayab ho jata tha, aur dedupe-only chunk pe app
-  // ko refresh ka pata hi nahi chalta tha (QR login pe empty chat).
-  saveMessagesNow(); saveChatsNow(); saveNamesNow()
+  // Har chunk pe dataRev bump (dedupe-only chunk pe bhi app refresh
+  // ho — QR login empty-chat fix) + COALESCED ASYNC persist. Pehle
+  // yahan synchronous full save tha jo event loop block karke engine
+  // ko "down" dikhata tha; ab chunked async save hai, aur sync
+  // complete hone pe immediate final flush (async, non-blocking).
   _dataRev++
+  const syncComplete = isLatest === true || (typeof progress === 'number' && progress >= 100)
+  if (syncComplete) flushPersistAsync()
+  else { saveMessagesDebounced(); saveChatsDebounced(); saveNamesDebounced() }
   // Initial-sync flag sirf sync COMPLETE hone pe (isLatest / progress
   // 100). Pehle pehle chunk pe hi set ho jata tha chahe sync adhura ho.
-  const syncComplete = isLatest === true || (typeof progress === 'number' && progress >= 100)
   if (syncComplete && !initialSyncDone) { initialSyncDone = true; saveInitialSyncFlag() }
   log('history.set added', n, 'enriched', enriched, 'skipped', skipped, 'chats', chatRows, 'syncType', syncType, 'progress', progress, 'isLatest', !!isLatest)
   if (syncComplete) setTimeout(queueEmptyChatHistoryFetch, 2000)
