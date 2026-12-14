@@ -12,7 +12,10 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +38,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -124,18 +129,30 @@ fun IosSwipeRow(
                     animationSpec = spring(dampingRatio = 0.55f, stiffness = 500f),
                     label = "iosSwipeBtn$i",
                 )
-                Box(
-                    Modifier.size(BUTTON)
-                        .graphicsLayer { scaleX = scale; scaleY = scale; alpha = scale }
-                        .clip(CircleShape)
-                        .background(action.color)
-                        .clickable(enabled = offset.value < -openPx / 2) {
-                            close()
-                            action.onClick()
-                        },
-                    contentAlignment = Alignment.Center,
+                // Round button + label neeche (screenshot style).
+                Column(
+                    Modifier.graphicsLayer { scaleX = scale; scaleY = scale; alpha = scale },
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Icon(action.icon, action.label, tint = Color.White, modifier = Modifier.size(24.dp))
+                    Box(
+                        Modifier.size(BUTTON)
+                            .clip(CircleShape)
+                            .background(action.color)
+                            .clickable(enabled = offset.value < -openPx / 2) {
+                                close()
+                                action.onClick()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(action.icon, action.label, tint = Color.White, modifier = Modifier.size(24.dp))
+                    }
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        action.label,
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
                 }
             }
         }

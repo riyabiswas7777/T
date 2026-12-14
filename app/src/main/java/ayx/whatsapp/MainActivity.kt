@@ -5488,9 +5488,9 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
             AyxFadeInListItem(key = "$homeMountKey:${entry.jid}", index = itemIndex, delayMs = 0) {
             val rowCoords = remember(entry.jid) { arrayOfNulls<LayoutCoordinates>(1) }
             val rowPressSource = remember(entry.jid) { MutableInteractionSource() }
-            // iOS swipe (home only, status nahi): left-swipe pe round
-            // Pin/Mute/Delete buttons spring se, full swipe = pin/unpin.
-            // Existing actions hi hain (long-press menu wale). OFF pe plain row.
+            // iOS swipe (home only, status nahi): left-swipe pe sirf round
+            // Pin/Mute buttons spring se, full swipe = pin/unpin. Delete
+            // swipe me nahi — sirf long-press menu me hai. OFF pe plain row.
             val swipePinned = PinnedStore.isChatPinned(entry.jid)
             val swipeMuted = ChatFlags.isMuted(entry.jid)
             val togglePinSwipe = {
@@ -5620,11 +5620,10 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
             if (IosSwipeSettings.enabled.value) {
                 IosSwipeRow(
                     actions = listOf(
-                        IosSwipeAction(Icons.Filled.PushPin, if (swipePinned) "Unpin" else "Pin", Color(0xFF5E9BFF)) { togglePinSwipe() },
+                        IosSwipeAction(Icons.Filled.PushPin, if (swipePinned) "Unpin" else "Pin", AYX_GREEN) { togglePinSwipe() },
                         IosSwipeAction(Icons.Filled.NotificationsOff, if (swipeMuted) "Unmute" else "Mute", Color(0xFFFF9F0A)) {
                             if (swipeMuted) ChatFlags.unmute(entry.jid) else mutePick = entry.jid
                         },
-                        IosSwipeAction(Icons.Filled.Delete, "Delete", Color(0xFFFF3B30)) { onDelete(entry.jid) },
                     ),
                     onFullSwipe = { togglePinSwipe() },
                 ) { rowContent() }
