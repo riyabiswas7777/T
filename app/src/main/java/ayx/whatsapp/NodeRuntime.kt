@@ -198,7 +198,17 @@ object NodeRuntime {
                 val existing = if (marker.exists()) marker.readText().trim() else ""
                 val mainJsPresent = File(projectDir, "main.js").exists()
                 val baileysPresent = File(projectDir, "node_modules/@whiskeysockets/baileys/package.json").exists()
-                if (existing == bundled && mainJsPresent && baileysPresent) return
+                // Critical modules sab present hon tabhi skip — aadha
+                // extraction marker good likh ke gateway permanently
+                // down kar deta tha (QR black, gateway not responding).
+                val criticalPresent = listOf(
+                    "main.js", "custom-ai.js", "opus.js", "package.json",
+                    "node_modules/@whiskeysockets/baileys/lib/index.js",
+                    "node_modules/express/package.json",
+                    "node_modules/pino/package.json",
+                    "node_modules/qrcode/package.json"
+                ).all { File(projectDir, it).exists() }
+                if (existing == bundled && mainJsPresent && baileysPresent && criticalPresent) return
 
                 // Only the root JS changed and node_modules is already on
                 // disk → refresh root files only, keep node_modules. A
@@ -207,7 +217,7 @@ object NodeRuntime {
                 val bundledPkg = bundled.substringAfter(':', "")
                 val existingPkg = existing.substringAfter(':', "")
                 val rootOnly = existingPkg.isNotEmpty() && existingPkg == bundledPkg &&
-                    File(projectDir, "node_modules").isDirectory && mainJsPresent && baileysPresent
+                    File(projectDir, "node_modules").isDirectory && mainJsPresent && baileysPresent && criticalPresent
 
                 Log.i(TAG, "extracting nodejs-project.zip (rootOnly=$rootOnly)")
                 if (!rootOnly) {
@@ -250,10 +260,15 @@ object NodeRuntime {
                 // missing module every boot and the marker would stop
                 // re-extraction forever. Throwing here resets the start
                 // gate and the next ensureStarted() re-extracts clean.
-                val baileysOk = File(projectDir, "node_modules/@whiskeysockets/baileys/lib/index.js").exists() ||
-                    File(projectDir, "node_modules/@whiskeysockets/baileys/package.json").exists()
-                if (!File(projectDir, "main.js").exists() || !baileysOk) {
-                    throw IllegalStateException("gateway extraction incomplete (main.js/baileys missing) — will re-extract")
+                val criticalOk = listOf(
+                    "main.js", "custom-ai.js", "opus.js", "package.json",
+                    "node_modules/@whiskeysockets/baileys/lib/index.js",
+                    "node_modules/express/package.json",
+                    "node_modules/pino/package.json",
+                    "node_modules/qrcode/package.json"
+                ).all { File(projectDir, it).exists() }
+                if (!criticalOk) {
+                    throw IllegalStateException("gateway extraction incomplete (critical module missing) — will re-extract")
                 }
                 marker.writeText(bundled)
                 Log.i(TAG, "extraction done")
