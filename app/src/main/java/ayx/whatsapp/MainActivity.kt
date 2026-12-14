@@ -5453,7 +5453,7 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
     var menuChat by remember { mutableStateOf<String?>(null) }
     var menuChatAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var mutePick by remember { mutableStateOf<String?>(null) }
-    val blurDp by animateDpAsState(if (menuChat != null || mutePick != null) 18.dp else 0.dp, label = "homeblur")
+    val blurDp by animateDpAsState(if (IosSelectionSettings.enabled.value && (menuChat != null || mutePick != null)) 18.dp else 0.dp, label = "homeblur")
 
     // v268: blur ONLY when actually blurring (long-press menu open).
     // An unconditional .blur(0.dp) still routes the scrolling list
@@ -8425,7 +8425,7 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
         SettingsSearchEntry("chat", "Chat", "Wallpaper, bubble style and header", "wallpaper bubble header type box", Icons.Filled.Chat, CAT_WALLPAPER),
         SettingsSearchEntry("wallpaper", "Wallpaper", "Chat background", "wallpaper background photo", Icons.Filled.Wallpaper, CAT_WALLPAPER),
         SettingsSearchEntry("glassbubbles", "Glass Bubbles", "Bubble glass style", "glass bubble style", Icons.Filled.Chat, CAT_WALLPAPER),
-        SettingsSearchEntry("appearance", "Appearance", "Theme, palette and font", "theme palette font colour color dark", Icons.Filled.Palette, CAT_APPEARANCE),
+        SettingsSearchEntry("appearance", "Appearance", "Theme, palette, font and long press", "theme palette font colour color dark long press ios selection menu", Icons.Filled.Palette, CAT_APPEARANCE),
         SettingsSearchEntry("styleblur", "Style Blur", "Header, navigation and rounded box blur", "blur header navigation rounded box frost", Icons.Filled.BlurOn, CAT_APPEARANCE),
         SettingsSearchEntry("bluranim", "Blur Animation", "Blur motion settings", "blur animation motion", Icons.Filled.Animation, CAT_APPEARANCE),
         SettingsSearchEntry("lookfeel", "Look & Feel", "Animations and motion", "animation motion look feel", Icons.Filled.Animation, CAT_APPEARANCE),
@@ -10359,16 +10359,6 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
         }
     }
 
-    SettingsGroup("Message menu") {
-        UiToggleRow(
-            icon = Icons.Filled.Gesture,
-            tint = Color(0xFF82AAFF),
-            title = "iOS-style selection",
-            desc = "Long-press a message: blurred chat, message floats in place, pop-in menu",
-            checked = IosSelectionSettings.enabled.value,
-            onChange = { IosSelectionSettings.setEnabled(it) },
-        )
-    }
 }
 
 // v275: 5 per row — 3 even rows, no ragged last row with empty slots.
@@ -10722,6 +10712,20 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             desc = "Material blur, animation style and motion",
             value = if (UiAnimationSettings.materialBlurEnabled.value) "Blur on" else "Blur off",
             onClick = onOpenBlurAnim,
+        )
+    }
+
+    // Long press: ek hi setting home, status aur chat teeno ke iOS-style
+    // long-press menu ko control karti hai (blur background, floating
+    // preview, pop-in menu). OFF pe plain centered menu, bina blur.
+    SettingsGroup("Long press") {
+        UiToggleRow(
+            icon = Icons.Filled.Gesture,
+            tint = Color(0xFF82AAFF),
+            title = "iOS-style long press",
+            desc = "Home, status and chat: blurred background, item floats in place, pop-in menu",
+            checked = IosSelectionSettings.enabled.value,
+            onChange = { IosSelectionSettings.setEnabled(it) },
         )
     }
 
@@ -13284,7 +13288,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
     var menuAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var myStatusMenuAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var showMyStatusMenu by remember { mutableStateOf(false) }
-    val statusBlurDp by animateDpAsState(if (menuSender != null || showMyStatusMenu) 18.dp else 0.dp, label = "statusblur")
+    val statusBlurDp by animateDpAsState(if (IosSelectionSettings.enabled.value && (menuSender != null || showMyStatusMenu)) 18.dp else 0.dp, label = "statusblur")
 
     LazyColumn(
         Modifier.fillMaxSize().clipToBounds().then(if (statusBlurDp > 0.dp) Modifier.blur(statusBlurDp) else Modifier),
