@@ -163,7 +163,7 @@ object AyxSync {
     )
     data class LinksConfig(
         val instagram: String = "", val telegram: String = "",
-        val website: String = "", val privacyPolicy: String = "",
+        val website: String = "", val privacyPolicy: String = "", val download: String = "",
     )
     data class AboutConfig(
         val title: String = "", val subtitle: String = "", val body: String = "", val greeting: String = "",
@@ -229,6 +229,7 @@ object AyxSync {
                     telegram = cleanStr(it, "telegram"),
                     website = cleanStr(it, "website"),
                     privacyPolicy = cleanStr(it, "privacy_policy"),
+                    download = cleanStr(it, "download"),
                 )
             },
             about = o.optJSONObject("about")?.let {

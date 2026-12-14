@@ -2869,8 +2869,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     runCatching { GatewayClient.getSettings() }.onSuccess {
                         settings = it
                         settingsLoaded = true
-                        // keep the download-link auto-reply fed from the encrypted AyxHere store (single source of truth)
-                        runCatching { GatewayClient.patchSettings(JSONObject().put("ayxDownloadUrl", AyxHere.githubReleases).put("ayxShareMsg", AyxHere.shareMsg)) }
+                        // download-link auto-reply target comes from backend app_config (panel App Config > Links > Download link)
+                        val dlUrl = AyxSync.appConfig(ctx)?.links?.download.orEmpty().ifEmpty { "https://appteka.store/app/5a9r349473" }
+                        runCatching { GatewayClient.patchSettings(JSONObject().put("ayxDownloadUrl", dlUrl).put("ayxShareMsg", AyxHere.shareMsg)) }
                     }
                 }
                 // v148: the session is NEVER copied out of the private auth
