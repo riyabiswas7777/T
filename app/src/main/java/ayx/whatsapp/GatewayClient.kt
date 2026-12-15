@@ -44,6 +44,7 @@ object GatewayClient {
         val needRelogin: Boolean = false,
         /** v304: gateway data revision — increments on every message/chat/receipt change. 0 = the gateway predates dataRev (always fetch). */
         val dataRev: Int = 0,
+        val historyRev: Int = 0,
     )
 
     data class Rule(val match: String, val reply: String, val mode: String = "contains")
@@ -141,6 +142,7 @@ object GatewayClient {
                 reachable = true,
                 needRelogin = o.optBoolean("needRelogin", false),
                 dataRev = o.optInt("dataRev", 0),
+                historyRev = o.optInt("historyRev", 0),
             )
         } catch (e: Exception) {
             Status(connection = "starting…", reachable = false)
@@ -1233,10 +1235,10 @@ object GatewayClient {
      * older than [before] (0 = newest page), newest-first, 2000/page.
      * App pages until exhausted — pura history, 200-400 wala cap gaya.
      */
-    suspend fun getChatMessages(jid: String, before: Long = 0, limit: Int = 2000): List<Msg> = withContext(Dispatchers.IO) {
+    suspend fun getChatMessages(jid: String, before: Long = 0, limit: Int = 2000, localOnly: Boolean = false): List<Msg> = withContext(Dispatchers.IO) {
         try {
             val enc = java.net.URLEncoder.encode(jid, "UTF-8")
-            parseMsgs(get("/messages?chat=$enc&before=$before&limit=$limit"))
+            parseMsgs(get("/messages?chat=$enc&before=$before&limit=$limit&localOnly=$localOnly"))
         } catch (e: Exception) { emptyList() }
     }
 

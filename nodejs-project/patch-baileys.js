@@ -249,7 +249,29 @@ patchFile(path.join('Utils', 'decode-wa-message.js'), [
   }
 ])
 
+patchFile(path.join('Defaults', 'index.js'), [{
+  name: 'accept recent conversation history from the paired phone',
+  marker: '    proto.HistorySync.HistorySyncType.RECENT_CONVERSATIONS_ON_DEMAND,',
+  target: '    proto.HistorySync.HistorySyncType.ON_DEMAND,',
+  replace: '    proto.HistorySync.HistorySyncType.ON_DEMAND,\n    proto.HistorySync.HistorySyncType.RECENT_CONVERSATIONS_ON_DEMAND,'
+}])
+
 patchFile(path.join('Utils', 'history.js'), [
+  {
+    name: 'unpack recent conversations like other conversation history',
+    marker: 'case proto.HistorySync.HistorySyncType.RECENT_CONVERSATIONS_ON_DEMAND:',
+    target: '        case proto.HistorySync.HistorySyncType.ON_DEMAND:',
+    replace: '        case proto.HistorySync.HistorySyncType.RECENT_CONVERSATIONS_ON_DEMAND:\n        case proto.HistorySync.HistorySyncType.ON_DEMAND:'
+  },
+  {
+    name: 'retain the containing conversation for history keys without a remote JID',
+    marker: 'message.key.remoteJid = chatId;',
+    target: '                    const message = item.message;\n                    messages.push(message);',
+    replace: '                    const message = item.message;\n' +
+      '                    if (!message?.key) continue;\n' +
+      '                    if (!message.key.remoteJid) message.key.remoteJid = chatId;\n' +
+      '                    messages.push(message);'
+  },
   {
     name: 'extract statusV3Messages from HistorySync',
     marker: 'Array.isArray(item.statusV3Messages)',

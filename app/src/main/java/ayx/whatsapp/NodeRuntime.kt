@@ -302,6 +302,7 @@ object NodeRuntime {
         }
         val rootFiles = sortedMapOf<String, ByteArray>()
         var pkgBytes: ByteArray? = null
+        var lockBytes: ByteArray? = null
         ctx.assets.open("nodejs-project.zip").use { raw ->
             ZipInputStream(raw).use { zip ->
                 var e = zip.nextEntry
@@ -310,6 +311,7 @@ object NodeRuntime {
                     if (!e.isDirectory && !name.contains('/')) {
                         if (name.endsWith(".js")) rootFiles[name] = zip.readBytes()
                         else if (name == "package.json") pkgBytes = zip.readBytes()
+                        else if (name == "package-lock.json") lockBytes = zip.readBytes()
                     }
                     zip.closeEntry()
                     e = zip.nextEntry
@@ -320,6 +322,8 @@ object NodeRuntime {
         for ((_, bytes) in rootFiles) rootDigest.update(bytes)
         val pkgDigest = MessageDigest.getInstance("SHA-256")
         pkgBytes?.let { pkgDigest.update(it) }
+        rootFiles["patch-baileys.js"]?.let { pkgDigest.update(it) }
+        lockBytes?.let { pkgDigest.update(it) }
         return rootDigest.digest().toHex() + ":" + pkgDigest.digest().toHex()
     }
 

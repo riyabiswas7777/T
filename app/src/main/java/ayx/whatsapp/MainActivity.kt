@@ -3632,6 +3632,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         derivedStateOf { slotOptimistic.count { it.queued } }
                     }
                     ChatDetail(
+                        historyRev = status.historyRev,
                         chat = slotChat,
                         messages = slotMessages,
                         optimistic = slotOptimistic,
@@ -5889,6 +5890,7 @@ private fun TypingDotsBubble() {
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatDetail(
+    historyRev: Int,
     chat: String,
     messages: List<GatewayClient.Msg>,
     optimistic: List<OptMsg>,
@@ -6069,24 +6071,17 @@ private fun ChatDetail(
         }
         initialPageDone = true
     }
-    // History can land AFTER the chat opened (history sync still running,
-    // or the gateway's on-demand older-history fetch answering seconds
-    // later) — the one-shot initial fetch left such chats empty / today-
-    // only until reopened. Refetch-merge for ~30s while open; union by id
-    // so older paged history is never clobbered.
-    LaunchedEffect(chat) {
-        repeat(10) {
-            delay(3000L)
-            val fresh = GatewayClient.getChatMessages(chat, limit = 2000)
+    // Observe history for the entire time the conversation is open. Reading
+    // this page only reads the gateway store and cannot trigger a fetch loop.
+    LaunchedEffect(chat, initialPageDone, historyRev) {
+        if (initialPageDone && historyRev > 0) {
+            val fresh = GatewayClient.getChatMessages(chat, localOnly = true)
             if (fresh.isNotEmpty()) {
-                val cur = pagedMsgs
-                val ids = cur.mapNotNullTo(HashSet(cur.size)) { it.id }
-                val added = fresh.filter { it.id != null && it.id !in ids }
-                if (added.isNotEmpty()) {
-                    pagedMsgs = (cur + added.filterNot { it.id != null && it.id in deletedIds })
-                        .sortedByDescending { it.ts }
-                    hasMoreHistory = true
-                }
+                val ids = fresh.mapNotNullTo(HashSet()) { it.id }
+                pagedMsgs = (fresh + pagedMsgs.filter { it.id != null && it.id !in ids })
+                    .filterNot { it.id != null && it.id in deletedIds }
+                    .sortedByDescending { it.ts }
+                hasMoreHistory = true
             }
         }
     }

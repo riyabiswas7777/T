@@ -22,6 +22,7 @@ const pino = require('pino')
 const QRCode = require('qrcode')
 const {
   default: makeWASocket,
+  proto,
   useMultiFileAuthState,
   fetchLatestBaileysVersion,
   DisconnectReason,
@@ -2626,20 +2627,11 @@ function handleConnUpdate(u) {
       try { fs.unlinkSync(WA_VER_FILE) } catch (_) {}
     }
     _retry = Math.min(_retry + 1, 8)
-    // Stale session recovery: paired device pe 408/428 lagatar 8 baar
-    // matlab purana login atka hai (dusri device pe QR aata hai, ispe
-    // nahi). Sirf auth backup karke fresh QR lao — chats/messages/
-    // media data bilkul delete nahi hoga.
-    if ((code === 408 || code === 428) && alreadyLinked && _retry >= 8 && !resettingAuth) {
-      log('stale session — auth backup + fresh QR, local data kept')
-      _retry = 0
-      resetLogin(null).catch(e => { log('stale recovery err', e?.message); scheduleReconnect(5000) })
-      return
-    }
+    // Timeouts also occur while offline. Only an explicit logout or revocation invalidates the login.
     let wait = Math.min(2000 * Math.pow(1.6, _retry - 1), 30000)
     if (code === DisconnectReason.restartRequired) wait = 0
     else if (code === DisconnectReason.connectionReplaced) wait = 20000
-    else if (code === 428 || code === 408) wait = _retry <= 2 ? 300 : 1500
+    else if ((code === 428 || code === 408) && _retry <= 2) wait = 300
     scheduleReconnect(wait)
   }
 }
@@ -3501,6 +3493,7 @@ function queueEmptyChatHistoryFetch() {
   } catch (e) { log('queueEmptyChatHistoryFetch err', e?.message) }
 }
 
+let _historyRev = 0
 let _historyChunks = 0
 let _historyLastAt = 0
 let _historySyncCompleteAt = 0
@@ -3589,6 +3582,7 @@ async function handleHistory(payload) {
     } catch (e) { skipped++; log('history msg skip', e?.message) }
   }
   if (n > 0 || enriched > 0) {
+    _historyRev++
     msgLog.sort((a, b) => b.ts - a.ts)
     if (msgLog.length > MSGLOG_CAP) msgLog = msgLog.slice(0, MSGLOG_CAP)
   }
@@ -3598,7 +3592,11 @@ async function handleHistory(payload) {
   // ko "down" dikhata tha; ab chunked async save hai, aur sync
   // complete hone pe immediate final flush (async, non-blocking).
   _dataRev++
-  const syncComplete = isLatest === true || (typeof progress === 'number' && progress >= 100)
+  // Bootstrap, full and recent are the account conversation streams. A
+  // completed on-demand page or a push-name batch says nothing about them.
+  const accountHistory = [0, 2, 3].includes(syncType)
+  const syncComplete = accountHistory && (chatRows > 0 || n > 0 || enriched > 0) &&
+    (progress >= 100 || (progress == null && isLatest === true))
   if (syncComplete) _historySyncCompleteAt = Date.now()
   if (syncComplete) flushPersistAsync()
   else { saveMessagesDebounced(); saveChatsDebounced(); saveNamesDebounced() }
@@ -3610,33 +3608,33 @@ async function handleHistory(payload) {
   // Chunk ke baad messages se chat rows derive — chats array khali
   // aaya ho tab bhi home pe sab chats dikhenge.
   deriveChatsFromMessages(); derivePersonalChats()
+  if (syncType === proto.HistorySync.HistorySyncType.RECENT_CONVERSATIONS_ON_DEMAND && chatRows) {
+    setTimeout(queueEmptyChatHistoryFetch, 2000)
+  }
   if (syncComplete) { setTimeout(queueEmptyChatHistoryFetch, 2000); setTimeout(() => { fetchAllGroupChats().catch(() => {}) }, 4000) }
 }
 
-// History watchdog: paired session, local chats khali, aur is process
-// me ek bhi history chunk nahi aaya — matlab WhatsApp ne sync bheja
-// hi nahi ya notification kho gaya (status live aata rehta hai,
-// chats gayab). Socket restart pe WhatsApp pending history sync
-// dobara deliver karta hai. Max 2 baar per process, sirf khali
-// local data pe — normal users pe kabhi trigger nahi hoga.
-let _historyWatchdogTries = 0
+// Per-chat backfill needs a message key. A newly linked device may only
+// have group/contact rows; ask its paired phone for recent conversations.
 let _historyWatchdogTimer = null
+let _recentHistoryAttempts = 0
 function scheduleHistoryWatchdog() {
-  if (_historyWatchdogTimer || _historyWatchdogTries >= 2) return
-  if (chatMap.size > 1 || msgLog.length > 5) return
-  _historyWatchdogTimer = setTimeout(() => {
+  if (_historyWatchdogTimer || _recentHistoryAttempts >= 2) return
+  const active = sock
+  _historyWatchdogTimer = setTimeout(async () => {
     _historyWatchdogTimer = null
+    if (active !== sock || status.connection !== 'open' || !isPaired()) return
+    const populated = new Set(msgLog.filter(m => m?.id && m.chat && m.chat !== 'status@broadcast').map(m => canon(m.chat)))
+    if (populated.size > 1) return
+    _recentHistoryAttempts++
     try {
-      if (status.connection !== 'open' || !isPaired()) return
-      if (_historyChunks > 0) { setTimeout(queueEmptyChatHistoryFetch, 2000); return }
-      if (chatMap.size > 1 || msgLog.length > 5) return
-      _historyWatchdogTries++
-      log('history watchdog: no history chunk, chats', chatMap.size, 'msgs', msgLog.length, 'restart socket try', _historyWatchdogTries)
-      initialSyncDone = false
-      try { saveInitialSyncFlag() } catch (_) {}
-      startSocket().catch(e => { log('history watchdog restart err', e?.message); scheduleReconnect(5000) })
-    } catch (e) { log('history watchdog err', e?.message) }
-  }, _historyWatchdogTries === 0 ? 45000 : 90000)
+      await active.sendPeerDataOperationMessage({
+        peerDataOperationRequestType: proto.Message.PeerDataOperationRequestType.RECENT_CONVERSATIONS_ON_DEMAND_REQUEST,
+        recentConversationsOnDemandRequest: { conversationCount: 50, messagesPerConversation: 20 },
+      })
+    } catch (e) { log('recent conversation request failed', e?.message) }
+    if (active === sock) scheduleHistoryWatchdog()
+  }, _recentHistoryAttempts === 0 ? 15000 : 90000)
 }
 
 // v304: fast Baileys version fetch — 2.5s race (not 8s) + 6h in-process
@@ -3731,6 +3729,8 @@ async function startSocket() {
 }
 function detachSocket() {
   const old = sock
+  clearTimeout(_historyWatchdogTimer)
+  _historyWatchdogTimer = null
   sock = null
   currentQr = null
   pairingCode = null
@@ -3810,7 +3810,7 @@ async function _startSocketInner() {
   })
   sock.ev.on('messages.upsert', handleMessages)
   sock.ev.on('messages.update', handleUpdates)
-  sock.ev.on('messaging-history.set', handleHistory)
+  sock.ev.on('messaging-history.set', payload => { if (activeSocket === sock) return handleHistory(payload) })
   sock.ev.on('messages.reaction', (reactions) => {
     for (const r of reactions || []) {
       const id = r.key?.id
@@ -4154,6 +4154,7 @@ app.get('/status', (req, res) => res.json({
   pairingCode: pairingCode,
   needRelogin: !!status.needRelogin,
   dataRev: _dataRev,  // v304: increments on every message/chat/receipt change
+  historyRev: _historyRev,
   syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total },
 }))
 
@@ -5742,6 +5743,7 @@ function messageToForwardableContent(message) {
 }
 
 async function resetLogin(clearLocalData) {
+  _recentHistoryAttempts = 0
   if (resettingAuth || !state) throw new Error('gateway busy')
   resettingAuth = true
   try {
@@ -6715,7 +6717,7 @@ app.get('/messages', (req, res) => {
     // messaging-history.set -> handleHistory (persisted + dataRev bump),
     // and the app's chat refetch / load-older retry picks them up.
     // Throttled per chat so scroll paging never spams the socket.
-    if (items.length < limit) {
+    if (items.length < limit && req.query.localOnly !== 'true') {
       let anchor = mine.length ? mine.filter(m => m.id).sort((a, b) => (a.ts || 0) - (b.ts || 0))[0] : null
       if (!anchor) {
         // Local chat bilkul khali: chat row ke saved last-message key se

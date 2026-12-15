@@ -81,6 +81,12 @@ async function boot(dir, aiTransport) {
   }
   return {
     sockets, request,
+    async runTimers(ms) {
+      for (const timer of [...timeouts].filter(t => t.ms === ms)) {
+        timeouts.delete(timer)
+        await timer.fn()
+      }
+    },
     async tickWatchdog(ms) { now += ms; intervals.get(10000)(); await new Promise(resolve => setImmediate(resolve)) },
     async reconnectAfterClose(code) {
       const before = sockets.length
@@ -124,7 +130,8 @@ test('QR survives resume and watchdog, pairing survives 515, offline reconnects 
   app.sockets[1].ev.emit('connection.update', { connection: 'open' })
   await app.tickWatchdog(65000)
   assert.equal(app.sockets.length, 2, 'Baileys exposes ws.isOpen')
-  for (let n = 0; n < 6; n++) await app.reconnectAfterClose(503)
+  for (const code of [503, 408, 428, 408, 428, 408, 428, 408, 428]) await app.reconnectAfterClose(code)
+  assert.equal(app.sockets.at(-1).auth.creds.me.id, 'test@s.whatsapp.net')
   assert.equal((await app.request('/status')).needRelogin, false)
 
   for (const recoverBackup of [false, true]) {
@@ -172,6 +179,30 @@ test('refreshing a QR starts a fresh handshake without logging out or deleting s
   fresh.ev.emit('connection.update', { qr: 'second-qr' })
   assert.equal((await app.request('/status')).hasQr, true)
   assert.equal((await app.request('/status')).needRelogin, false)
+})
+
+test('sparse paired history requests conversations without a first message or scroll', async t => {
+  const app = await boot(tempDir(t))
+  const sock = app.sockets[0]
+  const requests = []
+  sock.sendPeerDataOperationMessage = async request => { requests.push(request) }
+  sock.ev.emit('creds.update', { me: { id: 'test@s.whatsapp.net' }, account: {} })
+  sock.ev.emit('connection.update', { connection: 'open' })
+  sock.ev.emit('messaging-history.set', { syncType: 6, progress: 100, messages: [] })
+  await app.runTimers(15000)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].peerDataOperationRequestType, baileys.proto.Message.PeerDataOperationRequestType.RECENT_CONVERSATIONS_ON_DEMAND_REQUEST)
+  const jids = ['15550001000@s.whatsapp.net', '15550002000@s.whatsapp.net']
+  const syncType = baileys.proto.HistorySync.HistorySyncType.RECENT_CONVERSATIONS_ON_DEMAND
+  assert.ok(baileys.PROCESSABLE_HISTORY_TYPES.includes(syncType))
+  const payload = baileys.processHistoryMessage({ syncType, conversations: jids.map((id, index) => ({
+    id, messages: [{ message: { key: { id: 'history-' + index, fromMe: false }, messageTimestamp: 123, message: { conversation: 'Hello' } } }],
+  })) })
+  sock.ev.emit('messaging-history.set', payload)
+  assert.deepEqual(Array.from((await app.request('/chats')).items, c => c.jid).sort(), jids)
+  assert.ok((await app.request('/status')).historyRev > 0)
+  await app.runTimers(90000)
+  assert.equal(requests.length, 1)
 })
 
 test('verified business names repair cached phone labels and follow the sender across WhatsApp IDs', async t => {
