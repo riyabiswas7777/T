@@ -8424,7 +8424,6 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
         SettingsSearchEntry("general", "Always online", "General · Stay online all the time", "always online presence", Icons.Filled.Bolt, CAT_GENERAL, highlight = "Always online"),
         SettingsSearchEntry("general", "Hide status view", "General · View status without showing seen", "hide status view seen", Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), highlight = "Hide status view"),
         SettingsSearchEntry("general", "Auto-read messages", "General · Mark messages read automatically", "auto read blue tick", Icons.Filled.DoneAll, CAT_WALLPAPER, highlight = "Auto-read messages"),
-        SettingsSearchEntry("general", "Save media", "General · Download incoming photos/videos", "save media download photo video", Icons.Filled.PermMedia, CAT_AUTOREPLY, highlight = "Save media"),
         SettingsSearchEntry("general", "Run in background", "General · Auto-restart gateway after reboot", "background battery restart gateway", Icons.Filled.CloudOff, CAT_AI, highlight = "Run in background"),
         SettingsSearchEntry("general", "General", "Online, privacy and messages", "online privacy messages", Icons.Filled.Tune, CAT_GENERAL),
         SettingsSearchEntry("protection", "Application protection", "App passcode, fingerprint and face unlock", "passcode fingerprint lock pin", Icons.Filled.Lock, CAT_GENERAL),
@@ -9041,6 +9040,116 @@ private fun FreezeLastSeenGuideDialog(onDismiss: () -> Unit) {
     }
 }
 
+
+/** Per-contact audience picker (status "only share with" jaisa):
+ *  Everyone (default) ya sirf selected recent chats, search ke sath. */
+@Composable
+private fun AudiencePickerDialog(
+    title: String,
+    allLabel: String,
+    selectedLabel: String,
+    initialAll: Boolean,
+    initialJids: List<String>,
+    onDismiss: () -> Unit,
+    onSave: (Boolean, List<String>) -> Unit,
+) {
+    var all by remember { mutableStateOf(initialAll) }
+    var picked by remember { mutableStateOf(initialJids.toSet()) }
+    var query by remember { mutableStateOf("") }
+    var chats by remember { mutableStateOf<List<GatewayClient.ChatInfo>>(emptyList()) }
+    LaunchedEffect(Unit) {
+        chats = GatewayClient.getChats()
+            .filter { it.jid.endsWith("@s.whatsapp.net") || it.jid.endsWith("@lid") }
+            .sortedByDescending { it.lastTs }
+    }
+    val shown = chats.filter {
+        query.isBlank() || it.name.contains(query, true) || it.chatName.contains(query, true) ||
+            it.jid.substringBefore('@').contains(query)
+    }
+    AlertDialog(
+        tonalElevation = 0.dp,
+        onDismissRequest = onDismiss,
+        containerColor = dialogBg(),
+        shape = uiShapeFor(24),
+        title = { Text(title) },
+        text = {
+            Column {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .clickable { all = true }.padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = all, onClick = { all = true })
+                    Text(allLabel, style = MaterialTheme.typography.bodyLarge)
+                }
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                        .clickable { all = false }.padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(selected = !all, onClick = { all = false })
+                    Text(selectedLabel, style = MaterialTheme.typography.bodyLarge)
+                }
+                if (!all) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        query, { query = it },
+                        placeholder = { Text("Search chats") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
+                        if (shown.isEmpty()) {
+                            Text(
+                                "No chats found",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(vertical = 12.dp),
+                            )
+                        }
+                        shown.forEach { c ->
+                            val label = c.name.ifBlank { c.chatName }
+                                .ifBlank { c.verifiedName }
+                                .ifBlank { c.jid.substringBefore('@') }
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        picked = if (c.jid in picked) picked - c.jid else picked + c.jid
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = c.jid in picked,
+                                    onCheckedChange = {
+                                        picked = if (it) picked + c.jid else picked - c.jid
+                                    },
+                                )
+                                Column {
+                                    Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        c.jid.substringBefore('@'),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onSave(all, picked.toList()) }) { Text("Done") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
+}
+
 @Composable
 private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit, openProtection: () -> Unit) {
     val ctx = LocalContext.current
@@ -9066,6 +9175,22 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             if (it) showFreezeGuide = true
         }
         if (showFreezeGuide) FreezeLastSeenGuideDialog { showFreezeGuide = false }
+        if (settings.stayOffline) {
+            var showFreezeFor by remember { mutableStateOf(false) }
+            ActionRow(Icons.Filled.CloudOff, Color(0xFFFF7EB6), "Freeze for", if (settings.freezeAll) "Everyone" else "${settings.freezeJids.size} selected") { showFreezeFor = true }
+            if (showFreezeFor) AudiencePickerDialog(
+                title = "Freeze for",
+                allLabel = "Everyone",
+                selectedLabel = "Only selected people",
+                initialAll = settings.freezeAll,
+                initialJids = settings.freezeJids,
+                onDismiss = { showFreezeFor = false },
+                onSave = { all, jids ->
+                    showFreezeFor = false
+                    onToggle(JSONObject().put("freezeAll", all).put("freezeJids", org.json.JSONArray(jids)))
+                },
+            )
+        }
         SettingRow(Icons.Filled.Bolt, Color(0xFF4DD0C4), "Human-like presence", "For each AI reply: read it, come online + type, reply, then go back offline", settings.aiPresenceFlow) { onToggle(JSONObject().put("aiPresenceFlow", it)) }
         SettingRow(Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), "Hide status view", "Don't show senders you saw their status", settings.hideStatusRead) { onToggle(JSONObject().put("hideStatusRead", it)) }
         // Single tick mode: gateway stops every delivered/read receipt (even
@@ -9077,10 +9202,25 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             if (it) showOneTickGuide = true
         }
         if (showOneTickGuide) SingleTickGuideDialog { showOneTickGuide = false }
+        if (settings.oneTickMode) {
+            var showOneTickFor by remember { mutableStateOf(false) }
+            ActionRow(Icons.Filled.Done, Color(0xFF4DD0C4), "Single tick for", if (settings.oneTickAll) "Everyone" else "${settings.oneTickJids.size} selected — others get normal double tick") { showOneTickFor = true }
+            if (showOneTickFor) AudiencePickerDialog(
+                title = "Single tick for",
+                allLabel = "Everyone",
+                selectedLabel = "Only selected people",
+                initialAll = settings.oneTickAll,
+                initialJids = settings.oneTickJids,
+                onDismiss = { showOneTickFor = false },
+                onSave = { all, jids ->
+                    showOneTickFor = false
+                    onToggle(JSONObject().put("oneTickAll", all).put("oneTickJids", org.json.JSONArray(jids)))
+                },
+            )
+        }
     }
     SettingsGroup("Messages & Media") {
         SettingRow(Icons.Filled.DoneAll, CAT_WALLPAPER, "Auto-read messages", "Mark incoming chats as read", settings.autoRead) { onToggle(JSONObject().put("autoRead", it)) }
-        SettingRow(Icons.Filled.PermMedia, CAT_AUTOREPLY, "Save media", "Download incoming photos/videos (needed for view, deleted media)", settings.saveMedia) { onToggle(JSONObject().put("saveMedia", it)) }
         SettingRow(Icons.AutoMirrored.Filled.ArrowForward, CAT_AI, "Forwarded tag", "Show the \"Forwarded\" label on forwarded messages", ChatStyle.showForwardTag.value) { ChatStyle.setShowForwardTag(it) }
     }
     SettingsGroup("Background & battery") {
@@ -10847,49 +10987,7 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
 
     // Settings → Appearance → Navi button (Style 1 = New default, Style 2 = Classic + Scroll motion; navigation blur strength lives on the Style Blur page)
     SettingsGroup("Navi button") {
-        val navStyle by AyxNaviSettings.naviStyle
         val navMotion by AyxNaviSettings.scrollMotion
-
-        Spacer(Modifier.height(10.dp))
-        Text("Navi style", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            listOf(
-                Triple("new", "New (Default)", "Settings tab · 3-page swipe"),
-                Triple("classic", "Classic", "2-tab Navi · Settings in Header"),
-            ).forEach { (id, title, sub) ->
-                val sel = navStyle == id
-                StyledSurface(
-                    onClick = { AyxNaviSettings.setStyle(id) },
-                    shape = uiShapeFor(16),
-                    color = if (sel) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
-                    border = if (sel) BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)) else null,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier.size(9.dp).clip(CircleShape)
-                                    .background(if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)),
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                title,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = if (sel) FontWeight.Bold else FontWeight.SemiBold,
-                                color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Spacer(Modifier.height(3.dp))
-                        Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
-                    }
-                }
-            }
-        }
-        UiDivider()
         UiToggleRow(
             icon = Icons.Filled.MotionPhotosOn,
             tint = Color(0xFFE88BD0),
@@ -10941,14 +11039,6 @@ private fun StyleBlurSettingsPage() {
             homeHeaderState.clear()
             chatHeaderState.clear()
         }
-    }
-
-    SettingsGroup("Navigation Bar Blur") {
-        StyleBlurNavPreview(navState)
-        StyleBlurStrengthSlider(
-            value = ChatStyle.navigationBlurDp.value,
-            onSelect = { ChatStyle.setNavigationBlurDp(it) },
-        )
     }
 
     SettingsGroup("Rounded Box Blur") {
@@ -11416,7 +11506,7 @@ private fun BlurAnimationSettingsPage() {
             textContentColor = MaterialTheme.colorScheme.onSurface,
             title = { Text("Animation Style") },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
                     AnimationStyle.entries.forEach { style ->
                         Row(
                             Modifier

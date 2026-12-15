@@ -29,6 +29,15 @@ function patchFile(relPath, replacements) {
 
 patchFile(path.join('Socket', 'messages-recv.js'), [
   {
+    // Per-contact single tick upgrade: purani global condition ko
+    // __ayxOneTickFor(jid, participant) se badlo (already-patched installs).
+    name: 'single tick per-contact upgrade',
+    marker: '__ayxOneTickFor',
+    optional: true,
+    target: "if (!(globalThis.__ayxOneTickMode && node.tag !== 'status'))",
+    replace: "if (!((globalThis.__ayxOneTickFor ? globalThis.__ayxOneTickFor(msg.key.remoteJid, participant) : globalThis.__ayxOneTickMode) && node.tag !== 'status'))"
+  },
+  {
     // Single tick mode (gateway settings.oneTickMode, mirrored to
     // globalThis.__ayxOneTickMode): suppress Baileys' AUTOMATIC delivered
     // receipt so senders only ever see one tick — even after the chat is
@@ -42,7 +51,7 @@ patchFile(path.join('Socket', 'messages-recv.js'), [
       '                        await sendReceipt(msg.key.remoteJid, participant, [msg.key.id], type, \n',
     replace:
       '                        acked = true;\n' +
-      "                        if (!(globalThis.__ayxOneTickMode && node.tag !== 'status')) await sendReceipt(msg.key.remoteJid, participant, [msg.key.id], type, \n"
+      "                        if (!((globalThis.__ayxOneTickFor ? globalThis.__ayxOneTickFor(msg.key.remoteJid, participant) : globalThis.__ayxOneTickMode) && node.tag !== 'status')) await sendReceipt(msg.key.remoteJid, participant, [msg.key.id], type, \n"
   },
   {
     name: 'single tick mode: suppress auto delivered receipt (legacy)',

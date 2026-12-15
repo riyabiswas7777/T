@@ -109,7 +109,7 @@ fun ayxHardBlurRadiusDp(valueDp: Int): Dp =
     if (valueDp <= 0) 0.dp else valueDp.dp
 
 /** A. Navigation capsule + bottom edge radius (independent). */
-fun ayxNavigationBlurRadiusDp(): Dp = ayxHardBlurRadiusDp(ChatStyle.navigationBlurDp.value)
+fun ayxNavigationBlurRadiusDp(): Dp = 0.dp // navigation blur removed
 
 /** B. Rounded glass box radius: Home/chat/Settings pills (independent). */
 fun ayxRoundedBoxBlurRadiusDp(): Dp = ayxHardBlurRadiusDp(ChatStyle.roundedBoxBlurDp.value)
@@ -179,14 +179,12 @@ object AyxNaviSettings {
         ChatStyle.init(ctx)
         if (prefs != null) return
         prefs = ctx.getSharedPreferences("ayxnavi", Context.MODE_PRIVATE)
-        naviStyle.value = prefs!!.getString("naviStyle", "new")?.let {
-            if (it == "classic") "classic" else "new"
-        } ?: "new"
+        naviStyle.value = "new" // Classic navigation removed ?: "new"
         scrollMotion.value = prefs!!.getBoolean("scrollMotion", true)
     }
 
     fun setStyle(s: String) {
-        val v = if (s == "classic") "classic" else "new"
+        val v = "new" // Classic navigation removed
         naviStyle.value = v
         prefs?.edit()?.putString("naviStyle", v)?.apply()
     }

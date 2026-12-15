@@ -17,7 +17,7 @@ object ChatStyle {
     // every step is a genuinely different softness. Defaults keep the
     // established 32dp hard-frost look.
     // A. Bottom navigation capsule + bottom edge blur (New + Classic).
-    val navigationBlurDp = mutableStateOf(32)
+    val navigationBlurDp = mutableStateOf(0) // navigation blur removed
     // B. Rounded glass boxes: Home WhatsAyX pill, individual chat
     //    username pill, matching floating header pieces, Settings pill.
     val roundedBoxBlurDp = mutableStateOf(32)
@@ -136,13 +136,7 @@ object ChatStyle {
         } else {
             legacyEffective(legacyChatStored)
         }
-        navigationBlurDp.value = if (prefs!!.contains("navigationBlurDp")) {
-            normalizeStyleBlurDp(prefs!!.getInt("navigationBlurDp", 32))
-        } else if (legacyHomeChrome != null) {
-            normalizeStyleBlurDp(legacyHomeChrome)
-        } else {
-            legacyEffective(legacyNavStored)
-        }
+        navigationBlurDp.value = 0 // navigation blur removed, purani value ignore
         syncLegacyBlurMirrors()
         persistStyleBlur()
         inputBarAlphaPct.value = prefs!!.getInt("inputBarAlphaPct", 35).coerceIn(10, 100)
@@ -200,7 +194,7 @@ object ChatStyle {
 
     /** Navigation Bar Blur: capsule + bottom edge only. */
     fun setNavigationBlurDp(dp: Int) {
-        navigationBlurDp.value = normalizeStyleBlurDp(dp)
+        navigationBlurDp.value = 0 // removed
         syncLegacyBlurMirrors()
         persistStyleBlur()
     }
@@ -221,7 +215,7 @@ object ChatStyle {
 
     /** Reset all three Style Blur strengths to the 32dp frost default. */
     fun resetStyleBlur() {
-        navigationBlurDp.value = 32
+        navigationBlurDp.value = 0
         roundedBoxBlurDp.value = 32
         headerBackgroundBlurDp.value = 32
         syncLegacyBlurMirrors()

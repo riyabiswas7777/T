@@ -167,7 +167,7 @@ let settings = {
   aiModel: 'openai/gpt-oss-20b',
   groupAiEnabled: false,
   aiSystemPrompt: '',
-  saveMedia: false,
+  saveMedia: true, // hamesha auto ON, UI setting removed
   hideStatusRead: true,
   // Single tick mode: senders only ever see ONE tick (sent) on their
   // messages — no delivered receipt, no read receipt, in ANY case (chat
@@ -176,7 +176,11 @@ let settings = {
   // globalThis.__ayxOneTickMode flag; manual read receipts are guarded by
   // readReceipts() below. Persistent until the user turns it off.
   oneTickMode: false,
+  oneTickAll: true,    // default sabko 1 tick; false = sirf oneTickJids ko
+  oneTickJids: [],
   stayOffline: false,
+  freezeAll: true,     // default sabke liye freeze; false = sirf freezeJids
+  freezeJids: [],
   aiPresenceFlow: false, // appear offline; for each AI reply: mark read → go online + typing → reply → go offline
   aiExcludeJids: [],   // chats where NO auto-reply / AI reply is sent ("reply nothing to this person")
   aiReplyVoice: false, // transcribe incoming voice notes (Groq Whisper) then AI-reply
@@ -1131,17 +1135,31 @@ const delay = (ms) => new Promise(r => setTimeout(r, ms))
 
 function loadSettings() {
   try { settings = Object.assign(settings, JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'))) } catch (_) {}
+  settings.saveMedia = true // hamesha auto ON
   syncOneTickFlag()
 }
 // Single tick mode flag read by the patched Baileys messages-recv handler
 // (patch-baileys.js) to suppress the automatic delivered receipt.
-function syncOneTickFlag() { globalThis.__ayxOneTickMode = !!settings.oneTickMode }
+function syncOneTickFlag() {
+  globalThis.__ayxOneTickMode = !!settings.oneTickMode
+  // Per-contact: true = is sender ko sirf 1 tick (receipt suppress).
+  globalThis.__ayxOneTickFor = (jid, participant) => {
+    if (!settings.oneTickMode) return false
+    if (settings.oneTickAll !== false) return true
+    const list = Array.isArray(settings.oneTickJids) ? settings.oneTickJids : []
+    const norm = (x) => String(x || '').split(':')[0]
+    return list.some(x => norm(x) === norm(jid) || (participant && norm(x) === norm(participant)))
+  }
+}
 // Manual read receipts (auto-read, AI presence flow, group AI, /markread)
 // all go through here so single tick mode blocks every one of them.
 // Status-view receipts (/status/read) are separate — hideStatusRead owns those.
 async function readReceipts(keys) {
-  if (settings.oneTickMode || !sock || !keys || !keys.length) return
-  await sock.readMessages(keys)
+  if (!sock || !keys || !keys.length) return
+  const allowed = settings.oneTickMode
+    ? keys.filter(k => !(globalThis.__ayxOneTickFor && globalThis.__ayxOneTickFor(k.remoteJid, k.participant)))
+    : keys
+  if (allowed.length) await sock.readMessages(allowed)
 }
 function saveSettings() {
   try {
@@ -2425,6 +2443,16 @@ function remember(id, entry) {
     adoptPendingStatus(entry)   // I: receipt that beat the entry
     msgStore.set(id, entry)  // dedupe eviction band: purana id bhulne se duplicate/gap banta tha
   }
+  // Read-tick OFF wale ka bhi double tick: samne wala reply kare matlab
+  // usne purane messages padhe — unpar read (4) laga do, receipt aaye ya na.
+  if (!entry.fromMe && entry.chat && !String(entry.chat).endsWith('@g.us') && entry.chat !== 'status@broadcast') {
+    let bumped = false
+    for (let i = 0; i < Math.min(msgLog.length, 300); i++) {
+      const e = msgLog[i]
+      if (e && e.fromMe && e.chat === entry.chat && (e.status | 0) < 4 && (e.ts || 0) <= (entry.ts || Date.now())) { e.status = 4; bumped = true }
+    }
+    if (bumped) _dataRev++
+  }
   msgLog.unshift(entry)
   if (msgLog.length > MSGLOG_CAP) msgLog = msgLog.slice(0, MSGLOG_CAP)
   touchChat(entry.chat, { lastTs: entry.ts || 0, lastText: entry.text || '', lastFromMe: !!entry.fromMe, lastMediaType: (entry.media && entry.media.type) || '', ...(peerName ? { name: peerName } : {}), ...(entry.chatName ? { chatName: entry.chatName } : {}) })
@@ -2433,10 +2461,32 @@ function remember(id, entry) {
 }
 
 let isForeground = false
+let _freezePrivacyAt = 0
+function applyFreezePrivacy() {
+  // Per-contact freeze: WhatsApp last-seen privacy blacklist — sirf
+  // selected logo ko last seen nahi dikhta, baki sabko normal.
+  if (!sock || status.connection !== 'open') return
+  const subset = settings.stayOffline && settings.freezeAll === false &&
+    Array.isArray(settings.freezeJids) && settings.freezeJids.length
+  if (!subset && !settings._freezePrivacySet) return
+  const now = Date.now()
+  if (now - _freezePrivacyAt < 5000) return
+  _freezePrivacyAt = now
+  const cat = subset
+    ? { tag: 'category', attrs: { name: 'last', value: 'contact_blacklist' },
+        content: [{ tag: 'list', attrs: {}, content: settings.freezeJids.map(j => ({ tag: 'user', attrs: { jid: String(j) } })) }] }
+    : { tag: 'category', attrs: { name: 'last', value: 'all' } }
+  const node = { tag: 'iq', attrs: { type: 'set', xmlns: 'privacy', to: 's.whatsapp.net' },
+    content: [{ tag: 'privacy', attrs: {}, content: [cat] }] }
+  sock.query(node, 10000).then(() => {
+    settings._freezePrivacySet = !!subset; saveSettings()
+  }).catch(e => log('freeze privacy err', e && e.message))
+}
 function applyPresence() {
   if (presenceTimer) { clearInterval(presenceTimer); presenceTimer = null }
   if (!sock || status.connection !== 'open') return
-  if (settings.stayOffline) {
+  applyFreezePrivacy()
+  if (settings.stayOffline && settings.freezeAll !== false) {
     // Never broadcast "online" — keeps the account appearing offline (freeze last seen).
     const tick = () => { try { sock.sendPresenceUpdate('unavailable') } catch (_) {} }
     tick()
@@ -6156,7 +6206,11 @@ app.post('/settings', (req, res) => {
   if (typeof b.aiModel === 'string') settings.aiModel = b.aiModel
   if (typeof b.groupAiEnabled === 'boolean') settings.groupAiEnabled = b.groupAiEnabled
   if (typeof b.aiSystemPrompt === 'string') settings.aiSystemPrompt = b.aiSystemPrompt
-  if (typeof b.saveMedia === 'boolean') settings.saveMedia = b.saveMedia
+  settings.saveMedia = true // auto ON hamesha, band nahi hota
+  if (typeof b.oneTickAll === 'boolean') { settings.oneTickAll = b.oneTickAll; syncOneTickFlag() }
+  if (Array.isArray(b.oneTickJids)) { settings.oneTickJids = b.oneTickJids.map(x => String(x)).filter(Boolean); syncOneTickFlag() }
+  if (typeof b.freezeAll === 'boolean') settings.freezeAll = b.freezeAll
+  if (Array.isArray(b.freezeJids)) settings.freezeJids = b.freezeJids.map(x => String(x)).filter(Boolean)
   const prevStayOffline = settings.stayOffline
   if (typeof b.stayOffline === 'boolean') settings.stayOffline = b.stayOffline
   if (typeof b.aiPresenceFlow === 'boolean') settings.aiPresenceFlow = b.aiPresenceFlow
