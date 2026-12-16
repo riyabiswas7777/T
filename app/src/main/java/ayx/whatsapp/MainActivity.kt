@@ -9041,8 +9041,11 @@ private fun FreezeLastSeenGuideDialog(onDismiss: () -> Unit) {
 }
 
 
-/** Per-contact audience picker (status "only share with" jaisa):
- *  Everyone (default) ya sirf selected recent chats, search ke sath. */
+/** Per-contact audience picker — Image 3 style full-screen picker
+ *  ("Hide status from…" jaisa): top bar back + title + selected count,
+ *  search icon, Everyone / Only selected people options, "Recent chats"
+ *  list DP avatar + name + number + right circle select, bottom-right
+ *  check FAB = Done. Logic/settings keys same, sirf UI badla. */
 @Composable
 private fun AudiencePickerDialog(
     title: String,
@@ -9050,13 +9053,16 @@ private fun AudiencePickerDialog(
     selectedLabel: String,
     initialAll: Boolean,
     initialJids: List<String>,
+    accentColor: Color = AYX_GREEN,
     onDismiss: () -> Unit,
     onSave: (Boolean, List<String>) -> Unit,
 ) {
     var all by remember { mutableStateOf(initialAll) }
     var picked by remember { mutableStateOf(initialJids.toSet()) }
+    var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var chats by remember { mutableStateOf<List<GatewayClient.ChatInfo>>(emptyList()) }
+    val dpCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
     LaunchedEffect(Unit) {
         chats = GatewayClient.getChats()
             .filter { it.jid.endsWith("@s.whatsapp.net") || it.jid.endsWith("@lid") }
@@ -9064,69 +9070,121 @@ private fun AudiencePickerDialog(
     }
     val shown = chats.filter {
         query.isBlank() || it.name.contains(query, true) || it.chatName.contains(query, true) ||
-            it.jid.substringBefore('@').contains(query)
+            it.verifiedName.contains(query, true) || it.jid.substringBefore('@').contains(query)
     }
-    AlertDialog(
-        tonalElevation = 0.dp,
+    Dialog(
         onDismissRequest = onDismiss,
-        containerColor = dialogBg(),
-        shape = uiShapeFor(24),
-        title = { Text(title) },
-        text = {
-            Column {
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Box(
+            Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+                .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars)),
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                // Top bar: back + title/subtitle + search + select-all
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                        .clickable { all = true }.padding(vertical = 4.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClick = onDismiss) {
+                        AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
+                    }
+                    if (searchOpen && !all) {
+                        OutlinedTextField(
+                            query,
+                            { query = it },
+                            placeholder = { Text("Search chats") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(onClick = { searchOpen = false; query = "" }) {
+                            AyxIcon(Icons.Filled.Close, "close search")
+                        }
+                    } else {
+                        Column(Modifier.weight(1f).padding(start = 4.dp)) {
+                            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                if (all) allLabel else "${picked.size} selected",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        if (!all) {
+                            IconButton(onClick = { searchOpen = true }) {
+                                AyxIcon(Icons.Filled.Search, "search")
+                            }
+                            IconButton(onClick = {
+                                val shownJids = shown.map { it.jid }.toSet()
+                                picked = if (shownJids.isNotEmpty() && shownJids.all { it in picked }) picked - shownJids else picked + shownJids
+                            }) {
+                                AyxIcon(Icons.Filled.Checklist, "select all")
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
+                // Everyone / Only selected people
+                Row(
+                    Modifier.fillMaxWidth().clickable { all = true }
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RadioButton(selected = all, onClick = { all = true })
+                    Spacer(Modifier.width(6.dp))
                     Text(allLabel, style = MaterialTheme.typography.bodyLarge)
                 }
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                        .clickable { all = false }.padding(vertical = 4.dp),
+                    Modifier.fillMaxWidth().clickable { all = false }
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RadioButton(selected = !all, onClick = { all = false })
-                    Text(selectedLabel, style = MaterialTheme.typography.bodyLarge)
+                    Spacer(Modifier.width(6.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(selectedLabel, style = MaterialTheme.typography.bodyLarge)
+                        if (!all) Text(
+                            "${picked.size} selected",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = accentColor,
+                        )
+                    }
                 }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
                 if (!all) {
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        query, { query = it },
-                        placeholder = { Text("Search chats") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
-                        if (shown.isEmpty()) {
+                    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 88.dp)) {
+                        item {
                             Text(
-                                "No chats found",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 12.dp),
+                                "Recent chats",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = accentColor,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                             )
                         }
-                        shown.forEach { c ->
+                        if (shown.isEmpty()) {
+                            item {
+                                Text(
+                                    "No chats found",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                )
+                            }
+                        }
+                        itemsIndexed(shown) { _, c ->
                             val label = c.name.ifBlank { c.chatName }
                                 .ifBlank { c.verifiedName }
                                 .ifBlank { c.jid.substringBefore('@') }
+                            val isSel = c.jid in picked
                             Row(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        picked = if (c.jid in picked) picked - c.jid else picked + c.jid
-                                    }
-                                    .padding(vertical = 4.dp),
+                                Modifier.fillMaxWidth()
+                                    .clickable { picked = if (isSel) picked - c.jid else picked + c.jid }
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Checkbox(
-                                    checked = c.jid in picked,
-                                    onCheckedChange = {
-                                        picked = if (it) picked + c.jid else picked - c.jid
-                                    },
-                                )
-                                Column {
+                                Avatar(c.jid, label, dpCache, 44.dp)
+                                Spacer(Modifier.width(14.dp))
+                                Column(Modifier.weight(1f)) {
                                     Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
                                         c.jid.substringBefore('@'),
@@ -9135,19 +9193,32 @@ private fun AudiencePickerDialog(
                                         maxLines = 1,
                                     )
                                 }
+                                Box(
+                                    Modifier.size(24.dp).clip(CircleShape)
+                                        .background(if (isSel) accentColor else Color.Transparent)
+                                        .border(1.5.dp, if (isSel) accentColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f), CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (isSel) AyxIcon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                }
                             }
                         }
                     }
+                } else {
+                    Spacer(Modifier.weight(1f))
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { onSave(all, picked.toList()) }) { Text("Done") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        },
-    )
+            FloatingActionButton(
+                onClick = { onSave(all, picked.toList()) },
+                containerColor = accentColor,
+                contentColor = Color.White,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp),
+            ) {
+                AyxIcon(Icons.Filled.Check, "done")
+            }
+        }
+    }
 }
 
 @Composable
@@ -9180,6 +9251,7 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             ActionRow(Icons.Filled.CloudOff, Color(0xFFFF7EB6), "Freeze for", if (settings.freezeAll) "Everyone" else "${settings.freezeJids.size} selected") { showFreezeFor = true }
             if (showFreezeFor) AudiencePickerDialog(
                 title = "Freeze for",
+                accentColor = AYX_RED,
                 allLabel = "Everyone",
                 selectedLabel = "Only selected people",
                 initialAll = settings.freezeAll,
@@ -9207,6 +9279,7 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             ActionRow(Icons.Filled.Done, Color(0xFF4DD0C4), "Single tick for", if (settings.oneTickAll) "Everyone" else "${settings.oneTickJids.size} selected — others get normal double tick") { showOneTickFor = true }
             if (showOneTickFor) AudiencePickerDialog(
                 title = "Single tick for",
+                accentColor = AYX_RED,
                 allLabel = "Everyone",
                 selectedLabel = "Only selected people",
                 initialAll = settings.oneTickAll,
