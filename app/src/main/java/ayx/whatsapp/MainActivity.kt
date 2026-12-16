@@ -125,6 +125,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.unit.IntOffset
@@ -3328,7 +3330,6 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // zoomed-in drags pan the image, like WhatsApp. Back (system / top-bar
     // arrow) closes; single-tap still does nothing (v144 behavior kept).
     mediaViewer?.let { (mediaList, startIdx) ->
-        BackHandler { mediaViewer = null }
         ForceLightSystemBarIcons()
         MediaPagerViewer(
             mediaList = mediaList,
@@ -3381,13 +3382,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             val tx = if (LookFeelStore.disableAnimations.value) {
                 EnterTransition.None togetherWith ExitTransition.None
             } else if (targetState != null && initialState == null) {
-                (slideInHorizontally(tween(260, easing = ease)) { it } +
-                    scaleIn(tween(260, easing = ease), initialScale = 0.88f)) togetherWith
-                    slideOutHorizontally(tween(260, easing = ease)) { -it / 4 }
+                // Zoom in + fade on open (photo viewer jaisa effect).
+                (scaleIn(tween(280, easing = ease), initialScale = 0.84f) +
+                    fadeIn(tween(220))) togetherWith fadeOut(tween(200))
             } else if (targetState == null && initialState != null) {
-                slideInHorizontally(tween(240, easing = ease)) { -it / 4 } togetherWith
-                    (slideOutHorizontally(tween(240, easing = ease)) { it } +
-                        scaleOut(tween(240, easing = ease), targetScale = 0.88f))
+                fadeIn(tween(200)) togetherWith
+                    (scaleOut(tween(240, easing = ease), targetScale = 0.84f) +
+                        fadeOut(tween(200)))
             } else {
                 (slideInHorizontally(tween(260, easing = ease)) { it } +
                     scaleIn(tween(260, easing = ease), initialScale = 0.88f)) togetherWith
@@ -5231,7 +5232,10 @@ private fun ProfilePhotoViewer(jid: String, name: String, onDownload: () -> Unit
         full = bytes?.let { withContext(Dispatchers.Default) { MediaTools.decodeDisplayBitmap(it, 1440)?.asImageBitmap() } }
         loading = false
     }
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    var closeAction by remember { mutableStateOf<() -> Unit>({ onClose() }) }
+    Dialog(onDismissRequest = { closeAction() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+      ViewerZoomBlur(onExitFinished = onClose) { requestClose ->
+        SideEffect { closeAction = requestClose }
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.96f))) {
             // v144: tapping the photo no longer closes the viewer — close
             // is Back / the top-bar arrow. The photo is pinch-zoomable.
@@ -5248,7 +5252,7 @@ private fun ProfilePhotoViewer(jid: String, name: String, onDownload: () -> Unit
             }
             // top bar: name + close
             Row(Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onClose) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "close", tint = Color.White) }
+                IconButton(onClick = requestClose) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "close", tint = Color.White) }
                 Spacer(Modifier.width(4.dp))
                 Text(name, color = Color.White, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -5258,6 +5262,7 @@ private fun ProfilePhotoViewer(jid: String, name: String, onDownload: () -> Unit
                 AyxIcon(Icons.Filled.Download, "download", tint = Color.White)
             }
         }
+    }
     }
 }
 
@@ -7734,6 +7739,48 @@ private fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false, au
     }
 }
 
+/**
+ * Photo/media viewer open-close effect (user order, video 2 jaisa):
+ * zoom in on open, zoom out on close, with motion blur that peaks
+ * while the scale is moving and clears as it settles. Content gets a
+ * requestClose that plays the zoom-out first, then really closes.
+ * Android 12+ RenderEffect blur; below that zoom+fade only.
+ */
+@Composable
+private fun ViewerZoomBlur(
+    onExitFinished: () -> Unit,
+    content: @Composable (requestClose: () -> Unit) -> Unit,
+) {
+    val reduced = LookFeelStore.disableAnimations.value
+    val progress = remember { Animatable(if (reduced) 1f else 0f) }
+    val scope = rememberCoroutineScope()
+    var closing by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!reduced) progress.animateTo(1f, tween(300, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+    }
+    val requestClose: () -> Unit = {
+        if (!closing) {
+            closing = true
+            if (reduced) onExitFinished()
+            else scope.launch {
+                progress.animateTo(0f, tween(240, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+                onExitFinished()
+            }
+        }
+    }
+    Box(
+        Modifier.fillMaxSize().zIndex(100f).graphicsLayer {
+            val p = progress.value
+            val sc = 0.84f + 0.16f * p
+            scaleX = sc; scaleY = sc
+            alpha = 0.35f + 0.65f * p
+            val r = (1f - p) * 16f
+            renderEffect = if (Build.VERSION.SDK_INT >= 31 && r > 0.5f)
+                BlurEffect(r, r, TileMode.Clamp) else null
+        }
+    ) { content(requestClose) }
+}
+
 // K: full-screen viewers are drawn as an overlay INSIDE the (edge-to-edge) activity window instead of a Dialog.
 // Some phones lay Dialog windows out inside the system-bar area (status/nav bar zones stayed see-through and the
 // Home/Status bar peeked out underneath). The activity window itself already draws behind both bars, so an
@@ -8991,9 +9038,18 @@ private fun SingleTickGuideDialog(onDismiss: () -> Unit) {
     }
 }
 
-/** Guide shown when Freeze last seen is switched ON (English). */
+/** Same-style info dialog for the Freeze / Always online / Single tick
+ *  audience pickers (user order: "sabka dialog same style mein hoga").
+ *  Exact "Keep Freeze Last Seen ON" dialog structure: icon circle,
+ *  bold title, body lines, Got it button. */
 @Composable
-private fun FreezeLastSeenGuideDialog(onDismiss: () -> Unit) {
+private fun AudienceGuideDialog(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    color: Color,
+    title: String,
+    lines: List<String>,
+    onDismiss: () -> Unit,
+) {
     Dialog(onDismissRequest = onDismiss) {
         Surface(
             shape = uiShapeFor(28),
@@ -9007,32 +9063,26 @@ private fun FreezeLastSeenGuideDialog(onDismiss: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         Modifier.size(40.dp).clip(CircleShape)
-                            .background(Color(0xFFFF7EB6).copy(alpha = 0.16f)),
+                            .background(color.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center,
-                    ) { AyxIcon(Icons.Filled.CloudOff, null, tint = Color(0xFFFF7EB6)) }
+                    ) { AyxIcon(icon, null, tint = color) }
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        "Keep Freeze Last Seen ON",
+                        title,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                     )
                 }
                 Spacer(Modifier.height(14.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        "Your last seen is now frozen — nobody can see when you were last online, and you never show as online.",
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                    Text(
-                        "Keep this setting ON: your last seen stays frozen only while Freeze Last Seen is ON. If you turn it OFF, your real last seen will start showing again.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        "Everyone else's online and last seen will still show to you as normal — only your own presence is hidden.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    lines.forEachIndexed { i, line ->
+                        Text(
+                            line,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (i == 0) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
                 Spacer(Modifier.height(18.dp))
                 Row(
@@ -9045,6 +9095,22 @@ private fun FreezeLastSeenGuideDialog(onDismiss: () -> Unit) {
             }
         }
     }
+}
+
+/** Guide shown when Freeze last seen is switched ON (English). */
+@Composable
+private fun FreezeLastSeenGuideDialog(onDismiss: () -> Unit) {
+    AudienceGuideDialog(
+        icon = Icons.Filled.CloudOff,
+        color = Color(0xFFFF7EB6),
+        title = "Keep Freeze Last Seen ON",
+        lines = listOf(
+            "Your last seen is now frozen \u2014 nobody can see when you were last online, and you never show as online.",
+            "Keep this setting ON: your last seen stays frozen only while Freeze Last Seen is ON. If you turn it OFF, your real last seen will start showing again.",
+            "Everyone else's online and last seen will still show to you as normal \u2014 only your own presence is hidden.",
+        ),
+        onDismiss = onDismiss,
+    )
 }
 
 
@@ -9081,7 +9147,23 @@ private fun ActivityContactPicker(onBack: () -> Unit, content: PickerContent) {
     DisposableEffect(layer) {
         val picker: PickerContent = {
             BackHandler { latestBack() }
-            Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
+            // Entrance crossfade+rise over the settings screen: the
+            // picker used to pop in over a blank/black first frame
+            // (user: "halka black screen hota ha"). Fading the opaque
+            // picker in over the live settings removes the flash.
+            val enter = remember { Animatable(0f) }
+            LaunchedEffect(Unit) {
+                if (LookFeelStore.disableAnimations.value) enter.snapTo(1f)
+                else enter.animateTo(1f, tween(220, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+            }
+            Box(
+                Modifier.fillMaxSize()
+                    .graphicsLayer {
+                        alpha = enter.value
+                        translationY = (1f - enter.value) * 28f
+                    }
+                    .pointerInput(Unit) { detectTapGestures { } }
+            ) {
                 latestContent()
             }
         }
@@ -9135,8 +9217,12 @@ private fun ContactPickerLayout(
                         targetState = searchOpen,
                         contentAlignment = Alignment.Center,
                         transitionSpec = {
-                            if (reduced) EnterTransition.None togetherWith ExitTransition.None
-                            else (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.92f)) togetherWith fadeOut(tween(150))
+                            // SizeTransform snap: the pill keeps its exact
+                            // size while title <-> search field crossfade,
+                            // so the header never stops/resizes mid-way.
+                            (if (reduced) EnterTransition.None togetherWith ExitTransition.None
+                            else (fadeIn(tween(200)) + scaleIn(tween(200), initialScale = 0.96f)) togetherWith fadeOut(tween(140)))
+                                .using(SizeTransform(clip = false) { _, _ -> snap() })
                         },
                         label = "pickerHeaderSearch",
                     ) { inSearch ->
@@ -9162,12 +9248,27 @@ private fun ContactPickerLayout(
                     AyxGlassCircle(onClick = onSearch) {
                         AyxIcon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, if (searchOpen) "Close search" else "Search")
                     }
-                    androidx.compose.animation.AnimatedVisibility(
-                        visible = !searchOpen,
-                        enter = if (reduced) EnterTransition.None else androidx.compose.animation.expandHorizontally(tween(220)) + fadeIn(),
-                        exit = if (reduced) ExitTransition.None else androidx.compose.animation.shrinkHorizontally(tween(220)) + fadeOut(),
-                    ) {
-                        AyxGlassCircle(onClick = onSelectAll) { AyxIcon(Icons.Filled.Checklist, "Select all") }
+                    // Fixed 44dp slot: the checklist fades/scales in place
+                    // instead of expand/shrink, so the centre pill width
+                    // never changes and the header does not stop/jump
+                    // when search opens (user bug report).
+                    val checklistP by androidx.compose.animation.core.animateFloatAsState(
+                        targetValue = if (searchOpen) 0f else 1f,
+                        animationSpec = if (reduced) snap() else tween(180),
+                        label = "pickerChecklist",
+                    )
+                    Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                        if (checklistP > 0.01f) {
+                            AyxGlassCircle(
+                                onClick = onSelectAll,
+                                enabled = !searchOpen,
+                                modifier = Modifier.graphicsLayer {
+                                    alpha = checklistP
+                                    val sc = 0.85f + 0.15f * checklistP
+                                    scaleX = sc; scaleY = sc
+                                },
+                            ) { AyxIcon(Icons.Filled.Checklist, "Select all") }
+                        }
                     }
                 },
             )
@@ -9175,28 +9276,45 @@ private fun ContactPickerLayout(
     }
 }
 
+// Last audience-picker chat list, kept across opens so the picker
+// never opens on a blank/black list while chats reload.
+private var audienceChatsCache: List<GatewayClient.ChatInfo> = emptyList()
+
 @Composable
 private fun AudiencePickerDialog(
     title: String,
     allLabel: String,
-    selectedLabel: String,
+    guideKey: String,
+    guideIcon: androidx.compose.ui.graphics.vector.ImageVector,
+    guideColor: Color,
+    guideLines: List<String>,
     initialAll: Boolean,
     initialJids: List<String>,
     accentColor: Color = AYX_GREEN,
     onDismiss: () -> Unit,
     onSave: (Boolean, List<String>) -> Unit,
 ) {
-    var all by remember { mutableStateOf(initialAll) }
-    var picked by remember { mutableStateOf(initialJids.toSet()) }
+    // Everyone is the default ON state (user order): no selection =
+    // Everyone. Selecting people switches to only-selected; clearing
+    // the last selection returns to Everyone automatically.
+    var picked by remember { mutableStateOf(if (initialAll) emptySet() else initialJids.toSet()) }
+    val all = picked.isEmpty()
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
-    var chats by remember { mutableStateOf<List<GatewayClient.ChatInfo>>(emptyList()) }
+    var chats by remember { mutableStateOf(audienceChatsCache) }
+    var chatsLoaded by remember { mutableStateOf(audienceChatsCache.isNotEmpty()) }
     val dpCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
     LaunchedEffect(Unit) {
-        chats = GatewayClient.getChats()
+        val fresh = GatewayClient.getChats()
             .filter { it.jid.endsWith("@s.whatsapp.net") || it.jid.endsWith("@lid") }
             .sortedByDescending { it.lastTs }
+        if (fresh.isNotEmpty()) { chats = fresh; audienceChatsCache = fresh }
+        chatsLoaded = true
     }
+    // Same-style guide dialog the first time each audience picker opens.
+    val guideCtx = LocalContext.current
+    val guidePrefs = remember { guideCtx.getSharedPreferences("ayx_audience_guides", Context.MODE_PRIVATE) }
+    var showGuide by remember { mutableStateOf(!guidePrefs.getBoolean(guideKey, false)) }
     val shown = chats.filter {
         query.isBlank() || it.name.contains(query, true) || it.chatName.contains(query, true) ||
             it.verifiedName.contains(query, true) || it.jid.substringBefore('@').contains(query)
@@ -9212,35 +9330,10 @@ private fun AudiencePickerDialog(
                 onSearch = { searchOpen = !searchOpen; if (!searchOpen) query = "" },
                 onQuery = { query = it },
                 onSelectAll = {
-                    all = false
                     val visible = shown.map { it.jid }.toSet()
                     picked = if (visible.isNotEmpty() && picked.containsAll(visible)) picked - visible else picked + visible
                 },
             ) {
-                item(key = "opt-all") {
-                    Row(
-                        Modifier.fillMaxWidth().clickable { all = true }
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = all, onClick = { all = true }, colors = RadioButtonDefaults.colors(selectedColor = accentColor))
-                        Spacer(Modifier.width(6.dp))
-                        Text(allLabel, style = MaterialTheme.typography.bodyLarge)
-                    }
-                }
-                item(key = "opt-selected") {
-                    Row(
-                        Modifier.fillMaxWidth().clickable { all = false }
-                            .padding(horizontal = 16.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = !all, onClick = { all = false }, colors = RadioButtonDefaults.colors(selectedColor = accentColor))
-                        Spacer(Modifier.width(6.dp))
-                        // Selected count sirf top-bar subtitle me hai;
-                        // yahan duplicate red line nahi.
-                        Text(selectedLabel, style = MaterialTheme.typography.bodyLarge)
-                    }
-                }
                 run {
                     item(key = "divider") {
                         HorizontalDivider(
@@ -9258,12 +9351,19 @@ private fun AudiencePickerDialog(
                     }
                     if (shown.isEmpty()) {
                         item(key = "empty") {
-                            Text(
-                                "No chats found",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                            )
+                            if (!chatsLoaded) {
+                                Box(
+                                    Modifier.fillMaxWidth().padding(vertical = 36.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) { CircularProgressIndicator(color = accentColor) }
+                            } else {
+                                Text(
+                                    "No chats found",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                )
+                            }
                         }
                     }
                     itemsIndexed(shown, key = { _, c -> c.jid }) { _, c ->
@@ -9273,7 +9373,7 @@ private fun AudiencePickerDialog(
                         val isSel = c.jid in picked
                         Row(
                             Modifier.fillMaxWidth()
-                                .clickable { all = false; picked = if (isSel) picked - c.jid else picked + c.jid }
+                                .clickable { picked = if (isSel) picked - c.jid else picked + c.jid }
                                 .padding(horizontal = 16.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -9301,7 +9401,7 @@ private fun AudiencePickerDialog(
                 }
             }
             FloatingActionButton(
-                onClick = { onSave(all, picked.toList()) },
+                onClick = { onSave(picked.isEmpty(), picked.toList()) },
                 containerColor = accentColor,
                 contentColor = Color.White,
                 shape = RoundedCornerShape(16.dp),
@@ -9311,6 +9411,16 @@ private fun AudiencePickerDialog(
             }
         }
     }
+    if (showGuide) AudienceGuideDialog(
+        icon = guideIcon,
+        color = guideColor,
+        title = title,
+        lines = guideLines,
+        onDismiss = {
+            guidePrefs.edit().putBoolean(guideKey, true).apply()
+            showGuide = false
+        },
+    )
 }
 
 @Composable
@@ -9341,7 +9451,14 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             title = "Always online for",
             accentColor = AYX_RED,
             allLabel = "Everyone",
-            selectedLabel = "Only selected people",
+            guideKey = "always_online",
+            guideIcon = Icons.Filled.Bolt,
+            guideColor = CAT_GENERAL,
+            guideLines = listOf(
+                "Select the people who will see you online.",
+                "If you don't select anyone, Everyone stays ON \u2014 everybody will see you online. People you don't select will not see you online.",
+                "Search and select \u2014 that's it. Keep Always online ON for this to work.",
+            ),
             initialAll = settings.alwaysOnlineAll,
             initialJids = settings.alwaysOnlineJids,
             onDismiss = { showAlwaysOnlineFor = false },
@@ -9363,7 +9480,14 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
                 title = "Freeze for",
                 accentColor = AYX_RED,
                 allLabel = "Everyone",
-                selectedLabel = "Only selected people",
+                guideKey = "freeze",
+                guideIcon = Icons.Filled.CloudOff,
+                guideColor = Color(0xFFFF7EB6),
+                guideLines = listOf(
+                    "Select the people you want to freeze your last seen for \u2014 they will not see when you were last online, and you will never show as online to them.",
+                    "If you don't select anyone, Everyone stays ON \u2014 your last seen stays frozen for everybody. People you don't select will see your online and last seen as normal.",
+                    "Search and select \u2014 that's it. Keep Freeze Last Seen ON for this to work.",
+                ),
                 initialAll = settings.freezeAll,
                 initialJids = settings.freezeJids,
                 onDismiss = { showFreezeFor = false },
@@ -9391,7 +9515,14 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
                 title = "Single tick for",
                 accentColor = AYX_RED,
                 allLabel = "Everyone",
-                selectedLabel = "Only selected people",
+                guideKey = "single_tick",
+                guideIcon = Icons.Filled.Done,
+                guideColor = Color(0xFF4DD0C4),
+                guideLines = listOf(
+                    "Select the people who will see only 1 tick \u2014 delivered and read ticks will not show to them, even after you reply.",
+                    "If you don't select anyone, Everyone stays ON \u2014 everybody will see only 1 tick. People you don't select will see delivered and read ticks as normal.",
+                    "Search and select \u2014 that's it. Keep Single Tick Mode ON for this to work.",
+                ),
                 initialAll = settings.oneTickAll,
                 initialJids = settings.oneTickJids,
                 onDismiss = { showOneTickFor = false },
@@ -16599,6 +16730,8 @@ private fun MediaPagerViewer(
     // Capped: a long swipe session must not pile up bitmaps.
     val imgCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
     val curMsg = mediaList.getOrNull(pager.currentPage)
+    ViewerZoomBlur(onExitFinished = onClose) { requestClose ->
+    BackHandler { requestClose() }
     Box(Modifier.fullscreenOverlay()) {
         HorizontalPager(state = pager, beyondViewportPageCount = 1, modifier = Modifier.fillMaxSize()) { pg ->
             val msg = mediaList[pg]
@@ -16611,12 +16744,13 @@ private fun MediaPagerViewer(
         ViewerTopBar(
             title = title,
             caption = curMsg?.text ?: "",
-            onBack = onClose,
+            onBack = requestClose,
             onDownload = { curMsg?.let(onDownload) },
             onShare = { curMsg?.let(onShare) },
             onForward = { curMsg?.let(onForward) },
             modifier = Modifier.align(Alignment.TopCenter),
         )
+    }
     }
 }
 
