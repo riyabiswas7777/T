@@ -922,7 +922,9 @@ open class MainActivity : FragmentActivity() {
                             agreed = true
                             registerAyxInstallation(ctx)
                         }
-                        else GatewayApp(updateBlur = pendingUpdateInfo.value != null, promptPermissions = !introVisible && !locked, introVisible = introVisible)
+                        else ContactPickerHost {
+                            GatewayApp(updateBlur = pendingUpdateInfo.value != null, promptPermissions = !introVisible && !locked, introVisible = introVisible)
+                        }
                     }
                     // v271 Orion ThemeReveal — washes the new theme in from
                     // the tap point on theme / palette changes.
@@ -9051,6 +9053,43 @@ private fun FreezeLastSeenGuideDialog(onDismiss: () -> Unit) {
  *  search icon, Everyone / Only selected people options, "Recent chats"
  *  list DP avatar + name + number + right circle select, bottom-right
  *  check FAB = Done. Logic/settings keys same, sirf UI badla. */
+// Keep picker content in the same edge-to-edge Activity window as Home.
+// A dialog or a padded settings/composer slot can start below the system bar.
+private typealias PickerContent = @Composable () -> Unit
+private val LocalPickerLayer = androidx.compose.runtime.staticCompositionLocalOf<androidx.compose.runtime.MutableState<PickerContent?>> {
+    error("Contact picker requires the activity host")
+}
+
+@Composable
+private fun ContactPickerHost(content: PickerContent) {
+    val layer = remember { mutableStateOf<PickerContent?>(null) }
+    CompositionLocalProvider(LocalPickerLayer provides layer) {
+        Box(Modifier.fillMaxSize()) {
+            Box(if (layer.value == null) Modifier.fillMaxSize() else Modifier.fillMaxSize().clearAndSetSemantics {}) {
+                content()
+            }
+            layer.value?.invoke()
+        }
+    }
+}
+
+@Composable
+private fun ActivityContactPicker(onBack: () -> Unit, content: PickerContent) {
+    val layer = LocalPickerLayer.current
+    val latestContent by rememberUpdatedState(content)
+    val latestBack by rememberUpdatedState(onBack)
+    DisposableEffect(layer) {
+        val picker: PickerContent = {
+            BackHandler { latestBack() }
+            Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
+                latestContent()
+            }
+        }
+        layer.value = picker
+        onDispose { if (layer.value === picker) layer.value = null }
+    }
+}
+
 @Composable
 private fun ContactPickerLayout(
     title: String, subtitle: String, onBack: () -> Unit,
@@ -9149,10 +9188,7 @@ private fun AudiencePickerDialog(
         query.isBlank() || it.name.contains(query, true) || it.chatName.contains(query, true) ||
             it.verifiedName.contains(query, true) || it.jid.substringBefore('@').contains(query)
     }
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-    ) {
+    ActivityContactPicker(onDismiss) {
         Box(
             Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
                 .navigationBarsPadding(),
@@ -16169,7 +16205,6 @@ private fun FullScreenContactPicker(
     val recentFiltered = remember(filtered) { filtered.filter { it.third } }
     val otherFiltered = remember(filtered) { filtered.filter { !it.third } }
 
-    BackHandler { onBack() }
     Box(
         Modifier.fillMaxSize().zIndex(120f).background(MaterialTheme.colorScheme.background)
             .navigationBarsPadding()
@@ -16280,21 +16315,23 @@ private fun AudienceSheet(contacts: List<DeviceContact>, dpCache: MutableMap<Str
         val mode = fullPickerMode!!
         val pickerTitle = if (mode == "except") "Hide status from…" else "Only share with…"
         val pickerAccent = if (mode == "except") AYX_RED else AYX_GREEN
-        FullScreenContactPicker(
-            title = pickerTitle,
-            subtitle = if (mode == "except") "0 contacts excluded" else "0 contacts",
-            contacts = contacts,
-            dpCache = dpCache,
-            initialSelected = sel,
-            accentColor = pickerAccent,
-            onBack = { fullPickerMode = null },
-            onDone = { picked ->
-                aud = mode
-                sel = picked
-                fullPickerMode = null
-                onDone(mode, picked)
-            },
-        )
+        ActivityContactPicker(onBack = { fullPickerMode = null }) {
+            FullScreenContactPicker(
+                title = pickerTitle,
+                subtitle = if (mode == "except") "0 contacts excluded" else "0 contacts",
+                contacts = contacts,
+                dpCache = dpCache,
+                initialSelected = sel,
+                accentColor = pickerAccent,
+                onBack = { fullPickerMode = null },
+                onDone = { picked ->
+                    aud = mode
+                    sel = picked
+                    fullPickerMode = null
+                    onDone(mode, picked)
+                },
+            )
+        }
         return
     }
 
