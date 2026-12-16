@@ -8498,6 +8498,8 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
         SettingsSearchEntry("general", "Single tick mode", "General · Everyone sees only one tick", "single tick one tick delivered read receipt", Icons.Filled.Done, Color(0xFF4DD0C4), highlight = "Single tick mode"),
         SettingsSearchEntry("general", "Always online", "General · Stay online all the time", "always online presence", Icons.Filled.Bolt, CAT_GENERAL, highlight = "Always online"),
         SettingsSearchEntry("general", "Always online for", "General · Who can see you online", "always online for selected people show online hide", Icons.Filled.Bolt, CAT_GENERAL, highlight = "Always online for"),
+        SettingsSearchEntry("general", "Freeze for", "General · Who your last seen stays frozen for", "freeze for selected people last seen hide", Icons.Filled.CloudOff, Color(0xFFFF7EB6), highlight = "Freeze for"),
+        SettingsSearchEntry("general", "Single tick for", "General · Who sees only one tick", "single tick for selected people one tick delivered read", Icons.Filled.Done, Color(0xFF4DD0C4), highlight = "Single tick for"),
         SettingsSearchEntry("general", "Hide status view", "General · View status without showing seen", "hide status view seen", Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), highlight = "Hide status view"),
         SettingsSearchEntry("general", "Auto-read messages", "General · Mark messages read automatically", "auto read blue tick", Icons.Filled.DoneAll, CAT_WALLPAPER, highlight = "Auto-read messages"),
         SettingsSearchEntry("general", "Run in background", "General · Auto-restart gateway after reboot", "background battery restart gateway", Icons.Filled.CloudOff, CAT_AI, highlight = "Run in background"),
@@ -9646,12 +9648,36 @@ private fun StorageRow(icon: androidx.compose.ui.graphics.vector.ImageVector, ti
 }
 
 // tappable settings row (opens something) — same look as SettingRow but with a chevron
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ActionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, title: String, desc: String?, onClick: () -> Unit) {
     val rowSrc = remember { MutableInteractionSource() }
+    // Settings-search jump highlight, same as SettingRow. Prefix match
+    // because audience rows carry a dynamic suffix ("Freeze for
+    // everyone" / "Freeze for 3 selected") while search keys the base.
+    val highlightKey = SettingsSearchHighlight.key
+    val highlighted = highlightKey != null && (title == highlightKey ||
+        (title.startsWith("$highlightKey ") && title.removePrefix("$highlightKey ")
+            .let { it == "everyone" || it.matches(Regex("\\d+ selected")) }))
+    val bringIntoView = remember { BringIntoViewRequester() }
+    LaunchedEffect(highlighted) {
+        if (highlighted) {
+            delay(180L)
+            runCatching { bringIntoView.bringIntoView() }
+            delay(3200L)
+            if (SettingsSearchHighlight.key == highlightKey) SettingsSearchHighlight.key = null
+        }
+    }
     Row(
         Modifier.fillMaxWidth()
+            .bringIntoViewRequester(bringIntoView)
             .clip(uiShapeFor(14))
+            .then(
+                if (highlighted) Modifier
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
+                    .border(1.5.dp, MaterialTheme.colorScheme.primary, uiShapeFor(14))
+                else Modifier,
+            )
             .ayxPress(rowSrc, 0.985f)
             .clickable(interactionSource = rowSrc, indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick)
             .padding(horizontal = 8.dp, vertical = 10.dp),
