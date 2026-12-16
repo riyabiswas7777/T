@@ -4546,7 +4546,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 targetState = "$screen|$settingsPage|$linkState",
                 instantWhenTarget = { it.startsWith("chats|") },
                 instantWhen = { from, to ->
-                    (from.startsWith("settings|") && to.startsWith("settings|")) ||
+                    // Settings se juda KOI bhi switch instant hai
+                    // (user: setting me kuch bhi open karo, blinking
+                    // mat karo). Settings home pager ke andar hai, isliye
+                    // row tap chats| -> settings| jaata tha aur zoom/fade
+                    // dono heavy screens ko ek saath compose karke
+                    // overlap/ghost dikhata tha. Ab ek saaf swap hai.
+                    from.startsWith("settings|") || to.startsWith("settings|") ||
                         // Search-result tap opens the page instantly:
                         // animating composed Home pager + settings blur
                         // capture together = lag/delay on open.
@@ -5234,7 +5240,7 @@ private fun ProfilePhotoViewer(jid: String, name: String, onDownload: () -> Unit
     }
     var closeAction by remember { mutableStateOf<() -> Unit>({ onClose() }) }
     Dialog(onDismissRequest = { closeAction() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-      ViewerZoomBlur(onExitFinished = onClose) { requestClose ->
+      ViewerZoomBlur(onExitFinished = onClose) { requestClose, _ ->
         SideEffect { closeAction = requestClose }
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.96f))) {
             // v144: tapping the photo no longer closes the viewer — close
@@ -7740,45 +7746,65 @@ private fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false, au
 }
 
 /**
- * Photo/media viewer open-close effect (user order, video 2 jaisa):
- * zoom in on open, zoom out on close, with motion blur that peaks
- * while the scale is moving and clears as it settles. Content gets a
- * requestClose that plays the zoom-out first, then really closes.
- * Android 12+ RenderEffect blur; below that zoom+fade only.
+ * Photo/media viewer open-close effect (user order: image open and
+ * back smooth, motion blur ke saath, lag nahi).
+ *
+ * Root causes of the old lag/ghost, fixed here:
+ * 1. The whole viewer (black bg included) faded in from alpha 0.35,
+ *    so the chat showed THROUGH it the whole transition — the double
+ *    ghost image in the user's video. Now an opaque black backdrop
+ *    fades in fast on its own layer and the content stays opaque.
+ * 2. A full-screen BlurEffect (radius up to 16) re-rendered every
+ *    frame over the pager with neighbouring full-res pages composed.
+ *    Radius is capped at 10 and the pager composes only the current
+ *    page until the enter animation settles.
+ * 3. Full-res fetch+decode started on the animation's first frame
+ *    and competed with it. Content receives [settled]; heavy loads
+ *    wait for it, the thumb shows meanwhile.
+ * Android 12+ RenderEffect blur; below that zoom only.
  */
 @Composable
 private fun ViewerZoomBlur(
     onExitFinished: () -> Unit,
-    content: @Composable (requestClose: () -> Unit) -> Unit,
+    content: @Composable (requestClose: () -> Unit, settled: Boolean) -> Unit,
 ) {
     val reduced = LookFeelStore.disableAnimations.value
     val progress = remember { Animatable(if (reduced) 1f else 0f) }
     val scope = rememberCoroutineScope()
     var closing by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        if (!reduced) progress.animateTo(1f, tween(300, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+        if (!reduced) progress.animateTo(1f, tween(260, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
     }
     val requestClose: () -> Unit = {
         if (!closing) {
             closing = true
             if (reduced) onExitFinished()
             else scope.launch {
-                progress.animateTo(0f, tween(240, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+                progress.animateTo(0f, tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
                 onExitFinished()
             }
         }
     }
-    Box(
-        Modifier.fillMaxSize().zIndex(100f).graphicsLayer {
-            val p = progress.value
-            val sc = 0.84f + 0.16f * p
-            scaleX = sc; scaleY = sc
-            alpha = 0.35f + 0.65f * p
-            val r = (1f - p) * 16f
-            renderEffect = if (Build.VERSION.SDK_INT >= 31 && r > 0.5f)
-                BlurEffect(r, r, TileMode.Clamp) else null
-        }
-    ) { content(requestClose) }
+    val settled = progress.value >= 0.999f && !closing
+    Box(Modifier.fillMaxSize().zIndex(100f)) {
+        // Opaque backdrop, own layer: covers the chat immediately so
+        // nothing ghosts through; only its alpha animates.
+        Box(
+            Modifier.fillMaxSize().graphicsLayer {
+                alpha = (progress.value * 2.2f).coerceIn(0f, 1f)
+            }.background(Color.Black)
+        )
+        Box(
+            Modifier.fillMaxSize().graphicsLayer {
+                val p = progress.value
+                val sc = 0.90f + 0.10f * p
+                scaleX = sc; scaleY = sc
+                val r = (1f - p) * 10f
+                renderEffect = if (Build.VERSION.SDK_INT >= 31 && r > 0.5f)
+                    BlurEffect(r, r, TileMode.Clamp) else null
+            }
+        ) { content(requestClose, settled) }
+    }
 }
 
 // K: full-screen viewers are drawn as an overlay INSIDE the (edge-to-edge) activity window instead of a Dialog.
@@ -8554,7 +8580,7 @@ private fun SettingsHome(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item(key = "hdr") {
-            Row(Modifier.ayxAppear(risePx = 14f).fillMaxWidth().padding(start = 8.dp, top = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(72.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
                     AyxIcon(Icons.Filled.Settings, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
                 }
@@ -8566,11 +8592,11 @@ private fun SettingsHome(
             }
         }
         item(key = "status") {
-            Box(Modifier.ayxAppear(risePx = 16f)) { StatusCard(status) }
+            Box { StatusCard(status) }
         }
         item(key = "rows") {
             Spacer(Modifier.height(2.dp))
-            StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.ayxAppear(risePx = 18f).fillMaxWidth()) {
+            StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(vertical = 4.dp, horizontal = 12.dp)) {
                     SettingsHomeRow(Icons.Filled.Tune, CAT_GENERAL, "General", "Online, privacy and messages") { onOpen("general") }
                     UiDivider()
@@ -8770,7 +8796,6 @@ internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() ->
     // One edit here upgrades every settings page at once.
     val compact = LookFeelStore.compactMode.value
     Column(
-        modifier = Modifier.ayxAppear(risePx = 16f),
         verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 6.dp),
     ) {
         Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
@@ -9311,10 +9336,10 @@ private fun AudiencePickerDialog(
         if (fresh.isNotEmpty()) { chats = fresh; audienceChatsCache = fresh }
         chatsLoaded = true
     }
-    // Same-style guide dialog the first time each audience picker opens.
-    val guideCtx = LocalContext.current
-    val guidePrefs = remember { guideCtx.getSharedPreferences("ayx_audience_guides", Context.MODE_PRIVATE) }
-    var showGuide by remember { mutableStateOf(!guidePrefs.getBoolean(guideKey, false)) }
+    // Same-style guide dialog ALWAYS shows when the picker opens
+    // (user order: setting ON karke open kare to by default show ho,
+    // har baar — pehli-baar-wali condition nahi).
+    var showGuide by remember { mutableStateOf(true) }
     val shown = chats.filter {
         query.isBlank() || it.name.contains(query, true) || it.chatName.contains(query, true) ||
             it.verifiedName.contains(query, true) || it.jid.substringBefore('@').contains(query)
@@ -9416,10 +9441,7 @@ private fun AudiencePickerDialog(
         color = guideColor,
         title = title,
         lines = guideLines,
-        onDismiss = {
-            guidePrefs.edit().putBoolean(guideKey, true).apply()
-            showGuide = false
-        },
+        onDismiss = { showGuide = false },
     )
 }
 
@@ -16730,15 +16752,18 @@ private fun MediaPagerViewer(
     // Capped: a long swipe session must not pile up bitmaps.
     val imgCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
     val curMsg = mediaList.getOrNull(pager.currentPage)
-    ViewerZoomBlur(onExitFinished = onClose) { requestClose ->
+    ViewerZoomBlur(onExitFinished = onClose) { requestClose, settled ->
     BackHandler { requestClose() }
     Box(Modifier.fullscreenOverlay()) {
-        HorizontalPager(state = pager, beyondViewportPageCount = 1, modifier = Modifier.fillMaxSize()) { pg ->
+        // Animation ke dauraan sirf current page compose hota hai —
+        // padosi full-res pages ka composition/blur enter-exit ko
+        // lag nahi karta. Settle hote hi swipe ke liye 1 page ready.
+        HorizontalPager(state = pager, beyondViewportPageCount = if (settled) 1 else 0, modifier = Modifier.fillMaxSize()) { pg ->
             val msg = mediaList[pg]
             if (msg.mediaType == "video") {
                 PagerVideoPage(msg = msg, isCurrent = pg == pager.currentPage)
             } else {
-                PagerImagePage(msg = msg, imgCache = imgCache)
+                PagerImagePage(msg = msg, imgCache = imgCache, loadFull = settled)
             }
         }
         ViewerTopBar(
@@ -16756,12 +16781,15 @@ private fun MediaPagerViewer(
 
 /** One image page: thumb (or spinner) immediately, full-res swapped in when loaded. */
 @Composable
-private fun PagerImagePage(msg: GatewayClient.Msg, imgCache: MutableMap<String, ImageBitmap?>) {
+private fun PagerImagePage(msg: GatewayClient.Msg, imgCache: MutableMap<String, ImageBitmap?>, loadFull: Boolean = true) {
     val key = msg.id ?: "${msg.chat}:${msg.ts}:${msg.mediaName}"
     val zoom = remember(key) { ViewerZoom() }
     val thumb = remember(key) { decodeThumb(msg.thumb) }
     val full = imgCache[key]
-    LaunchedEffect(key) {
+    // Full-res fetch+decode enter animation settle hone ke baad hi —
+    // pehle frame se compete karke open ko lag nahi karta.
+    LaunchedEffect(key, loadFull) {
+        if (!loadFull) return@LaunchedEffect
         if (!imgCache.containsKey(key) && msg.mediaName != null) {
             val bytes = GatewayClient.mediaBytes(msg.mediaName)
             val bmp = bytes?.let { withContext(Dispatchers.Default) { MediaTools.decodeDisplayBitmap(it, 2048)?.asImageBitmap() } }
