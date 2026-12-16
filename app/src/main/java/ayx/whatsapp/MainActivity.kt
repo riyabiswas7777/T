@@ -9059,44 +9059,64 @@ private fun ContactPickerLayout(
     content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit,
 ) {
     val backdrop = rememberAyxChromeBackdropState()
+    val statusInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val reduced = LookFeelStore.disableAnimations.value || AyxMotion.isReducedMotion(LocalContext.current)
     val background = MaterialTheme.colorScheme.background
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.fillMaxSize().ayxEdgeBlurs(
-                topStripHeight = 78.dp, topCenterFromTop = 30.dp,
+                topStripHeight = statusInset + 78.dp, topCenterFromTop = statusInset + 30.dp,
                 topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
                 topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
                 backdropState = backdrop, backdropBackground = background,
                 backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 || ChatStyle.roundedBoxBlurDp.value > 0,
             ),
-            contentPadding = PaddingValues(top = 64.dp, bottom = 88.dp),
+            contentPadding = PaddingValues(top = statusInset + 64.dp, bottom = 88.dp),
             content = content,
         )
         CompositionLocalProvider(LocalAyxChromeBackdrop provides backdrop) {
             AyxFloatingHeader(
-                applyInsets = false,
+                homeChrome = true,
                 leading = { AyxGlassCircle(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 center = {
-                    if (searchOpen) {
-                        androidx.compose.foundation.text.BasicTextField(
-                            value = query, onValueChange = onQuery, singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                            decorationBox = { field -> Box {
-                                if (query.isEmpty()) Text(searchHint, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                field()
-                            } },
-                        )
-                    } else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(subtitle, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    AnimatedContent(
+                        targetState = searchOpen,
+                        contentAlignment = Alignment.Center,
+                        transitionSpec = {
+                            if (reduced) EnterTransition.None togetherWith ExitTransition.None
+                            else (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.92f)) togetherWith fadeOut(tween(150))
+                        },
+                        label = "pickerHeaderSearch",
+                    ) { inSearch ->
+                        if (inSearch) {
+                            val focus = remember { FocusRequester() }
+                            LaunchedEffect(Unit) { focus.requestFocus() }
+                            androidx.compose.foundation.text.BasicTextField(
+                                value = query, onValueChange = onQuery, singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).focusRequester(focus),
+                                decorationBox = { field -> Box {
+                                    if (query.isEmpty()) Text(searchHint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    field()
+                                } },
+                            )
+                        } else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(subtitle, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 },
                 trailing = {
                     AyxGlassCircle(onClick = onSearch) {
                         AyxIcon(if (searchOpen) Icons.Filled.Close else Icons.Filled.Search, if (searchOpen) "Close search" else "Search")
                     }
-                    if (!searchOpen) AyxGlassCircle(onClick = onSelectAll) { AyxIcon(Icons.Filled.Checklist, "Select all") }
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = !searchOpen,
+                        enter = if (reduced) EnterTransition.None else androidx.compose.animation.expandHorizontally(tween(220)) + fadeIn(),
+                        exit = if (reduced) ExitTransition.None else androidx.compose.animation.shrinkHorizontally(tween(220)) + fadeOut(),
+                    ) {
+                        AyxGlassCircle(onClick = onSelectAll) { AyxIcon(Icons.Filled.Checklist, "Select all") }
+                    }
                 },
             )
         }
@@ -9135,7 +9155,7 @@ private fun AudiencePickerDialog(
     ) {
         Box(
             Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
-                .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars)),
+                .navigationBarsPadding(),
         ) {
             ContactPickerLayout(
                 title = title, subtitle = if (all) allLabel else "${picked.size} selected", onBack = onDismiss,
@@ -16152,7 +16172,7 @@ private fun FullScreenContactPicker(
     BackHandler { onBack() }
     Box(
         Modifier.fillMaxSize().zIndex(120f).background(MaterialTheme.colorScheme.background)
-            .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.navigationBars))
+            .navigationBarsPadding()
             .pointerInput(Unit) { detectTapGestures { } }
     ) {
         ContactPickerLayout(
