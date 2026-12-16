@@ -8468,7 +8468,7 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
         } else {
             Column(
                 Modifier.fillMaxSize().verticalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, top = topInset, bottom = 8.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = maxOf(topInset, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp), bottom = 8.dp),
             ) {
                 StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(vertical = 4.dp, horizontal = 12.dp)) {
@@ -8496,7 +8496,7 @@ private fun SettingsHome(
         state = settingsListState,
         modifier = Modifier.fillMaxSize().clipToBounds().motionBlur(settingsListState),
         contentPadding = PaddingValues(
-            top = contentPadding.calculateTopPadding() + 4.dp,
+            top = maxOf(contentPadding.calculateTopPadding(), WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 80.dp) + 4.dp,
             bottom = contentPadding.calculateBottomPadding().coerceAtLeast(16.dp),
             start = 16.dp,
             end = 16.dp,
@@ -8700,10 +8700,14 @@ private fun SettingsSubPage(topInset: Dp = 0.dp, content: @Composable ColumnScop
     // title + the single back arrow are provided by the top app bar;
     // content scrolls under the glass header like Home, topInset keeps
     // the first item clear of the pill at rest.
+    // Header clearance pakki: floating glass pill status bar ke neeche
+    // 8dp + 44dp pill + 8dp = status+60dp tak jaati hai (Home jaisi hi).
+    // topInset kabhi isse chhota aa jaye (insets consumed) to bhi pehla
+    // card pill ke peeche overlap nahi hoga; scroll par content pill ke
+    // neeche blur hoke guzrega, Home chat list jaisa hi.
+    val headerClear = maxOf(topInset, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 60.dp)
     Column(Modifier.fillMaxSize().clipToBounds().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        // Header pill ke neeche se content start ho — Classic navi me
-        // pehla card pill ke peeche overlap/cut ho raha tha.
-        Spacer(Modifier.height(topInset + 20.dp))
+        Spacer(Modifier.height(headerClear + 20.dp))
         content()
         Spacer(Modifier.height(20.dp))
     }
@@ -9124,36 +9128,48 @@ private fun AudiencePickerDialog(
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-                // Everyone / Only selected people
-                Row(
-                    Modifier.fillMaxWidth().clickable { all = true }
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                // Radio options + contact list EK hi LazyColumn me:
+                // pehle radio section fixed tha aur list uske neeche alag
+                // scroll hoti thi, isliye pehli row divider ke neeche
+                // clipped/cut dikhti thi aur "Recent chats" header scroll
+                // me gayab ho jata tha. Ab poora page ek smooth scroll hai,
+                // Hide-status picker jaisa; rows pe stable key (jid) hai.
+                LazyColumn(
+                    Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 88.dp),
                 ) {
-                    RadioButton(selected = all, onClick = { all = true })
-                    Spacer(Modifier.width(6.dp))
-                    Text(allLabel, style = MaterialTheme.typography.bodyLarge)
-                }
-                Row(
-                    Modifier.fillMaxWidth().clickable { all = false }
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RadioButton(selected = !all, onClick = { all = false })
-                    Spacer(Modifier.width(6.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(selectedLabel, style = MaterialTheme.typography.bodyLarge)
-                        if (!all) Text(
-                            "${picked.size} selected",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = accentColor,
-                        )
+                    item(key = "opt-all") {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { all = true }
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = all, onClick = { all = true })
+                            Spacer(Modifier.width(6.dp))
+                            Text(allLabel, style = MaterialTheme.typography.bodyLarge)
+                        }
                     }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f))
-                if (!all) {
-                    LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = 88.dp)) {
-                        item {
+                    item(key = "opt-selected") {
+                        Row(
+                            Modifier.fillMaxWidth().clickable { all = false }
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            RadioButton(selected = !all, onClick = { all = false })
+                            Spacer(Modifier.width(6.dp))
+                            // Selected count sirf top-bar subtitle me hai;
+                            // yahan duplicate red line nahi.
+                            Text(selectedLabel, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                    if (!all) {
+                        item(key = "divider") {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                        }
+                        item(key = "recent-header") {
                             Text(
                                 "Recent chats",
                                 style = MaterialTheme.typography.labelMedium,
@@ -9162,7 +9178,7 @@ private fun AudiencePickerDialog(
                             )
                         }
                         if (shown.isEmpty()) {
-                            item {
+                            item(key = "empty") {
                                 Text(
                                     "No chats found",
                                     style = MaterialTheme.typography.bodyMedium,
@@ -9171,7 +9187,7 @@ private fun AudiencePickerDialog(
                                 )
                             }
                         }
-                        itemsIndexed(shown) { _, c ->
+                        itemsIndexed(shown, key = { _, c -> c.jid }) { _, c ->
                             val label = c.name.ifBlank { c.chatName }
                                 .ifBlank { c.verifiedName }
                                 .ifBlank { c.jid.substringBefore('@') }
@@ -9204,8 +9220,6 @@ private fun AudiencePickerDialog(
                             }
                         }
                     }
-                } else {
-                    Spacer(Modifier.weight(1f))
                 }
             }
             FloatingActionButton(
