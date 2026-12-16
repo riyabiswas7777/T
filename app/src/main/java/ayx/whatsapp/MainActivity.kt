@@ -4657,7 +4657,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             // backdrop instead (its own Home-style top
                             // strip + pill frost); frozen here so the
                             // two recorders never fight.
-                            freezeCapture = settingsSearchMode,
+                            freezeCapture = settingsSearchMode || screen != "settings",
                         ),
                     ) {
                     Box(Modifier.fillMaxSize().padding(bottom = pad.calculateBottomPadding())) {
@@ -4771,7 +4771,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             // synchronously, not via LaunchedEffect) and
                             // through the Back slide: last recorded
                             // layers draw as-is, identical pixels.
-                            freezeCapture = homeCaptureFrozen || openChat != null || settingsSearchMode,
+                            freezeCapture = homeCaptureFrozen || openChat != null || settingsSearchMode || screen == "settings",
                         ),
                     ) {
                     ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
@@ -8422,6 +8422,7 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
         SettingsSearchEntry("general", "Freeze last seen", "General · Your last seen stays frozen, never show online", "freeze last seen offline hide", Icons.Filled.CloudOff, Color(0xFFFF7EB6), highlight = "Freeze last seen"),
         SettingsSearchEntry("general", "Single tick mode", "General · Everyone sees only one tick", "single tick one tick delivered read receipt", Icons.Filled.Done, Color(0xFF4DD0C4), highlight = "Single tick mode"),
         SettingsSearchEntry("general", "Always online", "General · Stay online all the time", "always online presence", Icons.Filled.Bolt, CAT_GENERAL, highlight = "Always online"),
+        SettingsSearchEntry("general", "Always online for", "General · Who can see you online", "always online for selected people show online hide", Icons.Filled.Bolt, CAT_GENERAL, highlight = "Always online for"),
         SettingsSearchEntry("general", "Hide status view", "General · View status without showing seen", "hide status view seen", Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), highlight = "Hide status view"),
         SettingsSearchEntry("general", "Auto-read messages", "General · Mark messages read automatically", "auto read blue tick", Icons.Filled.DoneAll, CAT_WALLPAPER, highlight = "Auto-read messages"),
         SettingsSearchEntry("general", "Run in background", "General · Auto-restart gateway after reboot", "background battery restart gateway", Icons.Filled.CloudOff, CAT_AI, highlight = "Run in background"),
@@ -9093,7 +9094,7 @@ private fun AudiencePickerDialog(
                     IconButton(onClick = onDismiss) {
                         AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
                     }
-                    if (searchOpen && !all) {
+                    if (searchOpen) {
                         OutlinedTextField(
                             query,
                             { query = it },
@@ -9114,11 +9115,12 @@ private fun AudiencePickerDialog(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        if (!all) {
+                        run {
                             IconButton(onClick = { searchOpen = true }) {
                                 AyxIcon(Icons.Filled.Search, "search")
                             }
                             IconButton(onClick = {
+                                all = false
                                 val shownJids = shown.map { it.jid }.toSet()
                                 picked = if (shownJids.isNotEmpty() && shownJids.all { it in picked }) picked - shownJids else picked + shownJids
                             }) {
@@ -9144,7 +9146,7 @@ private fun AudiencePickerDialog(
                                 .padding(horizontal = 16.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            RadioButton(selected = all, onClick = { all = true })
+                            RadioButton(selected = all, onClick = { all = true }, colors = RadioButtonDefaults.colors(selectedColor = accentColor))
                             Spacer(Modifier.width(6.dp))
                             Text(allLabel, style = MaterialTheme.typography.bodyLarge)
                         }
@@ -9155,14 +9157,14 @@ private fun AudiencePickerDialog(
                                 .padding(horizontal = 16.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            RadioButton(selected = !all, onClick = { all = false })
+                            RadioButton(selected = !all, onClick = { all = false }, colors = RadioButtonDefaults.colors(selectedColor = accentColor))
                             Spacer(Modifier.width(6.dp))
                             // Selected count sirf top-bar subtitle me hai;
                             // yahan duplicate red line nahi.
                             Text(selectedLabel, style = MaterialTheme.typography.bodyLarge)
                         }
                     }
-                    if (!all) {
+                    run {
                         item(key = "divider") {
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
@@ -9194,7 +9196,7 @@ private fun AudiencePickerDialog(
                             val isSel = c.jid in picked
                             Row(
                                 Modifier.fillMaxWidth()
-                                    .clickable { picked = if (isSel) picked - c.jid else picked + c.jid }
+                                    .clickable { all = false; picked = if (isSel) picked - c.jid else picked + c.jid }
                                     .padding(horizontal = 16.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -9254,6 +9256,24 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
     }
     SettingsGroup("Online & Privacy") {
         SettingRow(Icons.Filled.Bolt, CAT_GENERAL, "Always online", "Keep showing online", settings.alwaysOnline) { onToggle(JSONObject().put("alwaysOnline", it)) }
+        // Always online audience (separate, Freeze/Single-tick jaisa):
+        // kisko online show karna hai, kisko nahi. Everyone = purana
+        // behaviour; selected = online sirf unhi ko dikhega.
+        var showAlwaysOnlineFor by remember { mutableStateOf(false) }
+        ActionRow(Icons.Filled.Bolt, CAT_GENERAL, "Always online for", if (settings.alwaysOnlineAll) "Everyone" else "${settings.alwaysOnlineJids.size} selected") { showAlwaysOnlineFor = true }
+        if (showAlwaysOnlineFor) AudiencePickerDialog(
+            title = "Always online for",
+            accentColor = AYX_RED,
+            allLabel = "Everyone",
+            selectedLabel = "Only selected people",
+            initialAll = settings.alwaysOnlineAll,
+            initialJids = settings.alwaysOnlineJids,
+            onDismiss = { showAlwaysOnlineFor = false },
+            onSave = { all, jids ->
+                showAlwaysOnlineFor = false
+                onToggle(JSONObject().put("alwaysOnlineAll", all).put("alwaysOnlineJids", org.json.JSONArray(jids)))
+            },
+        )
         var showFreezeGuide by remember { mutableStateOf(false) }
         SettingRow(Icons.Filled.CloudOff, Color(0xFFFF7EB6), "Freeze last seen", "Your last seen stays frozen and you never show online — everyone's last seen still shows to you", settings.stayOffline) {
             onToggle(JSONObject().put("stayOffline", it))
@@ -9290,7 +9310,7 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         if (showOneTickGuide) SingleTickGuideDialog { showOneTickGuide = false }
         if (settings.oneTickMode) {
             var showOneTickFor by remember { mutableStateOf(false) }
-            ActionRow(Icons.Filled.Done, Color(0xFF4DD0C4), "Single tick for", if (settings.oneTickAll) "Everyone" else "${settings.oneTickJids.size} selected — others get normal double tick") { showOneTickFor = true }
+            ActionRow(Icons.Filled.Done, Color(0xFF4DD0C4), "Single tick for", if (settings.oneTickAll) "Everyone" else "${settings.oneTickJids.size} selected") { showOneTickFor = true }
             if (showOneTickFor) AudiencePickerDialog(
                 title = "Single tick for",
                 accentColor = AYX_RED,

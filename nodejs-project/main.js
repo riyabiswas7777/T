@@ -181,6 +181,8 @@ let settings = {
   stayOffline: false,
   freezeAll: true,     // default sabke liye freeze; false = sirf freezeJids
   freezeJids: [],
+  alwaysOnlineAll: true, // default sabko online dikhe; false = sirf alwaysOnlineJids ko
+  alwaysOnlineJids: [],
   aiPresenceFlow: false, // appear offline; for each AI reply: mark read → go online + typing → reply → go offline
   aiExcludeJids: [],   // chats where NO auto-reply / AI reply is sent ("reply nothing to this person")
   aiReplyVoice: false, // transcribe incoming voice notes (Groq Whisper) then AI-reply
@@ -2463,24 +2465,46 @@ function remember(id, entry) {
 let isForeground = false
 let _freezePrivacyAt = 0
 function applyFreezePrivacy() {
-  // Per-contact freeze: WhatsApp last-seen privacy blacklist — sirf
-  // selected logo ko last seen nahi dikhta, baki sabko normal.
+  // Per-contact audience privacy (ek hi 'last' category dono use karte
+  // hain, isliye ek hi jagah decide hota hai):
+  //  - Freeze subset: last-seen blacklist — sirf selected logo ko last
+  //    seen nahi dikhta, baki sabko normal.
+  //  - Always-online subset: last-seen whitelist + online
+  //    'match_last_seen' — online sirf selected logo ko dikhta hai,
+  //    baki ko nahi (WhatsApp ka online privacy isi tarah scoped hota
+  //    hai; alag per-contact online list WhatsApp deta hi nahi).
+  // Freeze subset active ho to wahi jeet-ta hai (stayOffline me online
+  // broadcast hota hi nahi, whitelist ka matlab nahi banta).
   if (!sock || status.connection !== 'open') return
-  const subset = settings.stayOffline && settings.freezeAll === false &&
+  const freezeSubset = settings.stayOffline && settings.freezeAll === false &&
     Array.isArray(settings.freezeJids) && settings.freezeJids.length
-  if (!subset && !settings._freezePrivacySet) return
+  const onlineSubset = !freezeSubset && settings.alwaysOnline &&
+    settings.alwaysOnlineAll === false &&
+    Array.isArray(settings.alwaysOnlineJids) && settings.alwaysOnlineJids.length
+  if (!freezeSubset && !onlineSubset && !settings._freezePrivacySet && !settings._onlinePrivacySet) return
   const now = Date.now()
   if (now - _freezePrivacyAt < 5000) return
   _freezePrivacyAt = now
-  const cat = subset
-    ? { tag: 'category', attrs: { name: 'last', value: 'contact_blacklist' },
-        content: [{ tag: 'list', attrs: {}, content: settings.freezeJids.map(j => ({ tag: 'user', attrs: { jid: String(j) } })) }] }
-    : { tag: 'category', attrs: { name: 'last', value: 'all' } }
+  const cats = []
+  if (freezeSubset) {
+    cats.push({ tag: 'category', attrs: { name: 'last', value: 'contact_blacklist' },
+      content: [{ tag: 'list', attrs: {}, content: settings.freezeJids.map(j => ({ tag: 'user', attrs: { jid: String(j) } })) }] })
+    if (settings._onlinePrivacySet) cats.push({ tag: 'category', attrs: { name: 'online', value: 'all' } })
+  } else if (onlineSubset) {
+    cats.push({ tag: 'category', attrs: { name: 'last', value: 'contact_whitelist' },
+      content: [{ tag: 'list', attrs: {}, content: settings.alwaysOnlineJids.map(j => ({ tag: 'user', attrs: { jid: String(j) } })) }] })
+    cats.push({ tag: 'category', attrs: { name: 'online', value: 'match_last_seen' } })
+  } else {
+    cats.push({ tag: 'category', attrs: { name: 'last', value: 'all' } })
+    if (settings._onlinePrivacySet) cats.push({ tag: 'category', attrs: { name: 'online', value: 'all' } })
+  }
   const node = { tag: 'iq', attrs: { type: 'set', xmlns: 'privacy', to: 's.whatsapp.net' },
-    content: [{ tag: 'privacy', attrs: {}, content: [cat] }] }
+    content: [{ tag: 'privacy', attrs: {}, content: cats }] }
   sock.query(node, 10000).then(() => {
-    settings._freezePrivacySet = !!subset; saveSettings()
-  }).catch(e => log('freeze privacy err', e && e.message))
+    settings._freezePrivacySet = !!freezeSubset
+    settings._onlinePrivacySet = !!onlineSubset
+    saveSettings()
+  }).catch(e => log('audience privacy err', e && e.message))
 }
 function applyPresence() {
   if (presenceTimer) { clearInterval(presenceTimer); presenceTimer = null }
@@ -6211,6 +6235,9 @@ app.post('/settings', (req, res) => {
   if (Array.isArray(b.oneTickJids)) { settings.oneTickJids = b.oneTickJids.map(x => String(x)).filter(Boolean); syncOneTickFlag() }
   if (typeof b.freezeAll === 'boolean') settings.freezeAll = b.freezeAll
   if (Array.isArray(b.freezeJids)) settings.freezeJids = b.freezeJids.map(x => String(x)).filter(Boolean)
+  if (typeof b.alwaysOnlineAll === 'boolean') settings.alwaysOnlineAll = b.alwaysOnlineAll
+  if (Array.isArray(b.alwaysOnlineJids)) settings.alwaysOnlineJids = b.alwaysOnlineJids.map(x => String(x)).filter(Boolean)
+  _freezePrivacyAt = 0 // audience change turant apply ho, 5s throttle na roke
   const prevStayOffline = settings.stayOffline
   if (typeof b.stayOffline === 'boolean') settings.stayOffline = b.stayOffline
   if (typeof b.aiPresenceFlow === 'boolean') settings.aiPresenceFlow = b.aiPresenceFlow
