@@ -9102,17 +9102,30 @@ private fun ContactPickerLayout(
     val reduced = LookFeelStore.disableAnimations.value || AyxMotion.isReducedMotion(LocalContext.current)
     val background = MaterialTheme.colorScheme.background
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().ayxEdgeBlurs(
-                topStripHeight = statusInset + 78.dp, topCenterFromTop = statusInset + 30.dp,
+        // Exact Home/Settings/Search header-blur structure (user order:
+        // jo Home pe hai wahi har jagah, notification bar tak): the
+        // ayxEdgeBlurs recorder sits on a full-size Box wrapping the
+        // content — NOT on the LazyColumn itself — with the identical
+        // status-inset + 78dp strip, radius, gradient mask and opaque
+        // backdrop background as the Home box. The floating header
+        // below samples this same backdrop, so the pill/circles frost
+        // identically and the strip runs smooth through the status
+        // bar with no cutoff, line, glow or shadow.
+        Box(
+            Modifier.fillMaxSize().ayxEdgeBlurs(
+                topStripHeight = statusInset + 78.dp,
                 topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
                 topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
                 backdropState = backdrop, backdropBackground = background,
                 backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 || ChatStyle.roundedBoxBlurDp.value > 0,
             ),
-            contentPadding = PaddingValues(top = statusInset + 64.dp, bottom = 88.dp),
-            content = content,
-        )
+        ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = statusInset + 64.dp, bottom = 88.dp),
+                content = content,
+            )
+        }
         CompositionLocalProvider(LocalAyxChromeBackdrop provides backdrop) {
             AyxFloatingHeader(
                 homeChrome = true,
