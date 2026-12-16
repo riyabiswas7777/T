@@ -182,7 +182,7 @@ object GlassBubblesStore {
     )
 
     // Observable settings state
-    val incoming = mutableStateOf(true)
+    val incoming = mutableStateOf(false)
     val outgoing = mutableStateOf(false)
     val glassMode = mutableIntStateOf(2)
     val opacity = mutableIntStateOf(55)
@@ -212,7 +212,7 @@ object GlassBubblesStore {
         if (prefs != null) return
         val p = ctx.getSharedPreferences("glass_bubbles", Context.MODE_PRIVATE)
         prefs = p
-        incoming.value = p.getBoolean("incoming", true)
+        incoming.value = p.getBoolean("incoming", false)
         outgoing.value = p.getBoolean("outgoing", false)
         glassMode.intValue = p.getInt("glassMode", 2).coerceIn(0, 2)
         opacity.intValue = p.getInt("opacity", 55).coerceIn(1, 100)
@@ -308,7 +308,7 @@ object GlassBubblesStore {
     }
 
     fun resetDefaults() {
-        incoming.value = true
+        incoming.value = false
         outgoing.value = false
         glassMode.intValue = 2
         opacity.intValue = 55
@@ -333,7 +333,7 @@ object GlassBubblesStore {
         activePresetName.value = "Default"
         save {
             clear()
-            putBoolean("incoming", true)
+            putBoolean("incoming", false)
             putBoolean("outgoing", false)
             putInt("glassMode", 2)
             putInt("opacity", 55)
