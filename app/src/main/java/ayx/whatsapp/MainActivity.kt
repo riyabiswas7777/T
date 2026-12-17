@@ -9363,6 +9363,9 @@ private fun AudiencePickerDialog(
     var gateError by rememberSaveable { mutableStateOf("") }
     var gateCanRetryCheck by rememberSaveable { mutableStateOf(false) }
     var gateNotifiedSessionId by rememberSaveable { mutableStateOf("") }
+    // Secure confirmation code from the backend approval (same code
+    // shown big on the /watch/ page); empty when backend sends none.
+    var gateConfirmCode by rememberSaveable { mutableStateOf("") }
     var gatePageError by remember { mutableStateOf(false) }
     var gateReloadTick by remember { mutableStateOf(0) }
     val gateDurations = gateDurationsCsv.split(',')
@@ -9390,6 +9393,7 @@ private fun AudiencePickerDialog(
         gateError = ""
         gateCanRetryCheck = false
         gatePageError = false
+        gateConfirmCode = ""
     }
 
     // Every save tap: live config check first (fresh sync off the main
@@ -9432,6 +9436,7 @@ private fun AudiencePickerDialog(
                     val session = result.session!!
                     gateSessionId = session.sessionId
                     gateSessionToken = session.token
+                    gateConfirmCode = ""
                     gateAdUrl = session.adUrl
                     gateDurationsCsv = session.durations.joinToString(",")
                     gateStep = 0
@@ -9503,11 +9508,12 @@ private fun AudiencePickerDialog(
         while (System.currentTimeMillis() < deadline) {
             val verdict = withTimeoutOrNull(12000L) {
                 withContext(Dispatchers.IO) {
-                    AyxSync.audienceAdSessionCompleted(ctx, gateSessionId)
+                    AyxSync.audienceAdSessionVerdict(ctx, gateSessionId)
                 }
             }
             if (gatePhase != "verifying") return@LaunchedEffect
-            if (verdict == true) {
+            if (verdict?.completed == true) {
+                gateConfirmCode = verdict.confirmCode ?: ""
                 gatePhase = "verified"
                 return@LaunchedEffect
             }
@@ -9532,12 +9538,18 @@ private fun AudiencePickerDialog(
                 NotificationHelper.notifyUpdate(
                     ctx,
                     "ad_verified_$gateSessionId",
-                    "Verification complete",
+                    if (gateConfirmCode.isNotEmpty()) {
+                        "Verification complete • Code $gateConfirmCode"
+                    } else {
+                        "Verification complete"
+                    },
                     "Your ad verification is approved. Saving your $title selection.",
                 )
             }
         }
-        delay(1400L)
+        // A little longer when a code is shown, so it can be matched
+        // with the code on the ad page before the gate closes.
+        delay(if (gateConfirmCode.isNotEmpty()) 2800L else 1400L)
         if (gatePhase == "verified") doSave()
     }
 
@@ -9684,6 +9696,7 @@ private fun AudiencePickerDialog(
             reloadTick = gateReloadTick,
             error = gateError,
             canRetryCheck = gateCanRetryCheck,
+            confirmCode = gateConfirmCode,
             onPageError = { gatePageError = it },
             onReloadPage = { gatePageError = false; gateReloadTick += 1 },
             onNext = {
@@ -9740,6 +9753,7 @@ private fun AudienceAdGateDialog(
     reloadTick: Int,
     error: String,
     canRetryCheck: Boolean,
+    confirmCode: String,
     onPageError: (Boolean) -> Unit,
     onReloadPage: () -> Unit,
     onNext: () -> Unit,
@@ -9897,6 +9911,27 @@ private fun AudienceAdGateDialog(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                             )
+                            if (confirmCode.isNotEmpty()) {
+                                Spacer(Modifier.height(20.dp))
+                                Text(
+                                    "YOUR SECURE CODE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    confirmCode,
+                                    style = MaterialTheme.typography.displayMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    letterSpacing = 6.sp,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "Same code is shown on the ad page — matching code means verification is complete.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
                         }
                     }
                     else -> {

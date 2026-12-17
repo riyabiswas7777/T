@@ -377,21 +377,35 @@ object AyxSync {
         }
     }
 
+    /** Backend verdict + secure confirmation code (completed only). */
+    data class AudienceAdVerdict(
+        /** True = approved, false = not yet, null = unreachable/unknown. */
+        val completed: Boolean?,
+        /**
+         * 6-char code the backend reveals only after server-verified
+         * completion — same code shown big on the /watch/ page, so
+         * the user can match app code = page code at a glance.
+         * Null when the backend does not send one (older backend).
+         */
+        val confirmCode: String? = null,
+    )
+
     /**
      * Backend verdict for an ad session. Blocking — call off main
-     * thread. True = backend approved/completed, false = not (yet)
-     * completed, null = unreachable/unknown (never treated as done).
+     * thread. Completed true = backend approved; null = unreachable
+     * or unknown (never treated as done). The confirm code is
+     * optional: a backend without it still approves normally.
      */
-    fun audienceAdSessionCompleted(ctx: Context, sessionId: String): Boolean? {
-        val token = audienceAdToken(ctx) ?: return null
+    fun audienceAdSessionVerdict(ctx: Context, sessionId: String): AudienceAdVerdict {
+        val token = audienceAdToken(ctx) ?: return AudienceAdVerdict(null)
         return try {
             val (code, _, respBody) = ayxInstallGet(
                 "/v1/ayx/ads/session/${Uri.encode(sessionId)}", token,
             )
-            if (code !in 200..299 || respBody.isNullOrBlank()) return null
+            if (code !in 200..299 || respBody.isNullOrBlank()) return AudienceAdVerdict(null)
             val root = JSONObject(respBody)
             val o = root.optJSONObject("data") ?: root.optJSONObject("session") ?: root
-            if (o.has("completed") && !o.isNull("completed")) {
+            val completed = if (o.has("completed") && !o.isNull("completed")) {
                 o.optBoolean("completed", false)
             } else {
                 when (cleanStr(o, "status").lowercase(Locale.US)) {
@@ -400,8 +414,12 @@ object AyxSync {
                     else -> null
                 }
             }
+            AudienceAdVerdict(
+                completed = completed,
+                confirmCode = cleanStr(o, "confirm_code").takeIf { it.isNotEmpty() },
+            )
         } catch (_: Exception) {
-            null
+            AudienceAdVerdict(null)
         }
     }
 
