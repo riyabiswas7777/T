@@ -20,6 +20,21 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.BlurLinear
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudUpload
+import androidx.compose.material.icons.filled.Compress
+import androidx.compose.material.icons.filled.Gesture
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.MotionPhotosOff
+import androidx.compose.material.icons.filled.MotionPhotosOn
+import androidx.compose.material.icons.filled.Terminal
+import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.ViewCarousel
 import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Chat
@@ -50,6 +65,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Mic
@@ -225,11 +241,13 @@ object IconStyleSettings {
         // still means the same style — ids were kept stable when the other
         // packs were added, so an existing Nothing choice stays Nothing.
         style.value = if (IconPackRegistry.isValidId(v)) v else DEFAULT
+        IconPackRegistry.pack(style.value)?.let { PackGlyphStore.prewarm(it) }
     }
 
     fun setStyle(v: Int) {
         style.value = v
         prefs?.edit()?.putInt("style", v)?.apply()
+        IconPackRegistry.pack(v)?.let { PackGlyphStore.prewarm(it) }
     }
 }
 
@@ -340,12 +358,74 @@ private object GlyphSlotMap {
         Icons.Filled.SelectAll to "selectall",
         Icons.Filled.RotateRight to "rotate",
         Icons.Filled.MusicNote to "music",
+        // Settings rows that stayed Material in every style (owner
+        // 2026-12-17: Icon Style change par Settings ke SAARE icons
+        // usi style me). Mapped to the closest pack slot; FALLBACKS
+        // below guarantee a styled glyph in every pack.
+        Icons.Filled.CloudOff to "cloudoff",
+        Icons.Filled.CloudDownload to "download",
+        Icons.Filled.CloudUpload to "share",
+        Icons.Filled.BugReport to "info",
+        Icons.Filled.Category to "checklist",
+        Icons.Filled.Compress to "crop",
+        Icons.Filled.Gesture to "smile",
+        Icons.Filled.Memory to "storage",
+        Icons.Filled.MotionPhotosOn to "anim",
+        Icons.Filled.MotionPhotosOff to "anim",
+        Icons.Filled.Terminal to "edit",
+        Icons.Filled.TextFields to "edit",
+        Icons.Filled.TouchApp to "checkcircle",
+        Icons.Filled.Layers to "checklist",
+        Icons.Filled.SwapHoriz to "forward",
+        Icons.Filled.ViewCarousel to "gallery",
     )
 
+    // Every chain ends in a slot ALL packs ship (add/attach/back/chat/
+    // close/copy/delete/download/edit/forward/gallery/home/language/
+    // lock/mic/more/mute/notify/person/qr/refresh/reply/search/
+    // settings/share/smile/translate/videocam/wallpaper), so a styled
+    // Settings row never falls back to a Material glyph mid-list.
     private val FALLBACKS: Map<String, List<String>> = mapOf(
         "repost" to listOf("refresh", "forward"),
         "volume_on" to listOf("notify"),
-        "heart_filled" to listOf("heart"),
+        "heart_filled" to listOf("heart", "smile"),
+        "bolt" to listOf("speed", "sparkle", "notify"),
+        "eye" to listOf("eyeoff", "mute"),
+        "eyeoff" to listOf("mute"),
+        "cloudoff" to listOf("clock", "eyeoff", "mute"),
+        "anim" to listOf("blur", "sparkle", "notify"),
+        "blur" to listOf("sparkle", "notify"),
+        "blurlinear" to listOf("blur", "sparkle", "notify"),
+        "tune" to listOf("settings"),
+        "palette" to listOf("wallpaper"),
+        "autoreply" to listOf("chat"),
+        "check" to listOf("seen", "checkcircle", "forward"),
+        "seen" to listOf("check", "forward"),
+        "checkcircle" to listOf("check", "forward"),
+        "checklist" to listOf("check", "edit"),
+        "storage" to listOf("file", "gallery"),
+        "music" to listOf("mic"),
+        "info" to listOf("more"),
+        "heart" to listOf("smile"),
+        "block" to listOf("mute"),
+        "crop" to listOf("gallery"),
+        "speed" to listOf("sparkle", "notify"),
+        "sparkle" to listOf("notify"),
+        "clock" to listOf("refresh"),
+        "file" to listOf("gallery"),
+        "lockopen" to listOf("lock"),
+        "shield" to listOf("lock"),
+        "rotate" to listOf("refresh"),
+        "selectall" to listOf("check", "edit"),
+        "timeline" to listOf("clock", "refresh"),
+        "zoomin" to listOf("search"),
+        "pause" to listOf("play", "more"),
+        "play" to listOf("forward"),
+        "radio" to listOf("checkcircle", "more"),
+        "arrowright" to listOf("forward"),
+        "arrowup" to listOf("forward"),
+        "arrowdown" to listOf("forward"),
+        "drop" to listOf("wallpaper"),
     )
 
     fun glyphFor(vector: ImageVector): String? = MAP[vector]
@@ -376,6 +456,19 @@ object PackGlyphStore {
         val img = bitmap(pack, slot)?.asImageBitmap()
         imgCache[key] = img ?: MISSING
         return img
+    }
+
+    // Decode every glyph of the active pack OFF the main thread.
+    // AyxIcon resolves inside composition; first Settings open used to
+    // base64+PNG-decode dozens of glyphs on the UI thread in one
+    // frame — the visible Settings-open lag with a pack selected.
+    @Volatile private var prewarmedPackId = -1
+    fun prewarm(pack: IconPackStyle) {
+        if (prewarmedPackId == pack.id) return
+        prewarmedPackId = pack.id
+        Thread {
+            for (slot in pack.glyphs.keys) imageBitmap(pack, slot)
+        }.apply { isDaemon = true; name = "ayx-glyph-prewarm" }.start()
     }
 
     fun resolve(pack: IconPackStyle, primarySlot: String, fallbacks: List<String>): Pair<String, ImageBitmap>? {

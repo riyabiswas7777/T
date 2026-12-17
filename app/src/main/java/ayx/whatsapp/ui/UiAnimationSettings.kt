@@ -24,18 +24,25 @@ enum class BlurElement(val label: String) {
     BOTTOM_SHEET("Bottom Sheet");
 }
 
-/** Page-transition animation style. */
+/**
+ * Page-transition animation style.
+ *
+ * Owner order 2026-12-17: the selected Fade+Slide stays exactly as
+ * it is; every other old style is removed and replaced with new
+ * smooth iOS / Material-pattern transitions, implemented from
+ * scratch in AyxUiWiring (patterns only, no copied code). A saved
+ * value naming a removed style falls back to Fade+Slide on load.
+ */
 enum class AnimationStyle(val label: String, val subtitle: String) {
-    ZOOM("Zoom", "Zoom (in/out)"),
-    FADE("Fade", "Fade in/out"),
-    SLIDE("Slide", "Slide from right"),
-    SLIDE_UP("Slide Up", "Slide from bottom"),
-    SCALE("Scale", "Grow from center"),
     FADE_SLIDE("Fade+Slide", "Fade with slide-up"),
-    MD_FADE_SCALE("md · Fade + Scale", "Scale 0.8 to 1 + fade, 200ms"),
-    MD_SLIDE_BOTTOM("md · Slide Bottom", "Slide up 50% + fade, 200ms"),
-    MD_SLIDE_END("md · Slide End", "Slide in from right + fade, 200ms"),
-    MD_FRAGMENT("md · Fragment", "Fade 200ms + slide 250ms (40% in, 60% out)"),
+    IOS_PUSH("iOS Push", "Slide in from right, old page parallax out"),
+    IOS_SHEET("iOS Sheet", "Sheet rises from bottom, page scales back"),
+    MATERIAL_SHARED_X("Material Shared Axis X", "Slide + fade along horizontal axis"),
+    MATERIAL_SHARED_Y("Material Shared Axis Y", "Slide + fade along vertical axis"),
+    MATERIAL_FADE_THROUGH("Material Fade Through", "Fade out, then fade in with soft scale"),
+    MATERIAL_CONTAINER("Material Container", "Grow from center like a container opening"),
+    SPRING_POP("Spring Pop", "Springy scale pop with a soft bounce"),
+    ELASTIC_SLIDE("Elastic Slide", "Spring slide-up that settles gently"),
     NONE("None", "No animation");
 }
 

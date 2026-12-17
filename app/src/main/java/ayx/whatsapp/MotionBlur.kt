@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
@@ -17,7 +18,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
-import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.min
 
@@ -70,13 +70,19 @@ fun Modifier.motionBlur(state: LazyListState): Modifier {
     val active = Build.VERSION.SDK_INT >= 31 && MotionBlurSettings.enabled.value
 
     var target by remember(state) { mutableFloatStateOf(0f) }
-    // Radius chases the target fast while scrolling, eases out over
-    // 150ms when the target drops to 0 (scroll stopped).
+    // Smooth bina lag (owner 2026-12-17): while scrolling the radius
+    // SNAPS to the smoothed velocity — the old 60ms tween restarted
+    // every scroll frame, so the blur always chased stale values and
+    // stuttered. Only the stop decay eases out over 150ms.
     val radius by animateFloatAsState(
         targetValue = target,
-        animationSpec = tween(durationMillis = if (target == 0f) 150 else 60),
+        animationSpec = if (target == 0f) tween(durationMillis = 150) else snap(),
         label = "motionBlur",
     )
+    // One BlurEffect per quantized radius step, reused across frames:
+    // allocating a new RenderEffect every frame forced the GPU layer
+    // to rebuild its blur pipeline each scroll frame.
+    val effectCache = remember(state) { HashMap<Int, BlurEffect>() }
 
     LaunchedEffect(state, active) {
         if (!active) { target = 0f; return@LaunchedEffect }
@@ -91,13 +97,12 @@ fun Modifier.motionBlur(state: LazyListState): Modifier {
             )
         }.collect { (index, offset, scrolling) ->
             if (!scrolling) {
-                // Plugin behaviour: blur clears itself 150ms after the
-                // last scroll movement / on idle.
-                delay(150)
-                if (!state.isScrollInProgress) {
-                    smoothed = 0f
-                    target = 0f
-                }
+                // Clear immediately; the 150ms decay tween above is
+                // the visible fade-out. The old delay(150) BLOCKED
+                // this collector, so scroll frames queued up behind
+                // it and the blur jumped in stale steps.
+                smoothed = 0f
+                target = 0f
                 prevIndex = state.firstVisibleItemIndex
                 prevOffset = state.firstVisibleItemScrollOffset
                 return@collect
@@ -110,13 +115,19 @@ fun Modifier.motionBlur(state: LazyListState): Modifier {
             // velocity lerp 0.5, radius = min(velocity * 0.45, 24px).
             smoothed = smoothed * 0.5f + abs(delta.toFloat()) * 0.5f
             val r = min(smoothed * 0.45f, 24f)
-            target = if (r < 0.5f) 0f else r
+            // Quantize to 2px steps: sub-pixel radius churn only
+            // rebuilt the effect; 2px steps are visually identical.
+            val q = (r / 2f).toInt() * 2f
+            target = if (q < 2f) 0f else q
         }
     }
 
     return this.graphicsLayer {
         // Read inside the layer lambda: radius changes redraw the layer
-        // without recomposing the list.
-        renderEffect = if (radius > 0.5f) BlurEffect(0f, radius, TileMode.Clamp) else null
+        // without recomposing the list. Cached effect per step.
+        renderEffect = if (radius > 0.5f) {
+            val step = radius.toInt()
+            effectCache.getOrPut(step) { BlurEffect(0f, step.toFloat(), TileMode.Clamp) }
+        } else null
     }
 }

@@ -96,7 +96,10 @@ fun <T> AyxAnimatedScreen(
         targetState = targetState,
         transitionSpec = {
             val base = if (disabled || instantWhenTarget(targetState) || instantWhen(initialState, targetState)) EnterTransition.None togetherWith ExitTransition.None
-            else ayxTransitionFor(if (isChat) AnimationStyle.FADE else style)
+            // Chat switches stay fade-only (see doc above), independent
+            // of the chosen page style.
+            else if (isChat) fadeIn(tween(165, easing = AyxMotion.EaseOutStrong)) togetherWith fadeOut(tween(135))
+            else ayxTransitionFor(style)
             base.using(SizeTransform(clip = false) { _, _ -> snap() })
         },
         label = "ayxScreen",
@@ -142,31 +145,71 @@ internal fun StatusPageTransition(itemKey: Any, direction: Int, content: @Compos
     }
 }
 
-private fun ayxTransitionFor(style: AnimationStyle, backwards: Boolean = false): ContentTransform {
-    val enterMs = 185
-    val exitMs = 135
+/**
+ * Original smooth transitions (owner 2026-12-17): Fade+Slide is the
+ * kept original; the rest are iOS / Material-pattern transitions
+ * written from scratch — spring physics where the pattern is
+ * springy, strong ease-out curves elsewhere, short durations so
+ * nothing feels laggy. Also drives the Animation Style preview.
+ */
+internal fun ayxTransitionFor(style: AnimationStyle, backwards: Boolean = false): ContentTransform {
     val ease = AyxMotion.EaseOutStrong
+    val dir = if (backwards) -1 else 1
     return when (style) {
-        AnimationStyle.ZOOM, AnimationStyle.MD_FADE_SCALE ->
-            (scaleIn(tween(enterMs, easing = ease), initialScale = 0.93f) + fadeIn(tween(enterMs, easing = ease))) togetherWith
-                (scaleOut(tween(exitMs, easing = ease), targetScale = 0.96f) + fadeOut(tween(exitMs)))
-        AnimationStyle.FADE ->
-            fadeIn(tween(165, easing = ease)) togetherWith fadeOut(tween(exitMs))
-        AnimationStyle.SLIDE ->
-            (slideInHorizontally(tween(enterMs, easing = ease)) { ((if (backwards) -it else it) * 0.28f).toInt() } + fadeIn(tween(enterMs, easing = ease))) togetherWith
-                (slideOutHorizontally(tween(exitMs, easing = ease)) { (-it * 0.16f).toInt() } + fadeOut(tween(exitMs)))
-        AnimationStyle.SLIDE_UP, AnimationStyle.MD_SLIDE_BOTTOM ->
-            (slideInVertically(tween(enterMs, easing = ease)) { (it * 0.18f).toInt() } + fadeIn(tween(enterMs, easing = ease))) togetherWith
-                (slideOutVertically(tween(exitMs, easing = ease)) { (it * 0.14f).toInt() } + fadeOut(tween(exitMs)))
-        AnimationStyle.SCALE ->
-            (scaleIn(tween(enterMs, easing = ease), initialScale = 0.94f) + fadeIn(tween(enterMs, easing = ease))) togetherWith
-                (scaleOut(tween(exitMs, easing = ease), targetScale = 0.96f) + fadeOut(tween(exitMs)))
-        AnimationStyle.FADE_SLIDE, AnimationStyle.MD_FRAGMENT ->
-            (slideInVertically(tween(enterMs, easing = ease)) { (it * 0.14f).toInt() } + fadeIn(tween(enterMs, easing = ease))) togetherWith
-                (fadeOut(tween(exitMs)) + slideOutVertically(tween(exitMs, easing = ease)) { (it * 0.14f).toInt() })
-        AnimationStyle.MD_SLIDE_END ->
-            (slideInHorizontally(tween(enterMs, easing = ease)) { ((if (backwards) -it else it) * 0.25f).toInt() } + fadeIn(tween(enterMs, easing = ease))) togetherWith
-                (slideOutHorizontally(tween(exitMs, easing = ease)) { (-it * 0.14f).toInt() } + fadeOut(tween(exitMs)))
+        // Kept original, unchanged.
+        AnimationStyle.FADE_SLIDE ->
+            (slideInVertically(tween(185, easing = ease)) { (it * 0.14f).toInt() } + fadeIn(tween(185, easing = ease))) togetherWith
+                (fadeOut(tween(135)) + slideOutVertically(tween(135, easing = ease)) { (it * 0.14f).toInt() })
+        // iOS push: new page slides in from the right over the old,
+        // old page parallaxes left at 30% and dims.
+        AnimationStyle.IOS_PUSH ->
+            slideInHorizontally(tween(320, easing = ease)) { dir * it } togetherWith
+                (slideOutHorizontally(tween(320, easing = ease)) { -dir * (it * 0.30f).toInt() } +
+                    fadeOut(tween(320, easing = ease), targetAlpha = 0.55f))
+        // iOS sheet: new page rises from the bottom, old page scales
+        // back slightly and dims, like a presented sheet.
+        AnimationStyle.IOS_SHEET ->
+            (slideInVertically(tween(340, easing = ease)) { it } + fadeIn(tween(200, easing = ease))) togetherWith
+                (scaleOut(tween(340, easing = ease), targetScale = 0.92f) +
+                    fadeOut(tween(340, easing = ease), targetAlpha = 0.6f))
+        // Material shared axis X: both pages slide the same direction
+        // with a fade, incoming from the right.
+        AnimationStyle.MATERIAL_SHARED_X ->
+            (slideInHorizontally(tween(300, easing = ease)) { dir * (it * 0.22f).toInt() } +
+                fadeIn(tween(210, easing = ease))) togetherWith
+                (slideOutHorizontally(tween(300, easing = ease)) { -dir * (it * 0.22f).toInt() } +
+                    fadeOut(tween(150, easing = ease)))
+        // Material shared axis Y: same, vertical.
+        AnimationStyle.MATERIAL_SHARED_Y ->
+            (slideInVertically(tween(300, easing = ease)) { dir * (it * 0.16f).toInt() } +
+                fadeIn(tween(210, easing = ease))) togetherWith
+                (slideOutVertically(tween(300, easing = ease)) { -dir * (it * 0.16f).toInt() } +
+                    fadeOut(tween(150, easing = ease)))
+        // Material fade through: old fades out first, new fades in
+        // with a soft 0.92 -> 1 scale.
+        AnimationStyle.MATERIAL_FADE_THROUGH ->
+            (fadeIn(tween(210, delayMillis = 90, easing = ease)) +
+                scaleIn(tween(300, delayMillis = 90, easing = ease), initialScale = 0.92f)) togetherWith
+                fadeOut(tween(120, easing = ease))
+        // Material container transform feel: grow from 0.85 with fade,
+        // old shrinks away under it.
+        AnimationStyle.MATERIAL_CONTAINER ->
+            (scaleIn(tween(320, easing = ease), initialScale = 0.85f) +
+                fadeIn(tween(240, easing = ease))) togetherWith
+                (scaleOut(tween(240, easing = ease), targetScale = 1.06f) +
+                    fadeOut(tween(180, easing = ease)))
+        // Spring pop: critically-soft spring scale, tiny overshoot.
+        AnimationStyle.SPRING_POP ->
+            (scaleIn(AyxMotion.bounce(), initialScale = 0.88f) +
+                fadeIn(tween(160, easing = ease))) togetherWith
+                (scaleOut(tween(150, easing = ease), targetScale = 0.94f) +
+                    fadeOut(tween(130, easing = ease)))
+        // Elastic slide: spring slide-up that settles, fade alongside.
+        AnimationStyle.ELASTIC_SLIDE ->
+            (slideInVertically(AyxMotion.settle()) { (it * 0.35f).toInt() } +
+                fadeIn(tween(180, easing = ease))) togetherWith
+                (slideOutVertically(tween(170, easing = ease)) { (it * 0.18f).toInt() } +
+                    fadeOut(tween(140, easing = ease)))
         AnimationStyle.NONE -> EnterTransition.None togetherWith ExitTransition.None
     }
 }

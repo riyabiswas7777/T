@@ -12,6 +12,7 @@ import ayx.whatsapp.ui.ayxDialogAlpha
 import ayx.whatsapp.ui.ayxGlassAlpha
 import ayx.whatsapp.ui.ayxMenuAlpha
 import ayx.whatsapp.ui.ayxBlurBackground
+import ayx.whatsapp.ui.ayxTransitionFor
 import android.app.Activity
 import android.content.Context
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -3988,14 +3989,27 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             val settingsAnim = remember {
                 Animatable(if (screen == "settings") 1f else 0f)
             }
+            // DP-in-header bug (video 2026-12-17): reopening the app
+            // straight into Settings > General snapped progress to the
+            // stale pager position (0), so the avatar layer faded in
+            // next to the back button for the 200ms animation. Only a
+            // real chats -> settings entry starts from the pager; a
+            // restored/already-settings entry is settled at 1.
+            var prevHeaderScreen by remember { mutableStateOf<String?>(null) }
             LaunchedEffect(screen, AyxNaviSettings.naviStyle.value) {
+                val fromScreen = prevHeaderScreen
+                prevHeaderScreen = screen
                 when (screen) {
                     "settings" -> {
-                        // Start from wherever the pager actually is, then
-                        // finish together with the screen transition.
-                        settingsAnim.snapTo(
-                            (homePagerPosition.floatValue - 1f).coerceIn(0f, 1f),
-                        )
+                        if (fromScreen == null || fromScreen == "settings") {
+                            settingsAnim.snapTo(1f)
+                        } else {
+                            // Start from wherever the pager actually is, then
+                            // finish together with the screen transition.
+                            settingsAnim.snapTo(
+                                (homePagerPosition.floatValue - 1f).coerceIn(0f, 1f),
+                            )
+                        }
                         settingsAnim.animateTo(
                             1f,
                             tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
@@ -4046,6 +4060,16 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             val headerSettingsLayerVisible by remember(screen, AyxNaviSettings.naviStyle.value) {
                 derivedStateOf { settingsProgress() > 0.001f }
             }
+            // Leading slot layers follow the same rule: at rest in
+            // Settings the avatar is not composed at all (no DP ghost
+            // next to back, no extra glass layer per frame); at rest
+            // on Home the back circle is not composed.
+            val headerAvatarVisible by remember(screen, AyxNaviSettings.naviStyle.value) {
+                derivedStateOf { settingsProgress() < 0.999f }
+            }
+            val headerBackVisible by remember(screen, AyxNaviSettings.naviStyle.value) {
+                derivedStateOf { settingsProgress() > 0.001f }
+            }
             val headerCompactActive by remember {
                 derivedStateOf {
                     screen == "chats" && chatsPage < 2 && scrollCompactState.value > 0.001f
@@ -4092,7 +4116,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         // duplicated avatar, no empty slot; only the
                         // dominant layer is clickable/accessible.
                         Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                            if (isSessionActive && myJid != null) {
+                            if (isSessionActive && myJid != null && !otherBackScreen && headerAvatarVisible) {
                                 Box(
                                     Modifier.size(44.dp)
                                         .graphicsLayer {
@@ -8415,10 +8439,10 @@ private fun AlbumBubble(
 private fun settingsTitle(page: String): String = when (page) {
     "protection" -> "Application protection"; "general" -> "General"; "autoreply" -> "Auto-reply"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
     "apiconfig" -> "API configuration"; "imageai" -> "Image AI"; "aimemory" -> "AI Memory"; "voice" -> "AI Voice"; "font" -> "App font"; "emoji" -> "Emoji"
-    "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "styleblur" -> "Style Blur"; "bluranim" -> "Blur & Animation"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
+    "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "styleblur" -> "Style Blur"; "bluranim" -> "Blur & Animation"; "animstyle" -> "Animation Style"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
 }
 // parent page for nested back (Wallpaper & Glass Bubbles under Chat Settings; Image AI / AI Memory / Voice under AI Assistant; Font / Emoji / Text Animation / Message Motion / Icon Style / Blur & Animation under Appearance)
-private fun settingsParent(page: String): String = when (page) { "protection" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; "styleblur" -> "appearance"; else -> "home" }
+private fun settingsParent(page: String): String = when (page) { "protection" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; "animstyle" -> "bluranim"; "styleblur" -> "appearance"; else -> "home" }
 
 @Composable
 private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient.Settings, page: String, onPage: (String) -> Unit, wallpaperVersion: Int, topInset: Dp = 0.dp,
@@ -8450,7 +8474,8 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
             "appearance" -> SettingsSubPage(topInset) { AppearanceSettings(onOpenTextAnim = { onPage("textanim") }, onOpenMsgMotion = { onPage("msgmotion") }, onOpenIconStyle = { onPage("iconstyle") }, onOpenBlurAnim = { onPage("bluranim") }, onOpenStyleBlur = { onPage("styleblur") }, onOpenFont = { onPage("font") }, onOpenEmoji = { onPage("emoji") }, onOpenLookFeel = { onPage("lookfeel") }) }
             "styleblur" -> SettingsSubPage(topInset) { StyleBlurSettingsPage() }
             "lookfeel" -> SettingsSubPage(topInset) { LookFeelScreen(onOpenFont = { onPage("font") }) }
-            "bluranim" -> SettingsSubPage(topInset) { BlurAnimationSettingsPage() }
+            "bluranim" -> SettingsSubPage(topInset) { BlurAnimationSettingsPage(onOpenAnimStyle = { onPage("animstyle") }) }
+            "animstyle" -> SettingsSubPage(topInset) { AnimationStyleSettingsPage() }
             "textanim" -> SettingsSubPage(topInset) { TextAnimationSettings() }
             "msgmotion" -> SettingsSubPage(topInset) { MessageMotionSettingsPage() }
             "iconstyle" -> SettingsSubPage(topInset) { IconStyleSettingsPage() }
@@ -9320,6 +9345,12 @@ private fun AudiencePickerDialog(
     guideLines: List<String>,
     initialAll: Boolean,
     initialJids: List<String>,
+    // Guide timing (owner 2026-12-17, Single tick): guideOnOpen=false
+    // = no guide this open; guideDelayMs>0 = show that long after the
+    // picker opens. Defaults keep Freeze/Always-online behaviour
+    // (guide immediately, every open) unchanged.
+    guideOnOpen: Boolean = true,
+    guideDelayMs: Long = 0L,
     accentColor: Color = AYX_GREEN,
     onDismiss: () -> Unit,
     onSave: (Boolean, List<String>) -> Unit,
@@ -9443,10 +9474,17 @@ private fun AudiencePickerDialog(
         if (fresh.isNotEmpty()) { chats = fresh; audienceChatsCache = fresh }
         chatsLoaded = true
     }
-    // Same-style guide dialog ALWAYS shows when the picker opens
-    // (user order: setting ON karke open kare to by default show ho,
-    // har baar — pehli-baar-wali condition nahi).
-    var showGuide by rememberSaveable { mutableStateOf(true) }
+    // Guide dialog: Freeze/Always-online = immediately, every open
+    // (existing behaviour). Single tick passes guideOnOpen only when
+    // the mode was just switched ON in Settings, with a 2s delay —
+    // normal picker opens show no guide (owner order 2026-12-17).
+    var showGuide by rememberSaveable { mutableStateOf(guideOnOpen && guideDelayMs <= 0L) }
+    LaunchedEffect(Unit) {
+        if (guideOnOpen && guideDelayMs > 0L) {
+            delay(guideDelayMs)
+            showGuide = true
+        }
+    }
     val shown = chats.filter {
         query.isBlank() || it.name.contains(query, true) || it.chatName.contains(query, true) ||
             it.verifiedName.contains(query, true) || it.jid.substringBefore('@').contains(query)
@@ -9991,12 +10029,14 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         // Single tick mode: gateway stops every delivered/read receipt (even
         // after opening/replying); my own outgoing ticks stay normal.
         LaunchedEffect(settings.oneTickMode) { ChatStyle.setOneTickMode(settings.oneTickMode) }
-        var showOneTickGuide by remember { mutableStateOf(false) }
+        // Guide sirf tab, jab Single tick yahi Settings se ON karke
+        // picker me aaye — picker khulne ke 2s baad. Har picker open
+        // par nahi, aur ON tap par turant bhi nahi (owner 2026-12-17).
+        var oneTickJustEnabled by remember { mutableStateOf(false) }
         SettingRow(Icons.Filled.Done, Color(0xFF4DD0C4), "Single tick mode", "Everyone sees only one tick — no delivered or read ticks, even after you reply. You stay online as normal", settings.oneTickMode) {
             ChatStyle.setOneTickMode(it); onToggle(JSONObject().put("oneTickMode", it))
-            if (it) showOneTickGuide = true
+            oneTickJustEnabled = it
         }
-        if (showOneTickGuide) SingleTickGuideDialog { showOneTickGuide = false }
         if (settings.oneTickMode) {
             var showOneTickFor by remember { mutableStateOf(false) }
             ActionRow(Icons.Filled.Done, Color(0xFF4DD0C4), if (settings.oneTickAll) "Single tick for everyone" else "Single tick for ${settings.oneTickJids.size} selected", null) { showOneTickFor = true }
@@ -10015,9 +10055,11 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
                 ),
                 initialAll = settings.oneTickAll,
                 initialJids = settings.oneTickJids,
-                onDismiss = { showOneTickFor = false },
+                guideOnOpen = oneTickJustEnabled,
+                guideDelayMs = 2000L,
+                onDismiss = { showOneTickFor = false; oneTickJustEnabled = false },
                 onSave = { all, jids ->
-                    showOneTickFor = false
+                    showOneTickFor = false; oneTickJustEnabled = false
                     onToggle(JSONObject().put("oneTickAll", all).put("oneTickJids", org.json.JSONArray(jids)))
                 },
             )
@@ -12215,18 +12257,113 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
     }
 }
 
+// Settings → Blur & Animation → Animation Style: alag screen (dialog
+// nahi, owner 2026-12-17) — style select karte hi upar live preview
+// me wahi animation chalti hai, select bhi wahi se hota hai.
+@Composable
+private fun AnimationStyleSettingsPage() {
+    val animStyle by UiAnimationSettings.animationStyle
+    var previewTick by remember { mutableStateOf(0) }
+    SettingsGroup("Preview") {
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+            Box(
+                Modifier.fillMaxWidth().height(240.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            ) {
+                AnimatedContent(
+                    targetState = previewTick,
+                    transitionSpec = {
+                        ayxTransitionFor(animStyle)
+                            .using(SizeTransform(clip = false) { _, _ -> androidx.compose.animation.core.snap() })
+                    },
+                    label = "animStylePreview",
+                ) { tick ->
+                    val first = tick % 2 == 0
+                    Column(
+                        Modifier.fillMaxSize().padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                Modifier.size(44.dp).clip(CircleShape)
+                                    .background(if (first) AYX_GREEN else Color(0xFF82AAFF)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(if (first) "A" else "B", color = Color.White, fontWeight = FontWeight.Bold)
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            Column {
+                                Text(if (first) "Chats" else "Settings", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                Text(animStyle.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        repeat(3) { i ->
+                            Box(
+                                Modifier.fillMaxWidth(if (i == 1) 0.72f else 0.92f).height(18.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)),
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Box(
+                            Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(22.dp))
+                                .background(if (first) AYX_GREEN else Color(0xFF82AAFF)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(if (first) "Page A" else "Page B", color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { previewTick++ }) { Text("Replay preview") }
+            }
+        }
+    }
+    SettingsGroup("Animation Style") {
+        AnimationStyle.entries.forEach { style ->
+            Row(
+                Modifier.fillMaxWidth().clip(uiShapeFor(14))
+                    .clickable {
+                        UiAnimationSettings.setAnimationStyle(style)
+                        previewTick++
+                    }
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RadioButton(
+                    selected = animStyle == style,
+                    onClick = {
+                        UiAnimationSettings.setAnimationStyle(style)
+                        previewTick++
+                    },
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(style.label, style = MaterialTheme.typography.bodyLarge)
+                    Text(style.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (animStyle == style) {
+                    AyxIcon(Icons.Filled.Check, "selected", tint = AYX_GREEN, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
+    }
+}
+
 // Settings → Appearance → Blur & Animation (opened from the Appearance
 // page). Everything below moved verbatim from the Appearance page — same
 // UiAnimationSettings prefs keys, same chooser dialogs, no behavior change.
 @Composable
-private fun BlurAnimationSettingsPage() {
+private fun BlurAnimationSettingsPage(onOpenAnimStyle: () -> Unit = {}) {
     val blurEnabled by UiAnimationSettings.materialBlurEnabled
     val blurElements by UiAnimationSettings.blurElements
     val animStyle by UiAnimationSettings.animationStyle
     val motionBlur by UiAnimationSettings.motionBlurEnabled
     val scrollAnim by UiAnimationSettings.scrollAnimationEnabled
     var showElementsDialog by remember { mutableStateOf(false) }
-    var showStyleDialog by remember { mutableStateOf(false) }
     SettingsGroup("Blur") {
         UiToggleRow(
             icon = Icons.Filled.BlurOn,
@@ -12254,7 +12391,7 @@ private fun BlurAnimationSettingsPage() {
             title = "Animation Style",
             desc = animStyle.subtitle,
             value = animStyle.label,
-            onClick = { showStyleDialog = true },
+            onClick = onOpenAnimStyle,
         )
         UiDivider()
         UiToggleRow(
@@ -12325,52 +12462,6 @@ private fun BlurAnimationSettingsPage() {
         )
     }
 
-    if (showStyleDialog) {
-        var draft by remember { mutableStateOf(animStyle) }
-        AlertDialog(tonalElevation = 0.dp, 
-            onDismissRequest = { showStyleDialog = false },
-            containerColor = dialogBg(),   // v311: opaque, readable (was see-through over the settings text)
-            titleContentColor = MaterialTheme.colorScheme.onSurface,
-            textContentColor = MaterialTheme.colorScheme.onSurface,
-            title = { Text("Animation Style") },
-            text = {
-                Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                    AnimationStyle.entries.forEach { style ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { draft = style }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = draft == style,
-                                onClick = { draft = style },
-                            )
-                            Column {
-                                Text(style.label, style = MaterialTheme.typography.bodyLarge)
-                                Text(
-                                    style.subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    UiAnimationSettings.setAnimationStyle(draft)
-                    showStyleDialog = false
-                }) { Text("Done") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showStyleDialog = false }) { Text("Cancel") }
-            },
-        )
-    }
 }
 
 // Representative icons shown as the live preview strip on the Icon Style
