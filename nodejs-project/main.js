@@ -1442,11 +1442,15 @@ function extractButtons(m) {
         if (b.name === 'single_select' && Array.isArray(p.sections)) {
           // v8.66: interactive list (e.g. bank "Menu") — button + rows,
           // app renders the button and opens the rows on tap.
-          out.push({ type: 'list', text: p.title || 'Menu' })
+          out.push({ type: 'list', text: p.title || 'Menu', params: 'interactive' })
           for (const sec of p.sections) for (const r of (sec.rows || [])) {
             const t = r.title || r.header || ''
             if (t) out.push({ type: 'list_row', text: t, id: r.id || '', desc: r.description || '', section: sec.title || '' })
           }
+        } else if (b.name === 'cta_flow' || b.name === 'flow' || p.flow_id || p.flow_token) {
+          // WhatsApp Flow (bank "View Flow" date form): params app ko bhejo,
+          // app form kholke Continue par /interactive/respond se jawab bhejta hai.
+          out.push({ type: 'flow', text: p.display_text || p.flow_cta || 'View Flow', id: p.flow_token || '', params: b.buttonParamsJson || '' })
         } else if (p.display_text) {
           if (p.url) out.push({ type: 'url', text: p.display_text, url: p.url })
           else if (b.name === 'cta_call') out.push({ type: 'call', text: p.display_text, phone: p.phone_number || '' })
@@ -1462,7 +1466,7 @@ function extractButtons(m) {
     // extract hi nahi hota tha, isliye "Menu" button gayab tha.
     const lm = m.listMessage
     if (lm && Array.isArray(lm.sections)) {
-      out.push({ type: 'list', text: lm.buttonText || 'Menu' })
+      out.push({ type: 'list', text: lm.buttonText || 'Menu', params: 'classic' })
       for (const sec of lm.sections) for (const r of (sec.rows || [])) {
         const t = r.title || ''
         if (t) out.push({ type: 'list_row', text: t, id: r.rowId || '', desc: r.description || '', section: sec.title || '' })
@@ -1478,6 +1482,14 @@ function extractButtons(m) {
     if (Array.isArray(bb)) for (const b of bb) {
       const t = b.buttonText?.displayText
       if (t) out.push({ type: 'quick_reply', text: t })
+    }
+    // Flow response (apna bheja ya dusre device se): official jaisa
+    // "View Flow / Response sent / View response" bubble app render karega.
+    const nfr = m.interactiveResponseMessage?.nativeFlowResponseMessage
+    if (nfr && (nfr.name === 'flow' || nfr.paramsJson)) {
+      let data = ''
+      try { const p = JSON.parse(nfr.paramsJson || '{}'); data = JSON.stringify(p.data || p) } catch (_) { data = nfr.paramsJson || '' }
+      out.push({ type: 'flow_response', text: 'View Flow', desc: data })
     }
   } catch (_) {}
   return out
@@ -1510,6 +1522,7 @@ function extractText(m) {
     || m.pollCreationMessage?.name
     || m.eventMessage?.name
     || ''
+  if (!base && m.interactiveResponseMessage?.nativeFlowResponseMessage) base = 'View Flow'
   // business/interactive messages: body may be nested deeper — dig for it
   if (!base) base = deepText(m, 0)
   // v306: never surface an opaque encoded payload as message text, whichever
@@ -5919,6 +5932,77 @@ app.post('/sendraw', async (req, res) => {
     log('sendraw error', e?.message)
     if (status.needRelogin) return res.json({ ok: false, needRelogin: true, error: 'session expired — scan QR again' })
     res.json({ ok: false, queued: false, error: e?.message || 'send failed' })
+  }
+})
+
+// Interactive jawab: Menu list row select + WhatsApp Flow form submit.
+// Gateway core (connection/login) untouched — sirf naya send endpoint,
+// raw proto relayMessage se. Relay fail ho to text fallback (bank bots
+// aksar row title / date text bhi accept kar lete hain), double-send nahi:
+// fallback sirf tab jab relay ne error diya ho.
+app.post('/interactive/respond', async (req, res) => {
+  try {
+    let jid = String(req.body?.jid || '')
+    if (jid && !jid.includes('@')) jid = jid.replace(/\D/g, '') + '@s.whatsapp.net'
+    const kind = String(req.body?.kind || '')
+    const quotedId = String(req.body?.quotedId || '')
+    if (!jid || !kind) return res.status(400).json({ error: 'jid,kind required' })
+    if (hasSeenSendId(String(req.body?.clientMsgId || ''))) return res.json({ ok: true, duplicate: true })
+    if (!(await ensureLive())) {
+      if (status.needRelogin) return res.json({ ok: false, needRelogin: true, error: 'session expired — scan QR again' })
+      return res.json({ ok: false, queued: true, error: 'reconnecting — try again' })
+    }
+    const rawQuoted = quotedId ? rawStore.get(quotedId) : null
+    const contextInfo = quotedId ? {
+      stanzaId: quotedId,
+      participant: rawQuoted?.key?.participant || jid,
+      ...(rawQuoted?.message ? { quotedMessage: rawQuoted.message } : {}),
+    } : undefined
+    let message = null
+    let storeText = ''
+    let storeButtons = []
+    let fallbackText = ''
+    if (kind === 'list') {
+      const rowId = String(req.body?.rowId || '')
+      const rowTitle = String(req.body?.rowTitle || '')
+      if (!rowTitle && !rowId) return res.status(400).json({ error: 'row required' })
+      storeText = rowTitle || rowId
+      fallbackText = storeText
+      message = req.body?.classicList
+        ? { listResponseMessage: { title: rowTitle, listType: 1, singleSelectReply: { selectedRowId: rowId || rowTitle }, contextInfo } }
+        : { interactiveResponseMessage: { body: { text: rowTitle }, nativeFlowResponseMessage: { name: 'single_select', paramsJson: JSON.stringify({ id: rowId || rowTitle, title: rowTitle, description: String(req.body?.rowDesc || '') }), version: 1 }, contextInfo } }
+    } else if (kind === 'flow') {
+      const data = (req.body?.data && typeof req.body.data === 'object') ? req.body.data : {}
+      const flowToken = String(req.body?.flowToken || '')
+      storeText = 'View Flow'
+      storeButtons = [{ type: 'flow_response', text: 'View Flow', desc: JSON.stringify(data) }]
+      fallbackText = Object.values(data).filter(v => typeof v === 'string' && v).join(' ') || 'View Flow'
+      message = { interactiveResponseMessage: { body: { text: 'View Flow' }, nativeFlowResponseMessage: { name: 'flow', paramsJson: JSON.stringify({ flow_token: flowToken, data }), version: 3 }, contextInfo } }
+    } else return res.status(400).json({ error: 'kind list|flow' })
+    let sentId = null
+    try {
+      sentId = generateMessageIDV2 ? generateMessageIDV2(sock.user?.id) : ('AYX' + Date.now())
+      await sock.relayMessage(jid, message, { messageId: sentId })
+    } catch (e) {
+      log('interactive relay err, text fallback', e?.message)
+      const r = await sock.sendMessage(jid, { text: fallbackText })
+      sentId = r?.key?.id || null
+      if (sentId) storeRawSent(sentId, r.key, r.message)
+      message = r?.message || message
+    }
+    markSendId(String(req.body?.clientMsgId || ''))
+    markSocketActive()
+    if (sentId) {
+      storeRawSent(sentId, { remoteJid: jid, fromMe: true, id: sentId }, message)
+      const entry = { chat: canon(jid), fromMe: true, text: storeText, buttons: storeButtons, ts: Date.now(), id: sentId, status: 2 }
+      const qMeta = rawQuoted?.message ? { text: extractText(rawQuoted.message), sender: rawQuoted.key?.participant || '', id: quotedId } : null
+      if (qMeta && qMeta.text) entry.quoted = qMeta
+      if (!msgStore.has(sentId)) { adoptPendingStatus(entry); msgStore.set(sentId, entry); msgLog.unshift(entry); saveMessagesDebounced() }
+    }
+    res.json({ ok: true, id: sentId })
+  } catch (e) {
+    log('interactive respond error', e?.message)
+    res.json({ ok: false, error: e?.message || 'send failed' })
   }
 })
 

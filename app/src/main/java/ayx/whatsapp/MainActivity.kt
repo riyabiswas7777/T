@@ -8133,7 +8133,7 @@ private fun BubbleTimeTicks(m: GatewayClient.Msg, textColor: Color, modifier: Mo
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String, ImageBitmap?>, dpCache: MutableMap<String, ImageBitmap?>, onMedia: (GatewayClient.Msg) -> Unit, onShare: (GatewayClient.Msg) -> Unit, onDownload: (GatewayClient.Msg) -> Unit, onReply: (GatewayClient.Msg) -> Unit, onAvatarClick: (String) -> Unit, selMode: Boolean = false, selected: Boolean = false, onToggleSelect: (GatewayClient.Msg) -> Unit = {}, onTranslate: (GatewayClient.Msg) -> Unit = {}, onLongClick: (GatewayClient.Msg) -> Unit, highlighted: Boolean = false, onQuoteTap: (GatewayClient.Msg) -> Unit = {}, onPhoneClick: ((String) -> Unit)? = null,
     /** v290 (Feature 2): status-reply preview — resolves a quoted id to a
@@ -8353,51 +8353,207 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                         }
                     }
                     // v221: Interactive business template buttons (like official WhatsApp).
-                    // URL buttons open links, quick-reply sends the text, call buttons dial.
+                    // URL open, quick-reply send, call dial, Menu list sheet,
+                    // View Flow form sheet, flow-response card.
                     if (m.buttons.isNotEmpty()) {
-                        // v8.66: list rows inline nahi dikhte — "Menu" (list)
-                        // button tap par rows dialog khulta hai, official jaisa.
                         val listRows = m.buttons.filter { it.type == "list_row" }
+                        val listBtn = m.buttons.firstOrNull { it.type == "list" }
+                        val flowBtn = m.buttons.firstOrNull { it.type == "flow" }
+                        val flowResp = m.buttons.firstOrNull { it.type == "flow_response" }
                         var showListRows by remember(m.id, m.ts) { mutableStateOf(false) }
+                        var selectedRow by remember(m.id, m.ts) { mutableStateOf(-1) }
+                        var sendingInteractive by remember(m.id, m.ts) { mutableStateOf(false) }
+                        var showFlow by remember(m.id, m.ts) { mutableStateOf(false) }
+                        var showFlowResp by remember(m.id, m.ts) { mutableStateOf(false) }
+                        val flowParams = remember(flowBtn?.params) {
+                            try { JSONObject(flowBtn?.params ?: "{}") } catch (_: Exception) { JSONObject() }
+                        }
+                        val flowData0 = remember(flowParams) {
+                            flowParams.optJSONObject("flow_action_payload")?.optJSONObject("data") ?: JSONObject()
+                        }
+                        val flowDateKey = remember(flowData0, m.text) {
+                            val keys = flowData0.keys().asSequence().toList()
+                            keys.firstOrNull { it.contains("date", true) } ?: keys.firstOrNull() ?: "date"
+                        }
+                        val today = remember { java.util.Calendar.getInstance() }
+                        var flowDate by remember(m.id, m.ts) {
+                            mutableStateOf(
+                                flowData0.optString(flowDateKey).ifBlank {
+                                    String.format("%04d-%02d-%02d", today.get(java.util.Calendar.YEAR), today.get(java.util.Calendar.MONTH) + 1, today.get(java.util.Calendar.DAY_OF_MONTH))
+                                }
+                            )
+                        }
+                        fun flowDateLabel(): String {
+                            val t = m.text.lowercase()
+                            return when {
+                                "from date" in t -> "Please Select From Date"
+                                "to date" in t -> "Please Select To Date"
+                                else -> "Please Select Date"
+                            }
+                        }
+                        fun flowDateDisplay(): String = try {
+                            val d = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).parse(flowDate)
+                            java.text.SimpleDateFormat("dd MMM yyyy", java.util.Locale.US).format(d!!)
+                        } catch (_: Exception) { flowDate }
+
+                        // Menu bottom sheet: radio list + Send (official jaisa)
                         if (showListRows && listRows.isNotEmpty()) {
-                            AlertDialog(tonalElevation = 0.dp,
-                                onDismissRequest = { showListRows = false },
-                                containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
-                                shape = uiShapeFor(24),
-                                title = { Text(m.buttons.firstOrNull { it.type == "list" }?.text ?: "Menu") },
-                                text = {
-                                    Column(Modifier.verticalScroll(rememberScrollState())) {
-                                        var lastSection = ""
-                                        listRows.forEach { row ->
-                                            val sec = row.section ?: ""
-                                            if (sec.isNotBlank() && sec != lastSection) {
-                                                lastSection = sec
-                                                Text(sec, style = MaterialTheme.typography.labelMedium, color = IOS_BLUE,
-                                                    modifier = Modifier.padding(top = 10.dp, bottom = 2.dp))
-                                            }
-                                            Column(Modifier.fillMaxWidth().clickable {
-                                                showListRows = false
-                                                if (row.text.isNotBlank()) scope.launch {
-                                                    try { GatewayClient.send(m.chat, row.text) }
-                                                    catch (_: Exception) {
-                                                        android.widget.Toast.makeText(ctx, "Send failed", android.widget.Toast.LENGTH_SHORT).show()
-                                                    }
-                                                }
-                                            }.padding(vertical = 10.dp)) {
+                            ModalBottomSheet(onDismissRequest = { showListRows = false }) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { showListRows = false }) { AyxIcon(Icons.Filled.Close, "close") }
+                                    Text(listBtn?.text ?: "Menu", style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                    Spacer(Modifier.width(48.dp))
+                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f), thickness = 0.5.dp)
+                                Column(Modifier.fillMaxWidth().heightIn(max = 520.dp).verticalScroll(rememberScrollState())) {
+                                    var lastSection = ""
+                                    listRows.forEachIndexed { idx, row ->
+                                        val sec = row.section ?: ""
+                                        if (sec.isNotBlank() && sec != lastSection) {
+                                            lastSection = sec
+                                            Text(sec, style = MaterialTheme.typography.labelMedium, color = IOS_BLUE,
+                                                modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 2.dp))
+                                        }
+                                        Row(
+                                            Modifier.fillMaxWidth().clickable { selectedRow = idx }
+                                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(Modifier.weight(1f)) {
                                                 Text(row.text, style = MaterialTheme.typography.bodyLarge)
                                                 if (!row.desc.isNullOrBlank()) Text(row.desc, style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
-                                            HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f), thickness = 0.5.dp)
+                                            RadioButton(selected = selectedRow == idx, onClick = { selectedRow = idx },
+                                                colors = RadioButtonDefaults.colors(selectedColor = Color(0xFF25D366)))
                                         }
                                     }
-                                },
-                                confirmButton = {},
-                                dismissButton = { TextButton(onClick = { showListRows = false }) { Text("Cancel") } }
-                            )
+                                }
+                                Button(
+                                    onClick = {
+                                        val row = listRows.getOrNull(selectedRow) ?: return@Button
+                                        if (sendingInteractive) return@Button
+                                        sendingInteractive = true
+                                        scope.launch {
+                                            try {
+                                                GatewayClient.interactiveRespond(JSONObject()
+                                                    .put("jid", m.chat).put("kind", "list")
+                                                    .put("quotedId", m.id ?: "")
+                                                    .put("classicList", listBtn?.params == "classic")
+                                                    .put("rowId", row.id ?: "").put("rowTitle", row.text)
+                                                    .put("rowDesc", row.desc ?: ""))
+                                                showListRows = false
+                                            } catch (_: Exception) {
+                                                Toast.makeText(ctx, "Send failed", Toast.LENGTH_SHORT).show()
+                                            } finally { sendingInteractive = false }
+                                        }
+                                    },
+                                    enabled = selectedRow >= 0 && !sendingInteractive,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).height(52.dp),
+                                    shape = uiShapeFor(26),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366), contentColor = Color.Black)
+                                ) { Text("Send", fontWeight = FontWeight.SemiBold) }
+                                Spacer(Modifier.height(16.dp))
+                            }
                         }
+
+                        // View Flow form sheet: date select + Continue
+                        if (showFlow && flowBtn != null) {
+                            ModalBottomSheet(onDismissRequest = { showFlow = false }) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { showFlow = false }) { AyxIcon(Icons.Filled.Close, "close") }
+                                    Text(m.name.ifBlank { "View Flow" }, style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
+                                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                                    Spacer(Modifier.width(48.dp))
+                                }
+                                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
+                                    OutlinedTextField(
+                                        value = flowDateDisplay(),
+                                        onValueChange = {},
+                                        readOnly = true,
+                                        label = { Text(flowDateLabel()) },
+                                        trailingIcon = {
+                                            IconButton(onClick = { flowDate = "" }) { AyxIcon(Icons.Filled.Close, "clear") }
+                                        },
+                                        modifier = Modifier.fillMaxWidth().clickable {
+                                            val cal = java.util.Calendar.getInstance()
+                                            try {
+                                                java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).parse(flowDate)?.let { cal.time = it }
+                                            } catch (_: Exception) {}
+                                            android.app.DatePickerDialog(ctx, { _, y, mo, d ->
+                                                flowDate = String.format("%04d-%02d-%02d", y, mo + 1, d)
+                                            }, cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH), cal.get(java.util.Calendar.DAY_OF_MONTH)).show()
+                                        },
+                                        shape = uiShapeFor(12)
+                                    )
+                                    Spacer(Modifier.height(24.dp))
+                                    Button(
+                                        onClick = {
+                                            if (sendingInteractive || flowDate.isBlank()) return@Button
+                                            sendingInteractive = true
+                                            scope.launch {
+                                                try {
+                                                    val data = JSONObject(flowData0.toString())
+                                                    data.put(flowDateKey, flowDate)
+                                                    // kuch flows date ko alag key se mangte hain — common aliases bhi
+                                                    if (!data.has("date")) data.put("date", flowDate)
+                                                    GatewayClient.interactiveRespond(JSONObject()
+                                                        .put("jid", m.chat).put("kind", "flow")
+                                                        .put("quotedId", m.id ?: "")
+                                                        .put("flowToken", flowParams.optString("flow_token", flowBtn.id ?: ""))
+                                                        .put("data", data))
+                                                    showFlow = false
+                                                } catch (_: Exception) {
+                                                    Toast.makeText(ctx, "Send failed", Toast.LENGTH_SHORT).show()
+                                                } finally { sendingInteractive = false }
+                                            }
+                                        },
+                                        enabled = flowDate.isNotBlank() && !sendingInteractive,
+                                        modifier = Modifier.fillMaxWidth().height(52.dp),
+                                        shape = uiShapeFor(26),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366), contentColor = Color.Black)
+                                    ) { Text("Continue", fontWeight = FontWeight.SemiBold) }
+                                    Spacer(Modifier.height(16.dp))
+                                }
+                            }
+                        }
+
+                        if (showFlowResp && flowResp != null) {
+                            AlertDialog(tonalElevation = 0.dp, onDismissRequest = { showFlowResp = false },
+                                containerColor = dialogBg().copy(alpha = ayxDialogAlpha()), shape = uiShapeFor(24),
+                                title = { Text("View Flow") },
+                                text = { Text(flowResp.desc ?: "", style = MaterialTheme.typography.bodyMedium) },
+                                confirmButton = { TextButton(onClick = { showFlowResp = false }) { Text("OK") } })
+                        }
+
+                        // Flow response card (official: icon + View Flow / Response sent / View response)
+                        if (flowResp != null) {
+                            Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Box(Modifier.size(40.dp).background(Color(0xFF25D366).copy(alpha = 0.25f), CircleShape),
+                                        contentAlignment = Alignment.Center) {
+                                        AyxIcon(Icons.Filled.Description, null, modifier = Modifier.size(20.dp), tint = Color(0xFF25D366))
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text("View Flow", color = textColor, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                                        Text("Response sent", color = textColor.copy(alpha = 0.75f), style = MaterialTheme.typography.bodyMedium)
+                                    }
+                                }
+                                HorizontalDivider(color = (if (m.fromMe) Color.White else textColor).copy(alpha = 0.2f), thickness = 0.5.dp)
+                                Row(Modifier.fillMaxWidth().clickable(enabled = !selMode) { showFlowResp = true }
+                                    .padding(vertical = 8.dp), horizontalArrangement = Arrangement.Center) {
+                                    Text("View response", color = IOS_BLUE, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+
                         Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                            m.buttons.filter { it.type != "list_row" }.forEachIndexed { bi, btn ->
+                            m.buttons.filter { it.type != "list_row" && it.type != "flow_response" }.forEachIndexed { bi, btn ->
                                 if (bi > 0) HorizontalDivider(
                                     color = (if (m.fromMe) Color.White else textColor).copy(alpha = 0.2f),
                                     thickness = 0.5.dp,
@@ -8408,23 +8564,22 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                         .clickable(enabled = !selMode) {
                                             when (btn.type) {
                                                 "list" -> showListRows = true
+                                                "flow" -> showFlow = true
                                                 "url" -> btn.url?.let { openUrl(ctx, it) }
                                                 "call" -> btn.phone?.let {
                                                     try {
-                                                        ctx.startActivity(android.content.Intent(
-                                                            android.content.Intent.ACTION_DIAL,
-                                                            android.net.Uri.parse("tel:$it")
-                                                        ))
+                                                        ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$it")))
                                                     } catch (_: Exception) {}
                                                 }
                                                 else -> {
-                                                    // v224: Quick reply — SEND the button text as a message (not just toast)
                                                     if (btn.text.isNotBlank()) {
                                                         scope.launch {
                                                             try {
-                                                                GatewayClient.send(m.chat, btn.text)
+                                                                // official jaisa quoted reply
+                                                                if (!m.id.isNullOrBlank()) GatewayClient.sendReply(m.chat, btn.text, m.id)
+                                                                else GatewayClient.send(m.chat, btn.text)
                                                             } catch (_: Exception) {
-                                                                android.widget.Toast.makeText(ctx, "Send failed", android.widget.Toast.LENGTH_SHORT).show()
+                                                                Toast.makeText(ctx, "Send failed", Toast.LENGTH_SHORT).show()
                                                             }
                                                         }
                                                     }
@@ -8435,35 +8590,20 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                     horizontalArrangement = Arrangement.Center,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    when (btn.type) {
-                                        "list" -> AyxIcon(
-                                            Icons.Filled.Checklist, null,
-                                            modifier = Modifier.size(16.dp),
-                                            tint = IOS_BLUE
-                                        )
-                                        "url" -> AyxIcon(
-                                            Icons.Filled.OpenInNew, null,
-                                            modifier = Modifier.size(16.dp),
-                                            tint = IOS_BLUE
-                                        )
-                                        "call" -> AyxIcon(
-                                            Icons.Filled.Call, null,
-                                            modifier = Modifier.size(16.dp),
-                                            tint = IOS_BLUE
-                                        )
-                                        else -> AyxIcon(
-                                            Icons.AutoMirrored.Filled.Reply, null,
-                                            modifier = Modifier.size(16.dp),
-                                            tint = IOS_BLUE
-                                        )
-                                    }
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        btn.text,
-                                        color = IOS_BLUE,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium
+                                    AyxIcon(
+                                        when (btn.type) {
+                                            "list" -> Icons.Filled.Checklist
+                                            "flow" -> Icons.Filled.Description
+                                            "url" -> Icons.Filled.OpenInNew
+                                            "call" -> Icons.Filled.Call
+                                            else -> Icons.AutoMirrored.Filled.Reply
+                                        }, null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = IOS_BLUE
                                     )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(btn.text, color = IOS_BLUE,
+                                        style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                 }
                             }
                         }

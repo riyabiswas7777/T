@@ -95,7 +95,7 @@ object GatewayClient {
         val aiLyricsApis: List<LyricApi> = emptyList(),
     )
     data class Contact(val jid: String, val name: String, val number: String)
-    data class MsgButton(val type: String, val text: String, val url: String? = null, val phone: String? = null, val id: String? = null, val desc: String? = null, val section: String? = null)
+    data class MsgButton(val type: String, val text: String, val url: String? = null, val phone: String? = null, val id: String? = null, val desc: String? = null, val section: String? = null, val params: String? = null)
     data class Msg(val chat: String, val name: String, val fromMe: Boolean, val text: String, val ts: Long,
                    val mediaName: String? = null, val mediaType: String? = null, val thumb: String? = null, val deleted: Boolean = false, val id: String? = null, val reaction: String? = null, val sender: String? = null, val quotedText: String? = null, val quotedId: String? = null, val edited: Boolean = false, val status: Int = 0, val forwarded: Boolean = false,
                    val albumId: String? = null,
@@ -192,6 +192,13 @@ object GatewayClient {
 
     suspend fun send(to: String, text: String): Boolean = withContext(Dispatchers.IO) {
         val o = post("/send", JSONObject().put("to", to).put("text", text))
+        if (o.optBoolean("ok", false)) true else throw RuntimeException(o.optString("error", "send failed"))
+    }
+
+    /** Menu list row / WhatsApp Flow form ka jawab (official interactive response). */
+    suspend fun interactiveRespond(body: JSONObject): Boolean = withContext(Dispatchers.IO) {
+        if (!body.has("clientMsgId")) body.put("clientMsgId", newClientMsgId())
+        val o = post("/interactive/respond", body)
         if (o.optBoolean("ok", false)) true else throw RuntimeException(o.optString("error", "send failed"))
     }
 
@@ -1672,7 +1679,8 @@ object GatewayClient {
                                 phone = b.optString("phone").ifEmpty { null },
                                 id = b.optString("id").ifEmpty { null },
                                 desc = b.optString("desc").ifEmpty { null },
-                                section = b.optString("section").ifEmpty { null }
+                                section = b.optString("section").ifEmpty { null },
+                                params = b.optString("params").ifEmpty { null }
                             )
                         }
                     } ?: emptyList(),
@@ -1763,6 +1771,7 @@ internal fun GatewayClient.Msg.toJson(): JSONObject {
             b.id?.let { bo.put("id", it) }
             b.desc?.let { bo.put("desc", it) }
             b.section?.let { bo.put("section", it) }
+            b.params?.let { bo.put("params", it) }
             ba.put(bo)
         }
         o.put("buttons", ba)
