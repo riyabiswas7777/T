@@ -127,9 +127,9 @@ fun <T> AyxAnimatedScreen(
         // the outgoing iOS-push slot blurs/dims/scales like iOS while
         // it exits to alpha 0. Blur radius is read inside graphicsLayer
         // (draw phase only, no per-frame recomposition = 144Hz-safe).
-        val exiting = slotState != transition.targetState
+        val exiting = slotState != targetState
         val iosPushSlot = !isChat && !disabled && exiting &&
-            (style == AnimationStyle.IOS_PUSH || iosPushWhen(slotState, transition.targetState))
+            (style == AnimationStyle.IOS_PUSH || iosPushWhen(slotState, targetState))
         val exitBlur by animateFloatAsState(
             targetValue = if (iosPushSlot) 12f else 0f,
             animationSpec = tween(300, easing = AyxMotion.EaseOutStrong),
