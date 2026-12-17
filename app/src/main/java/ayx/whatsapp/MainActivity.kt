@@ -2907,6 +2907,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         var lastFetchedDataRev = -1   // v304: gateway data revision of the last messages/chats fetch (see the dataRev gate below)
         var lastContactsSyncAt = 0L
         var lastDataFetchAt = 0L
+        var lastFullFetchAt = 0L
         var lastStatusFetchAt = 0L
         var lastCacheSaveAt = 0L
         var lastQueueFlushAt = 0L
@@ -3020,7 +3021,18 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     System.currentTimeMillis() - lastDataFetchAt >= 5_000L)
                 if (fetchDue && (status.dataRev == 0 || status.dataRev != lastFetchedDataRev || chats.isEmpty() || messages.isEmpty())) {
                     lastDataFetchAt = System.currentTimeMillis()
-                    val msgDeferred = async(Dispatchers.IO) { GatewayClient.getMessagesOrNull() }
+                    // Incremental: full 2000-message feed har second parse
+                    // karna hi chat delay tha (notification pehle, chat
+                    // baad me). Recent window merge karo, full sirf 30s me ek baar.
+                    val nowFetch = System.currentTimeMillis()
+                    val incremental = messages.isNotEmpty() && chats.isNotEmpty() &&
+                        nowFetch - lastFullFetchAt < 30_000L
+                    if (!incremental) lastFullFetchAt = nowFetch
+                    val sinceTs = if (incremental) (messages.maxOfOrNull { it.ts } ?: 0L) - 120_000L else 0L
+                    val msgDeferred = async(Dispatchers.IO) {
+                        if (incremental) GatewayClient.getMessagesSinceOrNull(sinceTs)
+                        else GatewayClient.getMessagesOrNull()
+                    }
                     val chatsDeferred = async(Dispatchers.IO) { GatewayClient.getChatsOrNull() }
                     // Statuses are NOT part of every dataRev fetch any more:
                     // on the Status page they refresh on open + every 5s
@@ -3049,9 +3061,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     val freshMsgs = msgDeferred.await()
                     val freshChats = chatsDeferred.await()
                     val freshStatuses = statusesDeferred?.await()
-                    if (freshMsgs != null && (freshMsgs.isNotEmpty() || messages.isEmpty()) && freshMsgs != messages) {
-                        messages = freshMsgs
-                        ChatCache.seedMemoryFromGlobal(AccountStore.activeId(), freshMsgs)
+                    if (freshMsgs != null && (freshMsgs.isNotEmpty() || messages.isEmpty())) {
+                        val mergedMsgs = if (incremental && freshMsgs.isNotEmpty()) {
+                            val byId = LinkedHashMap<String, GatewayClient.Msg>()
+                            for (m in messages) byId[m.id ?: (m.chat + "|" + m.ts + "|" + m.text)] = m
+                            for (m in freshMsgs) byId[m.id ?: (m.chat + "|" + m.ts + "|" + m.text)] = m
+                            byId.values.sortedByDescending { it.ts }.take(2000)
+                        } else freshMsgs
+                        if (mergedMsgs != messages) {
+                            messages = mergedMsgs
+                            ChatCache.seedMemoryFromGlobal(AccountStore.activeId(), mergedMsgs)
+                        }
                     }
                     if (freshChats != null && (freshChats.isNotEmpty() || chats.isEmpty()) && freshChats != chats) chats = freshChats
                     if (freshStatuses != null) {
@@ -3129,7 +3149,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 throw ce
             } catch (_: Exception) {
             }
-            delay(1000)
+            delay(if (openChat != null) 300L else 1000L)
         }
     }
     LaunchedEffect(toast) { if (toast != null) { delay(2500); toast = null } }
@@ -3811,9 +3831,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     withContext(Dispatchers.IO) { ensureActiveGateway(ctx.applicationContext) }
                                     val mid = GatewayClient.newClientMsgId()
                                     when (GatewayClient.sendTextReliable(slotChat, text, clientMsgId = mid)) {
-                                        is GatewayClient.SendOutcome.Sent -> {
-                                            runCatching { messages = GatewayClient.getMessages() }
-                                        }
+                                        is GatewayClient.SendOutcome.Sent -> { /* poll incremental se aa jayega, full refetch nahi */ }
                                         is GatewayClient.SendOutcome.Queued -> {
                                             optimistic.remove(opt)
                                             SendQueue.enqueue(ctx, slotChat, text, null, mid)
@@ -3864,9 +3882,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 withContext(Dispatchers.IO) { ensureActiveGateway(ctx.applicationContext) }
                                 val mid = GatewayClient.newClientMsgId()
                                 when (GatewayClient.sendTextReliable(slotChat, text, qid, clientMsgId = mid)) {
-                                    is GatewayClient.SendOutcome.Sent -> {
-                                        runCatching { messages = GatewayClient.getMessages() }
-                                    }
+                                    is GatewayClient.SendOutcome.Sent -> { /* poll incremental */ }
                                     is GatewayClient.SendOutcome.Queued -> {
                                         optimistic.remove(opt)
                                         SendQueue.enqueue(ctx, slotChat, text, qid, mid)

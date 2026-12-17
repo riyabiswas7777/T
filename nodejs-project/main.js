@@ -1545,6 +1545,42 @@ function extractButtons(m0) {
       try { const p = JSON.parse(nfr.paramsJson || '{}'); data = JSON.stringify(p.data || p) } catch (_) { data = nfr.paramsJson || '' }
       out.push({ type: 'flow_response', text: 'View Flow', desc: data })
     }
+    // Deep fallback: flow/button kabhi botInvokeMessage, template ke
+    // interactive variant ya kisi naye wrapper me chhupa aata hai —
+    // known shapes se kuch na mile to pura tree scan karke nativeFlow
+    // nodes nikaalo (date "View Flow" plain text banne wala miss yahi tha).
+    if (!out.length) {
+      const seen = new Set()
+      const scan = (node, depth) => {
+        if (!node || typeof node !== 'object' || depth > 8 || out.length > 20) return
+        if (seen.has(node)) return
+        seen.add(node)
+        const nfInfo = node.nativeFlowInfo || node.nativeFlowButton
+        if (nfInfo && (nfInfo.name || nfInfo.paramsJson || nfInfo.buttonParamsJson)) {
+          pushNative(nfInfo.name, nfInfo.paramsJson || nfInfo.buttonParamsJson, node.buttonText?.displayText || node.displayText || '')
+        }
+        const nfBtns = node.nativeFlowMessage?.buttons
+        if (Array.isArray(nfBtns)) for (const b of nfBtns) pushNative(b.name, b.buttonParamsJson)
+        if (Array.isArray(node.hydratedButtons)) for (const b of node.hydratedButtons) {
+          if (b.urlButton) out.push({ type: 'url', text: b.urlButton.displayText || 'Open', url: b.urlButton.url || '' })
+          else if (b.callButton) out.push({ type: 'call', text: b.callButton.displayText || '', phone: b.callButton.phoneNumber || '' })
+          else if (b.quickReplyButton) out.push({ type: 'quick_reply', text: b.quickReplyButton.displayText || '', id: b.quickReplyButton.id || '' })
+          else if (b.nativeFlowButton || b.nativeFlowInfo) { const x = b.nativeFlowButton || b.nativeFlowInfo; pushNative(x.name, x.paramsJson || x.buttonParamsJson) }
+        }
+        for (const k of Object.keys(node)) {
+          if (k === 'contextInfo' || k === 'messageContextInfo' || k === 'jpegThumbnail') continue
+          const v = node[k]
+          if (v && typeof v === 'object') scan(v, depth + 1)
+        }
+      }
+      scan(m0, 0)
+      // dedupe (same node do raaste se mil sakta hai)
+      const keys = new Set()
+      for (let i = out.length - 1; i >= 0; i--) {
+        const k = out[i].type + '|' + out[i].text + '|' + (out[i].id || '')
+        if (keys.has(k)) out.splice(i, 1); else keys.add(k)
+      }
+    }
   } catch (_) {}
   return out
 }
@@ -2919,6 +2955,8 @@ function unwrapInner(message) {
     if (m.deviceSentMessage?.message) { m = m.deviceSentMessage.message; continue }
     if (m.documentWithCaptionMessage?.message) { m = m.documentWithCaptionMessage.message; continue }
     if (m.associatedChildMessage?.message) { m = m.associatedChildMessage.message; continue }
+    if (m.botInvokeMessage?.message) { m = m.botInvokeMessage.message; continue }
+    if (m.futureProofMessage?.message) { m = m.futureProofMessage.message; continue }
     break
   }
   if (m?.imageMessage) m.imageMessage.viewOnce = false
@@ -3161,6 +3199,18 @@ async function ingestStatusMessage(msg) {
 // Every incoming message is handled in order PER CHAT (queue) — before, 4 quick messages ran in parallel,
 // fought over presence/AI limits and only 1 got a reply. Now each gets its own swipe-reply, none skipped.
 const _chatQ = new Map()
+// Priority: message ingest (store + notify + dataRev) HAMESHA pehle,
+// auto-read/AI/presence side-effects alag per-chat background queue me.
+// Pehle sab ek hi queue me tha — ek message ka AI/presence/media kaam
+// agle bot reply ko seconds rok deta tha (notification pehle, chat baad me).
+const _sideQ = new Map()
+let _lastLiveMsgAt = 0
+function queueSideEffect(key, fn) {
+  const prev = _sideQ.get(key) || Promise.resolve()
+  const next = prev.then(fn).catch(e => log('side-effect err', e?.message))
+  _sideQ.set(key, next)
+  next.finally(() => { if (_sideQ.get(key) === next) _sideQ.delete(key) })
+}
 const _handled = new Set()
 function handleMessages(ev) {
   _diagLastUpsert = { at: Date.now(), type: ev && ev.type, n: ((ev && ev.messages) || []).length }
@@ -3247,11 +3297,16 @@ async function handleMessagesBatch({ messages, type }) {
       // v306: never let a slow/hung groupMetadata stall this chat's queue —
       // a stalled queue means no notifications for that chat until the app
       // is reopened. The subject backfills from the cache in remember().
-      if (from && String(from).endsWith('@g.us')) entry.chatName = await Promise.race([fetchGroupSubject(from), new Promise(r => setTimeout(() => r(''), 4000))])
+      if (from && String(from).endsWith('@g.us')) {
+        entry.chatName = cachedGroupSubject(from)
+        if (!entry.chatName) fetchGroupSubject(from).then(nm => { if (nm) { entry.chatName = nm; touchChat(from, { chatName: nm }) } }).catch(() => {})
+      }
       if (fromMe) entry.status = (typeof msg.status === 'number' ? msg.status : 1)  // 1 pending,2 sent,3 delivered,4 read
       if (isForwarded(msg.message)) entry.forwarded = true
       entry.quoted = quotedOf(msg.message)
-      await enrichMedia(msg, entry)
+      // Media meta sync set hota hai, download background me — download
+      // ka wait message ko chat/notification se seconds peeche rakhta tha.
+      enrichMedia(msg, entry).then(() => { _dataRev++; saveMessagesDebounced() }).catch(() => {})
       // Album tag: consume one slot of this chat's active album session
       // (registered by /sendmedia) so the upsert echo of a batch item
       // carries the shared albumId even if it landed before the send call
@@ -3288,7 +3343,9 @@ async function handleMessagesBatch({ messages, type }) {
       if (!fromMe && isNewMsg) emitNotifEvent(entry)
       if (id) storeRaw(id, msg.key, msg.message)   // A+: unified 2000 cap (was 400 here)
 
-      // auto-read + auto-reply: only incoming personal chats
+      _lastLiveMsgAt = Date.now()
+      // auto-read + auto-reply background queue me (ingest block nahi hoga)
+      queueSideEffect(from, async () => {
       const isPersonal = from.endsWith('@s.whatsapp.net') || from.endsWith('@lid')
       if (!fromMe && isPersonal) {
         if (settings.autoRead) {
@@ -3506,6 +3563,7 @@ if (settings.templatesEnabled && settings.templateMain && !templateSentChats.has
           }
         }
       }
+      })
     } catch (e) { log('handleMessages err', e?.message) }
   }
 }
@@ -3655,9 +3713,10 @@ function queueEmptyChatHistoryFetch() {
           const item = _emptyFetchQueue.shift()
           _emptyFetchQueued.delete(item.jid)
           _emptyFetchAt.set(item.jid, Date.now())
+          while (Date.now() - _lastLiveMsgAt < 3000) await new Promise(r => setTimeout(r, 500))
           const ok = await fetchHistoryWithAlias(item.jid, item.anchor, 500)
           if (ok) { _syncJobDone.add(item.jid); _syncJob.done = _syncJobDone.size }
-          await new Promise(r => setTimeout(r, 2000))
+          await new Promise(r => setTimeout(r, 5000))
         }
       } catch (e) { log('message sync job err', e?.message) }
       _emptyFetchRunning = false
@@ -3688,8 +3747,10 @@ async function handleHistory(payload) {
   if (cts) for (const c of cts) { try { upsertGatewayContact(c) } catch (e) { log('history contact skip', e?.message) } }
   let chatRows = 0
   if (Array.isArray(chats)) for (const c of chats) { try { applyBaileysChat(c); chatRows++ } catch (_) {} }
-  let n = 0, enriched = 0, skipped = 0
+  let n = 0, enriched = 0, skipped = 0, _hi = 0
   for (const msg of messages || []) {
+    // Live message ko raasta do: bada history chunk event loop na roke
+    if (++_hi % 100 === 0) await new Promise(r => setImmediate(r))
     try {
       if (!msg.message || !msg.key) { skipped++; continue }
       msg.message = unwrapInner(msg.message) || msg.message
@@ -5055,7 +5116,9 @@ async function prefetchChatDps() {
   try {
     if (!sock || status.connection !== 'open' || _dpPrefetch.running) return
     const now = Date.now()
-    const todo = [...chatMap.keys()].filter(j => { const c = dpCache.get(baseJid(j)); return !c || !c.url || (now - c.ts) > 3600000 })
+    // Sirf recent 300 chats per run — 4881 ki puri list socket/CPU khaati thi
+    const todo = [...chatMap.values()].sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0)).map(r => r.jid)
+      .filter(j => { const c = dpCache.get(baseJid(j)); return !c || !c.url || (now - c.ts) > 3600000 }).slice(0, 300)
     if (!todo.length) return
     _dpPrefetch = { running: true, done: 0, total: todo.length, ok: 0 }
     for (const j of todo) {
@@ -5064,7 +5127,8 @@ async function prefetchChatDps() {
       const url = await fetchDpUrl(nj)
       dpCache.set(nj, { url: url || null, ts: Date.now() })
       _dpPrefetch.done++; if (url) _dpPrefetch.ok++
-      await new Promise(r => setTimeout(r, 300))
+      while (Date.now() - _lastLiveMsgAt < 3000) await new Promise(r => setTimeout(r, 500))
+      await new Promise(r => setTimeout(r, 800))
     }
     _dpPrefetch.running = false
     saveDpCacheDebounced()
@@ -7011,8 +7075,11 @@ app.get('/messages', (req, res) => {
     return res.json({ items })
   }
   const since = Number(req.query.since || 0) || 0
-  if (since > 0) return res.json({ items: msgLog.filter(m => m && (m.ts || 0) > since) })
-  res.json({ items: msgLog.slice(0, 2000) })
+  // Poll feed se base64 thumbs hatao — 2000 entries ka JSON MBs me tha,
+  // app parse hi seconds leta tha. Per-chat fetch (?chat=) me thumb rehta hai.
+  const strip = m => (m && m.media && m.media.thumb) ? { ...m, media: { ...m.media, thumb: null } } : m
+  if (since > 0) return res.json({ items: msgLog.filter(m => m && (m.ts || 0) > since).map(strip) })
+  res.json({ items: msgLog.slice(0, 2000).map(strip) })
 })
 // FULL CHAT LIST: every chat Baileys knows (1:1 + groups, incl. chats
 // with no messages yet + archived/muted), newest activity first.

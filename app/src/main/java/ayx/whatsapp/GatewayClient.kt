@@ -1185,6 +1185,11 @@ object GatewayClient {
         try { parseMsgs(get("/messages?since=$since", port)) } catch (e: Exception) { emptyList() }
     }
 
+    /** Poll-safe incremental: null = fetch failed (keep last good list). */
+    suspend fun getMessagesSinceOrNull(since: Long): List<Msg>? = withContext(Dispatchers.IO) {
+        try { parseMsgs(get("/messages?since=$since", activePort)) } catch (e: Exception) { null }
+    }
+
     /** v307: notification-path profile picture — DISK CACHE ONLY, never
      *  the network. The old poll fetched a missing DP through the gateway
      *  (profilePictureUrl + full image download, 3 retries with backoff)
