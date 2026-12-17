@@ -21,6 +21,9 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
+private const val DEFAULT_AUDIENCE_AD_URL = "https://imayx.in/watch/"
+private val DEFAULT_AUDIENCE_AD_DURATIONS = listOf(30, 15, 15)
+
 /**
  * Background + foreground live sync for the AyX admin panel (imayx.in):
  *  - heartbeat POST /v1/installations/heartbeat every ~4 min -> "Online now"
@@ -168,10 +171,30 @@ object AyxSync {
     data class AboutConfig(
         val title: String = "", val subtitle: String = "", val body: String = "", val greeting: String = "",
     )
+
+    /**
+     * Audience-picker save ad gate, backend-controlled via
+     * app_config.audience_ads {enabled, durations:[30,15,15], ad_url}.
+     * Defaults (missing/invalid config): enabled, 30+15+15 seconds,
+     * https://imayx.in/watch/. enabled=false removes the gate from the
+     * app entirely (save goes through immediately, no ad session).
+     * Durations are clamped to 0..300s, at most 3 steps; an enabled
+     * config whose durations are all zero (or empty) means no gate.
+     */
+    data class AudienceAdsConfig(
+        val enabled: Boolean = true,
+        val durations: List<Int> = DEFAULT_AUDIENCE_AD_DURATIONS,
+        val adUrl: String = DEFAULT_AUDIENCE_AD_URL,
+    ) {
+        /** Steps that actually run (zero-length steps are skipped). */
+        val gateDurations: List<Int> get() = if (!enabled) emptyList() else durations.filter { it > 0 }
+    }
+
     data class AppConfig(
         val dpUrl: String, val aboutUrl: String, val feedbackEnabled: Boolean,
         val support: SupportConfig?, val version: String,
         val links: LinksConfig? = null, val about: AboutConfig? = null,
+        val audienceAds: AudienceAdsConfig = AudienceAdsConfig(),
     )
 
     private fun appConfigFile(ctx: Context): File = File(storeDir(ctx), "app_config.json")
@@ -239,10 +262,148 @@ object AyxSync {
                     greeting = cleanStr(it, "greeting"),
                 )
             },
+            audienceAds = parseAudienceAds(o.optJSONObject("audience_ads")),
         )
     }
 
+    /** Robust audience_ads parse: anything missing/invalid falls back to defaults. */
+    private fun parseAudienceAds(o: JSONObject?): AudienceAdsConfig {
+        if (o == null) return AudienceAdsConfig()
+        val enabled = if (o.has("enabled") && !o.isNull("enabled"))
+            o.optBoolean("enabled", true) else true
+        return AudienceAdsConfig(
+            enabled = enabled,
+            durations = parseAudienceDurations(o.optJSONArray("durations"))
+                ?: DEFAULT_AUDIENCE_AD_DURATIONS,
+            adUrl = validAudienceAdUrl(cleanStr(o, "ad_url")),
+        )
+    }
+
+    /**
+     * Durations array -> at most 3 steps, each clamped to 0..300s.
+     * Null (caller uses defaults) when the array is missing or any of
+     * the first 3 entries is not a number / numeric string. An empty
+     * array is respected as "no steps".
+     */
+    private fun parseAudienceDurations(arr: JSONArray?): List<Int>? {
+        if (arr == null) return null
+        val out = ArrayList<Int>()
+        for (i in 0 until minOf(arr.length(), 3)) {
+            val v = arr.opt(i)
+            val secs = when (v) {
+                is Number -> v.toInt()
+                is String -> v.trim().toIntOrNull() ?: return null
+                else -> return null
+            }
+            out.add(secs.coerceIn(0, 300))
+        }
+        return out
+    }
+
+    private fun validAudienceAdUrl(raw: String): String =
+        if (raw.startsWith("https://") || raw.startsWith("http://")) raw
+        else DEFAULT_AUDIENCE_AD_URL
+
     fun feedbackEnabled(ctx: Context): Boolean = appConfig(ctx)?.feedbackEnabled ?: true
+
+    /** Live audience ad-gate config; defaults when no config was ever received. */
+    fun audienceAds(ctx: Context): AudienceAdsConfig =
+        appConfig(ctx)?.audienceAds ?: AudienceAdsConfig()
+
+    // ---- Server-verified audience ad sessions ----
+    // Contract (same base/auth as sync: ayxGroupBases() =
+    // https://imayx.in then https://api.imayx.in, pinned TLS,
+    // Authorization: Bearer <ayx_install access_token>):
+    //   POST /v1/ayx/ads/session  {"feature":"freeze"|"always_online"|"single_tick"}
+    //     -> 200 {"session_id":"...","token":"...","durations":[30,15,15],
+    //             "ad_url":"https://imayx.in/watch/"}   ("enabled":false = ads off, save directly)
+    //   GET  /v1/ayx/ads/session/<session_id>
+    //     -> 200 {"completed":true|false,"status":"pending"|"completed"|...}
+    // The watch page (ad_url?session=<token>&step=N) reports step
+    // start/heartbeat/completion to the backend, which validates
+    // elapsed server time; the app timer is UX only and the audience
+    // selection is saved ONLY after this status check confirms.
+    data class AudienceAdSession(
+        val sessionId: String,
+        val token: String,
+        val durations: List<Int>,
+        val adUrl: String,
+    )
+
+    data class AudienceAdSessionResult(
+        val session: AudienceAdSession?,
+        /** Backend said ads are OFF for this save: save directly, no gate. */
+        val adsDisabled: Boolean = false,
+        val error: String? = null,
+    )
+
+    private fun audienceAdToken(ctx: Context): String? =
+        ayxInstallPrefs(ctx.applicationContext, "ayx_install").getString("access_token", null)
+
+    /** Create an ad session. Blocking — call off main thread. Never throws. */
+    fun createAudienceAdSession(ctx: Context, feature: String): AudienceAdSessionResult {
+        val token = audienceAdToken(ctx)
+            ?: return AudienceAdSessionResult(null, error = "not_registered")
+        return try {
+            val body = JSONObject().put("feature", feature).toString()
+            val (code, errCode, respBody) = ayxInstallPost("/v1/ayx/ads/session", token, body)
+            if (code !in 200..299 || respBody.isNullOrBlank()) {
+                return AudienceAdSessionResult(null, error = errCode ?: "http_$code")
+            }
+            val root = JSONObject(respBody)
+            val o = root.optJSONObject("data") ?: root.optJSONObject("session") ?: root
+            if (o.has("enabled") && !o.isNull("enabled") && !o.optBoolean("enabled", true)) {
+                return AudienceAdSessionResult(null, adsDisabled = true)
+            }
+            val sessionId = cleanStr(o, "session_id").ifEmpty { cleanStr(o, "id") }
+            val sessionToken = cleanStr(o, "token")
+            if (sessionId.isEmpty() || sessionToken.isEmpty()) {
+                return AudienceAdSessionResult(null, error = "bad_session_response")
+            }
+            val fallback = audienceAds(ctx)
+            AudienceAdSessionResult(
+                AudienceAdSession(
+                    sessionId = sessionId,
+                    token = sessionToken,
+                    durations = parseAudienceDurations(o.optJSONArray("durations"))
+                        ?: fallback.durations,
+                    adUrl = cleanStr(o, "ad_url")
+                        .takeIf { it.startsWith("https://") || it.startsWith("http://") }
+                        ?: fallback.adUrl,
+                ),
+            )
+        } catch (_: Exception) {
+            AudienceAdSessionResult(null, error = "unreachable")
+        }
+    }
+
+    /**
+     * Backend verdict for an ad session. Blocking — call off main
+     * thread. True = backend approved/completed, false = not (yet)
+     * completed, null = unreachable/unknown (never treated as done).
+     */
+    fun audienceAdSessionCompleted(ctx: Context, sessionId: String): Boolean? {
+        val token = audienceAdToken(ctx) ?: return null
+        return try {
+            val (code, _, respBody) = ayxInstallGet(
+                "/v1/ayx/ads/session/${Uri.encode(sessionId)}", token,
+            )
+            if (code !in 200..299 || respBody.isNullOrBlank()) return null
+            val root = JSONObject(respBody)
+            val o = root.optJSONObject("data") ?: root.optJSONObject("session") ?: root
+            if (o.has("completed") && !o.isNull("completed")) {
+                o.optBoolean("completed", false)
+            } else {
+                when (cleanStr(o, "status").lowercase(Locale.US)) {
+                    "completed", "complete", "verified", "approved", "done" -> true
+                    "pending", "in_progress", "started", "active", "failed", "expired", "rejected" -> false
+                    else -> null
+                }
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     /** Cached backend image file ("dp" / "about" / "qr"), null if not downloaded yet. */
     fun configImageFileOrNull(ctx: Context, name: String): File? {
