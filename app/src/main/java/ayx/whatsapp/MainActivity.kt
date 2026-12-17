@@ -9436,6 +9436,22 @@ private fun ContactPickerLayout(
 // never opens on a blank/black list while chats reload.
 private var audienceChatsCache: List<GatewayClient.ChatInfo> = emptyList()
 
+/**
+ * Single tick guide pending flag — PROCESS-level, deliberately NOT a
+ * `remember` inside GeneralSettings. The old remember flag was lost
+ * whenever the Settings composition was disposed/rebuilt between the
+ * ON toggle and opening the picker (settings refresh / page slot
+ * change / back-and-re-enter), so the picker opened with
+ * guideOnOpen=false and no dialog ever showed (owner bug report:
+ * Freeze/Always-online guides show, Single tick shows none).
+ * Set on the ON toggle, cleared on OFF and once the guide has
+ * actually been shown in the picker — closing the picker before the
+ * 2s delay keeps it pending, so the next open still shows it.
+ */
+private object OneTickGuidePending {
+    var pending by mutableStateOf(false)
+}
+
 @Composable
 private fun AudiencePickerDialog(
     title: String,
@@ -9454,6 +9470,9 @@ private fun AudiencePickerDialog(
     // (guide immediately, every open) unchanged.
     guideOnOpen: Boolean = true,
     guideDelayMs: Long = 0L,
+    // Fired the moment the guide becomes visible (Single tick uses it
+    // to consume OneTickGuidePending exactly once).
+    onGuideShown: () -> Unit = {},
     accentColor: Color = AYX_GREEN,
     onDismiss: () -> Unit,
     onSave: (Boolean, List<String>) -> Unit,
@@ -9582,10 +9601,14 @@ private fun AudiencePickerDialog(
     // the mode was just switched ON in Settings, with a 2s delay —
     // normal picker opens show no guide (owner order 2026-12-17).
     var showGuide by remember { mutableStateOf(guideOnOpen && guideDelayMs <= 0L) } // remember, not saveable: saveable restored dismissed=false on next picker open
-    LaunchedEffect(Unit) {
-        if (guideOnOpen && guideDelayMs > 0L) {
-            delay(guideDelayMs)
+    // Keyed on guideOnOpen, NOT Unit: if the pending flag flips true
+    // after this picker already composed (settings refresh landing
+    // late), the old Unit effect never re-ran and the guide was lost.
+    LaunchedEffect(guideOnOpen, guideDelayMs) {
+        if (guideOnOpen) {
+            if (guideDelayMs > 0L) delay(guideDelayMs)
             showGuide = true
+            onGuideShown()
         }
     }
     val shown = chats.filter {
@@ -10135,10 +10158,12 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         // Guide sirf tab, jab Single tick yahi Settings se ON karke
         // picker me aaye — picker khulne ke 2s baad. Har picker open
         // par nahi, aur ON tap par turant bhi nahi (owner 2026-12-17).
-        var oneTickJustEnabled by remember { mutableStateOf(false) }
+        // Pending flag process-level hai (OneTickGuidePending) — purana
+        // remember flag Settings recompose/dispose par kho jata tha aur
+        // dialog kabhi show hi nahi hota tha.
         SettingRow(Icons.Filled.Done, Color(0xFF4DD0C4), "Single tick mode", "Everyone sees only one tick — no delivered or read ticks, even after you reply. You stay online as normal", settings.oneTickMode) {
             ChatStyle.setOneTickMode(it); onToggle(JSONObject().put("oneTickMode", it))
-            oneTickJustEnabled = it
+            OneTickGuidePending.pending = it
         }
         if (settings.oneTickMode) {
             var showOneTickFor by remember { mutableStateOf(false) }
@@ -10158,11 +10183,14 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
                 ),
                 initialAll = settings.oneTickAll,
                 initialJids = settings.oneTickJids,
-                guideOnOpen = oneTickJustEnabled,
+                guideOnOpen = OneTickGuidePending.pending,
                 guideDelayMs = 2000L,
-                onDismiss = { showOneTickFor = false; oneTickJustEnabled = false },
+                // Consume only when the guide actually shows; dismiss/
+                // save before the 2s keeps it pending for the next open.
+                onGuideShown = { OneTickGuidePending.pending = false },
+                onDismiss = { showOneTickFor = false },
                 onSave = { all, jids ->
-                    showOneTickFor = false; oneTickJustEnabled = false
+                    showOneTickFor = false
                     onToggle(JSONObject().put("oneTickAll", all).put("oneTickJids", org.json.JSONArray(jids)))
                 },
             )
