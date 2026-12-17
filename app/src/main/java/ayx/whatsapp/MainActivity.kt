@@ -1549,6 +1549,22 @@ private object AyxThumbCache {
     }
 }
 
+/**
+ * Full-res chat-image viewer bitmaps, PROCESS-level (keyed by
+ * mediaName). The viewer used to keep this cache in a `remember`
+ * inside MediaPagerViewer, so EVERY open refetched + redecoded the
+ * full image behind a black screen + spinner — even the same image
+ * opened seconds earlier. Now a reopen is instant, no loading.
+ */
+private object AyxViewerBitmapCache {
+    private val cache = android.util.LruCache<String, ImageBitmap>(12)
+    fun get(mediaName: String?): ImageBitmap? =
+        if (mediaName.isNullOrBlank()) null else cache.get(mediaName)
+    fun put(mediaName: String?, bmp: ImageBitmap?) {
+        if (!mediaName.isNullOrBlank() && bmp != null) cache.put(mediaName, bmp)
+    }
+}
+
 private object AyxStatusBitmapCache {
     private val fullCache = android.util.LruCache<String, ImageBitmap>(18)
     private val coverCache = android.util.LruCache<String, ImageBitmap>(64)
@@ -3420,6 +3436,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             mediaList = mediaList,
             startIndex = startIdx,
             title = chatTitleOf(messages, mediaList.first().chat),
+            previewCache = previewCache,
             onClose = { mediaViewer = null },
             onDownload = { msg -> downloadMedia(scope, ctx, msg) { s -> notify(s) } },
             onShare = { msg -> shareMedia(scope, ctx, msg) { s -> notify(s) } },
@@ -5346,6 +5363,10 @@ internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBi
 // full-screen profile-photo preview with a download button (opened by tapping a chat avatar)
 @Composable
 private fun ProfilePhotoViewer(jid: String, name: String, onDownload: () -> Unit, onClose: () -> Unit) {
+    // Cached avatar bitmap shows on the first frame — no black screen
+    // + spinner while the full DP loads (dpBytes is disk-first, the
+    // decode is the wait). Full-res swaps in when ready.
+    val placeholder = remember(jid) { ChatPhotos.peek(GatewayClient.activePort, jid) }
     var full by remember(jid) { mutableStateOf<ImageBitmap?>(null) }
     var loading by remember(jid) { mutableStateOf(true) }
     LaunchedEffect(jid) {
@@ -5365,6 +5386,7 @@ private fun ProfilePhotoViewer(jid: String, name: String, onDownload: () -> Unit
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 when {
                     full != null -> Image(full!!, "profile photo", Modifier.fillMaxWidth().aspectRatio(1f).viewerGestures(zoom, doubleTap = true), contentScale = ContentScale.Fit)
+                    placeholder != null -> Image(placeholder, "profile photo", Modifier.fillMaxWidth().aspectRatio(1f).viewerGestures(zoom, doubleTap = true), contentScale = ContentScale.Fit)
                     loading -> CircularProgressIndicator(color = Color.White)
                     else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         AyxIcon(Icons.Filled.Person, null, tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(72.dp))
@@ -17503,6 +17525,10 @@ private fun MediaPagerViewer(
     mediaList: List<GatewayClient.Msg>,
     startIndex: Int,
     title: String,
+    // Chat bubble preview bitmaps (already decoded on screen) — the
+    // viewer shows these instantly instead of a black screen while
+    // the full-res image loads.
+    previewCache: MutableMap<String, ImageBitmap?> = mutableMapOf(),
     onClose: () -> Unit,
     onDownload: (GatewayClient.Msg) -> Unit,
     onShare: (GatewayClient.Msg) -> Unit,
@@ -17511,9 +17537,6 @@ private fun MediaPagerViewer(
     val pager = rememberPagerState(
         initialPage = startIndex.coerceIn(0, (mediaList.size - 1).coerceAtLeast(0))
     ) { mediaList.size }
-    // Full-res bitmaps, loaded per page on demand (thumb shows meanwhile).
-    // Capped: a long swipe session must not pile up bitmaps.
-    val imgCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
     val curMsg = mediaList.getOrNull(pager.currentPage)
     ViewerZoomBlur(onExitFinished = onClose) { requestClose, settled ->
     BackHandler { requestClose() }
@@ -17526,7 +17549,7 @@ private fun MediaPagerViewer(
             if (msg.mediaType == "video") {
                 PagerVideoPage(msg = msg, isCurrent = pg == pager.currentPage)
             } else {
-                PagerImagePage(msg = msg, imgCache = imgCache, loadFull = settled)
+                PagerImagePage(msg = msg, previewCache = previewCache, loadFull = settled)
             }
         }
         ViewerTopBar(
@@ -17542,30 +17565,52 @@ private fun MediaPagerViewer(
     }
 }
 
-/** One image page: thumb (or spinner) immediately, full-res swapped in when loaded. */
+/**
+ * One image page: NEVER a black screen first. Placeholder order —
+ * process full-res cache -> chat bubble preview (already on screen
+ * when tapped) -> embedded thumb — shows on the first frame;
+ * full-res swaps in when loaded (disk cache first, gateway fetch
+ * only on a real miss, then disk-cached for the next open).
+ * The old page showed only the embedded thumb (history-sync
+ * messages often have none) and refetched+redecoded the full image
+ * on every open behind black + spinner.
+ */
 @Composable
-private fun PagerImagePage(msg: GatewayClient.Msg, imgCache: MutableMap<String, ImageBitmap?>, loadFull: Boolean = true) {
+private fun PagerImagePage(msg: GatewayClient.Msg, previewCache: MutableMap<String, ImageBitmap?>, loadFull: Boolean = true) {
     val key = msg.id ?: "${msg.chat}:${msg.ts}:${msg.mediaName}"
+    val ctx = LocalContext.current
     val zoom = remember(key) { ViewerZoom() }
     val thumb = remember(key) { decodeThumb(msg.thumb) }
-    val full = imgCache[key]
+    val placeholder = msg.mediaName?.let { previewCache[it] } ?: thumb
+    var full by remember(key) { mutableStateOf(AyxViewerBitmapCache.get(msg.mediaName)) }
     // Full-res fetch+decode enter animation settle hone ke baad hi —
-    // pehle frame se compete karke open ko lag nahi karta.
+    // pehle frame se compete karke open ko lag nahi karta. Placeholder
+    // upar dikh raha hai, isliye black screen nahi aata.
     LaunchedEffect(key, loadFull) {
-        if (!loadFull) return@LaunchedEffect
-        if (!imgCache.containsKey(key) && msg.mediaName != null) {
-            val bytes = GatewayClient.mediaBytes(msg.mediaName)
-            val bmp = bytes?.let { withContext(Dispatchers.Default) { MediaTools.decodeDisplayBitmap(it, 2048)?.asImageBitmap() } }
-            imgCache[key] = bmp ?: thumb
-            while (imgCache.size > 12) {
-                val eldest = imgCache.keys.firstOrNull() ?: break
-                if (eldest == key) break
-                imgCache.remove(eldest)
+        if (!loadFull || full != null) return@LaunchedEffect
+        val name = msg.mediaName ?: return@LaunchedEffect
+        val bmp = withContext(Dispatchers.IO) {
+            // Disk first: the bubble preview path already cached the
+            // file here; decode full-res straight from it.
+            val file = StatusMediaCache.fileFor(ctx, name)
+            if (file.isFile && file.length() > 0L) {
+                MediaTools.decodeDisplayBitmap(file, 2048)?.asImageBitmap()?.let { return@withContext it }
             }
+            val bytes = GatewayClient.mediaBytes(name) ?: return@withContext null
+            runCatching {
+                val tmp = File(StatusMediaCache.dir(ctx), file.name + ".tmp")
+                tmp.writeBytes(bytes)
+                tmp.renameTo(file)
+            }
+            MediaTools.decodeDisplayBitmap(bytes, 2048)?.asImageBitmap()
+        }
+        if (bmp != null) {
+            AyxViewerBitmapCache.put(name, bmp)
+            full = bmp
         }
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        val show = full ?: thumb
+        val show = full ?: placeholder
         if (show != null) {
             Image(show, "image", Modifier.fillMaxSize().pagedViewerGestures(zoom), contentScale = ContentScale.Fit)
         } else if (msg.mediaName == null) {
