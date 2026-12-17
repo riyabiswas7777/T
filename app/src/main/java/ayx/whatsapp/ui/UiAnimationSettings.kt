@@ -38,11 +38,7 @@ enum class AnimationStyle(val label: String, val subtitle: String) {
     IOS_PUSH("iOS Push", "Slide in from right, old page parallax out"),
     IOS_SHEET("iOS Sheet", "Sheet rises from bottom, page scales back"),
     MATERIAL_SHARED_X("Material Shared Axis X", "Slide + fade along horizontal axis"),
-    MATERIAL_SHARED_Y("Material Shared Axis Y", "Slide + fade along vertical axis"),
     MATERIAL_FADE_THROUGH("Material Fade Through", "Fade out, then fade in with soft scale"),
-    MATERIAL_CONTAINER("Material Container", "Grow from center like a container opening"),
-    SPRING_POP("Spring Pop", "Springy scale pop with a soft bounce"),
-    ELASTIC_SLIDE("Elastic Slide", "Spring slide-up that settles gently"),
     NONE("None", "No animation");
 }
 

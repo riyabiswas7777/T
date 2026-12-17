@@ -17,6 +17,7 @@ import android.app.Activity
 import android.content.Context
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.zIndex
+import androidx.compose.ui.layout.onSizeChanged
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
@@ -3350,8 +3351,21 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // full image/video viewer on top of it, exactly like from a bubble.
     // v165: the sheet lifts itself above the Scaffold via zIndex(50f) in
     // its root (this emission precedes the Scaffold — see ChatInfoSheet).
-    infoChat?.let { ij ->
-        ChatInfoSheet(
+    AnimatedContent(
+        targetState = infoChat,
+        transitionSpec = {
+            val tx = if (LookFeelStore.disableAnimations.value)
+                EnterTransition.None togetherWith ExitTransition.None
+            else ayxTransitionFor(
+                UiAnimationSettings.animationStyle.value,
+                backwards = targetState == null && initialState != null,
+            )
+            tx.using(SizeTransform(clip = true) { _, _ -> snap() })
+        },
+        modifier = Modifier.zIndex(50f),
+        label = "infoOverlay",
+    ) { ij ->
+        if (ij != null) ChatInfoSheet(
             jid = ij,
             title = infoTitle,
             isGroup = ij.endsWith("@g.us"),
@@ -3415,26 +3429,15 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     AnimatedContent(
         targetState = storyView,
         transitionSpec = {
-            val ease = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
-            // Strong zoom-in on open (0.88 -> 1), zoom-out on Back.
-            // 260ms + slide/scale only: the old 320ms with vertical
-            // rise + Home scale layer janked (extra full-screen layers
-            // over the live blur capture). Home only parallax-slides.
-            val tx = if (LookFeelStore.disableAnimations.value) {
+            // Selected style hi status open-back me bhi; sender
+            // change (swipe) forward direction.
+            val tx = if (LookFeelStore.disableAnimations.value)
                 EnterTransition.None togetherWith ExitTransition.None
-            } else if (targetState != null && initialState == null) {
-                // Zoom in + fade on open (photo viewer jaisa effect).
-                (scaleIn(tween(280, easing = ease), initialScale = 0.84f) +
-                    fadeIn(tween(220))) togetherWith fadeOut(tween(200))
-            } else if (targetState == null && initialState != null) {
-                fadeIn(tween(200)) togetherWith
-                    (scaleOut(tween(240, easing = ease), targetScale = 0.84f) +
-                        fadeOut(tween(200)))
-            } else {
-                slideInHorizontally(spring(dampingRatio = 1f, stiffness = 340f)) { it } togetherWith
-                    slideOutHorizontally(tween(280, easing = ease)) { -(it * 0.30f).toInt() }
-            }
-            tx.using(SizeTransform(clip = false) { _, _ -> snap() })
+            else ayxTransitionFor(
+                UiAnimationSettings.animationStyle.value,
+                backwards = targetState == null && initialState != null,
+            )
+            tx.using(SizeTransform(clip = true) { _, _ -> snap() })
         },
         label = "storyViewerOverlay",
     ) { shownSender ->
@@ -3609,27 +3612,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     AnimatedContent(
         targetState = activeOverlayChat,
         transitionSpec = {
-            // Motion-graphics push: full-width slide + gentle scale/rise
-            // depth on the chat, parallax drift on Home behind it. No
-            // fade on the chat itself — a fading layer thins the header
-            // pill blur mid-transition (user video).
-            val ease = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
-            val tx = if (LookFeelStore.disableAnimations.value) {
+            // Selected style hi chat/group open-back me bhi.
+            val tx = if (LookFeelStore.disableAnimations.value)
                 EnterTransition.None togetherWith ExitTransition.None
-            } else if (targetState != null && initialState == null) {
-                // iOS push open (owner 2026-12-17): full slide,
-                // spring settle, NO scale/zoom (default feel tha).
-                slideInHorizontally(spring(dampingRatio = 1f, stiffness = 340f)) { it } togetherWith
-                    slideOutHorizontally(tween(300, easing = ease)) { -(it * 0.30f).toInt() }
-            } else if (targetState == null && initialState != null) {
-                // iOS pop back: chat slides out right, home parallaxes in.
-                slideInHorizontally(tween(280, easing = ease)) { -(it * 0.30f).toInt() } togetherWith
-                    slideOutHorizontally(spring(dampingRatio = 1f, stiffness = 340f)) { it }
-            } else {
-                slideInHorizontally(spring(dampingRatio = 1f, stiffness = 340f)) { it } togetherWith
-                    slideOutHorizontally(tween(280, easing = ease)) { -(it * 0.30f).toInt() }
-            }
-            tx.using(SizeTransform(clip = false) { _, _ -> snap() })
+            else ayxTransitionFor(
+                UiAnimationSettings.animationStyle.value,
+                backwards = targetState == null && initialState != null,
+            )
+            tx.using(SizeTransform(clip = true) { _, _ -> snap() })
         },
         modifier = Modifier.fillMaxSize().zIndex(25f),
         label = "openChatOverlay",
@@ -4291,7 +4281,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     // grows in place (AnimatedContent); close puts the title back.
                                     AnimatedContent(
                                         targetState = searchMode,
-                                        transitionSpec = { (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.92f)) togetherWith fadeOut(tween(150)) },
+                                        transitionSpec = { (fadeIn(tween(260, easing = CubicBezierEasing(0.1878f, 0.0023f, 0.5399f, 0.9629f))) + slideInHorizontally(tween(260, easing = CubicBezierEasing(0.1878f, 0.0023f, 0.5399f, 0.9629f))) { (it * 0.12f).toInt() }) togetherWith (fadeOut(tween(160)) + slideOutHorizontally(tween(160)) { -(it * 0.12f).toInt() }) },
                                         label = "headerSearch",
                                     ) { inSearch ->
                                         if (inSearch) {
@@ -4334,7 +4324,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 // animation as Home search.
                                 AnimatedContent(
                                     targetState = settingsSearchMode,
-                                    transitionSpec = { (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.92f)) togetherWith fadeOut(tween(150)) },
+                                    transitionSpec = { (fadeIn(tween(260, easing = CubicBezierEasing(0.1878f, 0.0023f, 0.5399f, 0.9629f))) + slideInHorizontally(tween(260, easing = CubicBezierEasing(0.1878f, 0.0023f, 0.5399f, 0.9629f))) { (it * 0.12f).toInt() }) togetherWith (fadeOut(tween(160)) + slideOutHorizontally(tween(160)) { -(it * 0.12f).toInt() }) },
                                     label = "settingsHeaderSearch",
                                 ) { inSearch ->
                                     if (inSearch) {
@@ -4357,12 +4347,31 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                             },
                                         )
                                     } else {
-                                        Text(
-                                            settingsTitleText,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        )
+                                        AnimatedContent(
+                                            targetState = settingsTitleText,
+                                            transitionSpec = {
+                                                (slideInHorizontally(tween(280, easing = CubicBezierEasing(0.1878f, 0.0023f, 0.5399f, 0.9629f))) { (it * 0.35f).toInt() } +
+                                                    fadeIn(tween(220))) togetherWith
+                                                    (slideOutHorizontally(tween(220, easing = CubicBezierEasing(0.1878f, 0.0023f, 0.5399f, 0.9629f))) { -(it * 0.35f).toInt() } +
+                                                        fadeOut(tween(160)))
+                                            },
+                                            label = "settingsTitle",
+                                        ) { title ->
+                                            // Motion blur: naya title 5dp
+                                            // blur se sharp hota hai.
+                                            val titleBlurAnim = remember(title) { Animatable(5f) }
+                                            LaunchedEffect(title) {
+                                                titleBlurAnim.animateTo(0f, tween(240))
+                                            }
+                                            val titleBlur = titleBlurAnim.value
+                                            Text(
+                                                title,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                                modifier = Modifier.blur(titleBlur.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -4480,7 +4489,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     // animation as the floating header / Home search.
                     AnimatedContent(
                         targetState = headerInSettings && settingsSearchMode,
-                        transitionSpec = { (fadeIn(tween(220)) + scaleIn(tween(220), initialScale = 0.92f)) togetherWith fadeOut(tween(150)) },
+                        transitionSpec = { (fadeIn(tween(260, easing = CubicBezierEasing(0.1878f, 0.0023f, 0.5399f, 0.9629f))) + slideInHorizontally(tween(260, easing = CubicBezierEasing(0.1878f, 0.0023f, 0.5399f, 0.9629f))) { (it * 0.12f).toInt() }) togetherWith (fadeOut(tween(160)) + slideOutHorizontally(tween(160)) { -(it * 0.12f).toInt() }) },
                         label = "flatSettingsHeaderSearch",
                     ) { inSearch ->
                     if (inSearch) {
@@ -4617,7 +4626,6 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             // which made Back from a settings page land 1-2s late.
             AyxAnimatedScreen<String>(
                 targetState = "$screen|$settingsPage|$linkState",
-                instantWhenTarget = { it.startsWith("chats|") },
                 instantWhen = { from, to ->
                     // Sirf Settings HOME (pager page) <-> chats instant
                     // hai, pager khud slide karta hai. Sub-screens
@@ -4627,20 +4635,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     (from.startsWith("chats|") && to.startsWith("settings|home")) ||
                         (from.startsWith("settings|home") && to.startsWith("chats|"))
                 },
-                iosPushWhen = { from, to ->
-                    // Har Settings sub-screen open/back iOS style:
-                    // pager Settings home (chats|home, page 2) se
-                    // sub-page, sub-page se sub-page, aur back.
-                    val fromSub = from.startsWith("settings|") && !from.startsWith("settings|home")
-                    val toSub = to.startsWith("settings|") && !to.startsWith("settings|home")
-                    toSub || (fromSub && (to.startsWith("settings|home") || to.startsWith("chats|")))
-                },
                 backwardsWhen = { from, to ->
-                    // Pop: sub-page se home/pager par wapas, ya nested
-                    // page se uske parent par.
+                    // Back direction har style me: settings sub-page
+                    // se parent/home, kisi screen se chats wapas.
                     val fromPage = from.split("|").getOrNull(1) ?: "home"
                     val toPage = to.split("|").getOrNull(1) ?: "home"
-                    to.startsWith("chats|") || toPage == "home" ||
+                    (to.startsWith("chats|") && !from.startsWith("chats|")) ||
+                        (from.startsWith("settings|") && toPage == "home" && fromPage != "home") ||
                         (from.startsWith("settings|") && settingsParent(fromPage) == toPage)
                 },
             ) { slot ->
@@ -4751,7 +4752,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             // backdrop instead (its own Home-style top
                             // strip + pill frost); frozen here so the
                             // two recorders never fight.
-                            freezeCapture = settingsSearchMode || screen != "settings",
+                            freezeCapture = settingsSearchMode || screen != "settings" || slotPage != settingsPage,
                         ),
                     ) {
                     Box(Modifier.fillMaxSize().padding(bottom = pad.calculateBottomPadding())) {
@@ -4865,7 +4866,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             // synchronously, not via LaunchedEffect) and
                             // through the Back slide: last recorded
                             // layers draw as-is, identical pixels.
-                            freezeCapture = homeCaptureFrozen || openChat != null || settingsSearchMode || screen == "settings",
+                            freezeCapture = homeCaptureFrozen || openChat != null || settingsSearchMode || screen == "settings" || slotScreen != "chats",
                         ),
                     ) {
                     ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
@@ -7871,7 +7872,13 @@ private fun ViewerZoomBlur(
         }
     }
     val settled = progress.value >= 0.999f && !closing
-    Box(Modifier.fillMaxSize().zIndex(100f)) {
+    val style = UiAnimationSettings.animationStyle.value
+    var boxW by remember { mutableStateOf(0f) }
+    var boxH by remember { mutableStateOf(0f) }
+    Box(
+        Modifier.fillMaxSize().zIndex(100f)
+            .onSizeChanged { boxW = it.width.toFloat(); boxH = it.height.toFloat() }
+    ) {
         // Opaque backdrop, own layer: covers the chat immediately so
         // nothing ghosts through; only its alpha animates.
         Box(
@@ -7881,10 +7888,21 @@ private fun ViewerZoomBlur(
         )
         Box(
             Modifier.fillMaxSize().graphicsLayer {
+                // Selected style hi media viewer me bhi (pehle hamesha
+                // zoom tha, baki screens se match nahi karta tha).
                 val p = progress.value
-                val sc = 0.90f + 0.10f * p
-                scaleX = sc; scaleY = sc
-                val r = (1f - p) * 10f
+                val q = 1f - p
+                when (style) {
+                    AnimationStyle.IOS_PUSH -> translationX = q * boxW
+                    AnimationStyle.IOS_SHEET -> translationY = q * boxH
+                    AnimationStyle.FADE_SLIDE -> { translationY = q * boxH * 0.14f; alpha = p }
+                    AnimationStyle.MATERIAL_SHARED_X -> { translationX = q * boxW * 0.20f; alpha = p }
+                    AnimationStyle.MATERIAL_FADE_THROUGH -> {
+                        val sc = 0.96f + 0.04f * p; scaleX = sc; scaleY = sc; alpha = p
+                    }
+                    AnimationStyle.NONE -> {}
+                }
+                val r = if (UiAnimationSettings.motionBlurEnabled.value) q * 6f else 0f
                 renderEffect = if (Build.VERSION.SDK_INT >= 31 && r > 0.5f)
                     BlurEffect(r, r, TileMode.Clamp) else null
             }
@@ -12359,14 +12377,16 @@ private fun AnimationStyleSettingsPage() {
                 AnimatedContent(
                     targetState = previewTick,
                     transitionSpec = {
-                        ayxTransitionFor(animStyle)
-                            .using(SizeTransform(clip = false) { _, _ -> androidx.compose.animation.core.snap() })
+                        ayxTransitionFor(animStyle, backwards = targetState < initialState)
+                            .using(SizeTransform(clip = true) { _, _ -> androidx.compose.animation.core.snap() })
                     },
                     label = "animStylePreview",
                 ) { tick ->
                     val first = tick % 2 == 0
                     Column(
-                        Modifier.fillMaxSize().padding(20.dp),
+                        Modifier.fillMaxSize()
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                            .padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {

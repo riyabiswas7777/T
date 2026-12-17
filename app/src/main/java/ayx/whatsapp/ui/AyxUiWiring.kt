@@ -32,6 +32,8 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.animation.core.CubicBezierEasing
 
 /**
  * Wiring for the Settings → User Interface options.
@@ -99,9 +101,6 @@ fun <T> AyxAnimatedScreen(
     isChat: Boolean = false,
     instantWhenTarget: (T) -> Boolean = { false },
     instantWhen: (T, T) -> Boolean = { _, _ -> false },
-    // Settings sub-screens always iOS push/pop (owner 2026-12-17),
-    // whatever page style is selected; backwards = pop direction.
-    iosPushWhen: (T, T) -> Boolean = { _, _ -> false },
     backwardsWhen: (T, T) -> Boolean = { _, _ -> false },
     content: @Composable (T) -> Unit,
 ) {
@@ -110,34 +109,35 @@ fun <T> AyxAnimatedScreen(
     AnimatedContent(
         targetState = targetState,
         transitionSpec = {
-            val base = if (disabled || instantWhenTarget(targetState) || instantWhen(initialState, targetState)) EnterTransition.None togetherWith ExitTransition.None
-            else if (iosPushWhen(initialState, targetState)) ayxTransitionFor(AnimationStyle.IOS_PUSH, backwards = backwardsWhen(initialState, targetState))
-            // Chat switches stay fade-only (see doc above), independent
-            // of the chosen page style.
-            else if (isChat) fadeIn(tween(165, easing = AyxMotion.EaseOutStrong)) togetherWith fadeOut(tween(135))
-            else ayxTransitionFor(style)
-            base.using(SizeTransform(clip = false) { _, _ -> snap() })
+            // ONE engine har surface ke liye (owner 2026-12-17):
+            // jo style select, wahi chat/group/status/media/settings
+            // sab me, forward aur back dono direction me. Pehle chat
+            // fade-only, settings forced iOS, back forward-animation
+            // chalata tha — mismatch + ghosting wahi se tha.
+            val base = if (disabled || instantWhenTarget(targetState) || instantWhen(initialState, targetState))
+                EnterTransition.None togetherWith ExitTransition.None
+            else ayxTransitionFor(style, backwards = backwardsWhen(initialState, targetState))
+            // clip=true: sliding page apne bounds ke bahar paint nahi
+            // karegi (preview/settings overlap ka ek root yahi tha).
+            base.using(SizeTransform(clip = true) { _, _ -> snap() })
         },
         label = "ayxScreen",
     ) { slotState ->
-        // Ghosting fix (2026-12-17): the outgoing slot used to sit at
-        // 55% alpha over the incoming screen (Settings back showed the
-        // General screen mixed into the Settings list). Non-chat slots
-        // now paint an opaque background so nothing shows through, and
-        // the outgoing iOS-push slot blurs/dims/scales like iOS while
-        // it exits to alpha 0. Blur radius is read inside graphicsLayer
-        // (draw phase only, no per-frame recomposition = 144Hz-safe).
+        // Ghosting fix dono taraf se (2026-12-17): har slot ke peeche
+        // opaque base + clipToBounds (transparent/glass screen ke
+        // through outgoing page ghost nahi), aur outgoing iOS-push
+        // slot blur/dim/scale ke sath alpha 0 tak exit. Blur radius
+        // graphicsLayer me read (draw phase, recomposition nahi).
         val exiting = slotState != targetState
-        val iosPushSlot = !isChat && !disabled && exiting &&
-            (style == AnimationStyle.IOS_PUSH || iosPushWhen(slotState, targetState))
+        val iosPushSlot = !disabled && exiting && style == AnimationStyle.IOS_PUSH
         val exitBlur by animateFloatAsState(
             targetValue = if (iosPushSlot) 12f else 0f,
             animationSpec = tween(300, easing = AyxMotion.EaseOutStrong),
             label = "ayxExitBlur",
         )
         Box(
-            Modifier.fillMaxSize()
-                .then(if (!isChat) Modifier.background(MaterialTheme.colorScheme.background) else Modifier)
+            Modifier.fillMaxSize().clipToBounds()
+                .background(MaterialTheme.colorScheme.background)
                 .graphicsLayer {
                     val r = exitBlur
                     if (r > 0.1f) {
@@ -200,80 +200,70 @@ internal fun StatusPageTransition(itemKey: Any, direction: Int, content: @Compos
  * nothing feels laggy. Also drives the Animation Style preview.
  */
 internal fun ayxTransitionFor(style: AnimationStyle, backwards: Boolean = false): ContentTransform {
+    // iOS nav spec (GitHub reference implementations se pattern):
+    // push/pop ~350ms, cubic (0.1878,0.0023)-(0.5399,0.9629),
+    // outgoing parallax 30% + dim. Tween (spring nahi): spring ka
+    // long tail AnimatedContent ko der tak dono heavy screens
+    // compose rakhta tha = back lag + ghost. Tween fixed time par
+    // khatam, outgoing slot dispose pakka.
+    val iosEase = CubicBezierEasing(0.1878f, 0.0023f, 0.5399f, 0.9629f)
     val ease = AyxMotion.EaseOutStrong
     val dir = if (backwards) -1 else 1
-    return when (style) {
-        // Kept original, unchanged.
+    val z = if (backwards) -1f else 1f
+    val tx = when (style) {
+        // Kept original feel, direction-aware: back par ulta slide.
         AnimationStyle.FADE_SLIDE ->
-            (slideInVertically(tween(220, easing = ease)) { (it * 0.18f).toInt() } + fadeIn(tween(220, easing = ease))) togetherWith
-                (fadeOut(tween(150)) + slideOutVertically(tween(150, easing = ease)) { (it * 0.18f).toInt() })
-        // iOS push: new page slides in from the right over the old,
-        // old page parallaxes left at 30% and dims.
-        AnimationStyle.IOS_PUSH -> {
-            // iOS push/pop: new page full slide, old page 30% parallax
-            // + dim + blur (slot graphicsLayer). Deterministic 330ms
-            // tween (the old stiffness-340 spring settled in ~500ms+
-            // and the exit fade stopped at 0.55 alpha, so the outgoing
-            // screen ghosted over the incoming one). Exit now fades
-            // 1 -> 0.55 (iOS dim) -> 0: fully gone, guaranteed disposal.
-            slideInHorizontally(tween(330, easing = ease)) { dir * it } togetherWith
-                (slideOutHorizontally(tween(330, easing = ease)) { -dir * (it * 0.30f).toInt() } +
-                    fadeOut(keyframes<Float> {
-                        durationMillis = 300
-                        0.55f at 180
-                        0f at 300
-                    }))
-        }
-        // iOS sheet: new page rises from the bottom, old page scales
-        // back slightly and dims, like a presented sheet.
-        AnimationStyle.IOS_SHEET ->
-            (slideInVertically(tween(300, easing = ease)) { it } + fadeIn(tween(200, easing = ease))) togetherWith
-                (scaleOut(tween(300, easing = ease), targetScale = 0.92f) +
-                    fadeOut(keyframes<Float> {
-                        durationMillis = 300
-                        0.6f at 180
-                        0f at 300
-                    }))
-        // Material shared axis X: both pages slide the same direction
-        // with a fade, incoming from the right.
-        AnimationStyle.MATERIAL_SHARED_X ->
-            (slideInHorizontally(tween(260, easing = ease)) { dir * (it * 0.22f).toInt() } +
-                fadeIn(tween(210, easing = ease))) togetherWith
-                (slideOutHorizontally(tween(260, easing = ease)) { -dir * (it * 0.22f).toInt() } +
-                    fadeOut(tween(150, easing = ease)))
-        // Material shared axis Y: same, vertical.
-        AnimationStyle.MATERIAL_SHARED_Y ->
-            (slideInVertically(tween(260, easing = ease)) { dir * (it * 0.16f).toInt() } +
-                fadeIn(tween(210, easing = ease))) togetherWith
-                (slideOutVertically(tween(260, easing = ease)) { -dir * (it * 0.16f).toInt() } +
-                    fadeOut(tween(150, easing = ease)))
-        // Material fade through: old fades out first, new fades in
-        // with a soft 0.92 -> 1 scale.
-        AnimationStyle.MATERIAL_FADE_THROUGH ->
-            (fadeIn(tween(200, delayMillis = 60, easing = ease)) +
-                scaleIn(tween(260, delayMillis = 60, easing = ease), initialScale = 0.92f)) togetherWith
-                fadeOut(tween(120, easing = ease))
-        // Material container transform feel: grow from 0.85 with fade,
-        // old shrinks away under it.
-        AnimationStyle.MATERIAL_CONTAINER ->
-            (scaleIn(tween(280, easing = ease), initialScale = 0.85f) +
+            (slideInVertically(tween(240, easing = ease)) { dir * (it * 0.14f).toInt() } +
                 fadeIn(tween(240, easing = ease))) togetherWith
-                (scaleOut(tween(240, easing = ease), targetScale = 1.06f) +
-                    fadeOut(tween(180, easing = ease)))
-        // Spring pop: critically-soft spring scale, tiny overshoot.
-        AnimationStyle.SPRING_POP ->
-            (scaleIn(AyxMotion.bounce(), initialScale = 0.88f) +
-                fadeIn(tween(160, easing = ease))) togetherWith
-                (scaleOut(tween(150, easing = ease), targetScale = 0.94f) +
-                    fadeOut(tween(130, easing = ease)))
-        // Elastic slide: spring slide-up that settles, fade alongside.
-        AnimationStyle.ELASTIC_SLIDE ->
-            (slideInVertically(AyxMotion.settle()) { (it * 0.35f).toInt() } +
-                fadeIn(tween(180, easing = ease))) togetherWith
-                (slideOutVertically(tween(170, easing = ease)) { (it * 0.18f).toInt() } +
-                    fadeOut(tween(140, easing = ease)))
+                (fadeOut(tween(160, easing = ease)) +
+                    slideOutVertically(tween(160, easing = ease)) { -dir * (it * 0.10f).toInt() })
+        // iOS push/pop proper: forward naya page right se poora
+        // slide, purana 30% parallax + dim 0.55. Back par purana
+        // page right slide-out (upar), neeche wala -30% se wapas
+        // aata hua dim se normal — bilkul iOS pop.
+        AnimationStyle.IOS_PUSH -> if (!backwards) {
+            slideInHorizontally(tween(350, easing = iosEase)) { it } togetherWith
+                (slideOutHorizontally(tween(350, easing = iosEase)) { -(it * 0.30f).toInt() } +
+                    fadeOut(keyframes<Float> {
+                        durationMillis = 350
+                        0.55f at 210
+                        0f at 350
+                    }))
+        } else {
+            (slideInHorizontally(tween(350, easing = iosEase)) { -(it * 0.30f).toInt() } +
+                fadeIn(tween(350, easing = iosEase), initialAlpha = 0.55f)) togetherWith
+                slideOutHorizontally(tween(350, easing = iosEase)) { it }
+        }
+        // iOS sheet: response ~0.5 damping ~0.85 feel, 380ms cap.
+        // Forward sheet neeche se, peeche wala scale 0.94 + dim.
+        // Back sheet neeche slide-out, peeche wala wapas normal.
+        AnimationStyle.IOS_SHEET -> if (!backwards) {
+            slideInVertically(tween(380, easing = iosEase)) { it } togetherWith
+                (scaleOut(tween(380, easing = iosEase), targetScale = 0.94f) +
+                    fadeOut(keyframes<Float> {
+                        durationMillis = 380
+                        0.65f at 230
+                        0f at 380
+                    }))
+        } else {
+            (scaleIn(tween(340, easing = iosEase), initialScale = 0.94f) +
+                fadeIn(tween(340, easing = iosEase), initialAlpha = 0.65f)) togetherWith
+                slideOutVertically(tween(340, easing = iosEase)) { it }
+        }
+        // Material shared axis X: dono ek direction, fade sath.
+        AnimationStyle.MATERIAL_SHARED_X ->
+            (slideInHorizontally(tween(300, easing = ease)) { dir * (it * 0.20f).toInt() } +
+                fadeIn(tween(220, easing = ease))) togetherWith
+                (slideOutHorizontally(tween(300, easing = ease)) { -dir * (it * 0.20f).toInt() } +
+                    fadeOut(tween(160, easing = ease)))
+        // Material fade through: purana pehle out, naya soft scale in.
+        AnimationStyle.MATERIAL_FADE_THROUGH ->
+            (fadeIn(tween(210, delayMillis = 70, easing = ease)) +
+                scaleIn(tween(280, delayMillis = 70, easing = ease), initialScale = 0.96f)) togetherWith
+                fadeOut(tween(130, easing = ease))
         AnimationStyle.NONE -> EnterTransition.None togetherWith ExitTransition.None
     }
+    return ContentTransform(tx.targetContentEnter, tx.initialContentExit, z, tx.sizeTransform)
 }
 
 /**
