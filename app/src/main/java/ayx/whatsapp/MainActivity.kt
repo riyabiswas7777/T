@@ -2916,6 +2916,16 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         while (true) {
             try {
             val freshStatus = GatewayClient.status()
+            // Block list gateway se sync: official WhatsApp se block/unblock
+            // kiya ho to bhi banner yahan dikhe/hate. Purana gateway
+            // (blockedKnown=false) local list nahi chhedta.
+            if (freshStatus.reachable && freshStatus.blockedKnown) {
+                val gwBlocked = freshStatus.blocked.toSet()
+                if (gwBlocked != blockedJids) {
+                    blockedJids = gwBlocked
+                    blkPrefs.edit().putStringSet("blocked", gwBlocked).apply()
+                }
+            }
             AyxStartupSyncGate.noteStatus(freshStatus.dataRev, freshStatus.registered)
             if (freshStatus != status) status = freshStatus
             if (!status.reachable) {
@@ -3759,6 +3769,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         optimistic = slotOptimistic,
                         uploading = slotUploading,
                         canSend = true,
+                        isBlocked = slotChat in blockedJids,
+                        onUnblock = { scope.launch { runCatching { GatewayClient.blockChat(slotChat, false) }.onSuccess { notify("unblocked"); blockedJids = blockedJids - slotChat; blkPrefs.edit().putStringSet("blocked", blockedJids).apply() }.onFailure { notify("failed: ${it.message}") } } },
                         pendingMedia = pendingMedia,
                         onClearPendingMedia = { pendingMedia = null; sendViewOnce = false },
                         viewOnce = sendViewOnce,
@@ -6099,6 +6111,8 @@ private fun ChatDetail(
     optimistic: List<OptMsg>,
     uploading: List<UploadingMedia> = emptyList(),
     canSend: Boolean,
+    isBlocked: Boolean = false,
+    onUnblock: () -> Unit = {},
     onSend: (String) -> Unit,
     onMedia: (GatewayClient.Msg) -> Unit,
     onShare: (GatewayClient.Msg) -> Unit,
@@ -6854,6 +6868,19 @@ private fun ChatDetail(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
         ) {
+        // Blocked banner type box ke upar — kahin se bhi block ho
+        // (WhatsAyX ya official), gateway sync se yahan dikhta hai.
+        AnimatedVisibility(visible = isBlocked, enter = AyxAnim.slideBottomEnter, exit = AyxAnim.slideBottomExit) {
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 2.dp)
+                .clip(uiShapeFor(16)).background(MaterialTheme.colorScheme.errorContainer.copy(alpha = ayxGlassAlpha(0.92f, BlurElement.BOTTOM_SHEET)))
+                .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                AyxIcon(Icons.Filled.Block, null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("This contact is blocked", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f))
+                TextButton(onClick = onUnblock) { Text("Unblock") }
+            }
+        }
         // v177 (user): the swipe-reply preview is a SMOOTH BLURRED ROUNDED
         // BOX — the composer card's own frosted language (rounded clip +
         // translucent surface) — instead of a bare row floating over the

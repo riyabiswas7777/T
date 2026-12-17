@@ -45,6 +45,10 @@ object GatewayClient {
         /** v304: gateway data revision — increments on every message/chat/receipt change. 0 = the gateway predates dataRev (always fetch). */
         val dataRev: Int = 0,
         val historyRev: Int = 0,
+        /** Gateway block list (official WhatsApp se block bhi yahi aata hai).
+         *  blockedKnown=false = purana gateway, local list mat chhedo. */
+        val blocked: List<String> = emptyList(),
+        val blockedKnown: Boolean = false,
     )
 
     data class Rule(val match: String, val reply: String, val mode: String = "contains")
@@ -150,6 +154,8 @@ object GatewayClient {
                 needRelogin = o.optBoolean("needRelogin", false),
                 dataRev = o.optInt("dataRev", 0),
                 historyRev = o.optInt("historyRev", 0),
+                blocked = o.optJSONArray("blocked")?.let { arr -> List(arr.length()) { arr.optString(it) } } ?: emptyList(),
+                blockedKnown = o.has("blocked"),
             )
         } catch (e: Exception) {
             Status(connection = "starting…", reachable = false)

@@ -413,13 +413,42 @@ const dpCache = new Map()      // jid -> {url, ts} | {url:null, ts} negative
 // DP cache persist: restart pe sabki DP dobara fetch nahi, home
 // list me turant dikhe. URL expire ho to fetch fail pe refresh.
 const DP_CACHE_FILE = path.join(DATA_DIR, 'dp-cache.json')
-try { const o = JSON.parse(fs.readFileSync(DP_CACHE_FILE, 'utf8')); for (const [k, v] of Object.entries(o || {})) if (v && v.url) dpCache.set(k, v) } catch (_) {}
+try { const o = JSON.parse(fs.readFileSync(DP_CACHE_FILE, 'utf8')); for (const [k, v] of Object.entries(o || {})) if (v && (v.url || v.privacy)) dpCache.set(k, v) } catch (_) {}
 let _dpCacheTimer = null
 function saveDpCacheDebounced() {
   if (_dpCacheTimer) return
-  _dpCacheTimer = setTimeout(() => { _dpCacheTimer = null; try { fs.writeFileSync(DP_CACHE_FILE, JSON.stringify(Object.fromEntries([...dpCache].filter(([, v]) => v && v.url)))) } catch (_) {} }, 2000)
+  _dpCacheTimer = setTimeout(() => { _dpCacheTimer = null; try { fs.writeFileSync(DP_CACHE_FILE, JSON.stringify(Object.fromEntries([...dpCache].filter(([, v]) => v && (v.url || v.privacy))))) } catch (_) {} }, 2000)
 }
 const contacts = new Map()     // jid -> { name, notify }
+// Block list sync: official WhatsApp se block/unblock bhi yahan reflect
+// ho — fetchBlocklist connect pe + blocklist events live. App /status
+// se padh ke banner dikhata hai, dono side same.
+const BLOCKED_FILE = path.join(DATA_DIR, 'blocked.json')
+const blockedSet = new Set()
+try { for (const j of JSON.parse(fs.readFileSync(BLOCKED_FILE, 'utf8')) || []) blockedSet.add(baseJid(String(j))) } catch (_) {}
+let _blockedTimer = null
+function saveBlockedDebounced() {
+  if (_blockedTimer) return
+  _blockedTimer = setTimeout(() => { _blockedTimer = null; try { fs.writeFileSync(BLOCKED_FILE, JSON.stringify([...blockedSet])) } catch (_) {} }, 1000)
+}
+function setBlocked(jid, blocked) {
+  const nj = baseJid(String(jid || ''))
+  if (!nj) return
+  const had = blockedSet.has(nj)
+  if (blocked) blockedSet.add(nj); else blockedSet.delete(nj)
+  if (had !== blocked) { saveBlockedDebounced(); _dataRev++ }
+}
+async function syncBlocklist() {
+  try {
+    if (!sock || status.connection !== 'open' || typeof sock.fetchBlocklist !== 'function') return
+    const list = await withTimeout(sock.fetchBlocklist(), 10000, 'fetchBlocklist')
+    if (!Array.isArray(list)) return
+    const next = new Set(list.map(j => baseJid(String(j))))
+    const changed = next.size !== blockedSet.size || [...next].some(j => !blockedSet.has(j))
+    blockedSet.clear(); for (const j of next) blockedSet.add(j)
+    if (changed) { saveBlockedDebounced(); _dataRev++; log('blocklist synced', blockedSet.size) }
+  } catch (e) { log('blocklist sync err', e?.message) }
+}
 const presences = new Map()
 const presenceSubscribed = new Map()   // jid -> last subscribe timestamp (re-subscribes on reconnect or if still empty)
 // Freeze-last-seen fix: contacts' last seen is PERSISTED to disk so it
@@ -2814,6 +2843,7 @@ function handleConnUpdate(u) {
     setTimeout(() => { fetchAllGroupChats().catch(() => {}) }, 8000)
     setTimeout(() => { resyncAppStateOnce(false).catch(() => {}) }, 12000)
     setTimeout(() => { prefetchChatDps().catch(() => {}) }, 15000)
+    setTimeout(() => { syncBlocklist().catch(() => {}) }, 5000)
     setTimeout(queueEmptyChatHistoryFetch, 6000)
     scheduleHistoryWatchdog()
   }
@@ -4088,6 +4118,8 @@ async function _startSocketInner() {
   // Without these listeners the app only knew chats that had a message in
   // msgLog, so it showed fewer chats than the original WhatsApp.
   // Defensive: event names/payloads vary by Baileys version — never crash.
+  try { sock.ev.on('blocklist.set', (list) => { blockedSet.clear(); for (const j of list || []) blockedSet.add(baseJid(String(j))); saveBlockedDebounced(); _dataRev++ }) } catch (_) {}
+  try { sock.ev.on('blocklist.update', ({ blocklist, type }) => { for (const j of blocklist || []) setBlocked(j, type !== 'remove') }) } catch (_) {}
   try { sock.ev.on('chats.set', ({ chats: cs }) => { log('chats.set', (cs || []).length); for (const c of cs || []) { try { applyBaileysChat(c) } catch (e) { log('chat skip', e?.message) } } _dataRev++; saveChatsDebounced() }) } catch (_) {}
   try { sock.ev.on('chats.upsert', (cs) => { for (const c of cs || []) { try { applyBaileysChat(c) } catch (e) { log('chat skip', e?.message) } } }) } catch (_) {}
   try { sock.ev.on('chats.update', (cs) => { for (const c of cs || []) { if (c && c.id) { const jid = canon(typeof c.id === 'string' ? c.id : String(c.id)); const vn = displayName(c.verifiedName, c.verifiedBizName); const nm = displayName(c.displayName, vn, c.name); if (jid && jid !== 'status@broadcast') { if (vn || nm) upsertGatewayContact({ id: jid, verifiedName: vn, notify: nm }); touchChat(jid, { ...(nm ? { name: nm } : {}), ...(vn ? { verifiedName: vn } : {}), ...(c.archived != null ? { archived: !!c.archived } : {}), ...(c.mute != null || c.muted != null ? { muted: !!(c.mute ?? c.muted) } : {}), ...(c.unreadCount != null ? { unreadCount: Number(c.unreadCount) || 0 } : {}) }) } } } }) } catch (_) {}
@@ -4396,6 +4428,7 @@ app.get('/status', (req, res) => res.json({
   needRelogin: !!status.needRelogin,
   dataRev: _dataRev,  // v304: increments on every message/chat/receipt change
   historyRev: _historyRev,
+  blocked: [...blockedSet],
   syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total },
 }))
 
@@ -4873,7 +4906,8 @@ app.post('/block', async (req, res) => {
     const action = String(req.body?.action || 'block')
     if (!sock || !jid) return res.status(400).json({ error: 'jid required' })
     await sock.updateBlockStatus(jid, action === 'unblock' ? 'unblock' : 'block')
-    res.json({ ok: true })
+    setBlocked(jid, action !== 'unblock')
+    res.json({ ok: true, blocked: [...blockedSet] })
   } catch (e) { res.status(500).json({ error: e?.message }) }
 })
 
@@ -5102,12 +5136,19 @@ async function fetchDpUrl(nj) {
   for (const c of [...new Set(cands)]) {
     for (const type of ['preview', 'image']) {
       try {
-        const url = await withTimeout(sock.profilePictureUrl(c, type), 8000, 'profilePictureUrl')
-        if (url) return url
-      } catch (e) { _dpErr = String((e && e.message) || e).slice(0, 80) }
+        const url = await withTimeout(sock.profilePictureUrl(c, type), 4000, 'profilePictureUrl')
+        if (url) return { url, privacy: false }
+      } catch (e) {
+        const msg = String((e && e.message) || e)
+        const code = e && e.output && e.output.statusCode
+        // not-authorized = DP privacy (contacts-only/nobody): dobara
+        // try karne se kabhi nahi milegi — turant ruk jao, retry storm nahi.
+        if (code === 401 || code === 403 || /not-authorized|forbidden/i.test(msg)) return { url: null, privacy: true }
+        _dpErr = msg.slice(0, 80)
+      }
     }
   }
-  return null
+  return { url: null, privacy: false }
 }
 // Connect ke baad chat list ki DP batch me prefetch (sequential,
 // halka gap) taaki home pe sabki DP dikhe, app ke ek-ek request
@@ -5116,20 +5157,32 @@ async function prefetchChatDps() {
   try {
     if (!sock || status.connection !== 'open' || _dpPrefetch.running) return
     const now = Date.now()
-    // Sirf recent 300 chats per run — 4881 ki puri list socket/CPU khaati thi
+    // Recent chats pehle. Fresh URL (24h) / privacy-negative (24h) /
+    // transient-negative (10m) skip — pehle 1h pe sab refetch hota tha
+    // aur sequential 800ms gap se 300 DP me hi minutes lagte the.
     const todo = [...chatMap.values()].sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0)).map(r => r.jid)
-      .filter(j => { const c = dpCache.get(baseJid(j)); return !c || !c.url || (now - c.ts) > 3600000 }).slice(0, 300)
+      .filter(j => {
+        const c = dpCache.get(baseJid(j))
+        if (!c) return true
+        if (c.url) return (now - c.ts) > 86400000
+        if (c.privacy) return (now - c.ts) > 86400000
+        return (now - c.ts) > 600000
+      }).slice(0, 1200)
     if (!todo.length) return
     _dpPrefetch = { running: true, done: 0, total: todo.length, ok: 0 }
-    for (const j of todo) {
-      if (!sock || status.connection !== 'open') break
-      const nj = baseJid(j)
-      const url = await fetchDpUrl(nj)
-      dpCache.set(nj, { url: url || null, ts: Date.now() })
-      _dpPrefetch.done++; if (url) _dpPrefetch.ok++
-      while (Date.now() - _lastLiveMsgAt < 3000) await new Promise(r => setTimeout(r, 500))
-      await new Promise(r => setTimeout(r, 800))
+    let idx = 0
+    const worker = async () => {
+      while (idx < todo.length) {
+        if (!sock || status.connection !== 'open') return
+        const nj = baseJid(todo[idx++])
+        while (Date.now() - _lastLiveMsgAt < 1500) await new Promise(r => setTimeout(r, 300))
+        const r = await fetchDpUrl(nj)
+        dpCache.set(nj, { url: r.url || null, privacy: !!r.privacy, ts: Date.now() })
+        _dpPrefetch.done++; if (r.url) _dpPrefetch.ok++
+        if (_dpPrefetch.done % 50 === 0) saveDpCacheDebounced()
+      }
     }
+    await Promise.all(Array.from({ length: 6 }, worker))
     _dpPrefetch.running = false
     saveDpCacheDebounced()
     _dataRev++
@@ -5151,19 +5204,21 @@ app.get('/dp', async (req, res) => {
     let url = null
     if (cached && cached.url && (now - cached.ts) < 86400000) {
       url = cached.url
-    } else if (cached && !cached.url && (now - cached.ts) < 600000) {
-      return res.status(404).end()  // negative cache 10 min, query storm nahi
+    } else if (cached && !cached.url && (now - cached.ts) < (cached.privacy ? 86400000 : 600000)) {
+      return res.status(404).end()  // privacy 24h / transient 10m negative cache
     } else {
-      url = await fetchDpUrl(nj)
-      dpCache.set(nj, { url: url || null, ts: now })
-      if (url) saveDpCacheDebounced()
+      const r = await fetchDpUrl(nj)
+      url = r.url
+      dpCache.set(nj, { url: url || null, privacy: !!r.privacy, ts: now })
+      saveDpCacheDebounced()
     }
     if (!url) return res.status(404).end()
     let r = await fetch(url).catch(() => null)
     if (!r || !r.ok) {
       // Cached URL expire — ek baar fresh lao
-      const url2 = await fetchDpUrl(nj)
-      if (!url2) { dpCache.set(nj, { url: null, ts: Date.now() }); return res.status(404).end() }
+      const r2 = await fetchDpUrl(nj)
+      const url2 = r2.url
+      if (!url2) { dpCache.set(nj, { url: null, privacy: !!r2.privacy, ts: Date.now() }); saveDpCacheDebounced(); return res.status(404).end() }
       dpCache.set(nj, { url: url2, ts: Date.now() }); saveDpCacheDebounced()
       r = await fetch(url2).catch(() => null)
       if (!r || !r.ok) return res.status(404).end()
