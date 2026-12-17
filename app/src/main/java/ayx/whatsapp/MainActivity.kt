@@ -8355,8 +8355,49 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                     // v221: Interactive business template buttons (like official WhatsApp).
                     // URL buttons open links, quick-reply sends the text, call buttons dial.
                     if (m.buttons.isNotEmpty()) {
+                        // v8.66: list rows inline nahi dikhte — "Menu" (list)
+                        // button tap par rows dialog khulta hai, official jaisa.
+                        val listRows = m.buttons.filter { it.type == "list_row" }
+                        var showListRows by remember(m.id, m.ts) { mutableStateOf(false) }
+                        if (showListRows && listRows.isNotEmpty()) {
+                            AlertDialog(tonalElevation = 0.dp,
+                                onDismissRequest = { showListRows = false },
+                                containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
+                                shape = uiShapeFor(24),
+                                title = { Text(m.buttons.firstOrNull { it.type == "list" }?.text ?: "Menu") },
+                                text = {
+                                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                                        var lastSection = ""
+                                        listRows.forEach { row ->
+                                            val sec = row.section ?: ""
+                                            if (sec.isNotBlank() && sec != lastSection) {
+                                                lastSection = sec
+                                                Text(sec, style = MaterialTheme.typography.labelMedium, color = IOS_BLUE,
+                                                    modifier = Modifier.padding(top = 10.dp, bottom = 2.dp))
+                                            }
+                                            Column(Modifier.fillMaxWidth().clickable {
+                                                showListRows = false
+                                                if (row.text.isNotBlank()) scope.launch {
+                                                    try { GatewayClient.send(m.chat, row.text) }
+                                                    catch (_: Exception) {
+                                                        android.widget.Toast.makeText(ctx, "Send failed", android.widget.Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                            }.padding(vertical = 10.dp)) {
+                                                Text(row.text, style = MaterialTheme.typography.bodyLarge)
+                                                if (!row.desc.isNullOrBlank()) Text(row.desc, style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f), thickness = 0.5.dp)
+                                        }
+                                    }
+                                },
+                                confirmButton = {},
+                                dismissButton = { TextButton(onClick = { showListRows = false }) { Text("Cancel") } }
+                            )
+                        }
                         Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                            m.buttons.forEachIndexed { bi, btn ->
+                            m.buttons.filter { it.type != "list_row" }.forEachIndexed { bi, btn ->
                                 if (bi > 0) HorizontalDivider(
                                     color = (if (m.fromMe) Color.White else textColor).copy(alpha = 0.2f),
                                     thickness = 0.5.dp,
@@ -8366,6 +8407,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                     Modifier.fillMaxWidth()
                                         .clickable(enabled = !selMode) {
                                             when (btn.type) {
+                                                "list" -> showListRows = true
                                                 "url" -> btn.url?.let { openUrl(ctx, it) }
                                                 "call" -> btn.phone?.let {
                                                     try {
@@ -8394,6 +8436,11 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     when (btn.type) {
+                                        "list" -> AyxIcon(
+                                            Icons.Filled.Checklist, null,
+                                            modifier = Modifier.size(16.dp),
+                                            tint = IOS_BLUE
+                                        )
                                         "url" -> AyxIcon(
                                             Icons.Filled.OpenInNew, null,
                                             modifier = Modifier.size(16.dp),

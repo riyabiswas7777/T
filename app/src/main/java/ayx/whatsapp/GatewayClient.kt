@@ -95,7 +95,7 @@ object GatewayClient {
         val aiLyricsApis: List<LyricApi> = emptyList(),
     )
     data class Contact(val jid: String, val name: String, val number: String)
-    data class MsgButton(val type: String, val text: String, val url: String? = null, val phone: String? = null)
+    data class MsgButton(val type: String, val text: String, val url: String? = null, val phone: String? = null, val id: String? = null, val desc: String? = null, val section: String? = null)
     data class Msg(val chat: String, val name: String, val fromMe: Boolean, val text: String, val ts: Long,
                    val mediaName: String? = null, val mediaType: String? = null, val thumb: String? = null, val deleted: Boolean = false, val id: String? = null, val reaction: String? = null, val sender: String? = null, val quotedText: String? = null, val quotedId: String? = null, val edited: Boolean = false, val status: Int = 0, val forwarded: Boolean = false,
                    val albumId: String? = null,
@@ -1669,7 +1669,10 @@ object GatewayClient {
                                 type = b.optString("type"),
                                 text = b.optString("text"),
                                 url = b.optString("url").ifEmpty { null },
-                                phone = b.optString("phone").ifEmpty { null }
+                                phone = b.optString("phone").ifEmpty { null },
+                                id = b.optString("id").ifEmpty { null },
+                                desc = b.optString("desc").ifEmpty { null },
+                                section = b.optString("section").ifEmpty { null }
                             )
                         }
                     } ?: emptyList(),
@@ -1757,6 +1760,9 @@ internal fun GatewayClient.Msg.toJson(): JSONObject {
             val bo = JSONObject().put("type", b.type).put("text", b.text)
             b.url?.let { bo.put("url", it) }
             b.phone?.let { bo.put("phone", it) }
+            b.id?.let { bo.put("id", it) }
+            b.desc?.let { bo.put("desc", it) }
+            b.section?.let { bo.put("section", it) }
             ba.put(bo)
         }
         o.put("buttons", ba)

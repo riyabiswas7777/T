@@ -1439,15 +1439,33 @@ function extractButtons(m) {
     if (Array.isArray(nf)) for (const b of nf) {
       try {
         const p = JSON.parse(b.buttonParamsJson || '{}')
-        if (p.display_text) {
+        if (b.name === 'single_select' && Array.isArray(p.sections)) {
+          // v8.66: interactive list (e.g. bank "Menu") — button + rows,
+          // app renders the button and opens the rows on tap.
+          out.push({ type: 'list', text: p.title || 'Menu' })
+          for (const sec of p.sections) for (const r of (sec.rows || [])) {
+            const t = r.title || r.header || ''
+            if (t) out.push({ type: 'list_row', text: t, id: r.id || '', desc: r.description || '', section: sec.title || '' })
+          }
+        } else if (p.display_text) {
           if (p.url) out.push({ type: 'url', text: p.display_text, url: p.url })
           else if (b.name === 'cta_call') out.push({ type: 'call', text: p.display_text, phone: p.phone_number || '' })
           else out.push({ type: 'quick_reply', text: p.display_text })
-        } else if (b.name) {
+        } else if (b.name && b.name !== 'single_select') {
           out.push({ type: 'quick_reply', text: b.name })
         }
       } catch (_) {
-        if (b.name) out.push({ type: 'quick_reply', text: b.name })
+        if (b.name && b.name !== 'single_select') out.push({ type: 'quick_reply', text: b.name })
+      }
+    }
+    // v8.66: classic listMessage (buttonText + sections/rows) — pehle
+    // extract hi nahi hota tha, isliye "Menu" button gayab tha.
+    const lm = m.listMessage
+    if (lm && Array.isArray(lm.sections)) {
+      out.push({ type: 'list', text: lm.buttonText || 'Menu' })
+      for (const sec of lm.sections) for (const r of (sec.rows || [])) {
+        const t = r.title || ''
+        if (t) out.push({ type: 'list_row', text: t, id: r.rowId || '', desc: r.description || '', section: sec.title || '' })
       }
     }
     const hb = m.templateMessage?.hydratedTemplate?.hydratedButtons || m.templateMessage?.hydratedFourRowTemplate?.hydratedButtons
