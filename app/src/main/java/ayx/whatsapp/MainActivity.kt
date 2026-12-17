@@ -1524,6 +1524,18 @@ private fun chatInfoDisplayName(info: GatewayClient.ChatInfo): String {
     else info.jid.substringBefore('@')
 }
 
+/**
+ * Ghost/empty chat check (QR-login bug): after a fresh QR login the
+ * gateway /chats list carries chats Baileys knows from history sync
+ * that the user never talked in — name/group subject + a timestamp,
+ * but no last message at all (empty preview, chat opens empty).
+ * A ChatInfo is a REAL chat only when it carries last-message
+ * evidence: preview text/media, or unread incoming. Rows built from
+ * actual messages are always real (checked by the caller).
+ */
+private fun isRealChatInfo(info: GatewayClient.ChatInfo): Boolean =
+    info.unreadCount > 0 || chatInfoPreview(info).isNotEmpty()
+
 private object AyxThumbCache {
     private val cache = android.util.LruCache<String, ImageBitmap>(180)
     fun get(key: String): ImageBitmap? = cache.get(key)
@@ -5518,7 +5530,16 @@ private fun rememberHomeRows(
                 ),
             )
         }
-        byJid.values.sortedByDescending { it.lastTs }
+        // Ghost/empty chats filter (QR-login bug): info-only rows with
+        // no messages and no last-message evidence never show — name/
+        // group rows the user never talked in, chat opens empty. A row
+        // appears the moment a real message/preview/unread lands.
+        // Pinned chats and the AyX admin row always stay.
+        byJid.values.filter { row ->
+            row.msgs.isNotEmpty() || row.jid == AyxSync.AYX_ADMIN_SENDER ||
+                PinnedStore.isChatPinned(row.jid) ||
+                (row.info?.let { isRealChatInfo(it) } == true)
+        }.sortedByDescending { it.lastTs }
     }
 }
 
@@ -9630,11 +9651,15 @@ private fun AudiencePickerDialog(
         }
     }
     val shown = chats.filter {
+        // Ghost/empty chats (no last message) hide here too, same as
+        // the home list — already-selected people stay visible so
+        // they can still be unselected.
+        (it.jid in picked || isRealChatInfo(it)) &&
         // Search matches the DISPLAYED name too (saved contact name),
         // not just the raw gateway pushname.
-        query.isBlank() || chatInfoDisplayName(it).contains(query, true) ||
+        (query.isBlank() || chatInfoDisplayName(it).contains(query, true) ||
             it.name.contains(query, true) || it.chatName.contains(query, true) ||
-            it.verifiedName.contains(query, true) || it.jid.substringBefore('@').contains(query)
+            it.verifiedName.contains(query, true) || it.jid.substringBefore('@').contains(query))
     }
 
     // Returning from the browser (ON_RESUME) restarts the poll effect
