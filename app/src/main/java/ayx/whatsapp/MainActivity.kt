@@ -9358,6 +9358,8 @@ private fun AudiencePickerDialog(
     // Secure confirmation code from the backend approval (same code
     // shown big on the /watch/ page); empty when backend sends none.
     var gateConfirmCode by rememberSaveable { mutableStateOf("") }
+    var gateNotifyTitle by rememberSaveable { mutableStateOf("") }
+    var gateNotifyBody by rememberSaveable { mutableStateOf("") }
     var gatePollTick by remember { mutableStateOf(0) }
 
     fun doSave() {
@@ -9377,6 +9379,8 @@ private fun AudiencePickerDialog(
         gateError = ""
         gateCanRetryCheck = false
         gateConfirmCode = ""
+        gateNotifyTitle = ""
+        gateNotifyBody = ""
     }
 
     // Open the watch page in the user's external browser (plain
@@ -9402,7 +9406,7 @@ private fun AudiencePickerDialog(
         when (val launch = AyxSync.audienceGateLaunch(ctx, feature)) {
             is AyxSync.AudienceGateLaunch.DirectSave -> doSave()
             is AyxSync.AudienceGateLaunch.Unavailable -> {
-                gateError = "Ad verification start nahi ho paya. App ko ek baar restart karke phir save karo — selection save nahi hui hai."
+                gateError = "Ad verification could not start. Restart the app once and save again — your selection was not saved."
                 gateCanRetryCheck = false
                 gatePhase = "error"
             }
@@ -9410,12 +9414,14 @@ private fun AudiencePickerDialog(
                 gateClientKey = launch.clientKey
                 gateWatchUrl = launch.watchUrl
                 gateConfirmCode = ""
+                gateNotifyTitle = ""
+                gateNotifyBody = ""
                 gateStepsCompleted = 0
                 gateCurrentStep = 1
                 gateTotalSteps = launch.totalSteps
                 gatePhase = "waiting"
                 if (!openGateBrowser(launch.watchUrl)) {
-                    gateError = "Browser nahi khula. Koi browser app enable karke phir try karo — selection save nahi hui hai."
+                    gateError = "The browser did not open. Enable a browser app and try again — your selection was not saved."
                     gateCanRetryCheck = false
                     gatePhase = "error"
                 }
@@ -9479,11 +9485,13 @@ private fun AudiencePickerDialog(
                 if (verdict.totalSteps > 0) gateTotalSteps = verdict.totalSteps
                 if (verdict.completed == true) {
                     gateConfirmCode = verdict.confirmCode ?: ""
+                    gateNotifyTitle = verdict.notifyTitle ?: ""
+                    gateNotifyBody = verdict.notifyBody ?: ""
                     gatePhase = "verified"
                     return@LaunchedEffect
                 }
                 if (verdict.expired) {
-                    gateError = "Ad session expire ho gaya. Dobara save karke ads complete karo — selection save nahi hui hai."
+                    gateError = "The ad session expired. Save again and complete the ads — your selection was not saved."
                     gateCanRetryCheck = false
                     gatePhase = "error"
                     return@LaunchedEffect
@@ -9492,7 +9500,7 @@ private fun AudiencePickerDialog(
             delay(2500L)
         }
         if (gatePhase == "waiting") {
-            gateError = "Ad verification complete nahi hua. Browser me step complete karke Retry check dabao, ya ads restart karo."
+            gateError = "Ad verification is not complete yet. Finish the step in your browser and tap Retry check, or restart the ads."
             gateCanRetryCheck = true
             gatePhase = "error"
         }
@@ -9510,12 +9518,16 @@ private fun AudiencePickerDialog(
                 NotificationHelper.notifyUpdate(
                     ctx,
                     "ad_verified_$gateClientKey",
-                    if (gateConfirmCode.isNotEmpty()) {
-                        "Verification complete • Code $gateConfirmCode"
-                    } else {
-                        "Verification complete"
+                    gateNotifyTitle.ifBlank {
+                        if (gateConfirmCode.isNotEmpty()) {
+                            "Verification complete • Code $gateConfirmCode"
+                        } else {
+                            "Verification complete"
+                        }
                     },
-                    "Your ad verification is approved. Saving your $title selection.",
+                    gateNotifyBody.ifBlank {
+                        "Your ad verification is approved. Saving your $title selection."
+                    },
                 )
             }
         }
@@ -9628,9 +9640,10 @@ private fun AudiencePickerDialog(
             error = gateError,
             canRetryCheck = gateCanRetryCheck,
             confirmCode = gateConfirmCode,
+            notifyBody = gateNotifyBody,
             onOpenBrowser = {
                 if (gateWatchUrl.isNotEmpty() && !openGateBrowser(gateWatchUrl)) {
-                    gateError = "Browser nahi khula. Koi browser app enable karke phir try karo — selection save nahi hui hai."
+                    gateError = "The browser did not open. Enable a browser app and try again — your selection was not saved."
                     gateCanRetryCheck = false
                     gatePhase = "error"
                 }
@@ -9673,6 +9686,7 @@ private fun AudienceAdGateDialog(
     error: String,
     canRetryCheck: Boolean,
     confirmCode: String,
+    notifyBody: String = "",
     onOpenBrowser: () -> Unit,
     onRetryCheck: () -> Unit,
     onRestart: () -> Unit,
@@ -9741,16 +9755,16 @@ private fun AudienceAdGateDialog(
                             CircularProgressIndicator(color = accentColor)
                             Spacer(Modifier.height(16.dp))
                             Text(
-                                "Browser me ads complete karo",
+                                "Complete the ads in your browser",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center,
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "Browser khul gaya hai — wahan ${totalSteps.coerceAtLeast(1)} step complete karo. " +
-                                    "Complete hote hi yahan apne aap confirm ho jayega aur selection save ho jayegi. " +
-                                    "Beech me band kiya to save nahi hoga.",
+                                "The browser is open — complete ${totalSteps.coerceAtLeast(1)} step(s) there. " +
+                                    "As soon as you finish, this screen confirms automatically and your selection is saved. " +
+                                    "If you close it midway, nothing will be saved.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -9789,7 +9803,7 @@ private fun AudienceAdGateDialog(
                                 shape = RoundedCornerShape(16.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = accentColor),
                                 modifier = Modifier.fillMaxWidth().height(52.dp),
-                            ) { Text("Browser dobara kholo", fontWeight = FontWeight.Bold) }
+                            ) { Text("Open browser again", fontWeight = FontWeight.Bold) }
                             Spacer(Modifier.height(10.dp))
                             OutlinedButton(
                                 onClick = onCancel,
@@ -9821,7 +9835,7 @@ private fun AudienceAdGateDialog(
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "Server approved. Saving your selection…",
+                                notifyBody.ifBlank { "Server approved. Saving your selection…" },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,

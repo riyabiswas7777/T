@@ -455,6 +455,11 @@ object AyxSync {
         val skipReason: String? = null,
         /** Session expired/abandoned: retry UI, never a save. */
         val expired: Boolean = false,
+        /** Panel-editable notification text, rendered by the backend
+         *  ({code}/{next_ads} already substituted). Null on old
+         *  backend — app falls back to its English default. */
+        val notifyTitle: String? = null,
+        val notifyBody: String? = null,
     )
 
     /**
@@ -493,6 +498,8 @@ object AyxSync {
                 skipReason = cleanStr(o, "skip_reason").takeIf { it.isNotEmpty() },
                 expired = status == "abandoned" || status == "expired" ||
                     o.optBoolean("abandoned", false),
+                notifyTitle = cleanStr(o, "notify_title").takeIf { it.isNotEmpty() },
+                notifyBody = cleanStr(o, "notify_body").takeIf { it.isNotEmpty() },
             )
         } catch (_: Exception) {
             AudienceAdVerdict(null)
