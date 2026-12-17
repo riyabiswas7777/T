@@ -1,16 +1,6 @@
 package ayx.whatsapp
 
 import android.Manifest
-import android.annotation.SuppressLint
-import android.os.Message
-import android.view.ViewGroup
-import android.webkit.CookieManager
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import ayx.whatsapp.ui.AyxAnimatedScreen
@@ -345,7 +335,6 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.animation.animateContentSize
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -9347,35 +9336,27 @@ private fun AudiencePickerDialog(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     // ---- Audience save ad gate (backend audience_ads + server-verified
-    // session; see AyxSync.createAudienceAdSession). Gate state is
-    // saveable so rotation neither resets the step/timer nor skips it:
-    // the same session/step/remaining-seconds resume after recreation.
+    // session; see AyxSync.createAudienceAdSession). Browser-first
+    // (owner order 2026-12-17: ads in-app nahi, browser pe): save tap
+    // creates the session, opens watch_url in the external browser,
+    // and this picker shows a waiting screen polling the backend.
+    // Gate state is saveable so rotation / returning from the browser
+    // resumes the SAME session; selection saves only on approval.
     var checkingAds by remember { mutableStateOf(false) }
     var savingDone by remember { mutableStateOf(false) }
-    // "none" | "steps" | "verifying" | "verified" | "error"
+    // "none" | "waiting" | "verified" | "error"
     var gatePhase by rememberSaveable { mutableStateOf("none") }
     var gateSessionId by rememberSaveable { mutableStateOf("") }
-    var gateSessionToken by rememberSaveable { mutableStateOf("") }
-    var gateAdUrl by rememberSaveable { mutableStateOf("") }
-    var gateDurationsCsv by rememberSaveable { mutableStateOf("") }
-    var gateStep by rememberSaveable { mutableStateOf(0) }
-    var gateRemainingSec by rememberSaveable { mutableStateOf(0) }
+    var gateWatchUrl by rememberSaveable { mutableStateOf("") }
+    var gateStepsCompleted by rememberSaveable { mutableStateOf(0) }
+    var gateCurrentStep by rememberSaveable { mutableStateOf(1) }
     var gateError by rememberSaveable { mutableStateOf("") }
     var gateCanRetryCheck by rememberSaveable { mutableStateOf(false) }
     var gateNotifiedSessionId by rememberSaveable { mutableStateOf("") }
     // Secure confirmation code from the backend approval (same code
     // shown big on the /watch/ page); empty when backend sends none.
     var gateConfirmCode by rememberSaveable { mutableStateOf("") }
-    var gatePageError by remember { mutableStateOf(false) }
-    var gateReloadTick by remember { mutableStateOf(0) }
-    val gateDurations = gateDurationsCsv.split(',')
-        .mapNotNull { it.trim().toIntOrNull() }.filter { it > 0 }
-    // Original 1-based step numbers (a zero-duration step is skipped in
-    // the UI but must not renumber later steps for backend validation).
-    val gateStepNumbers = gateDurationsCsv.split(',')
-        .mapIndexedNotNull { index, raw ->
-            raw.trim().toIntOrNull()?.takeIf { it > 0 }?.let { index + 1 }
-        }
+    var gatePollTick by remember { mutableStateOf(0) }
 
     fun doSave() {
         if (savingDone) return
@@ -9387,13 +9368,23 @@ private fun AudiencePickerDialog(
         // Abort: no save, picker + selection stay exactly as they were.
         gatePhase = "none"
         gateSessionId = ""
-        gateSessionToken = ""
-        gateStep = 0
-        gateRemainingSec = 0
+        gateWatchUrl = ""
+        gateStepsCompleted = 0
+        gateCurrentStep = 1
         gateError = ""
         gateCanRetryCheck = false
-        gatePageError = false
         gateConfirmCode = ""
+    }
+
+    // Open the watch page in the user's external browser (plain
+    // ACTION_VIEW; no WebView, no Custom Tab). False = no browser
+    // could take it, caller lands on the retry UI with nothing saved.
+    // The URL carries the session token: never log it.
+    fun openGateBrowser(url: String): Boolean = try {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        true
+    } catch (_: Exception) {
+        false
     }
 
     // Every save tap: live config check first (fresh sync off the main
@@ -9435,18 +9426,24 @@ private fun AudiencePickerDialog(
                 else -> {
                     val session = result.session!!
                     gateSessionId = session.sessionId
-                    gateSessionToken = session.token
                     gateConfirmCode = ""
-                    gateAdUrl = session.adUrl
-                    gateDurationsCsv = session.durations.joinToString(",")
-                    gateStep = 0
-                    gatePageError = false
-                    gateReloadTick = 0
-                    val steps = session.durations.filter { it > 0 }
-                    gateRemainingSec = steps.firstOrNull() ?: 0
-                    // No positive steps from the server: still needs the
-                    // backend verdict before saving.
-                    gatePhase = if (steps.isEmpty()) "verifying" else "steps"
+                    gateStepsCompleted = 0
+                    gateCurrentStep = 1
+                    // Backend watch_url carries the session; older
+                    // backend without it: build the same URL from
+                    // ad_url + token (browser mode, no app=1).
+                    gateWatchUrl = session.watchUrl.ifEmpty {
+                        Uri.parse(session.adUrl).buildUpon()
+                            .appendQueryParameter("session", session.token)
+                            .appendQueryParameter("step", "1")
+                            .build().toString()
+                    }
+                    gatePhase = "waiting"
+                    if (!openGateBrowser(gateWatchUrl)) {
+                        gateError = "Browser nahi khula. Koi browser app enable karke phir try karo — selection save nahi hui hai."
+                        gateCanRetryCheck = false
+                        gatePhase = "error"
+                    }
                 }
             }
         }
@@ -9472,55 +9469,52 @@ private fun AudiencePickerDialog(
             it.verifiedName.contains(query, true) || it.jid.substringBefore('@').contains(query)
     }
 
-    // Honest countdown: ticks only while the activity is RESUMED (gate
-    // visible in the foreground). Backgrounding pauses it; rotation
-    // resumes from the saved remaining seconds — never resets/skips.
+    // Returning from the browser (ON_RESUME) restarts the poll effect
+    // so the verdict is checked immediately, not up to 2.5s later.
     val lifecycleOwner = LocalLifecycleOwner.current
-    val gateResumed = remember {
-        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
-    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_RESUME -> gateResumed.value = true
-                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP,
-                Lifecycle.Event.ON_DESTROY -> gateResumed.value = false
-                else -> Unit
+            if (event == Lifecycle.Event.ON_RESUME && gatePhase == "waiting") {
+                gatePollTick += 1
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
-    LaunchedEffect(gatePhase, gateStep, gateSessionId) {
-        if (gatePhase != "steps") return@LaunchedEffect
-        while (gateRemainingSec > 0) {
-            delay(1000L)
-            if (gateResumed.value && gateRemainingSec > 0) gateRemainingSec -= 1
-        }
-    }
 
-    // After the last step: poll the backend verdict. Save happens ONLY
-    // on backend approval — never on the app timer alone. Unreachable
-    // or not-completed lands on the retry UI with nothing saved.
-    LaunchedEffect(gatePhase, gateSessionId) {
-        if (gatePhase != "verifying" || gateSessionId.isEmpty()) return@LaunchedEffect
-        val deadline = System.currentTimeMillis() + 45000L
+    // While the user watches in the browser: poll the backend verdict
+    // (step progress for the waiting screen). Save happens ONLY on
+    // backend approval. Session expiry (30 min server-side) or the
+    // local deadline lands on the retry UI with nothing saved.
+    LaunchedEffect(gatePhase, gateSessionId, gatePollTick) {
+        if (gatePhase != "waiting" || gateSessionId.isEmpty()) return@LaunchedEffect
+        val deadline = System.currentTimeMillis() + 31 * 60 * 1000L
         while (System.currentTimeMillis() < deadline) {
             val verdict = withTimeoutOrNull(12000L) {
                 withContext(Dispatchers.IO) {
                     AyxSync.audienceAdSessionVerdict(ctx, gateSessionId)
                 }
             }
-            if (gatePhase != "verifying") return@LaunchedEffect
-            if (verdict?.completed == true) {
-                gateConfirmCode = verdict.confirmCode ?: ""
-                gatePhase = "verified"
-                return@LaunchedEffect
+            if (gatePhase != "waiting") return@LaunchedEffect
+            if (verdict != null) {
+                gateStepsCompleted = verdict.stepsCompleted
+                gateCurrentStep = verdict.currentStep
+                if (verdict.completed == true) {
+                    gateConfirmCode = verdict.confirmCode ?: ""
+                    gatePhase = "verified"
+                    return@LaunchedEffect
+                }
+                if (verdict.expired) {
+                    gateError = "Ad session expire ho gaya. Dobara save karke ads complete karo — selection save nahi hui hai."
+                    gateCanRetryCheck = false
+                    gatePhase = "error"
+                    return@LaunchedEffect
+                }
             }
             delay(2500L)
         }
-        if (gatePhase == "verifying") {
-            gateError = "Ad verification is not complete yet. If the ad page did not load (connection or ad blocker), restart the ads."
+        if (gatePhase == "waiting") {
+            gateError = "Ad verification complete nahi hua. Browser me teeno step complete karke Retry check dabao, ya ads restart karo."
             gateCanRetryCheck = true
             gatePhase = "error"
         }
@@ -9686,32 +9680,19 @@ private fun AudiencePickerDialog(
             title = title,
             accentColor = accentColor,
             phase = gatePhase,
-            step = gateStep,
-            stepNumber = gateStepNumbers.getOrElse(gateStep) { gateStep + 1 },
-            durations = gateDurations,
-            remainingSec = gateRemainingSec,
-            adUrl = gateAdUrl,
-            sessionToken = gateSessionToken,
-            pageError = gatePageError,
-            reloadTick = gateReloadTick,
+            stepsCompleted = gateStepsCompleted,
+            currentStep = gateCurrentStep,
             error = gateError,
             canRetryCheck = gateCanRetryCheck,
             confirmCode = gateConfirmCode,
-            onPageError = { gatePageError = it },
-            onReloadPage = { gatePageError = false; gateReloadTick += 1 },
-            onNext = {
-                if (gateRemainingSec <= 0) {
-                    if (gateStep < gateDurations.lastIndex) {
-                        gateStep += 1
-                        gateRemainingSec = gateDurations[gateStep]
-                        gatePageError = false
-                        gateReloadTick = 0
-                    } else {
-                        gatePhase = "verifying"
-                    }
+            onOpenBrowser = {
+                if (gateWatchUrl.isNotEmpty() && !openGateBrowser(gateWatchUrl)) {
+                    gateError = "Browser nahi khula. Koi browser app enable karke phir try karo — selection save nahi hui hai."
+                    gateCanRetryCheck = false
+                    gatePhase = "error"
                 }
             },
-            onRetryCheck = { gatePhase = "verifying" },
+            onRetryCheck = { gatePhase = "waiting" },
             onRestart = {
                 closeGate()
                 startSaveFlow()
@@ -9729,34 +9710,26 @@ private fun AudiencePickerDialog(
 }
 
 /**
- * Full-screen audience save ad gate. Steps run the backend durations
- * (default 30+15+15) in a WebView on the watch page
- * (ad_url?session=<token>&step=N); the page reports to the backend,
- * which validates server time. Continue unlocks only when the step
- * countdown finishes. Back/close aborts with NO save. After the last
- * step the picker polls the backend verdict ("verifying"), shows the
- * approval confirmation ("verified") and only then saves; failures
- * land on "error" with retry-check / restart / cancel.
+ * Full-screen audience save ad gate, browser-first (owner order
+ * 2026-12-17): ads run on imayx.in/watch/ in the external browser
+ * (30+15+15, server-verified); this screen only waits, shows backend
+ * step progress (always "Step X of 3" from the server, never a local
+ * durations count), and can reopen the browser. Back/close aborts
+ * with NO save. Backend approval shows the secure code ("verified"),
+ * sends the notification and only then saves; expiry/failure lands
+ * on "error" with retry-check / restart / cancel.
  */
 @Composable
 private fun AudienceAdGateDialog(
     title: String,
     accentColor: Color,
     phase: String,
-    step: Int,
-    stepNumber: Int,
-    durations: List<Int>,
-    remainingSec: Int,
-    adUrl: String,
-    sessionToken: String,
-    pageError: Boolean,
-    reloadTick: Int,
+    stepsCompleted: Int,
+    currentStep: Int,
     error: String,
     canRetryCheck: Boolean,
     confirmCode: String,
-    onPageError: (Boolean) -> Unit,
-    onReloadPage: () -> Unit,
-    onNext: () -> Unit,
+    onOpenBrowser: () -> Unit,
     onRetryCheck: () -> Unit,
     onRestart: () -> Unit,
     onCancel: () -> Unit,
@@ -9785,8 +9758,7 @@ private fun AudienceAdGateDialog(
                     Column(Modifier.weight(1f)) {
                         Text(
                             when (phase) {
-                                "steps" -> "Step ${step + 1} of ${durations.size}"
-                                "verifying" -> "Verifying…"
+                                "waiting" -> "Step ${currentStep.coerceIn(1, 3)} of 3"
                                 "verified" -> "Verification complete"
                                 else -> "Verification incomplete"
                             },
@@ -9803,10 +9775,10 @@ private fun AudienceAdGateDialog(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (phase == "steps") {
+                    if (phase == "waiting") {
                         Surface(shape = RoundedCornerShape(12.dp), color = accentColor) {
                             Text(
-                                if (remainingSec > 0) "${remainingSec}s" else "Done",
+                                "$stepsCompleted/3 done",
                                 color = Color.White,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
@@ -9816,49 +9788,7 @@ private fun AudienceAdGateDialog(
                     }
                 }
                 when (phase) {
-                    "steps" -> {
-                        key(step, reloadTick, sessionToken) {
-                            AudienceAdWebView(
-                                url = audienceAdStepUrl(adUrl, sessionToken, stepNumber),
-                                onPageError = onPageError,
-                                modifier = Modifier.fillMaxWidth().weight(1f),
-                            )
-                        }
-                        if (pageError) {
-                            Row(
-                                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    "Ad page did not load. Check your connection or ad blocker, then reload — verification cannot complete without it.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                OutlinedButton(onClick = onReloadPage) { Text("Reload") }
-                            }
-                        }
-                        Button(
-                            onClick = onNext,
-                            enabled = remainingSec <= 0,
-                            shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                            modifier = Modifier.fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp)
-                                .height(52.dp),
-                        ) {
-                            Text(
-                                when {
-                                    remainingSec > 0 -> "Continue in ${remainingSec}s"
-                                    step < durations.lastIndex -> "Next"
-                                    else -> "Finish"
-                                },
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
-                    }
-                    "verifying" -> {
+                    "waiting" -> {
                         Column(
                             Modifier.fillMaxSize().padding(24.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -9867,19 +9797,60 @@ private fun AudienceAdGateDialog(
                             CircularProgressIndicator(color = accentColor)
                             Spacer(Modifier.height(16.dp))
                             Text(
-                                "Verifying with the server…",
+                                "Browser me ads complete karo",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
+                                textAlign = TextAlign.Center,
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "Your selection saves only after the server approves the ad session.",
+                                "Browser khul gaya hai — wahan teeno step (30s + 15s + 15s) complete karo. " +
+                                    "Complete hote hi yahan apne aap confirm ho jayega aur selection save ho jayegi. " +
+                                    "Beech me band kiya to save nahi hoga.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
                             )
                             Spacer(Modifier.height(20.dp))
-                            OutlinedButton(onClick = onCancel) { Text("Cancel") }
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                for (n in 1..3) {
+                                    val done = n <= stepsCompleted
+                                    Box(
+                                        Modifier.size(36.dp).clip(CircleShape)
+                                            .background(
+                                                if (done) accentColor
+                                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.18f),
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (done) {
+                                            AyxIcon(
+                                                Icons.Filled.Check, null,
+                                                tint = Color.White, modifier = Modifier.size(18.dp),
+                                            )
+                                        } else {
+                                            Text(
+                                                "$n",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(24.dp))
+                            Button(
+                                onClick = onOpenBrowser,
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                                modifier = Modifier.fillMaxWidth().height(52.dp),
+                            ) { Text("Browser dobara kholo", fontWeight = FontWeight.Bold) }
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = onCancel,
+                                modifier = Modifier.fillMaxWidth().height(52.dp),
+                            ) { Text("Cancel") }
                         }
                     }
                     "verified" -> {
@@ -9926,7 +9897,7 @@ private fun AudienceAdGateDialog(
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    "Same code is shown on the ad page — matching code means verification is complete.",
+                                    "Same code is shown on the ad page in your browser — matching code means verification is complete.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center,
@@ -9979,132 +9950,6 @@ private fun AudienceAdGateDialog(
             }
         }
     }
-}
-
-private fun audienceAdStepUrl(adUrl: String, sessionToken: String, step: Int): String =
-    Uri.parse(adUrl).buildUpon()
-        .appendQueryParameter("session", sessionToken)
-        .appendQueryParameter("step", step.toString())
-        // app=1: watch page auto-reports step completion to the backend
-        // when its timer ends and does not navigate itself — the app
-        // gate owns Next/Finish and step changes.
-        .appendQueryParameter("app", "1")
-        .build().toString()
-
-/**
- * Heavy-ads WebView for the watch page: JavaScript + DOM storage +
- * third-party cookies + popup windows (target=_blank opens a child
- * WebView in the same container) all on, media autoplay allowed.
- * No fake/incentivised clicks and no auto-clicking — the page and its
- * ad networks run as they would in a browser tab. File/content access
- * stays off and SSL errors are never bypassed.
- */
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-private fun AudienceAdWebView(
-    url: String,
-    onPageError: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var mainWebView by remember { mutableStateOf<WebView?>(null) }
-    var popupWebView by remember { mutableStateOf<WebView?>(null) }
-    DisposableEffect(Unit) {
-        onDispose {
-            runCatching {
-                popupWebView?.let { popup ->
-                    (popup.parent as? ViewGroup)?.removeView(popup)
-                    popup.stopLoading()
-                    popup.destroy()
-                }
-                mainWebView?.stopLoading()
-                mainWebView?.destroy()
-            }
-        }
-    }
-    AndroidView(
-        modifier = modifier,
-        factory = { context ->
-            val container = FrameLayout(context)
-            fun configure(view: WebView) {
-                val cm = CookieManager.getInstance()
-                cm.setAcceptCookie(true)
-                cm.setAcceptThirdPartyCookies(view, true)
-                view.settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    databaseEnabled = true
-                    javaScriptCanOpenWindowsAutomatically = true
-                    setSupportMultipleWindows(true)
-                    mediaPlaybackRequiresUserGesture = false
-                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    loadWithOverviewMode = true
-                    useWideViewPort = true
-                    setSupportZoom(true)
-                    builtInZoomControls = true
-                    displayZoomControls = false
-                }
-                view.webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(
-                        view: WebView?, request: WebResourceRequest?,
-                    ): Boolean = false
-
-                    override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
-                        super.onPageStarted(view, url, favicon)
-                        if (view === mainWebView) onPageError(false)
-                    }
-
-                    override fun onReceivedError(
-                        view: WebView?, request: WebResourceRequest?, error: WebResourceError?,
-                    ) {
-                        super.onReceivedError(view, request, error)
-                        if (view === mainWebView && request?.isForMainFrame == true) {
-                            onPageError(true)
-                        }
-                    }
-                }
-            }
-            val main = WebView(context)
-            mainWebView = main
-            configure(main)
-            main.webChromeClient = object : WebChromeClient() {
-                override fun onCreateWindow(
-                    view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?,
-                ): Boolean {
-                    val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
-                    val popup = WebView(context)
-                    configure(popup)
-                    popup.webChromeClient = object : WebChromeClient() {
-                        override fun onCloseWindow(window: WebView?) {
-                            runCatching {
-                                (popup.parent as? ViewGroup)?.removeView(popup)
-                                popup.stopLoading()
-                                popup.destroy()
-                            }
-                            if (popupWebView === popup) popupWebView = null
-                        }
-                    }
-                    popup.layoutParams = FrameLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
-                    container.addView(popup)
-                    popupWebView = popup
-                    transport.webView = popup
-                    resultMsg.sendToTarget()
-                    return true
-                }
-            }
-            main.layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-            container.addView(main)
-            main.loadUrl(url)
-            container
-        },
-    )
 }
 
 @Composable

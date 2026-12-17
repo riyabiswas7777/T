@@ -319,15 +319,18 @@ object AyxSync {
     //             "ad_url":"https://imayx.in/watch/"}   ("enabled":false = ads off, save directly)
     //   GET  /v1/ayx/ads/session/<session_id>
     //     -> 200 {"completed":true|false,"status":"pending"|"completed"|...}
-    // The watch page (ad_url?session=<token>&step=N) reports step
+    // Browser-first (owner order 2026-12-17): the app opens watch_url
+    // in the external browser; the /watch/ page there reports step
     // start/heartbeat/completion to the backend, which validates
-    // elapsed server time; the app timer is UX only and the audience
-    // selection is saved ONLY after this status check confirms.
+    // elapsed server time. The app only polls the verdict and the
+    // audience selection is saved ONLY after backend approval.
     data class AudienceAdSession(
         val sessionId: String,
         val token: String,
         val durations: List<Int>,
         val adUrl: String,
+        /** Full browser URL incl. session token; empty on old backend. */
+        val watchUrl: String = "",
     )
 
     data class AudienceAdSessionResult(
@@ -370,6 +373,9 @@ object AyxSync {
                     adUrl = cleanStr(o, "ad_url")
                         .takeIf { it.startsWith("https://") || it.startsWith("http://") }
                         ?: fallback.adUrl,
+                    watchUrl = cleanStr(o, "watch_url")
+                        .takeIf { it.startsWith("https://") || it.startsWith("http://") }
+                        ?: "",
                 ),
             )
         } catch (_: Exception) {
@@ -388,6 +394,11 @@ object AyxSync {
          * Null when the backend does not send one (older backend).
          */
         val confirmCode: String? = null,
+        /** Backend step progress for the waiting screen (0..3). */
+        val stepsCompleted: Int = 0,
+        val currentStep: Int = 1,
+        /** Session expired/abandoned: retry UI, never a save. */
+        val expired: Boolean = false,
     )
 
     /**
@@ -414,9 +425,14 @@ object AyxSync {
                     else -> null
                 }
             }
+            val status = cleanStr(o, "status").lowercase(Locale.US)
             AudienceAdVerdict(
                 completed = completed,
                 confirmCode = cleanStr(o, "confirm_code").takeIf { it.isNotEmpty() },
+                stepsCompleted = o.optInt("steps_completed", 0).coerceIn(0, 3),
+                currentStep = o.optInt("current_step", 1).coerceIn(1, 3),
+                expired = status == "abandoned" || status == "expired" ||
+                    o.optBoolean("abandoned", false),
             )
         } catch (_: Exception) {
             AudienceAdVerdict(null)
