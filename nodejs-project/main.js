@@ -3347,6 +3347,20 @@ async function handleMessagesBatch({ messages, type }) {
           if (s.chat === entry.chat && s.remaining > 0) { entry.albumId = aid; s.remaining--; if (s.remaining <= 0) albumSessions.delete(aid); break }
         }
       }
+      // Ghost guard: apna interactive jawab (gateway stored entry) WA
+      // echo / history re-sync me dusri id se wapas aaye to wahi ek
+      // bubble — dusra "Response sent" nahi. Quoted id + text match.
+      if (fromMe && entry.quoted && entry.quoted.id && id && !msgStore.has(id)) {
+        const twin = msgLog.find(e => e && e.fromMe && e.chat === entry.chat && e.id !== id &&
+          e.quoted && e.quoted.id === entry.quoted.id && e.text === entry.text &&
+          Math.abs((e.ts || 0) - (entry.ts || 0)) <= 120000)
+        if (twin) {
+          if ((!twin.buttons || !twin.buttons.length) && entry.buttons && entry.buttons.length) twin.buttons = entry.buttons
+          msgStore.set(id, twin)
+          _dataRev++
+          continue
+        }
+      }
       const text = entry.text
 
       // safety net: never show blank bubbles in EITHER direction. WhatsApp's
@@ -6191,12 +6205,21 @@ app.post('/interactive/respond', async (req, res) => {
     if (!msgStore.has(sentId)) { adoptPendingStatus(entry); msgStore.set(sentId, entry); msgLog.unshift(entry); _dataRev++; saveMessagesDebounced() }
     res.json({ ok: true, id: sentId })
     ;(async () => {
+      let relayAttempted = false
       try {
         if (!(await ensureLive())) throw new Error('not connected')
+        relayAttempted = true
         await sock.relayMessage(jid, message, { messageId: sentId })
         markSocketActive()
       } catch (e) {
-        log('interactive relay err, text fallback', e?.message)
+        if (relayAttempted) {
+          // Relay uncertain hai — message ja bhi sakta hai. Text
+          // fallback = bot ko dusri request jo user ne di hi nahi
+          // ("mene request diya hi nhi kaise hua" wala ghost).
+          log('interactive relay uncertain, no fallback', e?.message)
+          return
+        }
+        log('interactive pre-relay err, text fallback', e?.message)
         try {
           if (await ensureLive()) {
             const r = await sock.sendMessage(jid, { text: fallbackText })

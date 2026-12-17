@@ -3024,10 +3024,12 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 // fetch data at most once per 5s (latest rev is picked up
                 // next cycle; nothing is lost). The moment dataRev is
                 // stable, normal 1s live behaviour resumes.
-                val interactionBusy = homePagerScrolling ||
-                    System.currentTimeMillis() < chatTransitionUntil
+                // Open chat = live priority: boot-quiet / transition gate
+                // kabhi message ko notification se peeche nahi rakhega.
+                val interactionBusy = openChat == null && (homePagerScrolling ||
+                    System.currentTimeMillis() < chatTransitionUntil)
                 val fetchDue = !interactionBusy &&
-                    (!ayxBootQuiet() || chats.isEmpty() || messages.isEmpty() ||
+                    (openChat != null || !ayxBootQuiet() || chats.isEmpty() || messages.isEmpty() ||
                     System.currentTimeMillis() - lastDataFetchAt >= 5_000L)
                 if (fetchDue && (status.dataRev == 0 || status.dataRev != lastFetchedDataRev || chats.isEmpty() || messages.isEmpty())) {
                     lastDataFetchAt = System.currentTimeMillis()
@@ -3038,7 +3040,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     val incremental = messages.isNotEmpty() && chats.isNotEmpty() &&
                         nowFetch - lastFullFetchAt < 30_000L
                     if (!incremental) lastFullFetchAt = nowFetch
-                    val sinceTs = if (incremental) (messages.maxOfOrNull { it.ts } ?: 0L) - 120_000L else 0L
+                    val sinceTs = if (incremental) minOf(messages.maxOfOrNull { it.ts } ?: 0L, nowFetch) - 120_000L else 0L
                     val msgDeferred = async(Dispatchers.IO) {
                         if (incremental) GatewayClient.getMessagesSinceOrNull(sinceTs)
                         else GatewayClient.getMessagesOrNull()
@@ -3069,8 +3071,6 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     // timeout. An empty list is only accepted when the cache
                     // is also empty (genuinely no data).
                     val freshMsgs = msgDeferred.await()
-                    val freshChats = chatsDeferred.await()
-                    val freshStatuses = statusesDeferred?.await()
                     if (freshMsgs != null && (freshMsgs.isNotEmpty() || messages.isEmpty())) {
                         val mergedMsgs = if (incremental && freshMsgs.isNotEmpty()) {
                             val byId = LinkedHashMap<String, GatewayClient.Msg>()
@@ -3083,6 +3083,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             ChatCache.seedMemoryFromGlobal(AccountStore.activeId(), mergedMsgs)
                         }
                     }
+                    // Messages pehle assign (upar), chats/status baad me —
+                    // heavy chat-list parse open chat ko delay nahi karega.
+                    val freshChats = chatsDeferred.await()
+                    val freshStatuses = statusesDeferred?.await()
                     if (freshChats != null && (freshChats.isNotEmpty() || chats.isEmpty()) && freshChats != chats) chats = freshChats
                     if (freshStatuses != null) {
                         // Merge + JSON persist off the main thread.
@@ -6320,7 +6324,23 @@ private fun ChatDetail(
                 if (id !in deletedIds) byId[id] = m
             } else noId.add(m)
         }
-        (byId.values + noId).sortedByDescending { it.ts }
+        // Ghost duplicate guard: ek hi interactive jawab do id se aa
+        // sakta hai (gateway stored entry + WA echo / history re-sync).
+        // Same chat, fromMe, same text+quoted, 5s ke andar = ek hi
+        // bubble — buttons wala rakho. Jo bheja hi nahi, wo nahi dikhega.
+        val deduped = ArrayList<GatewayClient.Msg>()
+        for (m in (byId.values + noId).sortedByDescending { it.ts }) {
+            val dupIdx = if (m.fromMe && m.text.isNotBlank()) deduped.indexOfFirst { e ->
+                e.fromMe && e.chat == m.chat && e.text == m.text &&
+                    (e.quotedText ?: "") == (m.quotedText ?: "") &&
+                    kotlin.math.abs(e.ts - m.ts) <= 5_000L &&
+                    (e.buttons.isNotEmpty() || m.buttons.isNotEmpty())
+            } else -1
+            if (dupIdx >= 0) {
+                if (deduped[dupIdx].buttons.isEmpty() && m.buttons.isNotEmpty()) deduped[dupIdx] = m
+            } else deduped.add(m)
+        }
+        deduped
     }
     // newest first (reverseLayout shows newest at bottom, opens there, no jump)
     // 1:1 optimistic-vs-echo dedupe (DISPLAY guard): an optimistic bubble
@@ -8430,7 +8450,8 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                     // View Flow form sheet, flow-response card.
                     if (m.buttons.isNotEmpty()) {
                         UsedButtons.init(ctx)
-                        // Ek baar tap = used. Reply-type buttons phir nahi aayenge.
+                        // Ek baar tap = used. Button REMOVE nahi hoga —
+                        // official jaisa wahi rahega, grey/disabled.
                         val buttonsUsed = m.buttonsUsed || UsedButtons.isUsed(m.id)
                         var infoBtn by remember(m.id, m.ts) { mutableStateOf<GatewayClient.MsgButton?>(null) }
                         val listRows = m.buttons.filter { it.type == "list_row" }
@@ -8453,11 +8474,16 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                             keys.firstOrNull { it.contains("date", true) } ?: keys.firstOrNull() ?: "date"
                         }
                         val today = remember { java.util.Calendar.getInstance() }
-                        var flowDate by remember(m.id, m.ts) {
+                        // Unique key: same-second ke dusre flow bubble ka
+                        // cleared date isme leak nahi hoga. Blank/invalid
+                        // date = aaj ki date, Continue kabhi atka nahi.
+                        var flowDate by remember(m.id, m.ts, m.text, flowBtn?.params) {
+                            val raw = flowData0.optString(flowDateKey)
+                            val valid = try {
+                                java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply { isLenient = false }.parse(raw) != null
+                            } catch (_: Exception) { false }
                             mutableStateOf(
-                                flowData0.optString(flowDateKey).ifBlank {
-                                    String.format("%04d-%02d-%02d", today.get(java.util.Calendar.YEAR), today.get(java.util.Calendar.MONTH) + 1, today.get(java.util.Calendar.DAY_OF_MONTH))
-                                }
+                                if (valid) raw else String.format("%04d-%02d-%02d", today.get(java.util.Calendar.YEAR), today.get(java.util.Calendar.MONTH) + 1, today.get(java.util.Calendar.DAY_OF_MONTH))
                             )
                         }
                         fun flowDateLabel(): String {
@@ -8552,15 +8578,19 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                     Spacer(Modifier.width(48.dp))
                                 }
                                 Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 16.dp)) {
-                                    OutlinedTextField(
-                                        value = flowDateDisplay(),
-                                        onValueChange = {},
-                                        readOnly = true,
-                                        label = { Text(flowDateLabel()) },
-                                        trailingIcon = {
-                                            IconButton(onClick = { flowDate = "" }) { AyxIcon(Icons.Filled.Close, "clear") }
-                                        },
-                                        modifier = Modifier.fillMaxWidth().clickable {
+                                    // Clear X hata diya — tap par date clear
+                                    // ho jata tha, Continue disable. Pura
+                                    // field tap = date picker (overlay).
+                                    Box(Modifier.fillMaxWidth()) {
+                                        OutlinedTextField(
+                                            value = flowDateDisplay(),
+                                            onValueChange = {},
+                                            readOnly = true,
+                                            label = { Text(flowDateLabel()) },
+                                            modifier = Modifier.fillMaxWidth(),
+                                            shape = uiShapeFor(12)
+                                        )
+                                        Box(Modifier.matchParentSize().clickable {
                                             val cal = java.util.Calendar.getInstance()
                                             try {
                                                 java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).parse(flowDate)?.let { cal.time = it }
@@ -8568,9 +8598,8 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                             android.app.DatePickerDialog(ctx, { _, y, mo, d ->
                                                 flowDate = String.format("%04d-%02d-%02d", y, mo + 1, d)
                                             }, cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH), cal.get(java.util.Calendar.DAY_OF_MONTH)).show()
-                                        },
-                                        shape = uiShapeFor(12)
-                                    )
+                                        })
+                                    }
                                     Spacer(Modifier.height(24.dp))
                                     Button(
                                         onClick = {
@@ -8646,7 +8675,10 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                         }
 
                         Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                            m.buttons.filter { it.type != "list_row" && it.type != "flow_response" && !(buttonsUsed && (it.type == "list" || it.type == "flow" || it.type == "quick_reply")) }.forEachIndexed { bi, btn ->
+                            m.buttons.filter { it.type != "list_row" && it.type != "flow_response" }.forEachIndexed { bi, btn ->
+                                val replyType = btn.type == "list" || btn.type == "flow" || btn.type == "quick_reply"
+                                val btnDisabled = buttonsUsed && replyType
+                                val btnColor = if (btnDisabled) textColor.copy(alpha = 0.38f) else IOS_BLUE
                                 if (bi > 0) HorizontalDivider(
                                     color = (if (m.fromMe) Color.White else textColor).copy(alpha = 0.2f),
                                     thickness = 0.5.dp,
@@ -8654,7 +8686,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                 )
                                 Row(
                                     Modifier.fillMaxWidth()
-                                        .clickable(enabled = !selMode) {
+                                        .clickable(enabled = !selMode && !btnDisabled) {
                                             when (btn.type) {
                                                 "list" -> showListRows = true
                                                 "flow" -> showFlow = true
@@ -8707,11 +8739,11 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                             else -> Icons.AutoMirrored.Filled.Reply
                                         }, null,
                                         modifier = Modifier.size(16.dp),
-                                        tint = IOS_BLUE
+                                        tint = btnColor
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                        Text(btn.text, color = IOS_BLUE,
+                                        Text(btn.text, color = btnColor,
                                             style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                         if ((btn.type == "catalog" || btn.type == "payment" || btn.type == "location") && !btn.desc.isNullOrBlank())
                                             Text(btn.desc, color = textColor.copy(alpha = 0.75f),
