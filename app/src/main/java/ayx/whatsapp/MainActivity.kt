@@ -4142,7 +4142,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     Avatar(myJid!!, "Me", dpCache, 44.dp, retry = true)
                                 }
                             }
-                            Box(
+                            if (headerBackVisible || otherBackScreen) Box(
                                 Modifier.size(44.dp)
                                     .graphicsLayer {
                                         val p = if (otherBackScreen) 1f else easedSettingsProgress()
@@ -9478,7 +9478,7 @@ private fun AudiencePickerDialog(
     // (existing behaviour). Single tick passes guideOnOpen only when
     // the mode was just switched ON in Settings, with a 2s delay —
     // normal picker opens show no guide (owner order 2026-12-17).
-    var showGuide by rememberSaveable { mutableStateOf(guideOnOpen && guideDelayMs <= 0L) }
+    var showGuide by remember { mutableStateOf(guideOnOpen && guideDelayMs <= 0L) } // remember, not saveable: saveable restored dismissed=false on next picker open
     LaunchedEffect(Unit) {
         if (guideOnOpen && guideDelayMs > 0L) {
             delay(guideDelayMs)

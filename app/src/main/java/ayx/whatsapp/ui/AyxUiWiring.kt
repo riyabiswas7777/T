@@ -163,38 +163,38 @@ internal fun ayxTransitionFor(style: AnimationStyle, backwards: Boolean = false)
         // iOS push: new page slides in from the right over the old,
         // old page parallaxes left at 30% and dims.
         AnimationStyle.IOS_PUSH ->
-            slideInHorizontally(tween(320, easing = ease)) { dir * it } togetherWith
-                (slideOutHorizontally(tween(320, easing = ease)) { -dir * (it * 0.30f).toInt() } +
-                    fadeOut(tween(320, easing = ease), targetAlpha = 0.55f))
+            slideInHorizontally(tween(280, easing = ease)) { dir * it } togetherWith
+                (slideOutHorizontally(tween(280, easing = ease)) { -dir * (it * 0.30f).toInt() } +
+                    fadeOut(tween(280, easing = ease), targetAlpha = 0.55f))
         // iOS sheet: new page rises from the bottom, old page scales
         // back slightly and dims, like a presented sheet.
         AnimationStyle.IOS_SHEET ->
-            (slideInVertically(tween(340, easing = ease)) { it } + fadeIn(tween(200, easing = ease))) togetherWith
-                (scaleOut(tween(340, easing = ease), targetScale = 0.92f) +
-                    fadeOut(tween(340, easing = ease), targetAlpha = 0.6f))
+            (slideInVertically(tween(300, easing = ease)) { it } + fadeIn(tween(200, easing = ease))) togetherWith
+                (scaleOut(tween(300, easing = ease), targetScale = 0.92f) +
+                    fadeOut(tween(300, easing = ease), targetAlpha = 0.6f))
         // Material shared axis X: both pages slide the same direction
         // with a fade, incoming from the right.
         AnimationStyle.MATERIAL_SHARED_X ->
-            (slideInHorizontally(tween(300, easing = ease)) { dir * (it * 0.22f).toInt() } +
+            (slideInHorizontally(tween(260, easing = ease)) { dir * (it * 0.22f).toInt() } +
                 fadeIn(tween(210, easing = ease))) togetherWith
-                (slideOutHorizontally(tween(300, easing = ease)) { -dir * (it * 0.22f).toInt() } +
+                (slideOutHorizontally(tween(260, easing = ease)) { -dir * (it * 0.22f).toInt() } +
                     fadeOut(tween(150, easing = ease)))
         // Material shared axis Y: same, vertical.
         AnimationStyle.MATERIAL_SHARED_Y ->
-            (slideInVertically(tween(300, easing = ease)) { dir * (it * 0.16f).toInt() } +
+            (slideInVertically(tween(260, easing = ease)) { dir * (it * 0.16f).toInt() } +
                 fadeIn(tween(210, easing = ease))) togetherWith
-                (slideOutVertically(tween(300, easing = ease)) { -dir * (it * 0.16f).toInt() } +
+                (slideOutVertically(tween(260, easing = ease)) { -dir * (it * 0.16f).toInt() } +
                     fadeOut(tween(150, easing = ease)))
         // Material fade through: old fades out first, new fades in
         // with a soft 0.92 -> 1 scale.
         AnimationStyle.MATERIAL_FADE_THROUGH ->
-            (fadeIn(tween(210, delayMillis = 90, easing = ease)) +
-                scaleIn(tween(300, delayMillis = 90, easing = ease), initialScale = 0.92f)) togetherWith
+            (fadeIn(tween(200, delayMillis = 60, easing = ease)) +
+                scaleIn(tween(260, delayMillis = 60, easing = ease), initialScale = 0.92f)) togetherWith
                 fadeOut(tween(120, easing = ease))
         // Material container transform feel: grow from 0.85 with fade,
         // old shrinks away under it.
         AnimationStyle.MATERIAL_CONTAINER ->
-            (scaleIn(tween(320, easing = ease), initialScale = 0.85f) +
+            (scaleIn(tween(280, easing = ease), initialScale = 0.85f) +
                 fadeIn(tween(240, easing = ease))) togetherWith
                 (scaleOut(tween(240, easing = ease), targetScale = 1.06f) +
                     fadeOut(tween(180, easing = ease)))

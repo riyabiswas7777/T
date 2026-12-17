@@ -463,12 +463,24 @@ object PackGlyphStore {
     // base64+PNG-decode dozens of glyphs on the UI thread in one
     // frame — the visible Settings-open lag with a pack selected.
     @Volatile private var prewarmedPackId = -1
+    @Volatile private var prewarmGen = 0
     fun prewarm(pack: IconPackStyle) {
         if (prewarmedPackId == pack.id) return
         prewarmedPackId = pack.id
+        // Generation guard: rapid style switching used to spawn a
+        // decode thread per tap, all competing with the UI exactly
+        // while the user is tapping styles. Only the latest pack's
+        // thread keeps going; stale ones stop at the next glyph.
+        val gen = ++prewarmGen
         Thread {
-            for (slot in pack.glyphs.keys) imageBitmap(pack, slot)
-        }.apply { isDaemon = true; name = "ayx-glyph-prewarm" }.start()
+            for (slot in pack.glyphs.keys) {
+                if (gen != prewarmGen) break
+                imageBitmap(pack, slot)
+            }
+        }.apply {
+            isDaemon = true; name = "ayx-glyph-prewarm"
+            priority = Thread.MIN_PRIORITY
+        }.start()
     }
 
     fun resolve(pack: IconPackStyle, primarySlot: String, fallbacks: List<String>): Pair<String, ImageBitmap>? {

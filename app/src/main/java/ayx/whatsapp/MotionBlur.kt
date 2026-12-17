@@ -127,7 +127,7 @@ fun Modifier.motionBlur(state: LazyListState): Modifier {
         // without recomposing the list. Cached effect per step.
         renderEffect = if (radius > 0.5f) {
             val step = radius.toInt()
-            effectCache.getOrPut(step) { BlurEffect(0f, step.toFloat(), TileMode.Clamp) }
+            effectCache[step] ?: BlurEffect(0f, step.toFloat(), TileMode.Clamp).also { effectCache[step] = it }
         } else null
     }
 }
