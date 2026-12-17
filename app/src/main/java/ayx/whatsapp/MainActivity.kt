@@ -1506,6 +1506,24 @@ private fun chatInfoPreview(info: GatewayClient.ChatInfo): String {
     return if (info.lastFromMe) "You: $body" else body
 }
 
+/**
+ * Display name for a gateway ChatInfo — SAME resolution as the home
+ * chat list (chatTitleOfRow): user alias / device contact name
+ * (ContactStore) -> verified business name -> gateway name/pushname
+ * -> chatName -> number. The audience pickers used to read the raw
+ * gateway name only, so the same person showed their pushname in the
+ * picker but their saved contact name in the chat list (name
+ * mismatch bug). Every ChatInfo label goes through here now.
+ */
+private fun chatInfoDisplayName(info: GatewayClient.ChatInfo): String {
+    ContactStore.nameFor(info.jid)?.let { if (it.isNotBlank()) return it }
+    if (isUsableWaName(info.verifiedName)) return cleanWaName(info.verifiedName)
+    if (isUsableWaName(info.name)) return cleanWaName(info.name)
+    if (info.chatName.isNotBlank()) return info.chatName
+    return if (info.jid.endsWith("@lid")) "Unknown contact"
+    else info.jid.substringBefore('@')
+}
+
 private object AyxThumbCache {
     private val cache = android.util.LruCache<String, ImageBitmap>(180)
     fun get(key: String): ImageBitmap? = cache.get(key)
@@ -9612,7 +9630,10 @@ private fun AudiencePickerDialog(
         }
     }
     val shown = chats.filter {
-        query.isBlank() || it.name.contains(query, true) || it.chatName.contains(query, true) ||
+        // Search matches the DISPLAYED name too (saved contact name),
+        // not just the raw gateway pushname.
+        query.isBlank() || chatInfoDisplayName(it).contains(query, true) ||
+            it.name.contains(query, true) || it.chatName.contains(query, true) ||
             it.verifiedName.contains(query, true) || it.jid.substringBefore('@').contains(query)
     }
 
@@ -9749,9 +9770,10 @@ private fun AudiencePickerDialog(
                         }
                     }
                     itemsIndexed(shown, key = { _, c -> c.jid }) { _, c ->
-                        val label = c.name.ifBlank { c.chatName }
-                            .ifBlank { c.verifiedName }
-                            .ifBlank { c.jid.substringBefore('@') }
+                        // Same name as the home chat list (saved contact
+                        // name first) — raw gateway name alone caused the
+                        // picker-vs-chat-list name mismatch.
+                        val label = chatInfoDisplayName(c)
                         val isSel = c.jid in picked
                         Row(
                             Modifier.fillMaxWidth()
