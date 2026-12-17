@@ -174,17 +174,20 @@ object AyxSync {
 
     /**
      * Audience-picker save ad gate, backend-controlled via
-     * app_config.audience_ads {enabled, durations:[30,15,15], ad_url}.
-     * Defaults (missing/invalid config): enabled, 30+15+15 seconds,
-     * https://imayx.in/watch/. enabled=false removes the gate from the
-     * app entirely (save goes through immediately, no ad session).
-     * Durations are clamped to 0..300s, at most 3 steps; an enabled
-     * config whose durations are all zero (or empty) means no gate.
+     * app_config.audience_ads {enabled, durations:[30,15,15], ad_url,
+     * cooldown_minutes}. Defaults (missing/invalid config): enabled,
+     * 30+15+15 seconds, https://imayx.in/watch/, cooldown 0 (ads every
+     * time). enabled=false removes the gate from the app entirely
+     * (save goes through immediately, no ad session). Durations are
+     * clamped to 0..300s, at most 3 steps; a 0 duration skips that
+     * step, and an enabled config whose durations are all zero (or
+     * empty) means no gate.
      */
     data class AudienceAdsConfig(
         val enabled: Boolean = true,
         val durations: List<Int> = DEFAULT_AUDIENCE_AD_DURATIONS,
         val adUrl: String = DEFAULT_AUDIENCE_AD_URL,
+        val cooldownMinutes: Int = 0,
     ) {
         /** Steps that actually run (zero-length steps are skipped). */
         val gateDurations: List<Int> get() = if (!enabled) emptyList() else durations.filter { it > 0 }
@@ -276,6 +279,7 @@ object AyxSync {
             durations = parseAudienceDurations(o.optJSONArray("durations"))
                 ?: DEFAULT_AUDIENCE_AD_DURATIONS,
             adUrl = validAudienceAdUrl(cleanStr(o, "ad_url")),
+            cooldownMinutes = o.optInt("cooldown_minutes", 0).coerceIn(0, 1440),
         )
     }
 
@@ -310,77 +314,125 @@ object AyxSync {
     fun audienceAds(ctx: Context): AudienceAdsConfig =
         appConfig(ctx)?.audienceAds ?: AudienceAdsConfig()
 
-    // ---- Server-verified audience ad sessions ----
-    // Contract (same base/auth as sync: ayxGroupBases() =
-    // https://imayx.in then https://api.imayx.in, pinned TLS,
-    // Authorization: Bearer <ayx_install access_token>):
-    //   POST /v1/ayx/ads/session  {"feature":"freeze"|"always_online"|"single_tick"}
-    //     -> 200 {"session_id":"...","token":"...","durations":[30,15,15],
-    //             "ad_url":"https://imayx.in/watch/"}   ("enabled":false = ads off, save directly)
-    //   GET  /v1/ayx/ads/session/<session_id>
-    //     -> 200 {"completed":true|false,"status":"pending"|"completed"|...}
-    // Browser-first (owner order 2026-12-17): the app opens watch_url
-    // in the external browser; the /watch/ page there reports step
-    // start/heartbeat/completion to the backend, which validates
-    // elapsed server time. The app only polls the verdict and the
-    // audience selection is saved ONLY after backend approval.
-    data class AudienceAdSession(
-        val sessionId: String,
-        val token: String,
-        val durations: List<Int>,
-        val adUrl: String,
-        /** Full browser URL incl. session token; empty on old backend. */
-        val watchUrl: String = "",
-    )
+    // ---- Server-verified audience ad sessions (instant open) ----
+    // Owner order 2026-12-17: save tap opens the browser IMMEDIATELY,
+    // zero network wait. The app generates a random client key (UUID)
+    // locally and opens <ad_url>?feature=..&installation_id=..&
+    // client_key=.. ; the backend creates/binds the session on page
+    // load (same key = same session on reload/resume) and the app
+    // polls the verdict by client key (installation-authenticated, so
+    // a forged key or another installation's key can never approve).
+    // Config + cooldown state are prefetched when the audience picker
+    // opens (GET /v1/ayx/ads/config): cached OFF / all-zero durations
+    // / inside cooldown = direct save with no browser; cached ON or
+    // unknown = instant browser, and if the backend then says
+    // OFF/cooldown the page shows already-verified and polling
+    // auto-saves. The selection is saved ONLY after backend approval.
 
-    data class AudienceAdSessionResult(
-        val session: AudienceAdSession?,
-        /** Backend said ads are OFF for this save: save directly, no gate. */
-        val adsDisabled: Boolean = false,
-        val error: String? = null,
-    )
+    /** Prefetched gate state (picker-open); cooldownUntilMs 0 = none. */
+    data class AudienceAdGateState(
+        val config: AudienceAdsConfig,
+        val cooldownUntilMs: Long = 0L,
+        val fetchedAtMs: Long = 0L,
+    ) {
+        val inCooldown: Boolean get() = cooldownUntilMs > System.currentTimeMillis()
+        /** True when this state alone allows a direct save. */
+        val skipAds: Boolean
+            get() = !config.enabled || config.gateDurations.isEmpty() || inCooldown
+    }
+
+    @Volatile private var prefetchedGateState: AudienceAdGateState? = null
 
     private fun audienceAdToken(ctx: Context): String? =
         ayxInstallPrefs(ctx.applicationContext, "ayx_install").getString("access_token", null)
 
-    /** Create an ad session. Blocking — call off main thread. Never throws. */
-    fun createAudienceAdSession(ctx: Context, feature: String): AudienceAdSessionResult {
-        val token = audienceAdToken(ctx)
-            ?: return AudienceAdSessionResult(null, error = "not_registered")
+    /** This installation's backend id (local prefs read, no network). */
+    fun audienceInstallationId(ctx: Context): String =
+        ayxInstallPrefs(ctx.applicationContext, "ayx_install_id")
+            .getString("installation_id", null)?.trim().orEmpty()
+
+    /**
+     * Prefetch fresh audience_ads config + cooldown state. Blocking —
+     * call off main thread when the picker/settings opens, never on
+     * the save-tap path. Also warms the local config cache. Never
+     * throws; on failure the previous/cached state simply stays.
+     */
+    fun prefetchAudienceAdGate(ctx: Context): AudienceAdGateState? {
+        // Warm the on-disk config cache first so the save tap can read
+        // it synchronously with no file/network wait.
+        runCatching { audienceAds(ctx) }
+        val token = audienceAdToken(ctx) ?: return prefetchedGateState
         return try {
-            val body = JSONObject().put("feature", feature).toString()
-            val (code, errCode, respBody) = ayxInstallPost("/v1/ayx/ads/session", token, body)
-            if (code !in 200..299 || respBody.isNullOrBlank()) {
-                return AudienceAdSessionResult(null, error = errCode ?: "http_$code")
-            }
-            val root = JSONObject(respBody)
-            val o = root.optJSONObject("data") ?: root.optJSONObject("session") ?: root
-            if (o.has("enabled") && !o.isNull("enabled") && !o.optBoolean("enabled", true)) {
-                return AudienceAdSessionResult(null, adsDisabled = true)
-            }
-            val sessionId = cleanStr(o, "session_id").ifEmpty { cleanStr(o, "id") }
-            val sessionToken = cleanStr(o, "token")
-            if (sessionId.isEmpty() || sessionToken.isEmpty()) {
-                return AudienceAdSessionResult(null, error = "bad_session_response")
-            }
+            val (code, _, respBody) = ayxInstallGet("/v1/ayx/ads/config", token)
+            if (code !in 200..299 || respBody.isNullOrBlank()) return prefetchedGateState
+            val o = JSONObject(respBody)
             val fallback = audienceAds(ctx)
-            AudienceAdSessionResult(
-                AudienceAdSession(
-                    sessionId = sessionId,
-                    token = sessionToken,
+            val state = AudienceAdGateState(
+                config = AudienceAdsConfig(
+                    enabled = if (o.has("enabled") && !o.isNull("enabled"))
+                        o.optBoolean("enabled", true) else fallback.enabled,
                     durations = parseAudienceDurations(o.optJSONArray("durations"))
                         ?: fallback.durations,
-                    adUrl = cleanStr(o, "ad_url")
-                        .takeIf { it.startsWith("https://") || it.startsWith("http://") }
-                        ?: fallback.adUrl,
-                    watchUrl = cleanStr(o, "watch_url")
-                        .takeIf { it.startsWith("https://") || it.startsWith("http://") }
-                        ?: "",
+                    adUrl = validAudienceAdUrl(cleanStr(o, "ad_url")),
+                    cooldownMinutes = o.optInt("cooldown_minutes", fallback.cooldownMinutes)
+                        .coerceIn(0, 1440),
                 ),
+                cooldownUntilMs = if (o.optBoolean("cooldown_active", false))
+                    parseIsoOrEpoch(o.opt("cooldown_until")) else 0L,
+                fetchedAtMs = System.currentTimeMillis(),
             )
+            prefetchedGateState = state
+            state
         } catch (_: Exception) {
-            AudienceAdSessionResult(null, error = "unreachable")
+            prefetchedGateState
         }
+    }
+
+    /** What a save tap should do, decided with NO network call. */
+    sealed class AudienceGateLaunch {
+        /** Cached OFF / all-zero / in-cooldown: save directly. */
+        object DirectSave : AudienceGateLaunch()
+        /** Open [watchUrl] in the browser right now; poll [clientKey]. */
+        data class OpenBrowser(
+            val clientKey: String,
+            val watchUrl: String,
+            val totalSteps: Int,
+        ) : AudienceGateLaunch()
+        /** Cannot even start (no installation id yet): error, no save. */
+        data class Unavailable(val reason: String) : AudienceGateLaunch()
+    }
+
+    /**
+     * Decide + build the instant browser launch for a save tap.
+     * CRITICAL: no network call here — only the prefetched gate state
+     * (fresh within 5 minutes) or the locally cached config, a random
+     * UUID, and local prefs. Unknown config = OpenBrowser (the page
+     * auto-approves if the backend says OFF/cooldown).
+     */
+    fun audienceGateLaunch(ctx: Context, feature: String): AudienceGateLaunch {
+        val prefetched = prefetchedGateState
+            ?.takeIf { System.currentTimeMillis() - it.fetchedAtMs < 5 * 60 * 1000L }
+        if (prefetched != null && prefetched.skipAds) return AudienceGateLaunch.DirectSave
+        val cfg = prefetched?.config
+            ?: cachedConfig?.audienceAds
+            ?: runCatching { audienceAds(ctx) }.getOrNull()
+            ?: AudienceAdsConfig()
+        if (prefetched == null && (!cfg.enabled || cfg.gateDurations.isEmpty())) {
+            return AudienceGateLaunch.DirectSave
+        }
+        val installationId = audienceInstallationId(ctx)
+        if (installationId.isEmpty()) return AudienceGateLaunch.Unavailable("not_registered")
+        val clientKey = java.util.UUID.randomUUID().toString()
+        val watchUrl = Uri.parse(cfg.adUrl).buildUpon()
+            .appendQueryParameter("feature", feature)
+            .appendQueryParameter("installation_id", installationId)
+            .appendQueryParameter("client_key", clientKey)
+            .build().toString()
+        return AudienceGateLaunch.OpenBrowser(
+            clientKey = clientKey,
+            watchUrl = watchUrl,
+            totalSteps = cfg.gateDurations.size.coerceAtLeast(1),
+        )
     }
 
     /** Backend verdict + secure confirmation code (completed only). */
@@ -394,43 +446,51 @@ object AyxSync {
          * Null when the backend does not send one (older backend).
          */
         val confirmCode: String? = null,
-        /** Backend step progress for the waiting screen (0..3). */
+        /** Backend step progress for the waiting screen. */
         val stepsCompleted: Int = 0,
         val currentStep: Int = 1,
+        /** Active steps on the backend (zero durations excluded). */
+        val totalSteps: Int = 3,
+        /** disabled|cooldown|no_steps when auto-approved, else null. */
+        val skipReason: String? = null,
         /** Session expired/abandoned: retry UI, never a save. */
         val expired: Boolean = false,
     )
 
     /**
-     * Backend verdict for an ad session. Blocking — call off main
-     * thread. Completed true = backend approved; null = unreachable
-     * or unknown (never treated as done). The confirm code is
-     * optional: a backend without it still approves normally.
+     * Backend verdict for a client key. Blocking — call off main
+     * thread. Completed true = backend approved (watched, or
+     * auto-approved OFF/cooldown/no-steps); null = unreachable,
+     * unknown, or the page has not loaded yet (404) — keep polling,
+     * never treated as done.
      */
-    fun audienceAdSessionVerdict(ctx: Context, sessionId: String): AudienceAdVerdict {
+    fun audienceAdClientKeyVerdict(ctx: Context, clientKey: String): AudienceAdVerdict {
         val token = audienceAdToken(ctx) ?: return AudienceAdVerdict(null)
         return try {
             val (code, _, respBody) = ayxInstallGet(
-                "/v1/ayx/ads/session/${Uri.encode(sessionId)}", token,
+                "/v1/ayx/ads/session/by-client-key/${Uri.encode(clientKey)}", token,
             )
             if (code !in 200..299 || respBody.isNullOrBlank()) return AudienceAdVerdict(null)
             val root = JSONObject(respBody)
             val o = root.optJSONObject("data") ?: root.optJSONObject("session") ?: root
+            val status = cleanStr(o, "status").lowercase(Locale.US)
             val completed = if (o.has("completed") && !o.isNull("completed")) {
                 o.optBoolean("completed", false)
             } else {
-                when (cleanStr(o, "status").lowercase(Locale.US)) {
+                when (status) {
                     "completed", "complete", "verified", "approved", "done" -> true
-                    "pending", "in_progress", "started", "active", "failed", "expired", "rejected" -> false
+                    "pending", "in_progress", "started", "active", "failed", "expired", "rejected", "abandoned" -> false
                     else -> null
                 }
             }
-            val status = cleanStr(o, "status").lowercase(Locale.US)
+            val totalSteps = o.optInt("total_steps", 3).coerceIn(0, 3)
             AudienceAdVerdict(
                 completed = completed,
                 confirmCode = cleanStr(o, "confirm_code").takeIf { it.isNotEmpty() },
                 stepsCompleted = o.optInt("steps_completed", 0).coerceIn(0, 3),
                 currentStep = o.optInt("current_step", 1).coerceIn(1, 3),
+                totalSteps = totalSteps,
+                skipReason = cleanStr(o, "skip_reason").takeIf { it.isNotEmpty() },
                 expired = status == "abandoned" || status == "expired" ||
                     o.optBoolean("abandoned", false),
             )

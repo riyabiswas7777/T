@@ -9334,25 +9334,27 @@ private fun AudiencePickerDialog(
     ) { mutableStateOf(if (initialAll) emptySet() else initialJids.toSet()) }
     val all = picked.isEmpty()
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     // ---- Audience save ad gate (backend audience_ads + server-verified
-    // session; see AyxSync.createAudienceAdSession). Browser-first
-    // (owner order 2026-12-17: ads in-app nahi, browser pe): save tap
-    // creates the session, opens watch_url in the external browser,
-    // and this picker shows a waiting screen polling the backend.
-    // Gate state is saveable so rotation / returning from the browser
-    // resumes the SAME session; selection saves only on approval.
-    var checkingAds by remember { mutableStateOf(false) }
+    // session; see AyxSync.audienceGateLaunch). Instant open (owner
+    // order 2026-12-17): save tap opens the browser IMMEDIATELY with a
+    // locally generated client key — no network wait — the backend
+    // binds the session on page load, and this picker shows a waiting
+    // screen polling the verdict by client key. Config + cooldown are
+    // prefetched when the picker opens; cached OFF / all-zero /
+    // in-cooldown saves directly with no browser. Gate state is
+    // saveable so rotation / returning from the browser resumes the
+    // SAME client key; selection saves only on backend approval.
     var savingDone by remember { mutableStateOf(false) }
     // "none" | "waiting" | "verified" | "error"
     var gatePhase by rememberSaveable { mutableStateOf("none") }
-    var gateSessionId by rememberSaveable { mutableStateOf("") }
+    var gateClientKey by rememberSaveable { mutableStateOf("") }
     var gateWatchUrl by rememberSaveable { mutableStateOf("") }
     var gateStepsCompleted by rememberSaveable { mutableStateOf(0) }
     var gateCurrentStep by rememberSaveable { mutableStateOf(1) }
+    var gateTotalSteps by rememberSaveable { mutableStateOf(3) }
     var gateError by rememberSaveable { mutableStateOf("") }
     var gateCanRetryCheck by rememberSaveable { mutableStateOf(false) }
-    var gateNotifiedSessionId by rememberSaveable { mutableStateOf("") }
+    var gateNotifiedClientKey by rememberSaveable { mutableStateOf("") }
     // Secure confirmation code from the backend approval (same code
     // shown big on the /watch/ page); empty when backend sends none.
     var gateConfirmCode by rememberSaveable { mutableStateOf("") }
@@ -9367,10 +9369,11 @@ private fun AudiencePickerDialog(
     fun closeGate() {
         // Abort: no save, picker + selection stay exactly as they were.
         gatePhase = "none"
-        gateSessionId = ""
+        gateClientKey = ""
         gateWatchUrl = ""
         gateStepsCompleted = 0
         gateCurrentStep = 1
+        gateTotalSteps = 3
         gateError = ""
         gateCanRetryCheck = false
         gateConfirmCode = ""
@@ -9379,7 +9382,7 @@ private fun AudiencePickerDialog(
     // Open the watch page in the user's external browser (plain
     // ACTION_VIEW; no WebView, no Custom Tab). False = no browser
     // could take it, caller lands on the retry UI with nothing saved.
-    // The URL carries the session token: never log it.
+    // The URL carries the client key: never log it.
     fun openGateBrowser(url: String): Boolean = try {
         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         true
@@ -9387,63 +9390,34 @@ private fun AudiencePickerDialog(
         false
     }
 
-    // Every save tap: live config check first (fresh sync off the main
-    // thread, ~6s timeout -> cached/defaults), ads OFF = save at once,
-    // ads ON = create a server ad session and run the gate. The
-    // selection is saved ONLY after backend verification (below).
+    // Every save tap: INSTANT, synchronous, no network before the
+    // ACTION_VIEW intent. AyxSync.audienceGateLaunch decides from the
+    // prefetched/cached config only — direct save when cached OFF /
+    // all-zero durations / in-cooldown, otherwise the browser opens
+    // right now with a fresh client key and polling (below) waits for
+    // backend approval. If the backend then says OFF/cooldown, the
+    // page shows already-verified and polling auto-saves.
     fun startSaveFlow() {
-        if (checkingAds || savingDone || gatePhase != "none") return
-        checkingAds = true
-        scope.launch {
-            // Timeout wraps the IO suspension, so a slow network cannot
-            // hang the save tap; the blocking refresh may finish in the
-            // background and simply updates the cache for next time.
-            withTimeoutOrNull(6000L) {
-                withContext(Dispatchers.IO) { runCatching { AyxSync.refreshConfigNow(ctx) } }
+        if (savingDone || gatePhase != "none") return
+        when (val launch = AyxSync.audienceGateLaunch(ctx, feature)) {
+            is AyxSync.AudienceGateLaunch.DirectSave -> doSave()
+            is AyxSync.AudienceGateLaunch.Unavailable -> {
+                gateError = "Ad verification start nahi ho paya. App ko ek baar restart karke phir save karo — selection save nahi hui hai."
+                gateCanRetryCheck = false
+                gatePhase = "error"
             }
-            val cfg = withContext(Dispatchers.IO) { AyxSync.audienceAds(ctx) }
-            if (!cfg.enabled || cfg.gateDurations.isEmpty()) {
-                checkingAds = false
-                doSave()
-                return@launch
-            }
-            val result = withTimeoutOrNull(20000L) {
-                withContext(Dispatchers.IO) { AyxSync.createAudienceAdSession(ctx, feature) }
-            }
-            checkingAds = false
-            when {
-                result == null -> {
-                    gateError = "Could not reach the server to start ad verification. Check your connection and try again."
+            is AyxSync.AudienceGateLaunch.OpenBrowser -> {
+                gateClientKey = launch.clientKey
+                gateWatchUrl = launch.watchUrl
+                gateConfirmCode = ""
+                gateStepsCompleted = 0
+                gateCurrentStep = 1
+                gateTotalSteps = launch.totalSteps
+                gatePhase = "waiting"
+                if (!openGateBrowser(launch.watchUrl)) {
+                    gateError = "Browser nahi khula. Koi browser app enable karke phir try karo — selection save nahi hui hai."
                     gateCanRetryCheck = false
                     gatePhase = "error"
-                }
-                result.adsDisabled -> doSave()
-                result.session == null -> {
-                    gateError = "Could not start ad verification. Check your connection and try again."
-                    gateCanRetryCheck = false
-                    gatePhase = "error"
-                }
-                else -> {
-                    val session = result.session!!
-                    gateSessionId = session.sessionId
-                    gateConfirmCode = ""
-                    gateStepsCompleted = 0
-                    gateCurrentStep = 1
-                    // Backend watch_url carries the session; older
-                    // backend without it: build the same URL from
-                    // ad_url + token (browser mode, no app=1).
-                    gateWatchUrl = session.watchUrl.ifEmpty {
-                        Uri.parse(session.adUrl).buildUpon()
-                            .appendQueryParameter("session", session.token)
-                            .appendQueryParameter("step", "1")
-                            .build().toString()
-                    }
-                    gatePhase = "waiting"
-                    if (!openGateBrowser(gateWatchUrl)) {
-                        gateError = "Browser nahi khula. Koi browser app enable karke phir try karo — selection save nahi hui hai."
-                        gateCanRetryCheck = false
-                        gatePhase = "error"
-                    }
                 }
             }
         }
@@ -9454,6 +9428,9 @@ private fun AudiencePickerDialog(
     var chatsLoaded by remember { mutableStateOf(audienceChatsCache.isNotEmpty()) }
     val dpCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
     LaunchedEffect(Unit) {
+        // Prefetch audience_ads config + cooldown state now (picker
+        // open), so the save tap later needs zero network.
+        launch(Dispatchers.IO) { runCatching { AyxSync.prefetchAudienceAdGate(ctx) } }
         val fresh = GatewayClient.getChats()
             .filter { it.jid.endsWith("@s.whatsapp.net") || it.jid.endsWith("@lid") }
             .sortedByDescending { it.lastTs }
@@ -9486,19 +9463,20 @@ private fun AudiencePickerDialog(
     // (step progress for the waiting screen). Save happens ONLY on
     // backend approval. Session expiry (30 min server-side) or the
     // local deadline lands on the retry UI with nothing saved.
-    LaunchedEffect(gatePhase, gateSessionId, gatePollTick) {
-        if (gatePhase != "waiting" || gateSessionId.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(gatePhase, gateClientKey, gatePollTick) {
+        if (gatePhase != "waiting" || gateClientKey.isEmpty()) return@LaunchedEffect
         val deadline = System.currentTimeMillis() + 31 * 60 * 1000L
         while (System.currentTimeMillis() < deadline) {
             val verdict = withTimeoutOrNull(12000L) {
                 withContext(Dispatchers.IO) {
-                    AyxSync.audienceAdSessionVerdict(ctx, gateSessionId)
+                    AyxSync.audienceAdClientKeyVerdict(ctx, gateClientKey)
                 }
             }
             if (gatePhase != "waiting") return@LaunchedEffect
             if (verdict != null) {
                 gateStepsCompleted = verdict.stepsCompleted
                 gateCurrentStep = verdict.currentStep
+                if (verdict.totalSteps > 0) gateTotalSteps = verdict.totalSteps
                 if (verdict.completed == true) {
                     gateConfirmCode = verdict.confirmCode ?: ""
                     gatePhase = "verified"
@@ -9514,7 +9492,7 @@ private fun AudiencePickerDialog(
             delay(2500L)
         }
         if (gatePhase == "waiting") {
-            gateError = "Ad verification complete nahi hua. Browser me teeno step complete karke Retry check dabao, ya ads restart karo."
+            gateError = "Ad verification complete nahi hua. Browser me step complete karke Retry check dabao, ya ads restart karo."
             gateCanRetryCheck = true
             gatePhase = "error"
         }
@@ -9524,14 +9502,14 @@ private fun AudiencePickerDialog(
     // then the audience selection saves. Notification permission denied
     // only drops the notification (notifyUpdate swallows it); the
     // in-app confirmation and save still happen.
-    LaunchedEffect(gatePhase, gateSessionId) {
+    LaunchedEffect(gatePhase, gateClientKey) {
         if (gatePhase != "verified") return@LaunchedEffect
-        if (gateNotifiedSessionId != gateSessionId) {
-            gateNotifiedSessionId = gateSessionId
+        if (gateNotifiedClientKey != gateClientKey) {
+            gateNotifiedClientKey = gateClientKey
             runCatching {
                 NotificationHelper.notifyUpdate(
                     ctx,
-                    "ad_verified_$gateSessionId",
+                    "ad_verified_$gateClientKey",
                     if (gateConfirmCode.isNotEmpty()) {
                         "Verification complete • Code $gateConfirmCode"
                     } else {
@@ -9635,43 +9613,7 @@ private fun AudiencePickerDialog(
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp),
             ) {
-                if (checkingAds) {
-                    CircularProgressIndicator(
-                        color = Color.White,
-                        strokeWidth = 2.5.dp,
-                        modifier = Modifier.size(24.dp),
-                    )
-                } else {
-                    AyxIcon(Icons.Filled.Check, "done")
-                }
-            }
-            if (checkingAds) {
-                // Brief blocking state while the live config / ad
-                // session check runs off the main thread.
-                Box(
-                    Modifier.fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.25f))
-                        .pointerInput(Unit) { detectTapGestures { } },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = dialogBg(),
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            CircularProgressIndicator(
-                                color = accentColor,
-                                strokeWidth = 2.5.dp,
-                                modifier = Modifier.size(20.dp),
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Text("Please wait…", style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                }
+                AyxIcon(Icons.Filled.Check, "done")
             }
         }
     }
@@ -9682,6 +9624,7 @@ private fun AudiencePickerDialog(
             phase = gatePhase,
             stepsCompleted = gateStepsCompleted,
             currentStep = gateCurrentStep,
+            totalSteps = gateTotalSteps,
             error = gateError,
             canRetryCheck = gateCanRetryCheck,
             confirmCode = gateConfirmCode,
@@ -9710,14 +9653,14 @@ private fun AudiencePickerDialog(
 }
 
 /**
- * Full-screen audience save ad gate, browser-first (owner order
- * 2026-12-17): ads run on imayx.in/watch/ in the external browser
- * (30+15+15, server-verified); this screen only waits, shows backend
- * step progress (always "Step X of 3" from the server, never a local
- * durations count), and can reopen the browser. Back/close aborts
- * with NO save. Backend approval shows the secure code ("verified"),
- * sends the notification and only then saves; expiry/failure lands
- * on "error" with retry-check / restart / cancel.
+ * Full-screen audience save ad gate, instant browser open (owner
+ * order 2026-12-17): ads run on imayx.in/watch/ in the external
+ * browser (active steps only — zero durations skipped — server
+ * verified); this screen only waits, shows backend step progress
+ * ("Step X of Y" from the server), and can reopen the browser.
+ * Back/close aborts with NO save. Backend approval shows the secure
+ * code ("verified"), sends the notification and only then saves;
+ * expiry/failure lands on "error" with retry-check / restart / cancel.
  */
 @Composable
 private fun AudienceAdGateDialog(
@@ -9726,6 +9669,7 @@ private fun AudienceAdGateDialog(
     phase: String,
     stepsCompleted: Int,
     currentStep: Int,
+    totalSteps: Int,
     error: String,
     canRetryCheck: Boolean,
     confirmCode: String,
@@ -9758,7 +9702,7 @@ private fun AudienceAdGateDialog(
                     Column(Modifier.weight(1f)) {
                         Text(
                             when (phase) {
-                                "waiting" -> "Step ${currentStep.coerceIn(1, 3)} of 3"
+                                "waiting" -> "Step ${currentStep.coerceIn(1, totalSteps.coerceAtLeast(1))} of ${totalSteps.coerceAtLeast(1)}"
                                 "verified" -> "Verification complete"
                                 else -> "Verification incomplete"
                             },
@@ -9778,7 +9722,7 @@ private fun AudienceAdGateDialog(
                     if (phase == "waiting") {
                         Surface(shape = RoundedCornerShape(12.dp), color = accentColor) {
                             Text(
-                                "$stepsCompleted/3 done",
+                                "$stepsCompleted/${totalSteps.coerceAtLeast(1)} done",
                                 color = Color.White,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
@@ -9804,7 +9748,7 @@ private fun AudienceAdGateDialog(
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "Browser khul gaya hai — wahan teeno step (30s + 15s + 15s) complete karo. " +
+                                "Browser khul gaya hai — wahan ${totalSteps.coerceAtLeast(1)} step complete karo. " +
                                     "Complete hote hi yahan apne aap confirm ho jayega aur selection save ho jayegi. " +
                                     "Beech me band kiya to save nahi hoga.",
                                 style = MaterialTheme.typography.bodyMedium,
@@ -9813,7 +9757,7 @@ private fun AudienceAdGateDialog(
                             )
                             Spacer(Modifier.height(20.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                for (n in 1..3) {
+                                for (n in 1..totalSteps.coerceAtLeast(1)) {
                                     val done = n <= stepsCompleted
                                     Box(
                                         Modifier.size(36.dp).clip(CircleShape)
