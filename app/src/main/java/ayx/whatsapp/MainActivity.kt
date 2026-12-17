@@ -359,6 +359,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -1602,21 +1604,57 @@ private fun downloadMedia(scope: CoroutineScope, ctx: Context, m: GatewayClient.
     }
 }
 
+// Chat-media fetch gate: group open used to fire a full download+decode
+// for EVERY visible image bubble at once (black boxes + lag). At most 3
+// gateway fetches run together; disk cache serves repeats instantly.
+private val ayxPreviewFetchGate = Semaphore(3)
+
+/** previewCache put with a hard cap so long group scrolls can't grow
+ *  bitmap memory without bound (oldest entries evicted past ~120). */
+private fun putPreview(cache: MutableMap<String, ImageBitmap?>, name: String, bmp: ImageBitmap?) {
+    cache[name] = bmp
+    if (cache.size > 120) {
+        val excess = cache.size - 120
+        cache.keys.filter { it != name }.take(excess).forEach { cache.remove(it) }
+    }
+}
+
 private suspend fun loadPreview(ctx: Context, m: GatewayClient.Msg): ImageBitmap? {
     val name = m.mediaName ?: return null
     return withContext(Dispatchers.IO) {
         try {
+            val file = StatusMediaCache.fileFor(ctx, name)
+            val hasLocal = file.isFile && file.length() > 0L
             if (m.mediaType == "video") {
-                val r = MediaMetadataRetriever()
-                val _headers = HashMap<String, String>()
-                GatewayAuth.token()?.let { _headers["X-Api-Token"] = it }
-                r.setDataSource(GatewayClient.mediaUrl(name), _headers)
-                val bmp = r.getFrameAtTime(1_000_000L)
-                r.release()
+                // Local file first; network frame only as fallback.
+                val local = if (hasLocal) statusVideoFrame(720) { setDataSource(file.absolutePath) } else null
+                val bmp = local ?: ayxPreviewFetchGate.withPermit {
+                    statusVideoFrame(720) {
+                        val headers = HashMap<String, String>()
+                        GatewayAuth.token()?.let { headers["X-Api-Token"] = it }
+                        setDataSource(GatewayClient.mediaUrl(name), headers)
+                    }
+                }
                 bmp?.asImageBitmap()
             } else {
-                val bytes = GatewayClient.mediaBytes(name) ?: return@withContext null
-                MediaTools.decodeDisplayBitmap(bytes, 1024)?.asImageBitmap()
+                // Disk cache first (720px downsample: bubble shows ~280dp,
+                // the old 1024px full decode was ~3x oversized).
+                if (hasLocal) {
+                    MediaTools.decodeDisplayBitmap(file, 720)?.asImageBitmap()?.let { return@withContext it }
+                }
+                ayxPreviewFetchGate.withPermit {
+                    // Another bubble may have cached it while we waited.
+                    if (file.isFile && file.length() > 0L) {
+                        MediaTools.decodeDisplayBitmap(file, 720)?.asImageBitmap()?.let { return@withPermit it }
+                    }
+                    val bytes = GatewayClient.mediaBytes(name) ?: return@withPermit null
+                    runCatching {
+                        val tmp = File(StatusMediaCache.dir(ctx), file.name + ".tmp")
+                        tmp.writeBytes(bytes)
+                        tmp.renameTo(file)
+                    }
+                    MediaTools.decodeDisplayBitmap(bytes, 720)?.asImageBitmap()
+                }
             }
         } catch (e: Exception) { null }
     }
@@ -7015,7 +7053,7 @@ private fun MessageActionSheet(
     val mediaName = m.mediaName
     LaunchedEffect(mediaName) {
         if (mediaName != null && previewCache != null && !previewCache.containsKey(mediaName)) {
-            previewCache[mediaName] = loadPreview(ctx, m)
+            putPreview(previewCache, mediaName, loadPreview(ctx, m))
         }
     }
     val copyPreview = (mediaName?.let { previewCache?.get(it) }) ?: remember(m.thumb) { decodeThumb(m.thumb) }
@@ -7636,7 +7674,7 @@ private fun InfoGalleryCell(m: GatewayClient.Msg, previewCache: MutableMap<Strin
     LaunchedEffect(name) {
         if (!previewCache.containsKey(name)) {
             val p = loadPreview(ctx, m)
-            if (p != null) { previewCache[name] = p; bmp = p }
+            if (p != null) { putPreview(previewCache, name, p); bmp = p }
         }
     }
     Box(modifier.aspectRatio(1f).clip(uiShapeFor(8)).background(MaterialTheme.colorScheme.surfaceVariant).clickable { onClick() }) {
@@ -8049,10 +8087,11 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
             if (existing != null) {
                 fetchedPreview = existing
             } else {
-                delay(240L)
+                // No artificial delay: thumb shows instantly, full
+                // preview loads behind the fetch gate (max 3 at once).
                 val loaded = loadPreview(ctx, m)
                 if (loaded != null) {
-                    previewCache[name] = loaded
+                    putPreview(previewCache, name, loaded)
                     fetchedPreview = loaded
                 }
             }
@@ -8171,11 +8210,30 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                         }
                     }
                 } else if (hasMedia && preview != null) {
+                    var imgShown by remember(name) { mutableStateOf(false) }
+                    LaunchedEffect(name) { imgShown = true }
+                    val imgAlpha by animateFloatAsState(if (imgShown) 1f else 0f, tween(150), label = "ayxMediaIn")
                     Box(Modifier.clip(uiShapeFor(14)).clickable { onMedia(m) }, contentAlignment = Alignment.Center) {
-                        Image(preview, "media", Modifier.widthIn(min = 220.dp, max = 280.dp).heightIn(max = 340.dp), contentScale = ContentScale.Crop)
+                        Image(preview, "media", Modifier.widthIn(min = 220.dp, max = 280.dp).heightIn(max = 340.dp).graphicsLayer { alpha = imgAlpha }, contentScale = ContentScale.Crop)
                         if (isVideo) Box(Modifier.size(52.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape), contentAlignment = Alignment.Center) {
                             AyxIcon(Icons.Filled.PlayArrow, "play", tint = Color.White, modifier = Modifier.size(34.dp))
                         }
+                    }
+                } else if (hasMedia && (m.mediaType == "image" || isVideo)) {
+                    // First-load placeholder (group chats showed BLACK
+                    // boxes / collapsed bubble then pop-in): stable-size
+                    // surfaceVariant placeholder until thumb/preview lands.
+                    Box(
+                        Modifier.width(260.dp).aspectRatio(4f / 3f).clip(uiShapeFor(14))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable { onMedia(m) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AyxIcon(
+                            if (isVideo) Icons.Filled.PlayArrow else Icons.Filled.Image, null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier.size(36.dp),
+                        )
                     }
                 }
                 Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -8199,7 +8257,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                             BubbleTimeTicks(m, textColor, Modifier.padding(start = 6.dp, top = 2.dp))
                         }
                     } else {
-                        if (hasMedia && preview == null && m.mediaType != "audio" && m.mediaType != "sticker") Text("[${m.mediaType}]", color = textColor, style = MaterialTheme.typography.bodySmall)
+                        if (hasMedia && preview == null && m.mediaType != "audio" && m.mediaType != "sticker" && m.mediaType != "image" && !isVideo) Text("[${m.mediaType}]", color = textColor, style = MaterialTheme.typography.bodySmall)
                         // Media without caption: time + ticks right-aligned under the media.
                         if (hasMedia) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             BubbleTimeTicks(m, textColor)
@@ -8335,8 +8393,9 @@ private fun AlbumCell(
     val name = item.mediaName
     LaunchedEffect(name) {
         if (name != null && !previewCache.containsKey(name)) {
-            delay(240L) // let the chat-open slide land before media work
-            previewCache[name] = loadPreview(ctx, item)
+            // Fetch gate inside loadPreview bounds concurrency; no
+            // delay storm on group open.
+            putPreview(previewCache, name, loadPreview(ctx, item))
         }
     }
     val thumbCached = remember(item.thumb) { AyxThumbCache.peek(item.thumb) }
@@ -8346,11 +8405,15 @@ private fun AlbumCell(
         }
     }
     val preview = (name?.let { previewCache[it] }) ?: thumbDecoded
-    Box(modifier.clip(uiShapeFor(8)).background(Color.Black.copy(alpha = 0.25f))
+    Box(modifier.clip(uiShapeFor(8)).background(MaterialTheme.colorScheme.surfaceVariant)
         .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick, onLongClick = onLongClick),
         contentAlignment = Alignment.Center) {
-        if (preview != null) Image(preview, "media", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else AyxIcon(Icons.Filled.Image, null, tint = Color.White.copy(alpha = 0.7f))
+        if (preview != null) {
+            var cellShown by remember(name) { mutableStateOf(false) }
+            LaunchedEffect(name) { cellShown = true }
+            val cellAlpha by animateFloatAsState(if (cellShown) 1f else 0f, tween(150), label = "ayxCellIn")
+            Image(preview, "media", Modifier.fillMaxSize().graphicsLayer { alpha = cellAlpha }, contentScale = ContentScale.Crop)
+        } else AyxIcon(Icons.Filled.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
         if (item.mediaType == "video") Box(Modifier.size(34.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape), contentAlignment = Alignment.Center) {
             AyxIcon(Icons.Filled.PlayArrow, "play", tint = Color.White, modifier = Modifier.size(22.dp))
         }

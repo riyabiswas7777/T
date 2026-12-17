@@ -8,9 +8,19 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -110,7 +120,38 @@ fun <T> AyxAnimatedScreen(
         },
         label = "ayxScreen",
     ) { slotState ->
-        content(slotState)
+        // Ghosting fix (2026-12-17): the outgoing slot used to sit at
+        // 55% alpha over the incoming screen (Settings back showed the
+        // General screen mixed into the Settings list). Non-chat slots
+        // now paint an opaque background so nothing shows through, and
+        // the outgoing iOS-push slot blurs/dims/scales like iOS while
+        // it exits to alpha 0. Blur radius is read inside graphicsLayer
+        // (draw phase only, no per-frame recomposition = 144Hz-safe).
+        val exiting = slotState != transition.targetState
+        val iosPushSlot = !isChat && !disabled && exiting &&
+            (style == AnimationStyle.IOS_PUSH || iosPushWhen(slotState, transition.targetState))
+        val exitBlur by animateFloatAsState(
+            targetValue = if (iosPushSlot) 12f else 0f,
+            animationSpec = tween(300, easing = AyxMotion.EaseOutStrong),
+            label = "ayxExitBlur",
+        )
+        Box(
+            Modifier.fillMaxSize()
+                .then(if (!isChat) Modifier.background(MaterialTheme.colorScheme.background) else Modifier)
+                .graphicsLayer {
+                    val r = exitBlur
+                    if (r > 0.1f) {
+                        val f = (r / 12f).coerceIn(0f, 1f)
+                        scaleX = 1f - 0.01f * f
+                        scaleY = 1f - 0.01f * f
+                        if (android.os.Build.VERSION.SDK_INT >= 31) {
+                            renderEffect = BlurEffect(r, r, TileMode.Clamp)
+                        }
+                    }
+                }
+        ) {
+            content(slotState)
+        }
     }
 }
 
@@ -169,19 +210,30 @@ internal fun ayxTransitionFor(style: AnimationStyle, backwards: Boolean = false)
         // iOS push: new page slides in from the right over the old,
         // old page parallaxes left at 30% and dims.
         AnimationStyle.IOS_PUSH -> {
-            // iOS push/pop: critically-damped spring (no overshoot),
-            // new page full slide, old page 30% parallax + dim.
-            val iosSpring = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 1f, stiffness = 340f)
-            slideInHorizontally(iosSpring) { dir * it } togetherWith
-                (slideOutHorizontally(iosSpring) { -dir * (it * 0.30f).toInt() } +
-                    fadeOut(tween(300, easing = ease), targetAlpha = 0.55f))
+            // iOS push/pop: new page full slide, old page 30% parallax
+            // + dim + blur (slot graphicsLayer). Deterministic 330ms
+            // tween (the old stiffness-340 spring settled in ~500ms+
+            // and the exit fade stopped at 0.55 alpha, so the outgoing
+            // screen ghosted over the incoming one). Exit now fades
+            // 1 -> 0.55 (iOS dim) -> 0: fully gone, guaranteed disposal.
+            slideInHorizontally(tween(330, easing = ease)) { dir * it } togetherWith
+                (slideOutHorizontally(tween(330, easing = ease)) { -dir * (it * 0.30f).toInt() } +
+                    fadeOut(keyframes<Float> {
+                        durationMillis = 300
+                        0.55f at 180
+                        0f at 300
+                    }))
         }
         // iOS sheet: new page rises from the bottom, old page scales
         // back slightly and dims, like a presented sheet.
         AnimationStyle.IOS_SHEET ->
             (slideInVertically(tween(300, easing = ease)) { it } + fadeIn(tween(200, easing = ease))) togetherWith
                 (scaleOut(tween(300, easing = ease), targetScale = 0.92f) +
-                    fadeOut(tween(300, easing = ease), targetAlpha = 0.6f))
+                    fadeOut(keyframes<Float> {
+                        durationMillis = 300
+                        0.6f at 180
+                        0f at 300
+                    }))
         // Material shared axis X: both pages slide the same direction
         // with a fade, incoming from the right.
         AnimationStyle.MATERIAL_SHARED_X ->
