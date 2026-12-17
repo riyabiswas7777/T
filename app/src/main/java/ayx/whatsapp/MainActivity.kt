@@ -3037,6 +3037,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 if (parent == "home" && AyxNaviSettings.naviStyle.value == "new") {
                     settingsPage = "home"
                     chatsPage = 2
+                    homePagerPosition.floatValue = 2f
                     screen = "chats"
                 } else {
                     settingsPage = parent
@@ -3392,9 +3393,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     (scaleOut(tween(240, easing = ease), targetScale = 0.84f) +
                         fadeOut(tween(200)))
             } else {
-                (slideInHorizontally(tween(260, easing = ease)) { it } +
-                    scaleIn(tween(260, easing = ease), initialScale = 0.88f)) togetherWith
-                    slideOutHorizontally(tween(240, easing = ease)) { -it / 3 }
+                slideInHorizontally(spring(dampingRatio = 1f, stiffness = 340f)) { it } togetherWith
+                    slideOutHorizontally(tween(280, easing = ease)) { -(it * 0.30f).toInt() }
             }
             tx.using(SizeTransform(clip = false) { _, _ -> snap() })
         },
@@ -3579,20 +3579,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             val tx = if (LookFeelStore.disableAnimations.value) {
                 EnterTransition.None togetherWith ExitTransition.None
             } else if (targetState != null && initialState == null) {
-                // Zoom-in open: slide + 0.88 scale, 260ms, no vertical
-                // rise (extra full-screen transform layer over the live
-                // blur captures janked).
-                (slideInHorizontally(tween(260, easing = ease)) { it } +
-                    scaleIn(tween(260, easing = ease), initialScale = 0.88f)) togetherWith
-                    slideOutHorizontally(tween(260, easing = ease)) { -it / 4 }
+                // iOS push open (owner 2026-12-17): full slide,
+                // spring settle, NO scale/zoom (default feel tha).
+                slideInHorizontally(spring(dampingRatio = 1f, stiffness = 340f)) { it } togetherWith
+                    slideOutHorizontally(tween(300, easing = ease)) { -(it * 0.30f).toInt() }
             } else if (targetState == null && initialState != null) {
-                slideInHorizontally(tween(240, easing = ease)) { -it / 4 } togetherWith
-                    (slideOutHorizontally(tween(240, easing = ease)) { it } +
-                        scaleOut(tween(240, easing = ease), targetScale = 0.88f))
+                // iOS pop back: chat slides out right, home parallaxes in.
+                slideInHorizontally(tween(280, easing = ease)) { -(it * 0.30f).toInt() } togetherWith
+                    slideOutHorizontally(spring(dampingRatio = 1f, stiffness = 340f)) { it }
             } else {
-                (slideInHorizontally(tween(260, easing = ease)) { it } +
-                    scaleIn(tween(260, easing = ease), initialScale = 0.88f)) togetherWith
-                    slideOutHorizontally(tween(240, easing = ease)) { -it / 3 }
+                slideInHorizontally(spring(dampingRatio = 1f, stiffness = 340f)) { it } togetherWith
+                    slideOutHorizontally(tween(280, easing = ease)) { -(it * 0.30f).toInt() }
             }
             tx.using(SizeTransform(clip = false) { _, _ -> snap() })
         },
@@ -4029,11 +4026,22 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     )
                 }
             }
+            // Committed Settings (sub-page, ya pager page 2 settled)
+            // par progress hamesha 1: pager remount par position
+            // stale/0 report ho sakti hai, aur sirf usi par bharosa
+            // karne se General se back aane par avatar (DP) layer
+            // back button ke paas wapas aa jata tha — pichla fix
+            // sirf screen=="settings" entry snap karta tha, chats
+            // pager par return wala path miss tha. Swipe ke time
+            // (homePagerScrolling) finger tracking as-is rehta hai.
+            val committedSettings = screen == "settings" ||
+                (screen == "chats" && chatsPage == 2 && !homePagerScrolling)
             val settingsProgress: () -> Float = {
-                if (pagerSettingsMode) {
-                    (homePagerPosition.floatValue - 1f).coerceIn(0f, 1f)
-                } else {
-                    settingsAnim.value
+                when {
+                    committedSettings -> 1f
+                    pagerSettingsMode ->
+                        (homePagerPosition.floatValue - 1f).coerceIn(0f, 1f)
+                    else -> settingsAnim.value
                 }
             }
             // Lightweight reversible easing on the pager timeline itself
@@ -4046,7 +4054,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 screen == "newchat" || screen == "profile" || screen == "ayxupdates"
             // Click/semantics dominance flips once at halfway; the
             // visuals themselves stay continuous.
-            val settingsDominant by remember(screen, AyxNaviSettings.naviStyle.value) {
+            val settingsDominant by remember(screen, AyxNaviSettings.naviStyle.value, committedSettings) {
                 derivedStateOf { settingsProgress() >= 0.5f }
             }
             // Header layers: at rest only the visible layer is composed.
@@ -4054,20 +4062,20 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             // alpha 0 forever, so every header frame recorded two glass
             // layers + two texts — the visible "text lag" while swiping
             // Home <-> Settings. During the swipe both still crossfade.
-            val headerHomeLayerVisible by remember(screen, AyxNaviSettings.naviStyle.value) {
+            val headerHomeLayerVisible by remember(screen, AyxNaviSettings.naviStyle.value, committedSettings) {
                 derivedStateOf { settingsProgress() < 0.999f }
             }
-            val headerSettingsLayerVisible by remember(screen, AyxNaviSettings.naviStyle.value) {
+            val headerSettingsLayerVisible by remember(screen, AyxNaviSettings.naviStyle.value, committedSettings) {
                 derivedStateOf { settingsProgress() > 0.001f }
             }
             // Leading slot layers follow the same rule: at rest in
             // Settings the avatar is not composed at all (no DP ghost
             // next to back, no extra glass layer per frame); at rest
             // on Home the back circle is not composed.
-            val headerAvatarVisible by remember(screen, AyxNaviSettings.naviStyle.value) {
+            val headerAvatarVisible by remember(screen, AyxNaviSettings.naviStyle.value, committedSettings) {
                 derivedStateOf { settingsProgress() < 0.999f }
             }
-            val headerBackVisible by remember(screen, AyxNaviSettings.naviStyle.value) {
+            val headerBackVisible by remember(screen, AyxNaviSettings.naviStyle.value, committedSettings) {
                 derivedStateOf { settingsProgress() > 0.001f }
             }
             val headerCompactActive by remember {
@@ -4166,6 +4174,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                             if (parent == "home" && AyxNaviSettings.naviStyle.value == "new") {
                                                 settingsPage = "home"
                                                 chatsPage = 2
+                                                homePagerPosition.floatValue = 2f
                                                 screen = "chats"
                                             } else {
                                                 settingsPage = parent
@@ -4487,6 +4496,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 if (parent == "home" && AyxNaviSettings.naviStyle.value == "new") {
                                     settingsPage = "home"
                                     chatsPage = 2
+                                    homePagerPosition.floatValue = 2f
                                     screen = "chats"
                                 } else {
                                     settingsPage = parent
@@ -4571,17 +4581,29 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 targetState = "$screen|$settingsPage|$linkState",
                 instantWhenTarget = { it.startsWith("chats|") },
                 instantWhen = { from, to ->
-                    // Settings se juda KOI bhi switch instant hai
-                    // (user: setting me kuch bhi open karo, blinking
-                    // mat karo). Settings home pager ke andar hai, isliye
-                    // row tap chats| -> settings| jaata tha aur zoom/fade
-                    // dono heavy screens ko ek saath compose karke
-                    // overlap/ghost dikhata tha. Ab ek saaf swap hai.
-                    from.startsWith("settings|") || to.startsWith("settings|") ||
-                        // Search-result tap opens the page instantly:
-                        // animating composed Home pager + settings blur
-                        // capture together = lag/delay on open.
-                        (settingsSearchJump && to.startsWith("settings|"))
+                    // Sirf Settings HOME (pager page) <-> chats instant
+                    // hai, pager khud slide karta hai. Sub-screens
+                    // instant NAHI (owner 2026-12-17 video: "setting
+                    // mein general wala - no animation") — wo neeche
+                    // iOS push/pop se khulte/band hote hain.
+                    (from.startsWith("chats|") && to.startsWith("settings|home")) ||
+                        (from.startsWith("settings|home") && to.startsWith("chats|"))
+                },
+                iosPushWhen = { from, to ->
+                    // Har Settings sub-screen open/back iOS style:
+                    // pager Settings home (chats|home, page 2) se
+                    // sub-page, sub-page se sub-page, aur back.
+                    val fromSub = from.startsWith("settings|") && !from.startsWith("settings|home")
+                    val toSub = to.startsWith("settings|") && !to.startsWith("settings|home")
+                    toSub || (fromSub && (to.startsWith("settings|home") || to.startsWith("chats|")))
+                },
+                backwardsWhen = { from, to ->
+                    // Pop: sub-page se home/pager par wapas, ya nested
+                    // page se uske parent par.
+                    val fromPage = from.split("|").getOrNull(1) ?: "home"
+                    val toPage = to.split("|").getOrNull(1) ?: "home"
+                    to.startsWith("chats|") || toPage == "home" ||
+                        (from.startsWith("settings|") && settingsParent(fromPage) == toPage)
                 },
             ) { slot ->
             val slotParts = slot.split("|")

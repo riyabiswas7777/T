@@ -9,6 +9,7 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -88,6 +89,10 @@ fun <T> AyxAnimatedScreen(
     isChat: Boolean = false,
     instantWhenTarget: (T) -> Boolean = { false },
     instantWhen: (T, T) -> Boolean = { _, _ -> false },
+    // Settings sub-screens always iOS push/pop (owner 2026-12-17),
+    // whatever page style is selected; backwards = pop direction.
+    iosPushWhen: (T, T) -> Boolean = { _, _ -> false },
+    backwardsWhen: (T, T) -> Boolean = { _, _ -> false },
     content: @Composable (T) -> Unit,
 ) {
     val style = UiAnimationSettings.animationStyle.value
@@ -96,6 +101,7 @@ fun <T> AyxAnimatedScreen(
         targetState = targetState,
         transitionSpec = {
             val base = if (disabled || instantWhenTarget(targetState) || instantWhen(initialState, targetState)) EnterTransition.None togetherWith ExitTransition.None
+            else if (iosPushWhen(initialState, targetState)) ayxTransitionFor(AnimationStyle.IOS_PUSH, backwards = backwardsWhen(initialState, targetState))
             // Chat switches stay fade-only (see doc above), independent
             // of the chosen page style.
             else if (isChat) fadeIn(tween(165, easing = AyxMotion.EaseOutStrong)) togetherWith fadeOut(tween(135))
@@ -158,14 +164,18 @@ internal fun ayxTransitionFor(style: AnimationStyle, backwards: Boolean = false)
     return when (style) {
         // Kept original, unchanged.
         AnimationStyle.FADE_SLIDE ->
-            (slideInVertically(tween(185, easing = ease)) { (it * 0.14f).toInt() } + fadeIn(tween(185, easing = ease))) togetherWith
-                (fadeOut(tween(135)) + slideOutVertically(tween(135, easing = ease)) { (it * 0.14f).toInt() })
+            (slideInVertically(tween(220, easing = ease)) { (it * 0.18f).toInt() } + fadeIn(tween(220, easing = ease))) togetherWith
+                (fadeOut(tween(150)) + slideOutVertically(tween(150, easing = ease)) { (it * 0.18f).toInt() })
         // iOS push: new page slides in from the right over the old,
         // old page parallaxes left at 30% and dims.
-        AnimationStyle.IOS_PUSH ->
-            slideInHorizontally(tween(280, easing = ease)) { dir * it } togetherWith
-                (slideOutHorizontally(tween(280, easing = ease)) { -dir * (it * 0.30f).toInt() } +
-                    fadeOut(tween(280, easing = ease), targetAlpha = 0.55f))
+        AnimationStyle.IOS_PUSH -> {
+            // iOS push/pop: critically-damped spring (no overshoot),
+            // new page full slide, old page 30% parallax + dim.
+            val iosSpring = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 1f, stiffness = 340f)
+            slideInHorizontally(iosSpring) { dir * it } togetherWith
+                (slideOutHorizontally(iosSpring) { -dir * (it * 0.30f).toInt() } +
+                    fadeOut(tween(300, easing = ease), targetAlpha = 0.55f))
+        }
         // iOS sheet: new page rises from the bottom, old page scales
         // back slightly and dims, like a presented sheet.
         AnimationStyle.IOS_SHEET ->
