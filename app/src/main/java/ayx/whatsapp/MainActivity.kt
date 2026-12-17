@@ -1924,6 +1924,30 @@ class OptMsg(
     val queued: Boolean = false,
 )
 
+/** Ek baar button tap ho gaya to wahi reply-button dobara nahi aayega.
+ *  Local prefs me persist (restart ke baad bhi), gateway bhi buttonsUsed
+ *  mark karta hai — dono me se ek bhi true ho to button hide. */
+object UsedButtons {
+    val used = androidx.compose.runtime.mutableStateListOf<String>()
+    private var prefs: android.content.SharedPreferences? = null
+    fun init(ctx: android.content.Context) {
+        if (prefs != null) return
+        prefs = ctx.applicationContext.getSharedPreferences("used_buttons", android.content.Context.MODE_PRIVATE)
+        used.addAll(prefs?.getStringSet("ids", emptySet()) ?: emptySet())
+    }
+    fun isUsed(id: String?) = !id.isNullOrBlank() && used.contains(id)
+    fun mark(id: String?) {
+        if (id.isNullOrBlank() || used.contains(id)) return
+        used.add(id)
+        prefs?.edit()?.putStringSet("ids", used.takeLast(2000).toSet())?.apply()
+    }
+    fun unmark(id: String?) {
+        if (id.isNullOrBlank()) return
+        used.remove(id)
+        prefs?.edit()?.putStringSet("ids", used.toSet())?.apply()
+    }
+}
+
 /**
  * S4: Media (video/photo) currently uploading — shown in chat with a progress
  * indicator like WhatsApp, then replaced by the real message when done.
@@ -3855,6 +3879,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     }
                                 }
                             }
+                        },
+                        onButtonOptimistic = { text, qtext ->
+                            optimistic.add(OptMsg(slotChat, text, System.currentTimeMillis(), qtext.ifBlank { null }))
                         },
                         onEditMsg = { m, txt ->
                             val mid = m.id
@@ -6101,6 +6128,7 @@ private fun ChatDetail(
     onOpenStatus: (GatewayClient.StatusItem) -> Unit = {},
     pinJumpTarget: Pair<String, Int>? = null,
     onLatestMsg: (GatewayClient.Msg) -> Unit = {},
+    onButtonOptimistic: (String, String) -> Unit = { _, _ -> },
 ) {
     val clipboard = LocalClipboardManager.current
     val ctx = LocalContext.current
@@ -6731,6 +6759,7 @@ private fun ChatDetail(
                                 onQuoteTap = { onQuoteTap(it) },
                                 statusForQuote = { qid -> statusById[qid] },
                                 onOpenStatus = onOpenStatus,
+                                onButtonOptimistic = onButtonOptimistic,
                                 glarePhase = { listState.firstVisibleItemIndex * 0.35f + listState.firstVisibleItemScrollOffset * 0.004f },
                                 selMode = selMode, selected = m.id != null && m.id in selIds,
                                 onToggleSelect = { mm -> mm.id?.let { if (it in selIds) selIds.remove(it) else selIds.add(it); if (selIds.isEmpty()) onExitSel() } },
@@ -8141,6 +8170,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
      * in the viewer when its preview is tapped. */
     statusForQuote: (String) -> GatewayClient.StatusItem? = { null },
     onOpenStatus: (GatewayClient.StatusItem) -> Unit = {},
+    onButtonOptimistic: (String, String) -> Unit = { _, _ -> },
     glarePhase: () -> Float = { 0f }) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -8356,6 +8386,10 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                     // URL open, quick-reply send, call dial, Menu list sheet,
                     // View Flow form sheet, flow-response card.
                     if (m.buttons.isNotEmpty()) {
+                        UsedButtons.init(ctx)
+                        // Ek baar tap = used. Reply-type buttons phir nahi aayenge.
+                        val buttonsUsed = m.buttonsUsed || UsedButtons.isUsed(m.id)
+                        var infoBtn by remember(m.id, m.ts) { mutableStateOf<GatewayClient.MsgButton?>(null) }
                         val listRows = m.buttons.filter { it.type == "list_row" }
                         val listBtn = m.buttons.firstOrNull { it.type == "list" }
                         val flowBtn = m.buttons.firstOrNull { it.type == "flow" }
@@ -8434,8 +8468,13 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                 Button(
                                     onClick = {
                                         val row = listRows.getOrNull(selectedRow) ?: return@Button
-                                        if (sendingInteractive) return@Button
+                                        if (sendingInteractive || buttonsUsed) return@Button
                                         sendingInteractive = true
+                                        // Instant: used mark + optimistic bubble + sheet band,
+                                        // send background me (3-5s wait khatam).
+                                        UsedButtons.mark(m.id)
+                                        onButtonOptimistic(row.text, m.text)
+                                        showListRows = false
                                         scope.launch {
                                             try {
                                                 GatewayClient.interactiveRespond(JSONObject()
@@ -8444,8 +8483,8 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                                     .put("classicList", listBtn?.params == "classic")
                                                     .put("rowId", row.id ?: "").put("rowTitle", row.text)
                                                     .put("rowDesc", row.desc ?: ""))
-                                                showListRows = false
                                             } catch (_: Exception) {
+                                                UsedButtons.unmark(m.id)
                                                 Toast.makeText(ctx, "Send failed", Toast.LENGTH_SHORT).show()
                                             } finally { sendingInteractive = false }
                                         }
@@ -8492,8 +8531,11 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                     Spacer(Modifier.height(24.dp))
                                     Button(
                                         onClick = {
-                                            if (sendingInteractive || flowDate.isBlank()) return@Button
+                                            if (sendingInteractive || flowDate.isBlank() || buttonsUsed) return@Button
                                             sendingInteractive = true
+                                            UsedButtons.mark(m.id)
+                                            onButtonOptimistic("View Flow", m.text)
+                                            showFlow = false
                                             scope.launch {
                                                 try {
                                                     val data = JSONObject(flowData0.toString())
@@ -8505,8 +8547,8 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                                         .put("quotedId", m.id ?: "")
                                                         .put("flowToken", flowParams.optString("flow_token", flowBtn.id ?: ""))
                                                         .put("data", data))
-                                                    showFlow = false
                                                 } catch (_: Exception) {
+                                                    UsedButtons.unmark(m.id)
                                                     Toast.makeText(ctx, "Send failed", Toast.LENGTH_SHORT).show()
                                                 } finally { sendingInteractive = false }
                                             }
@@ -8527,6 +8569,14 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                 title = { Text("View Flow") },
                                 text = { Text(flowResp.desc ?: "", style = MaterialTheme.typography.bodyMedium) },
                                 confirmButton = { TextButton(onClick = { showFlowResp = false }) { Text("OK") } })
+                        }
+
+                        if (infoBtn != null) {
+                            AlertDialog(tonalElevation = 0.dp, onDismissRequest = { infoBtn = null },
+                                containerColor = dialogBg().copy(alpha = ayxDialogAlpha()), shape = uiShapeFor(24),
+                                title = { Text(infoBtn!!.text) },
+                                text = { Text(infoBtn!!.desc?.ifBlank { null } ?: infoBtn!!.text, style = MaterialTheme.typography.bodyMedium) },
+                                confirmButton = { TextButton(onClick = { infoBtn = null }) { Text("OK") } })
                         }
 
                         // Flow response card (official: icon + View Flow / Response sent / View response)
@@ -8553,7 +8603,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                         }
 
                         Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                            m.buttons.filter { it.type != "list_row" && it.type != "flow_response" }.forEachIndexed { bi, btn ->
+                            m.buttons.filter { it.type != "list_row" && it.type != "flow_response" && !(buttonsUsed && (it.type == "list" || it.type == "flow" || it.type == "quick_reply")) }.forEachIndexed { bi, btn ->
                                 if (bi > 0) HorizontalDivider(
                                     color = (if (m.fromMe) Color.White else textColor).copy(alpha = 0.2f),
                                     thickness = 0.5.dp,
@@ -8565,20 +8615,33 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                             when (btn.type) {
                                                 "list" -> showListRows = true
                                                 "flow" -> showFlow = true
-                                                "url" -> btn.url?.let { openUrl(ctx, it) }
+                                                "url", "location" -> btn.url?.let { openUrl(ctx, it) } ?: run { infoBtn = btn }
                                                 "call" -> btn.phone?.let {
                                                     try {
                                                         ctx.startActivity(Intent(Intent.ACTION_DIAL, Uri.parse("tel:$it")))
                                                     } catch (_: Exception) {}
                                                 }
+                                                "copy" -> {
+                                                    val code = btn.desc?.ifBlank { null } ?: btn.text
+                                                    val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                                    cm.setPrimaryClip(android.content.ClipData.newPlainText("code", code))
+                                                    Toast.makeText(ctx, "Copied: $code", Toast.LENGTH_SHORT).show()
+                                                }
+                                                "catalog", "payment", "info" -> infoBtn = btn
                                                 else -> {
-                                                    if (btn.text.isNotBlank()) {
+                                                    if (btn.text.isNotBlank() && !buttonsUsed) {
+                                                        // Instant optimistic bubble, send background me
+                                                        UsedButtons.mark(m.id)
+                                                        onButtonOptimistic(btn.text, m.text)
                                                         scope.launch {
                                                             try {
-                                                                // official jaisa quoted reply
-                                                                if (!m.id.isNullOrBlank()) GatewayClient.sendReply(m.chat, btn.text, m.id)
-                                                                else GatewayClient.send(m.chat, btn.text)
+                                                                GatewayClient.interactiveRespond(JSONObject()
+                                                                    .put("jid", m.chat).put("kind", "quick_reply")
+                                                                    .put("quotedId", m.id ?: "")
+                                                                    .put("buttonId", btn.id ?: btn.text)
+                                                                    .put("text", btn.text))
                                                             } catch (_: Exception) {
+                                                                UsedButtons.unmark(m.id)
                                                                 Toast.makeText(ctx, "Send failed", Toast.LENGTH_SHORT).show()
                                                             }
                                                         }
@@ -8594,16 +8657,24 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                         when (btn.type) {
                                             "list" -> Icons.Filled.Checklist
                                             "flow" -> Icons.Filled.Description
-                                            "url" -> Icons.Filled.OpenInNew
+                                            "url", "location" -> Icons.Filled.OpenInNew
                                             "call" -> Icons.Filled.Call
+                                            "copy" -> Icons.Filled.ContentCopy
+                                            "catalog", "payment", "info" -> Icons.Filled.Info
                                             else -> Icons.AutoMirrored.Filled.Reply
                                         }, null,
                                         modifier = Modifier.size(16.dp),
                                         tint = IOS_BLUE
                                     )
                                     Spacer(Modifier.width(6.dp))
-                                    Text(btn.text, color = IOS_BLUE,
-                                        style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Text(btn.text, color = IOS_BLUE,
+                                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                        if ((btn.type == "catalog" || btn.type == "payment" || btn.type == "location") && !btn.desc.isNullOrBlank())
+                                            Text(btn.desc, color = textColor.copy(alpha = 0.75f),
+                                                style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                    }
                                 }
                             }
                         }

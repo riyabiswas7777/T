@@ -1432,38 +1432,68 @@ function buttonLines(m) {
 
 // v221: Structured button data for app rendering (interactive templates like official WhatsApp).
 // Returns [{type:'url'|'quick_reply'|'call', text, url?, phone?}]
-function extractButtons(m) {
+function extractButtons(m0) {
   const out = []
   try {
-    const nf = m.interactiveMessage?.nativeFlowMessage?.buttons
-    if (Array.isArray(nf)) for (const b of nf) {
-      try {
-        const p = JSON.parse(b.buttonParamsJson || '{}')
-        if (b.name === 'single_select' && Array.isArray(p.sections)) {
-          // v8.66: interactive list (e.g. bank "Menu") — button + rows,
-          // app renders the button and opens the rows on tap.
-          out.push({ type: 'list', text: p.title || 'Menu', params: 'interactive' })
-          for (const sec of p.sections) for (const r of (sec.rows || [])) {
-            const t = r.title || r.header || ''
-            if (t) out.push({ type: 'list_row', text: t, id: r.id || '', desc: r.description || '', section: sec.title || '' })
-          }
-        } else if (b.name === 'cta_flow' || b.name === 'flow' || p.flow_id || p.flow_token) {
-          // WhatsApp Flow (bank "View Flow" date form): params app ko bhejo,
-          // app form kholke Continue par /interactive/respond se jawab bhejta hai.
-          out.push({ type: 'flow', text: p.display_text || p.flow_cta || 'View Flow', id: p.flow_token || '', params: b.buttonParamsJson || '' })
-        } else if (p.display_text) {
-          if (p.url) out.push({ type: 'url', text: p.display_text, url: p.url })
-          else if (b.name === 'cta_call') out.push({ type: 'call', text: p.display_text, phone: p.phone_number || '' })
-          else out.push({ type: 'quick_reply', text: p.display_text })
-        } else if (b.name && b.name !== 'single_select') {
-          out.push({ type: 'quick_reply', text: b.name })
+    const m = unwrapInner(m0) || m0 || {}
+    const paramsOf = v => {
+      if (!v) return {}
+      if (typeof v === 'object') return v
+      try { return JSON.parse(v) } catch (_) { return {} }
+    }
+    const money = (amt, cur) => {
+      const n = Number(amt)
+      if (!isFinite(n) || !n) return ''
+      // WhatsApp amounts aksar minor units (paise/cents) me aate hain
+      const v = Math.abs(n) >= 1000 ? n / 1000 : n
+      return (cur ? cur + ' ' : '') + v.toLocaleString('en-IN')
+    }
+    // Ek native-flow button (interactiveMessage ya buttonsMessage.nativeFlowInfo)
+    // ko structured button me badlo — saare business types yahi se guzarte hain.
+    const pushNative = (name, rawParams, fallbackText) => {
+      const p = paramsOf(rawParams)
+      const raw = typeof rawParams === 'string' ? rawParams : JSON.stringify(p)
+      const label = p.display_text || p.title || p.flow_cta || fallbackText || ''
+      const nm = String(name || '').toLowerCase()
+      if ((nm === 'single_select' || nm === 'list') && Array.isArray(p.sections)) {
+        out.push({ type: 'list', text: p.title || label || 'Menu', params: 'interactive' })
+        for (const sec of p.sections) for (const r of (sec.rows || [])) {
+          const t = r.title || r.header || ''
+          if (t) out.push({ type: 'list_row', text: t, id: r.id || '', desc: r.description || '', section: sec.title || '' })
         }
-      } catch (_) {
-        if (b.name && b.name !== 'single_select') out.push({ type: 'quick_reply', text: b.name })
+      } else if (nm.includes('flow') || p.flow_id || p.flow_token || p.flow_action_payload || p.flow_cta) {
+        // WhatsApp Flow (bank "View Flow" date form). v8.66 fix: ye button
+        // aksar buttonsMessage.nativeFlowInfo me aata hai, interactiveMessage
+        // me nahi — pehle wahi miss ho raha tha, isliye date wala gayab tha.
+        out.push({ type: 'flow', text: label || 'View Flow', id: p.flow_token || '', params: raw })
+      } else if (nm === 'cta_url' || p.url) {
+        out.push({ type: 'url', text: label || 'Open', url: p.url || '' })
+      } else if (nm === 'cta_call' || p.phone_number) {
+        out.push({ type: 'call', text: label || p.phone_number || 'Call', phone: p.phone_number || '' })
+      } else if (nm === 'cta_copy' || nm.includes('copy') || p.copy_code) {
+        out.push({ type: 'copy', text: label || 'Copy code', desc: p.copy_code || p.code || '' })
+      } else if (nm.includes('catalog') || p.catalog_id || p.product_id) {
+        out.push({ type: 'catalog', text: label || 'View catalog', desc: p.body || '', params: raw })
+      } else if (nm.includes('order') || nm.includes('payment') || nm.includes('pay_') || p.order_id || p.payment_id) {
+        out.push({ type: 'payment', text: label || 'View order', desc: money(p.total_amount || p.amount, p.currency) || p.body || '', params: raw })
+      } else if (nm.includes('location') || nm.includes('address')) {
+        const lat = p.latitude, lng = p.longitude
+        out.push({ type: 'location', text: label || 'Send location', url: (lat && lng) ? `https://maps.google.com/?q=${lat},${lng}` : '', desc: p.address || '', params: raw })
+      } else if (label) {
+        out.push({ type: 'quick_reply', text: label, id: p.id || '' })
+      } else if (nm && nm !== 'single_select') {
+        out.push({ type: 'info', text: nm.replace(/_/g, ' '), desc: raw })
       }
     }
-    // v8.66: classic listMessage (buttonText + sections/rows) — pehle
-    // extract hi nahi hota tha, isliye "Menu" button gayab tha.
+    const nf = m.interactiveMessage?.nativeFlowMessage?.buttons
+    if (Array.isArray(nf)) for (const b of nf) pushNative(b.name, b.buttonParamsJson)
+    // Carousel cards: har card ke buttons flatten (section = card title)
+    const cards = m.interactiveMessage?.carouselMessage?.cards || m.carouselMessage?.cards
+    if (Array.isArray(cards)) for (const c of cards) {
+      const inner = c.interactiveMessage ? { interactiveMessage: c.interactiveMessage } : c
+      for (const b of extractButtons(inner)) out.push(b)
+    }
+    // Classic listMessage (buttonText + sections/rows)
     const lm = m.listMessage
     if (lm && Array.isArray(lm.sections)) {
       out.push({ type: 'list', text: lm.buttonText || 'Menu', params: 'classic' })
@@ -1472,19 +1502,43 @@ function extractButtons(m) {
         if (t) out.push({ type: 'list_row', text: t, id: r.rowId || '', desc: r.description || '', section: sec.title || '' })
       }
     }
-    const hb = m.templateMessage?.hydratedTemplate?.hydratedButtons || m.templateMessage?.hydratedFourRowTemplate?.hydratedButtons
+    // Template hydrated buttons (url/call/quick-reply + native flow variant)
+    const tmpl = m.templateMessage?.hydratedTemplate || m.templateMessage?.hydratedFourRowTemplate || m.templateMessage?.fourRowTemplate
+    const hb = tmpl?.hydratedButtons || tmpl?.buttons
     if (Array.isArray(hb)) for (const b of hb) {
       if (b.urlButton) out.push({ type: 'url', text: b.urlButton.displayText || 'Open', url: b.urlButton.url || '' })
       else if (b.callButton) out.push({ type: 'call', text: b.callButton.displayText || b.callButton.phoneNumber || '', phone: b.callButton.phoneNumber || '' })
-      else if (b.quickReplyButton) out.push({ type: 'quick_reply', text: b.quickReplyButton.displayText || '' })
+      else if (b.quickReplyButton) out.push({ type: 'quick_reply', text: b.quickReplyButton.displayText || '', id: b.quickReplyButton.id || '' })
+      else if (b.nativeFlowButton || b.nativeFlowInfo) { const nf2 = b.nativeFlowButton || b.nativeFlowInfo; pushNative(nf2.name, nf2.paramsJson || nf2.buttonParamsJson) }
     }
+    // buttonsMessage: RESPONSE buttons + NATIVE_FLOW buttons (flow yahi chhupa tha)
     const bb = m.buttonsMessage?.buttons
     if (Array.isArray(bb)) for (const b of bb) {
-      const t = b.buttonText?.displayText
-      if (t) out.push({ type: 'quick_reply', text: t })
+      const t = b.buttonText?.displayText || ''
+      if (b.nativeFlowInfo) pushNative(b.nativeFlowInfo.name, b.nativeFlowInfo.paramsJson, t)
+      else if (t) out.push({ type: 'quick_reply', text: t, id: b.buttonId || '' })
     }
-    // Flow response (apna bheja ya dusre device se): official jaisa
-    // "View Flow / Response sent / View response" bubble app render karega.
+    // Product / catalog
+    const prod = m.productMessage?.product
+    if (prod) {
+      const price = money(prod.priceAmount1000, prod.currencyCode)
+      out.push({ type: 'catalog', text: 'View product', desc: [prod.title, price, prod.description].filter(Boolean).join(' • '), params: JSON.stringify({ productId: prod.productId || '', catalogJid: m.productMessage?.businessOwnerJid || '' }) })
+    }
+    if (m.catalogMessage) out.push({ type: 'catalog', text: 'View catalog', desc: m.catalogMessage.body?.text || '' })
+    // Order / payment templates
+    const ord = m.orderMessage
+    if (ord) out.push({ type: 'payment', text: 'View order details', desc: [ord.orderTitle, money(ord.totalAmount1000, ord.totalCurrencyCode), ord.message].filter(Boolean).join(' • '), params: JSON.stringify({ orderId: ord.orderId || '' }) })
+    const pay = m.paymentInviteMessage || m.invoiceMessage || m.requestPaymentMessage || m.sendPaymentMessage
+    if (pay) {
+      const amt = money(pay.amount1000 || pay.totalAmount1000 || pay.amount?.value, pay.currencyCode || pay.amount?.currency)
+      out.push({ type: 'payment', text: m.requestPaymentMessage ? 'Pay' : 'View payment', desc: [amt, pay.noteMessage?.extendedTextMessage?.text || pay.note || ''].filter(Boolean).join(' • ') })
+    }
+    // Location / live location
+    const loc = m.locationMessage || m.liveLocationMessage
+    if (loc && (loc.degreesLatitude || loc.degreesLongitude)) {
+      out.push({ type: 'location', text: 'View location', url: `https://maps.google.com/?q=${loc.degreesLatitude},${loc.degreesLongitude}`, desc: [loc.name, loc.address].filter(Boolean).join(' • ') })
+    }
+    // Flow response (apna bheja ya dusre device se)
     const nfr = m.interactiveResponseMessage?.nativeFlowResponseMessage
     if (nfr && (nfr.name === 'flow' || nfr.paramsJson)) {
       let data = ''
@@ -1493,6 +1547,19 @@ function extractButtons(m) {
     }
   } catch (_) {}
   return out
+}
+
+// Button ek baar use ho gaya to dobara nahi — original entry par mark,
+// app reply-type buttons hide kar deta hai. Restart ke baad bhi rehta hai.
+function markButtonsUsed(id) {
+  try {
+    const e = id ? msgStore.get(id) : null
+    if (e && e.buttons && e.buttons.length && !e.buttonsUsed) {
+      e.buttonsUsed = true
+      _dataRev++
+      saveMessagesDebounced()
+    }
+  } catch (_) {}
 }
 
 function extractText(m) {
@@ -1514,6 +1581,14 @@ function extractText(m) {
     || m.listMessage?.title
     || m.productMessage?.product?.title
     || m.productMessage?.body?.text
+    || m.catalogMessage?.body?.text
+    || m.orderMessage?.orderTitle
+    || m.orderMessage?.message
+    || m.invoiceMessage?.note
+    || m.requestPaymentMessage?.noteMessage?.extendedTextMessage?.text
+    || m.interactiveMessage?.header?.subtitle
+    || m.templateMessage?.hydratedTemplate?.hydratedHeaderText
+    || m.listMessage?.footerText
     || m.buttonsResponseMessage?.selectedDisplayText
     || m.templateButtonReplyMessage?.selectedDisplayText
     || m.listResponseMessage?.title
@@ -3637,7 +3712,7 @@ async function handleHistory(payload) {
         let changed = false
         if (old && !old.media && historyMediaMeta(msg, old)) changed = true
         if (old && !old.text) { const t = extractText(msg.message); if (t) { old.text = t; changed = true } }
-        if (old && !(old.buttons && old.buttons.length)) { const b = extractButtons(msg.message); if (b && b.length) { old.buttons = b; changed = true } }
+        if (old) { const b = extractButtons(msg.message); if (b && b.length > ((old.buttons && old.buttons.length) || 0)) { old.buttons = b; changed = true } }
         if (old && old.media) storeRawPersist(msg.key.id, msg.key, msg.message)
         else if (msg.key.id) storeRaw(msg.key.id, msg.key, msg.message)
         if (changed) enriched++
@@ -5733,6 +5808,7 @@ async function handleSendReplyRoute(req, res) {
       }
     }
     markSendId(String(req.body?.clientMsgId || ''))
+    if (req.body?.buttonTap && quotedId) markButtonsUsed(quotedId)
     markSocketActive()  // F3: successful send proves the socket is alive
     if (sentId && sentRaw) storeRawSent(sentId, sentRaw.key, sentRaw.message)  // A+: decrypt-retry + disk backup
     // S2: add to msgStore immediately with status=2 (sent) so delivery/read
@@ -5948,10 +6024,7 @@ app.post('/interactive/respond', async (req, res) => {
     const quotedId = String(req.body?.quotedId || '')
     if (!jid || !kind) return res.status(400).json({ error: 'jid,kind required' })
     if (hasSeenSendId(String(req.body?.clientMsgId || ''))) return res.json({ ok: true, duplicate: true })
-    if (!(await ensureLive())) {
-      if (status.needRelogin) return res.json({ ok: false, needRelogin: true, error: 'session expired — scan QR again' })
-      return res.json({ ok: false, queued: true, error: 'reconnecting — try again' })
-    }
+    if (status.needRelogin) return res.json({ ok: false, needRelogin: true, error: 'session expired — scan QR again' })
     const rawQuoted = quotedId ? rawStore.get(quotedId) : null
     const contextInfo = quotedId ? {
       stanzaId: quotedId,
@@ -5978,28 +6051,42 @@ app.post('/interactive/respond', async (req, res) => {
       storeButtons = [{ type: 'flow_response', text: 'View Flow', desc: JSON.stringify(data) }]
       fallbackText = Object.values(data).filter(v => typeof v === 'string' && v).join(' ') || 'View Flow'
       message = { interactiveResponseMessage: { body: { text: 'View Flow' }, nativeFlowResponseMessage: { name: 'flow', paramsJson: JSON.stringify({ flow_token: flowToken, data }), version: 3 }, contextInfo } }
-    } else return res.status(400).json({ error: 'kind list|flow' })
-    let sentId = null
-    try {
-      sentId = generateMessageIDV2 ? generateMessageIDV2(sock.user?.id) : ('AYX' + Date.now())
-      await sock.relayMessage(jid, message, { messageId: sentId })
-    } catch (e) {
-      log('interactive relay err, text fallback', e?.message)
-      const r = await sock.sendMessage(jid, { text: fallbackText })
-      sentId = r?.key?.id || null
-      if (sentId) storeRawSent(sentId, r.key, r.message)
-      message = r?.message || message
-    }
+    } else if (kind === 'quick_reply') {
+      const text = String(req.body?.text || '')
+      const btnId = String(req.body?.buttonId || text)
+      if (!text) return res.status(400).json({ error: 'text required' })
+      storeText = text
+      fallbackText = text
+      message = { buttonsResponseMessage: { selectedButtonId: btnId, selectedDisplayText: text, type: 1, contextInfo } }
+    } else return res.status(400).json({ error: 'kind list|flow|quick_reply' })
+    // INSTANT: pehle relay ka wait 3-5s lagta tha. Ab entry turant store,
+    // used mark, response turant — relay background me, fail ho to text
+    // fallback wahi background me (double-send nahi, clientMsgId dedupe).
     markSendId(String(req.body?.clientMsgId || ''))
-    markSocketActive()
-    if (sentId) {
-      storeRawSent(sentId, { remoteJid: jid, fromMe: true, id: sentId }, message)
-      const entry = { chat: canon(jid), fromMe: true, text: storeText, buttons: storeButtons, ts: Date.now(), id: sentId, status: 2 }
-      const qMeta = rawQuoted?.message ? { text: extractText(rawQuoted.message), sender: rawQuoted.key?.participant || '', id: quotedId } : null
-      if (qMeta && qMeta.text) entry.quoted = qMeta
-      if (!msgStore.has(sentId)) { adoptPendingStatus(entry); msgStore.set(sentId, entry); msgLog.unshift(entry); saveMessagesDebounced() }
-    }
+    if (quotedId) markButtonsUsed(quotedId)
+    const sentId = generateMessageIDV2 ? generateMessageIDV2(sock?.user?.id) : ('AYX' + Date.now())
+    storeRawSent(sentId, { remoteJid: jid, fromMe: true, id: sentId }, message)
+    const entry = { chat: canon(jid), fromMe: true, text: storeText, buttons: storeButtons, ts: Date.now(), id: sentId, status: 2 }
+    const qMeta = rawQuoted?.message ? { text: extractText(rawQuoted.message), sender: rawQuoted.key?.participant || '', id: quotedId } : null
+    if (qMeta && qMeta.text) entry.quoted = qMeta
+    if (!msgStore.has(sentId)) { adoptPendingStatus(entry); msgStore.set(sentId, entry); msgLog.unshift(entry); _dataRev++; saveMessagesDebounced() }
     res.json({ ok: true, id: sentId })
+    ;(async () => {
+      try {
+        if (!(await ensureLive())) throw new Error('not connected')
+        await sock.relayMessage(jid, message, { messageId: sentId })
+        markSocketActive()
+      } catch (e) {
+        log('interactive relay err, text fallback', e?.message)
+        try {
+          if (await ensureLive()) {
+            const r = await sock.sendMessage(jid, { text: fallbackText })
+            if (r?.key?.id) storeRawSent(r.key.id, r.key, r.message)
+            markSocketActive()
+          }
+        } catch (e2) { log('interactive fallback err', e2?.message) }
+      }
+    })()
   } catch (e) {
     log('interactive respond error', e?.message)
     res.json({ ok: false, error: e?.message || 'send failed' })

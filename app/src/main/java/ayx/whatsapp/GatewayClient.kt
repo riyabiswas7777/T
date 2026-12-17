@@ -103,7 +103,8 @@ object GatewayClient {
                    // gateway. NOTE: `name` on a group message is the SENDER's pushName,
                    // never the group name — use chatName for group titles.
                    val chatName: String? = null,
-                   val buttons: List<MsgButton> = emptyList())
+                   val buttons: List<MsgButton> = emptyList(),
+                   val buttonsUsed: Boolean = false)
 
     /**
      * v306: true when [s] is an opaque encoded payload rather than human
@@ -1684,6 +1685,7 @@ object GatewayClient {
                             )
                         }
                     } ?: emptyList(),
+                    buttonsUsed = m.optBoolean("buttonsUsed", false),
                 ))
             }
         }
@@ -1776,6 +1778,7 @@ internal fun GatewayClient.Msg.toJson(): JSONObject {
         }
         o.put("buttons", ba)
     }
+    if (buttonsUsed) o.put("buttonsUsed", true)
     return o
 }
 
