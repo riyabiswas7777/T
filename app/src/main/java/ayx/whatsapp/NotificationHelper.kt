@@ -11,6 +11,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.RemoteInput
+import androidx.core.app.Person
+import androidx.core.graphics.drawable.IconCompat
 
 private fun notifIcon(c: android.content.Context): Int {
     val id = c.resources.getIdentifier("ic_notification", "drawable", c.packageName)
@@ -34,6 +36,26 @@ object AppNav {
     val pendingOpenAccount = mutableStateOf<String?>(null)
     val pendingOpenAyxUpdates = mutableStateOf(false)
     val pendingOpenAyxUpdatesTab = mutableStateOf(0)
+}
+
+/** Fallback avatar: coloured circle + initial, so a sender without a DP
+ *  never shows the app logo in the notification. */
+private fun initialAvatarBitmap(name: String): Bitmap {
+    val size = 256
+    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bmp)
+    val colors = intArrayOf(0xFF25D366.toInt(),0xFF128C7E.toInt(),0xFF34B7F1.toInt(),0xFF7C4DFF.toInt(),0xFFFF7043.toInt(),0xFFEC407A.toInt(),0xFF26A69A.toInt(),0xFF5C6BC0.toInt())
+    val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    paint.color = colors[(name.hashCode() and Int.MAX_VALUE) % colors.size]
+    canvas.drawCircle(size/2f, size/2f, size/2f, paint)
+    val letter = name.trim().firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?"
+    paint.color = android.graphics.Color.WHITE
+    paint.textSize = size * 0.44f
+    paint.textAlign = android.graphics.Paint.Align.CENTER
+    paint.typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+    val fm = paint.fontMetrics
+    canvas.drawText(letter, size/2f, size/2f - (fm.ascent + fm.descent)/2f, paint)
+    return bmp
 }
 
 object NotificationHelper {
@@ -169,7 +191,7 @@ object NotificationHelper {
      * message is for. Account 1 keeps the exact old behaviour (same id,
      * no subtext).
      */
-    fun notifyMessage(ctx: Context, jid: String, name: String, text: String, dp: Bitmap?, accountId: String = "1", accountLabel: String? = null) {
+    fun notifyMessage(ctx: Context, jid: String, name: String, text: String, dp: Bitmap?, accountId: String = "1", accountLabel: String? = null, personName: String? = null) {
         ChatFlags.ensure(ctx)
         if (ChatFlags.isMuted(jid)) return   // chat muted (timed or permanent) → no notification
         ensureChannel(ctx)
@@ -188,16 +210,32 @@ object NotificationHelper {
         val openPending = PendingIntent.getActivity(ctx, id + 1, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
+        // Sender DP as the Person icon (MessagingStyle) + large icon.
+        // No DP -> initial avatar, never the app logo.
+        val avatar = dp ?: initialAvatarBitmap(personName ?: name)
+        val person = Person.Builder()
+            .setName(personName ?: name)
+            .setKey(jid)
+            .setIcon(IconCompat.createWithBitmap(avatar))
+            .build()
+        val bodyText = if (text.isBlank()) "\uD83D\uDCCE Media" else text
+        val style = NotificationCompat.MessagingStyle(person)
+            .addMessage(bodyText, System.currentTimeMillis(), person)
+        if (personName != null && personName != name) {
+            style.setConversationTitle(name)
+            style.setGroupConversation(true)
+        }
         val n = NotificationCompat.Builder(ctx, CHANNEL)
             .setSmallIcon(notifIcon(ctx))
             .setContentTitle(name)
-            .setContentText(if (text.isBlank()) "\uD83D\uDCCE Media" else text)
+            .setContentText(bodyText)
+            .setStyle(style)
+            .setLargeIcon(avatar)
             .setColor(NOTIF_COLOR)
             .setAutoCancel(true)
             .setContentIntent(openPending)
             .addAction(replyAction)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .apply { if (dp != null) setLargeIcon(dp) }
             .apply { if (accountLabel != null) setSubText(accountLabel) }
             .build()
         try { NotificationManagerCompat.from(ctx).notify(id, n) } catch (_: SecurityException) {}

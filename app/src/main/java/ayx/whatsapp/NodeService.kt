@@ -334,10 +334,12 @@ class NodeService : Service() {
         SetName.init(applicationContext)
         GroupNameStore.init(applicationContext)
         ContactStore.ensureDeviceContactsLoaded(applicationContext)
-        // v307: DP comes from the disk cache only (scoped to the message's account port).
         val acctPort = GatewayClient.portForAccount(accountId)
+        // Sender DP: in a group that is the sender, else the chat itself.
+        val dpJid = if (chat.endsWith("@g.us") && !sender.isNullOrBlank()) sender else chat
         val dpBytes = try {
-            GatewayClient.dpCachedBytes(chat, acctPort)
+            GatewayClient.dpCachedBytes(dpJid, acctPort)
+                ?: GatewayClient.dpCachedBytes(chat, acctPort)
                 ?: alt?.takeIf { it.isNotBlank() }?.let { GatewayClient.dpCachedBytes(it, acctPort) }
         } catch (_: Exception) { null }
         val dp = dpBytes?.let { MediaTools.decodeDisplayBitmap(it, 256) }
@@ -355,7 +357,23 @@ class NodeService : Service() {
             rawBody
         }
         val label = if (accountId == "2") AccountStore.numberFor("2") ?: "Account 2" else null
-        NotificationHelper.notifyMessage(applicationContext, chat, displayTitle, body, dp, accountId, label)
+        val personName = if (chat.endsWith("@g.us")) senderPrefix?.takeIf { it.isNotBlank() } else null
+        if (dp != null) {
+            NotificationHelper.notifyMessage(applicationContext, chat, displayTitle, body, dp, accountId, label, personName)
+        } else {
+            // Cache miss was why the app logo showed: fetch the DP (max
+            // ~4s) before posting; on failure the initial avatar shows.
+            scope.launch {
+                val fetched = try {
+                    kotlinx.coroutines.withTimeoutOrNull(4000L) {
+                        GatewayClient.dpBytesOn(acctPort, dpJid)
+                            ?: alt?.takeIf { it.isNotBlank() }?.let { GatewayClient.dpBytesOn(acctPort, it) }
+                    }
+                } catch (_: Exception) { null }
+                val bmp = fetched?.let { MediaTools.decodeDisplayBitmap(it, 256) }
+                NotificationHelper.notifyMessage(applicationContext, chat, displayTitle, body, bmp, accountId, label, personName)
+            }
+        }
     }
 
     /** Hold one account's /events stream open and post on receipt.
