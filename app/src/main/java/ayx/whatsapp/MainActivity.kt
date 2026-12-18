@@ -9907,6 +9907,7 @@ private fun AudiencePickerDialog(
     var gateConfirmCode by rememberSaveable { mutableStateOf("") }
     var gateNotifyTitle by rememberSaveable { mutableStateOf("") }
     var gateNotifyBody by rememberSaveable { mutableStateOf("") }
+    var gateSkipReason by rememberSaveable { mutableStateOf("") }
     var gatePollTick by remember { mutableStateOf(0) }
 
     fun doSave() {
@@ -9963,6 +9964,7 @@ private fun AudiencePickerDialog(
                 gateConfirmCode = ""
                 gateNotifyTitle = ""
                 gateNotifyBody = ""
+                gateSkipReason = ""
                 gateStepsCompleted = 0
                 gateCurrentStep = 1
                 gateTotalSteps = launch.totalSteps
@@ -10052,6 +10054,7 @@ private fun AudiencePickerDialog(
                     gateConfirmCode = verdict.confirmCode ?: ""
                     gateNotifyTitle = verdict.notifyTitle ?: ""
                     gateNotifyBody = verdict.notifyBody ?: ""
+                    gateSkipReason = verdict.skipReason ?: ""
                     gatePhase = "verified"
                     return@LaunchedEffect
                 }
@@ -10077,7 +10080,14 @@ private fun AudiencePickerDialog(
     // in-app confirmation and save still happen.
     LaunchedEffect(gatePhase, gateClientKey) {
         if (gatePhase != "verified") return@LaunchedEffect
-        if (gateNotifiedClientKey != gateClientKey) {
+        // Cooldown/disabled skip = pehle se verified: dobara
+        // notification nahi (owner 2026-12-18, 3 code/notification
+        // ek hi kaam par aaye the). Asli ad-verified par bhi ek
+        // code = ek hi notification, prefs dedupe ke sath.
+        if (gateSkipReason.isEmpty() &&
+            gateNotifiedClientKey != gateClientKey &&
+            AyxSync.markAudienceAdNotified(ctx, gateConfirmCode.ifEmpty { gateClientKey })
+        ) {
             gateNotifiedClientKey = gateClientKey
             runCatching {
                 NotificationHelper.notifyUpdate(

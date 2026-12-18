@@ -334,11 +334,50 @@ object AyxSync {
         val config: AudienceAdsConfig,
         val cooldownUntilMs: Long = 0L,
         val fetchedAtMs: Long = 0L,
+        // Per-feature backend state (features map): feature ->
+        // cooldown-until epoch ms (0 = none), and features the
+        // backend says skip ads for (cooldown/disabled/no_steps).
+        val featureCooldownUntilMs: Map<String, Long> = emptyMap(),
+        val featureSkipAds: Set<String> = emptySet(),
     ) {
         val inCooldown: Boolean get() = cooldownUntilMs > System.currentTimeMillis()
         /** True when this state alone allows a direct save. */
         val skipAds: Boolean
             get() = !config.enabled || config.gateDurations.isEmpty() || inCooldown
+        /** Per-feature direct save (own verification, own free time). */
+        fun skipAdsFor(feature: String): Boolean =
+            skipAds || feature in featureSkipAds ||
+                (featureCooldownUntilMs[feature] ?: 0L) > System.currentTimeMillis()
+    }
+
+    // Persisted per-feature cooldown lock (owner 2026-12-18): backend
+    // sends cooldown_until, app locks it locally — inside the lock a
+    // save is direct, browser NEVER opens, no new session/notification
+    // (har request par cost badh raha tha). Expire hone par hi ads.
+    private fun adLockPrefs(ctx: Context) =
+        ayxInstallPrefs(ctx.applicationContext, "ayx_ad_lock")
+
+    fun audienceCooldownLockUntilMs(ctx: Context, feature: String): Long =
+        runCatching { adLockPrefs(ctx).getLong("until_$feature", 0L) }.getOrDefault(0L)
+
+    fun storeAudienceCooldownLock(ctx: Context, feature: String, untilMs: Long) {
+        if (untilMs <= System.currentTimeMillis()) return
+        runCatching {
+            val prefs = adLockPrefs(ctx)
+            if (untilMs > prefs.getLong("until_$feature", 0L)) {
+                prefs.edit().putLong("until_$feature", untilMs).apply()
+            }
+        }
+    }
+
+    /** True once per key — duplicate verification notification guard. */
+    fun markAudienceAdNotified(ctx: Context, key: String): Boolean {
+        if (key.isEmpty()) return false
+        return runCatching {
+            val prefs = adLockPrefs(ctx)
+            if (prefs.getBoolean("notified_$key", false)) false
+            else { prefs.edit().putBoolean("notified_$key", true).apply(); true }
+        }.getOrDefault(false)
     }
 
     @Volatile private var prefetchedGateState: AudienceAdGateState? = null
@@ -367,6 +406,24 @@ object AyxSync {
             if (code !in 200..299 || respBody.isNullOrBlank()) return prefetchedGateState
             val o = JSONObject(respBody)
             val fallback = audienceAds(ctx)
+            // Per-feature state is the real one; top-level legacy
+            // cooldown_active is always false (old-build safety), so
+            // reading only that opened the browser on every save.
+            val featureCooldowns = mutableMapOf<String, Long>()
+            val featureSkips = mutableSetOf<String>()
+            val featuresObj = o.optJSONObject("features")
+            if (featuresObj != null) {
+                val keys = featuresObj.keys()
+                while (keys.hasNext()) {
+                    val f = keys.next()
+                    val fo = featuresObj.optJSONObject(f) ?: continue
+                    val until = parseIsoOrEpoch(fo.opt("cooldown_until"))
+                    if (fo.optBoolean("cooldown_active", false) && until > 0L) {
+                        featureCooldowns[f] = until
+                    }
+                    if (fo.optBoolean("skip_ads", false)) featureSkips.add(f)
+                }
+            }
             val state = AudienceAdGateState(
                 config = AudienceAdsConfig(
                     enabled = if (o.has("enabled") && !o.isNull("enabled"))
@@ -380,7 +437,13 @@ object AyxSync {
                 cooldownUntilMs = if (o.optBoolean("cooldown_active", false))
                     parseIsoOrEpoch(o.opt("cooldown_until")) else 0L,
                 fetchedAtMs = System.currentTimeMillis(),
+                featureCooldownUntilMs = featureCooldowns,
+                featureSkipAds = featureSkips,
             )
+            // Lock every feature's cooldown locally right away.
+            featureCooldowns.forEach { (f, until) ->
+                storeAudienceCooldownLock(ctx, f, until)
+            }
             prefetchedGateState = state
             state
         } catch (_: Exception) {
@@ -410,9 +473,16 @@ object AyxSync {
      * auto-approves if the backend says OFF/cooldown).
      */
     fun audienceGateLaunch(ctx: Context, feature: String): AudienceGateLaunch {
+        // Persisted cooldown lock wins over everything: direct save,
+        // browser bilkul nahi, chahe prefetch stale/missing ho.
+        if (audienceCooldownLockUntilMs(ctx, feature) > System.currentTimeMillis()) {
+            return AudienceGateLaunch.DirectSave
+        }
         val prefetched = prefetchedGateState
             ?.takeIf { System.currentTimeMillis() - it.fetchedAtMs < 5 * 60 * 1000L }
-        if (prefetched != null && prefetched.skipAds) return AudienceGateLaunch.DirectSave
+        if (prefetched != null && prefetched.skipAdsFor(feature)) {
+            return AudienceGateLaunch.DirectSave
+        }
         val cfg = prefetched?.config
             ?: cachedConfig?.audienceAds
             ?: runCatching { audienceAds(ctx) }.getOrNull()
@@ -460,6 +530,9 @@ object AyxSync {
          *  backend — app falls back to its English default. */
         val notifyTitle: String? = null,
         val notifyBody: String? = null,
+        /** Backend cooldown-until (epoch ms) to lock locally; 0 = none. */
+        val cooldownUntilMs: Long = 0L,
+        val feature: String = "",
     )
 
     /**
@@ -500,7 +573,14 @@ object AyxSync {
                     o.optBoolean("abandoned", false),
                 notifyTitle = cleanStr(o, "notify_title").takeIf { it.isNotEmpty() },
                 notifyBody = cleanStr(o, "notify_body").takeIf { it.isNotEmpty() },
-            )
+                cooldownUntilMs = parseIsoOrEpoch(o.opt("cooldown_until")),
+                feature = cleanStr(o, "feature"),
+            ).also { v ->
+                // Approval ke sath hi lock store: agli save direct.
+                if (v.completed == true && v.feature.isNotEmpty()) {
+                    storeAudienceCooldownLock(ctx, v.feature, v.cooldownUntilMs)
+                }
+            }
         } catch (_: Exception) {
             AudienceAdVerdict(null)
         }
