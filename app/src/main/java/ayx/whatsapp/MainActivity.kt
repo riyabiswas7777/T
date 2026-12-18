@@ -3782,8 +3782,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         pendingBatch = pendingBatch,
                         onClearPendingBatch = { pendingBatch = emptyList() },
                         onSendBatch = { caption ->
-                            val batch = pendingBatch
                             val mjid = slotChat
+                            val batch = if (pendingBatch.any { item -> uploading.any { it.chat == mjid && it.uri == item.first } }) emptyList() else pendingBatch
                             pendingBatch = emptyList()
                             if (batch.isNotEmpty()) scope.launch {
                                 val albumId = if (batch.size > 1) "alb-" + System.currentTimeMillis().toString(36) + "-" + batch.size else ""
@@ -3807,7 +3807,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         },
                         onSend = { text ->
                             val pmSend = pendingMedia
-                            if (pmSend != null) {
+                            if (pmSend != null && uploading.any { it.chat == slotChat && it.uri == pmSend.first }) {
+                                pendingMedia = null; sendViewOnce = false
+                            } else if (pmSend != null) {
                                 val muri = pmSend.first; val mtypeSend = pmSend.second
                                 val mjid = slotChat; val mcap = text.trim()
                                 val voSend = (mtypeSend == "image" || mtypeSend == "video") && sendViewOnce
@@ -6330,11 +6332,14 @@ private fun ChatDetail(
         // bubble — buttons wala rakho. Jo bheja hi nahi, wo nahi dikhega.
         val deduped = ArrayList<GatewayClient.Msg>()
         for (m in (byId.values + noId).sortedByDescending { it.ts }) {
-            val dupIdx = if (m.fromMe && m.text.isNotBlank()) deduped.indexOfFirst { e ->
-                e.fromMe && e.chat == m.chat && e.text == m.text &&
-                    (e.quotedText ?: "") == (m.quotedText ?: "") &&
-                    kotlin.math.abs(e.ts - m.ts) <= 5_000L &&
-                    (e.buttons.isNotEmpty() || m.buttons.isNotEmpty())
+            val dupIdx = if (m.fromMe) deduped.indexOfFirst { e ->
+                e.fromMe && e.chat == m.chat &&
+                    kotlin.math.abs(e.ts - m.ts) <= 10_000L && (
+                    // media echo: same file/type/caption do id se = ek hi
+                    (m.mediaName != null && e.mediaName == m.mediaName && e.mediaType == m.mediaType && e.text == m.text && (m.albumId == null || e.albumId != m.albumId)) ||
+                    (m.text.isNotBlank() && e.text == m.text &&
+                        (e.quotedText ?: "") == (m.quotedText ?: "") &&
+                        (e.buttons.isNotEmpty() || m.buttons.isNotEmpty())))
             } else -1
             if (dupIdx >= 0) {
                 if (deduped[dupIdx].buttons.isEmpty() && m.buttons.isNotEmpty()) deduped[dupIdx] = m
