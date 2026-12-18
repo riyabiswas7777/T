@@ -6332,15 +6332,38 @@ private fun ChatDetail(
         // bubble — buttons wala rakho. Jo bheja hi nahi, wo nahi dikhega.
         val deduped = ArrayList<GatewayClient.Msg>()
         for (m in (byId.values + noId).sortedByDescending { it.ts }) {
-            val dupIdx = if (m.fromMe) deduped.indexOfFirst { e ->
-                e.fromMe && e.chat == m.chat &&
-                    kotlin.math.abs(e.ts - m.ts) <= 10_000L && (
-                    // media echo: same file/type/caption do id se = ek hi
-                    (m.mediaName != null && e.mediaName == m.mediaName && e.mediaType == m.mediaType && e.text == m.text && (m.albumId == null || e.albumId != m.albumId)) ||
-                    (m.text.isNotBlank() && e.text == m.text &&
+            // Media duplicate: mediaName = "<msgId>.<ext>" hai, isliye do
+            // copy (echo + history re-sync, alag id) ka naam kabhi match
+            // nahi hota — purani dedupe isiliye fail thi. Asli pehchan
+            // thumb hai: dono copy ka jpegThumbnail byte-identical hota
+            // hai. Same type+caption+thumb, 2 min ke andar = ek hi.
+            // Legit album (same albumId, alag file) thumb alag hoga.
+            fun mediaDup(e: GatewayClient.Msg): Boolean {
+                if (m.mediaName == null || e.mediaName == null) return false
+                if (e.mediaType != m.mediaType || e.text != m.text) return false
+                if (kotlin.math.abs(e.ts - m.ts) > 120_000L) return false
+                if (e.mediaName == m.mediaName) return true
+                val t1 = m.thumb; val t2 = e.thumb
+                if (!t1.isNullOrEmpty() && t1 == t2) return true
+                // Ek copy thumb-less aaye to bahut paas wala same type/caption
+                // bhi duplicate hai — legit album same albumId se bacha hai.
+                if ((t1.isNullOrEmpty() || t2.isNullOrEmpty()) &&
+                    kotlin.math.abs(e.ts - m.ts) <= 3_000L &&
+                    !(m.albumId != null && e.albumId == m.albumId)) return true
+                return false
+            }
+            var dupIdx = -1
+            for (i in deduped.indices) {
+                val e = deduped[i]
+                if (e.ts - m.ts > 120_000L) break  // newest-first: aage aur purane
+                if (e.chat == m.chat && e.fromMe == m.fromMe &&
+                    (if (m.fromMe) e.sender == m.sender || e.sender == null || m.sender == null else e.sender == m.sender) &&
+                    (mediaDup(e) ||
+                    (m.fromMe && kotlin.math.abs(e.ts - m.ts) <= 10_000L &&
+                        m.text.isNotBlank() && e.text == m.text &&
                         (e.quotedText ?: "") == (m.quotedText ?: "") &&
-                        (e.buttons.isNotEmpty() || m.buttons.isNotEmpty())))
-            } else -1
+                        (e.buttons.isNotEmpty() || m.buttons.isNotEmpty())))) { dupIdx = i; break }
+            }
             if (dupIdx >= 0) {
                 if (deduped[dupIdx].buttons.isEmpty() && m.buttons.isNotEmpty()) deduped[dupIdx] = m
             } else deduped.add(m)
