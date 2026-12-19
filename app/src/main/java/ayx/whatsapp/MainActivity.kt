@@ -2457,7 +2457,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     }
 
     var wallpaper by remember { mutableStateOf<ImageBitmap?>(null) }
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(999)) { uris: List<Uri> ->
+    // OpenMultipleDocuments: koi cap nahi — PickMultipleVisualMedia(999) system
+    // limit (MediaStore.getPickImagesMaxLimit) se zyada tha, crash hua 19 Dec.
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (openChat != null && uris.isNotEmpty()) {
             // Mixed picks allowed: classify each item by its real mime type.
             val typed = uris.map { u -> u to if ((ctx.contentResolver.getType(u) ?: "").startsWith("video")) "video" else "image" }
@@ -2465,7 +2467,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             else { pendingBatch = typed; pendingMedia = null }
         }
     }
-    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(999)) { uris: List<Uri> ->
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
         if (openChat != null && uris.isNotEmpty()) {
             if (uris.size == 1) { pendingMedia = uris.first() to "video"; pendingBatch = emptyList() }
             else { pendingBatch = uris.map { it to "video" }; pendingMedia = null }
@@ -3911,8 +3913,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             }
                         },
                         onAttach = { picker.launch("*/*") },
-                        onPickChatPhoto = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
-                        onPickChatVideo = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                        onPickChatPhoto = { photoPicker.launch(arrayOf("image/*", "video/*")) },
+                        onPickChatVideo = { videoPicker.launch(arrayOf("video/*")) },
                         onCamera = { openCamera() },
                         onReplySend = { text, qid, qtext ->
                             val ts = System.currentTimeMillis()
