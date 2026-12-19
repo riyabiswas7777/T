@@ -1229,6 +1229,14 @@ object GatewayClient {
         val isCommunity: Boolean = false,
         /** Parent community jid jab ye group kisi community ke andar hai. */
         val linkedParent: String = "",
+        /** Ye community ka announcement group hai. */
+        val isCommunityAnnounce: Boolean = false,
+        /** Sirf admin bhej sakte hain (announcement mode). */
+        val announceOnly: Boolean = false,
+        /** Main is group/community ka admin hu. */
+        val iAmAdmin: Boolean = false,
+        /** Announcement group me admin nahi to false — type box hide. */
+        val groupCanSend: Boolean = true,
     )
 
     suspend fun getChats(): List<ChatInfo> = withContext(Dispatchers.IO) {
@@ -1252,6 +1260,10 @@ object GatewayClient {
                 o.optString("verifiedName"),
                 o.optBoolean("isCommunity", false),
                 o.optString("linkedParent"),
+                o.optBoolean("isCommunityAnnounce", false),
+                o.optBoolean("announceOnly", false),
+                o.optBoolean("iAmAdmin", false),
+                o.optBoolean("groupCanSend", true),
             )
         }
 
@@ -1313,6 +1325,39 @@ object GatewayClient {
         GroupNameStore.countFor(jid).takeIf { it > 0 }?.let { return@withContext it }
         runCatching { getGroupName(jid) }
         GroupNameStore.countFor(jid)
+    }
+
+    /** Fresh group/community metadata (chat khulte hi): announcement
+     *  pehchan + mera admin status. known=false jab gateway ko abhi
+     *  pehchan nahi mili — tab purani chat-row wali value hi rahegi. */
+    data class GroupInfo(
+        val known: Boolean = false,
+        val isCommunity: Boolean = false,
+        val isCommunityAnnounce: Boolean = false,
+        val linkedParent: String = "",
+        val announceOnly: Boolean = false,
+        val iAmAdmin: Boolean = false,
+        val groupCanSend: Boolean = true,
+    )
+    suspend fun getGroupInfo(jid: String): GroupInfo = withContext(Dispatchers.IO) {
+        try {
+            val enc = java.net.URLEncoder.encode(jid, "UTF-8")
+            val o = get("/groupname?jid=$enc&meta=1")
+            val name = o.optString("name")
+            if (name.isNotBlank()) GroupNameStore.putSubject(jid, name)
+            val pc = o.optInt("participants", 0)
+            if (pc > 0) GroupNameStore.putCount(jid, pc)
+            if (!o.has("announceOnly")) return@withContext GroupInfo()
+            GroupInfo(
+                known = true,
+                isCommunity = o.optBoolean("isCommunity", false),
+                isCommunityAnnounce = o.optBoolean("isCommunityAnnounce", false),
+                linkedParent = o.optString("linkedParent"),
+                announceOnly = o.optBoolean("announceOnly", false),
+                iAmAdmin = o.optBoolean("iAmAdmin", false),
+                groupCanSend = o.optBoolean("groupCanSend", true),
+            )
+        } catch (e: Exception) { GroupInfo() }
     }
 
     /** Backend-driven CTA on an AyX admin status: type "url" opens the
@@ -1834,5 +1879,7 @@ internal fun GatewayClient.ChatInfo.toJson(): JSONObject {
     o.put("archived", archived); o.put("muted", muted); o.put("unreadCount", unreadCount)
     o.put("verifiedName", verifiedName)
     o.put("isCommunity", isCommunity); o.put("linkedParent", linkedParent)
+    o.put("isCommunityAnnounce", isCommunityAnnounce); o.put("announceOnly", announceOnly)
+    o.put("iAmAdmin", iAmAdmin); o.put("groupCanSend", groupCanSend)
     return o
 }

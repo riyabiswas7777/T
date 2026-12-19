@@ -3791,9 +3791,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     val slotQueued by remember(slotChat) {
                         derivedStateOf { slotOptimistic.count { it.queued } }
                     }
+                    val slotInfo = chats.firstOrNull { it.jid == slotChat }
                     ChatDetail(
                         historyRev = status.historyRev,
                         chat = slotChat,
+                        announceReadOnly = slotInfo?.let { it.announceOnly && !it.groupCanSend } == true,
+                        announceNotice = if (slotInfo?.isCommunityAnnounce == true)
+                            "You can reply to announcements, but only community admins can send them."
+                        else "Only admins can send messages",
                         messages = slotMessages,
                         optimistic = slotOptimistic,
                         uploading = slotUploading,
@@ -5524,7 +5529,7 @@ private data class ChatRow(val jid: String, val msgs: List<GatewayClient.Msg>, v
     val lastMsg = msgs.maxByOrNull { it.ts }
     val lastTs = maxOf(lastMsg?.ts ?: 0L, info?.lastTs ?: 0L)
     val isGroup: Boolean get() = jid.endsWith("@g.us")
-    val isCommunity: Boolean get() = info?.isCommunity == true
+    val isCommunity: Boolean get() = info?.isCommunity == true || info?.isCommunityAnnounce == true
     val inCommunity: Boolean get() = isCommunity || !info?.linkedParent.isNullOrBlank()
 }
 
@@ -6150,6 +6155,9 @@ private fun TypingDotsBubble() {
 private fun ChatDetail(
     historyRev: Int,
     chat: String,
+    /** Announcement group + main admin nahi: type box hide, notice dikhe. */
+    announceReadOnly: Boolean = false,
+    announceNotice: String = "Only admins can send messages",
     messages: List<GatewayClient.Msg>,
     optimistic: List<OptMsg>,
     uploading: List<UploadingMedia> = emptyList(),
@@ -6220,6 +6228,23 @@ private fun ChatDetail(
     // remember let one chat's typed text ghost into another chat during
     // the screen-switch transition ("garbled leftover text").
     var input by remember(chat) { mutableStateOf("") }
+    // Announcement pehchan chat khulte hi fresh metadata se pakki karo
+    // (chat-row purani ho sakti hai). Admin hu to type box normal.
+    var fetchedReadOnly by remember(chat) { mutableStateOf<Boolean?>(null) }
+    var fetchedNotice by remember(chat) { mutableStateOf<String?>(null) }
+    LaunchedEffect(chat) {
+        if (chat.endsWith("@g.us")) {
+            val gi = GatewayClient.getGroupInfo(chat)
+            if (gi.known) {
+                fetchedReadOnly = gi.announceOnly && !gi.groupCanSend
+                fetchedNotice = if (gi.isCommunityAnnounce)
+                    "You can reply to announcements, but only community admins can send them."
+                else "Only admins can send messages"
+            }
+        }
+    }
+    val composerReadOnly = fetchedReadOnly ?: announceReadOnly
+    val composerNotice = fetchedNotice ?: announceNotice
     // Text Animation: bridge between the composer field and the send button (burst target + trigger).
     val textAnimBus = remember { TextAnimBus() }
     var attachMenu by remember { mutableStateOf(false) }
@@ -6981,7 +7006,7 @@ private fun ChatDetail(
         // smoothly instead of vanishing the frame replyTo clears.
         var lastReply by remember { mutableStateOf<GatewayClient.Msg?>(null) }
         LaunchedEffect(replyTo) { if (replyTo != null) lastReply = replyTo }
-        AnimatedVisibility(visible = replyTo != null, enter = AyxAnim.slideBottomEnter, exit = AyxAnim.slideBottomExit) {
+        AnimatedVisibility(visible = replyTo != null && !composerReadOnly, enter = AyxAnim.slideBottomEnter, exit = AyxAnim.slideBottomExit) {
             lastReply?.let { rt ->
                 Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 2.dp)
                     .clip(uiShapeFor(16)).background(MaterialTheme.colorScheme.surface.copy(alpha = ayxGlassAlpha(0.90f, BlurElement.BOTTOM_SHEET)))
@@ -7093,7 +7118,14 @@ private fun ChatDetail(
             }
         }
         val inputAlpha = ChatStyle.inputBarAlphaFloat()
-        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).animateContentSize()
+        if (composerReadOnly) {
+            // Original WhatsApp jaisa: type box hide, neeche sirf line.
+            Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+                .padding(horizontal = 16.dp, vertical = 14.dp), contentAlignment = Alignment.Center) {
+                Text(composerNotice, style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+            }
+        } else Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).animateContentSize()
             .clip(RoundedCornerShape(28.dp))
             .background(MaterialTheme.colorScheme.surface.copy(alpha = inputAlpha))
             .then(if (inputAlpha < 0.95f) Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)) else Modifier)) {

@@ -1003,6 +1003,50 @@ async function resyncAppStateOnce(force) {
 }
 let _groupFetchAt = 0
 let _groupFetchDiag = null
+// Baileys GroupMetadata se community/announcement pehchan + mera admin
+// status. isCommunity = parent community, isCommunityAnnounce = uska
+// announcement group, linkedParent = community ke andar wala group,
+// announce = sirf admin bhej sakte hain. Participants me mera admin
+// flag (phone JID ya LID, dono) ya owner hona = main bhej sakta hu.
+function groupCommFields(g) {
+  const meIds = new Set()
+  try {
+    if (sock && sock.user) {
+      if (sock.user.id) meIds.add(baseJid(sock.user.id))
+      if (sock.user.lid) meIds.add(baseJid(sock.user.lid))
+    }
+  } catch (_) {}
+  if (status.me) meIds.add(baseJid(status.me))
+  const parts = (g && Array.isArray(g.participants)) ? g.participants : []
+  let iAmAdmin = !!(g && g.owner && meIds.has(baseJid(g.owner)))
+  if (!iAmAdmin) {
+    for (const pt of parts) {
+      if (!pt || !pt.admin) continue
+      const ids = [pt.id, pt.lid, pt.phoneNumber, pt.jid].filter(Boolean).map(x => baseJid(String(x)))
+      if (ids.some(x => meIds.has(x))) { iAmAdmin = true; break }
+    }
+  }
+  const isCommunityAnnounce = !!(g && g.isCommunityAnnounce)
+  const announceOnly = !!((g && g.announce) || isCommunityAnnounce)
+  return {
+    isCommunity: !!(g && (g.isCommunity || isCommunityAnnounce)),
+    isCommunityAnnounce,
+    linkedParent: (g && g.linkedParent) ? canon(g.linkedParent) : '',
+    announceOnly,
+    iAmAdmin,
+    // Announcement group me admin nahi = type box hide (original jaisa).
+    groupCanSend: !announceOnly || iAmAdmin,
+  }
+}
+function commFieldsChanged(row, comm) {
+  if (!row) return true
+  return row.isCommunity !== comm.isCommunity ||
+    !!row.isCommunityAnnounce !== comm.isCommunityAnnounce ||
+    (row.linkedParent || '') !== comm.linkedParent ||
+    !!row.announceOnly !== comm.announceOnly ||
+    !!row.iAmAdmin !== comm.iAmAdmin ||
+    (row.groupCanSend !== false) !== comm.groupCanSend
+}
 async function fetchAllGroupChats() {
   try {
     if (!sock || status.connection !== 'open' || typeof sock.groupFetchAllParticipating !== 'function') return
@@ -1012,21 +1056,47 @@ async function fetchAllGroupChats() {
       sock.groupFetchAllParticipating(),
       new Promise((_, rej) => setTimeout(() => rej(new Error('group fetch timeout')), 20000)),
     ])
+    // Communities bhi lao (parent community participating list me na
+    // ho to bhi pehchan pakki rahe); parent ka alag chat row nahi
+    // banate — announcement group hi Community tab me dikhta hai.
+    let communities = {}
+    try {
+      if (typeof sock.communityFetchAllParticipating === 'function') {
+        communities = await Promise.race([
+          sock.communityFetchAllParticipating(),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('community fetch timeout')), 20000)),
+        ]) || {}
+      }
+    } catch (_) { communities = {} }
     let made = 0
-    for (const g of Object.values(groups || {})) {
+    const seen = new Set()
+    for (const g of [...Object.values(groups || {}), ...Object.values(communities || {})]) {
       if (!g || !g.id || !String(g.id).endsWith('@g.us')) continue
       const jid = canon(g.id)
+      if (seen.has(jid)) continue
+      seen.add(jid)
       const row = chatMap.get(jid)
+      // Parent community ka naya row mat banao (duplicate dikhega);
+      // row pehle se hai to uske fields update kar do.
+      if (!row && g.isCommunity && !g.isCommunityAnnounce) continue
       const subject = String(g.subject || '').trim()
       if (!row) made++
-      // Community pehchan Baileys metadata se: isCommunity = community
-      // announcement group, linkedParent = community ke andar wala group.
-      const comm = { isCommunity: !!(g.isCommunity || g.isCommunityAnnounce), linkedParent: g.linkedParent ? canon(g.linkedParent) : '' }
-      if (!row || (subject && row.name !== subject) || row.isCommunity !== comm.isCommunity || (row.linkedParent || '') !== comm.linkedParent) {
+      const comm = groupCommFields(g)
+      if (!row || (subject && row.name !== subject) || commFieldsChanged(row, comm)) {
         touchChat(jid, { ...(subject ? { name: subject, chatName: subject } : {}), ...comm })
       }
     }
-    _groupFetchDiag = { ok: true, groups: Object.keys(groups || {}).length, made, at: Date.now() }
+    // Jo group row messages se bana aur participating list me nahi
+    // aaya (announcement group aisa ho sakta hai), uski pehchan
+    // alag se groupMetadata se pakki karo — warna wo Group tab me
+    // leak hoga. Cap 30, sequential, sirf unclassified rows.
+    const unclassified = [...chatMap.values()]
+      .filter(r => r && String(r.jid).endsWith('@g.us') && r.isCommunity === undefined)
+      .slice(0, 30)
+    for (const r of unclassified) {
+      try { await fetchGroupSubject(r.jid, true) } catch (_) {}
+    }
+    _groupFetchDiag = { ok: true, groups: Object.keys(groups || {}).length, communities: Object.keys(communities || {}).length, made, at: Date.now() }
     if (made) log('groupFetch: ', made, 'group chat rows bane, total chats', chatMap.size)
   } catch (e) { _groupFetchDiag = { ok: false, err: String((e && e.message) || e).slice(0, 80), at: Date.now() }; log('groupFetch err', e?.message) }
 }
@@ -1269,11 +1339,13 @@ const _groupSubjectInflight = new Map()   // jid -> Promise, so concurrent calle
 // Baileys group subject for a group jid. Cached (24h); stale cache is
 // returned immediately while a background refresh runs. Never throws —
 // returns '' when unknown (socket down / not a group / fetch failed).
-async function fetchGroupSubject(jid) {
+async function fetchGroupSubject(jid, forceMeta) {
   if (!jid || !String(jid).endsWith('@g.us')) return ''
   const cached = cachedGroupSubject(jid)
   const age = groupSubjects[jid] ? (Date.now() - (groupSubjects[jid].ts || 0)) : Infinity
-  if (cached && age < 24 * 3600 * 1000) return cached
+  const row0 = chatMap.get(canon(jid)) || chatMap.get(jid)
+  const commKnown = row0 && row0.isCommunity !== undefined && row0.announceOnly !== undefined
+  if (!forceMeta && cached && age < 24 * 3600 * 1000 && commKnown) return cached
   if (_groupSubjectInflight.has(jid)) return _groupSubjectInflight.get(jid)
   const p = (async () => {
     try {
@@ -1281,7 +1353,7 @@ async function fetchGroupSubject(jid) {
       const meta = await sock.groupMetadata(jid)
       const subject = (meta && meta.subject) || ''
       const participants = (meta && Array.isArray(meta.participants)) ? meta.participants.length : 0
-      touchChat(jid, { isCommunity: !!(meta && (meta.isCommunity || meta.isCommunityAnnounce)), linkedParent: meta && meta.linkedParent ? canon(meta.linkedParent) : '' })
+      if (meta) touchChat(jid, groupCommFields(meta))
       if (subject) {
         groupSubjects[jid] = { subject, participants, ts: Date.now() }
         saveGroupSubjectsDebounced()
@@ -1292,7 +1364,7 @@ async function fetchGroupSubject(jid) {
   })()
   _groupSubjectInflight.set(jid, p)
   p.finally(() => { if (_groupSubjectInflight.get(jid) === p) _groupSubjectInflight.delete(jid) }).catch(() => {})
-  if (cached) return cached   // stale cache: return now, refresh in background
+  if (cached && !forceMeta) return cached   // stale cache: return now, refresh in background
   return p
 }
 
@@ -4162,6 +4234,8 @@ async function _startSocketInner() {
   // chats.delete pe row tabhi hatao jab us chat ke messages local me
   // na hon — warna history-sync ke beech aaya delete event pure chat
   // ko home se gayab kar deta tha, messages hote hue bhi.
+  try { sock.ev.on('groups.upsert', (gs) => { for (const g of gs || []) { try { if (g && g.id && String(g.id).endsWith('@g.us')) { const jid = canon(g.id); const row = chatMap.get(jid); if (row || !(g.isCommunity && !g.isCommunityAnnounce)) touchChat(jid, { ...(g.subject ? { name: String(g.subject).trim(), chatName: String(g.subject).trim() } : {}), ...groupCommFields(g) }) } } catch (_) {} } }) } catch (_) {}
+  try { sock.ev.on('groups.update', (gs) => { for (const g of gs || []) { try { if (g && g.id && String(g.id).endsWith('@g.us') && chatMap.get(canon(g.id))) { const jid = canon(g.id); const row = chatMap.get(jid); const comm = groupCommFields({ ...row, ...g, participants: (g.participants && g.participants.length) ? g.participants : undefined }); const announceOnly = g.announce !== undefined || g.isCommunityAnnounce !== undefined ? comm.announceOnly : !!row.announceOnly; const iAmAdmin = (g.participants && g.participants.length) ? comm.iAmAdmin : !!row.iAmAdmin; touchChat(jid, { ...(g.subject ? { name: String(g.subject).trim(), chatName: String(g.subject).trim() } : {}), ...comm, announceOnly, iAmAdmin, groupCanSend: !announceOnly || iAmAdmin }) } } catch (_) {} } }) } catch (_) {}
   try { sock.ev.on('chats.delete', (jids) => { for (const j of jids || []) { const jid = canon(typeof j === 'string' ? j : String(j)); if (jid && !msgLog.some(e => e && canon(e.chat) === jid)) chatMap.delete(jid) } saveChatsDebounced() }) } catch (_) {}
   sock.ev.on('message-receipt.update', (updates) => {
     if (updates && updates.length) markSocketActive()  // F3: receipts prove the socket is alive
@@ -4709,8 +4783,23 @@ app.get('/presences', (req, res) => {
 app.get('/groupname', async (req, res) => {
   const jid = String(req.query.jid || '')
   if (!jid) return res.json({ name: '', participants: 0 })
-  try { res.json({ name: await fetchGroupSubject(jid), participants: cachedGroupParticipants(jid) }) }
-  catch (_) { res.json({ name: cachedGroupSubject(jid), participants: cachedGroupParticipants(jid) }) }
+  // meta=1: chat khulte hi fresh groupMetadata — announcement/admin
+  // pehchan pakki, type box hide/show isi se decide hota hai.
+  const forceMeta = req.query.meta === '1'
+  const fields = () => {
+    const row = chatMap.get(canon(jid)) || chatMap.get(jid)
+    if (!row || row.isCommunity === undefined) return {}
+    return {
+      isCommunity: !!row.isCommunity,
+      isCommunityAnnounce: !!row.isCommunityAnnounce,
+      linkedParent: row.linkedParent || '',
+      announceOnly: !!row.announceOnly,
+      iAmAdmin: !!row.iAmAdmin,
+      groupCanSend: row.groupCanSend !== false,
+    }
+  }
+  try { res.json({ name: await fetchGroupSubject(jid, forceMeta), participants: cachedGroupParticipants(jid), ...fields() }) }
+  catch (_) { res.json({ name: cachedGroupSubject(jid), participants: cachedGroupParticipants(jid), ...fields() }) }
 })
 
 // v148 session privacy: /session/export and /session/import are GONE.
@@ -5172,11 +5261,19 @@ let _dpPrefetch = { running: false, done: 0, total: 0, ok: 0 }
 // sabki DP empty dikhti thi. LID ho to phone JID bhi try.
 async function fetchDpUrl(nj) {
   const cands = [nj]
+  // Community announcement group ki asal DP aksar parent community
+  // par hoti hai, announcement jid par profilePictureUrl 404 deta
+  // hai (default sunset DP dikhti thi). Parent ko bhi try karo.
+  if (nj.endsWith('@g.us')) {
+    const row = chatMap.get(canon(nj)) || chatMap.get(nj)
+    if (row && row.linkedParent) cands.push(baseJid(row.linkedParent))
+  }
   if (nj.endsWith('@lid')) { const pn = lidToPn.get(nj); if (pn) cands.push(baseJid(pn)) }
   try {
     const me = sock && sock.user && sock.user.id ? baseJid(sock.user.id) : ''
     if (me && me === nj && sock.user.lid) cands.push(baseJid(sock.user.lid))
   } catch (_) {}
+  let sawPrivacy = false
   for (const c of [...new Set(cands)]) {
     for (const type of ['preview', 'image']) {
       try {
@@ -5185,14 +5282,16 @@ async function fetchDpUrl(nj) {
       } catch (e) {
         const msg = String((e && e.message) || e)
         const code = e && e.output && e.output.statusCode
-        // not-authorized = DP privacy (contacts-only/nobody): dobara
-        // try karne se kabhi nahi milegi — turant ruk jao, retry storm nahi.
-        if (code === 401 || code === 403 || /not-authorized|forbidden/i.test(msg)) return { url: null, privacy: true }
+        // not-authorized = DP privacy (contacts-only/nobody). Ek
+        // candidate par privacy mile to baki candidate (parent
+        // community / phone jid) phir bhi try karo; sab fail hon
+        // tabhi privacy-negative cache hoga.
+        if (code === 401 || code === 403 || /not-authorized|forbidden/i.test(msg)) { sawPrivacy = true; break }
         _dpErr = msg.slice(0, 80)
       }
     }
   }
-  return { url: null, privacy: false }
+  return { url: null, privacy: sawPrivacy }
 }
 // Connect ke baad chat list ki DP batch me prefetch (sequential,
 // halka gap) taaki home pe sabki DP dikhe, app ke ek-ek request
@@ -5248,8 +5347,9 @@ app.get('/dp', async (req, res) => {
     let url = null
     if (cached && cached.url && (now - cached.ts) < 86400000) {
       url = cached.url
-    } else if (cached && !cached.url && (now - cached.ts) < (cached.privacy ? 86400000 : 600000)) {
-      return res.status(404).end()  // privacy 24h / transient 10m negative cache
+    } else if (cached && !cached.url && (now - cached.ts) < (cached.privacy ? 86400000 : 600000) &&
+        !(nj.endsWith('@g.us') && ((chatMap.get(canon(nj)) || {}).linkedParent || (chatMap.get(canon(nj)) || {}).isCommunityAnnounce))) {
+      return res.status(404).end()  // privacy 24h / transient 10m negative cache (community group: parent DP try hamesha)
     } else {
       const r = await fetchDpUrl(nj)
       url = r.url
