@@ -10698,7 +10698,6 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             )
         }
         if (draftFreeze && !settings.stayOffline) PendingSettingSaveButton { saveGateFeature = "freeze"; saveGateRequest++ }
-        SettingRow(Icons.Filled.Bolt, Color(0xFF4DD0C4), "Human-like presence", "For each AI reply: read it, come online + type, reply, then go back offline", settings.aiPresenceFlow) { onToggle(JSONObject().put("aiPresenceFlow", it)) }
         SettingRow(Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), "Hide status view", "Don't show senders you saw their status", settings.hideStatusRead || draftHideStatus) {
             if (it) draftHideStatus = true
             else if (draftHideStatus && !settings.hideStatusRead) draftHideStatus = false
@@ -11218,7 +11217,7 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
     }
 
     // Human-like presence — AI Assistant me sabse upar, taaki dikhe.
-    // Wahi ek aiPresenceFlow value jo General me hai.
+    // Sirf AI Assistant me hai, General me nahi. Value wahi ek aiPresenceFlow.
     SettingsGroup("Presence") {
         SettingRow(Icons.Filled.Bolt, Color(0xFF4DD0C4), "Human-like presence", "For each AI reply: read it, come online + type, reply, then go back offline", settings.aiPresenceFlow) { onToggle(JSONObject().put("aiPresenceFlow", it)) }
     }
