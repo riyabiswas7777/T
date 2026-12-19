@@ -1922,7 +1922,11 @@ class OptMsg(
     val quotedText: String? = null,
     /** True when the message is queued, NOT sent — shown with a "Queued" banner, never faked as sent. */
     val queued: Boolean = false,
-)
+) {
+    /** Gateway ne Sent confirm kiya — bubble par turant single tick,
+     *  agle poll ka wait nahi (message gaya, tick late dikhta tha). */
+    var sent by mutableStateOf(false)
+}
 
 /** Ek baar button tap ho gaya to wahi reply-button dobara nahi aayega.
  *  Local prefs me persist (restart ke baad bhi), gateway bhi buttonsUsed
@@ -2911,6 +2915,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         var lastStatusFetchAt = 0L
         var lastCacheSaveAt = 0L
         var lastQueueFlushAt = 0L
+        var prevConnection = ""
         var unreachableSince = 0L   // v198: start of the current unbroken "gateway unreachable" window
         var autoRestartDone = false // v236: auto-restart once when gateway down >45s (v195 gate blocks in-process restart)
         while (true) {
@@ -3140,10 +3145,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 if (optimistic.isNotEmpty()) {
                     optimistic.removeAll { opt -> messages.any { it.fromMe && it.chat == opt.chat && it.text == opt.text && it.ts >= opt.ts - 8000 } }
                 }
-                // Flush locally queued sends now that the socket is open
-                // (throttled: the queue file parse every second is waste;
-                // queued sends are offline leftovers, not live typing).
-                if (status.connection == "open" && pollNow - lastQueueFlushAt >= if (ayxBootQuiet()) 8_000L else 3_000L) {
+                // Flush locally queued sends now that the socket is open.
+                // Socket close->open transition par TURANT flush (throttle
+                // nahi) — pehle reconnect ke baad bhi 3s tak message ruka
+                // rehta tha. Steady state me throttled hi rakho.
+                val justOpened = status.connection == "open" && prevConnection != "open"
+                prevConnection = status.connection
+                if (status.connection == "open" && (justOpened || pollNow - lastQueueFlushAt >= if (ayxBootQuiet()) 8_000L else 3_000L)) {
                     lastQueueFlushAt = pollNow
                     runCatching { GatewayClient.flushSendQueue(ctx) }
                         .onSuccess { delivered ->
@@ -3849,7 +3857,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     withContext(Dispatchers.IO) { ensureActiveGateway(ctx.applicationContext) }
                                     val mid = GatewayClient.newClientMsgId()
                                     when (GatewayClient.sendTextReliable(slotChat, text, clientMsgId = mid)) {
-                                        is GatewayClient.SendOutcome.Sent -> { /* poll incremental se aa jayega, full refetch nahi */ }
+                                        is GatewayClient.SendOutcome.Sent -> { opt.sent = true }
                                         is GatewayClient.SendOutcome.Queued -> {
                                             optimistic.remove(opt)
                                             SendQueue.enqueue(ctx, slotChat, text, null, mid)
@@ -3900,7 +3908,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 withContext(Dispatchers.IO) { ensureActiveGateway(ctx.applicationContext) }
                                 val mid = GatewayClient.newClientMsgId()
                                 when (GatewayClient.sendTextReliable(slotChat, text, qid, clientMsgId = mid)) {
-                                    is GatewayClient.SendOutcome.Sent -> { /* poll incremental */ }
+                                    is GatewayClient.SendOutcome.Sent -> { opt.sent = true }
                                     is GatewayClient.SendOutcome.Queued -> {
                                         optimistic.remove(opt)
                                         SendQueue.enqueue(ctx, slotChat, text, qid, mid)
@@ -6334,21 +6342,26 @@ private fun ChatDetail(
         for (m in (byId.values + noId).sortedByDescending { it.ts }) {
             // Media duplicate: mediaName = "<msgId>.<ext>" hai, isliye do
             // copy (echo + history re-sync, alag id) ka naam kabhi match
-            // nahi hota — purani dedupe isiliye fail thi. Asli pehchan
-            // thumb hai: dono copy ka jpegThumbnail byte-identical hota
-            // hai. Same type+caption+thumb, 2 min ke andar = ek hi.
-            // Legit album (same albumId, alag file) thumb alag hoga.
+            // nahi hota. Asli pehchan thumb hai: dono copy ka
+            // jpegThumbnail byte-identical hota hai. LEKIN window sirf
+            // same-timestamp (<=2s) rakho: echo/history copy ka
+            // messageTimestamp ek hi second hota hai, jabki wahi photo
+            // dobara bhejna (normal ke baad HD, ya ulta) legit naya
+            // message hai — purana 2-min window usi ko duplicate samajh
+            // ke chhupa deta tha (normal bheja, chat me show hi nahi).
+            // Sab show ho, double kabhi nahi — dono ek sath.
             fun mediaDup(e: GatewayClient.Msg): Boolean {
                 if (m.mediaName == null || e.mediaName == null) return false
                 if (e.mediaType != m.mediaType || e.text != m.text) return false
-                if (kotlin.math.abs(e.ts - m.ts) > 120_000L) return false
+                if (kotlin.math.abs(e.ts - m.ts) > 2_000L) return false
                 if (e.mediaName == m.mediaName) return true
                 val t1 = m.thumb; val t2 = e.thumb
                 if (!t1.isNullOrEmpty() && t1 == t2) return true
-                // Ek copy thumb-less aaye to bahut paas wala same type/caption
-                // bhi duplicate hai — legit album same albumId se bacha hai.
+                // Ek copy thumb-less aaye to same-second wala same
+                // type/caption bhi duplicate hai — legit album same
+                // albumId se bacha hai.
                 if ((t1.isNullOrEmpty() || t2.isNullOrEmpty()) &&
-                    kotlin.math.abs(e.ts - m.ts) <= 3_000L &&
+                    kotlin.math.abs(e.ts - m.ts) <= 1_500L &&
                     !(m.albumId != null && e.albumId == m.albumId)) return true
                 return false
             }
@@ -6397,7 +6410,7 @@ private fun ChatDetail(
                 }
                 if (idx >= 0) { echoes.removeAt(idx); true } else false
             }
-            (serverMsgs + keptDeleted + liveOptimistic.map { GatewayClient.Msg(chat, "", true, it.text, it.ts, quotedText = it.quotedText) }).sortedByDescending { it.ts }
+            (serverMsgs + keptDeleted + liveOptimistic.map { GatewayClient.Msg(chat, "", true, it.text, it.ts, quotedText = it.quotedText, status = if (it.sent) 2 else 0) }).sortedByDescending { it.ts }
         }
     }
     // Display grouping: batch media collapses into ONE album group (see

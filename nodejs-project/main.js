@@ -1916,7 +1916,9 @@ function looksRefusal(t) {
 // one chat-completion call → trimmed text or null
 // at most 2 AI calls in flight (bursts of messages used to hit the provider's rate-limit and get dropped)
 let _aiActive = 0; const _aiWait = []
-async function aiSlot() { if (_aiActive < 2) { _aiActive++; return } await new Promise(r => _aiWait.push(r)); _aiActive++ }
+// limit param: auto-reply stays at 2; lyrics translate passes 5 so its
+// 3 parallel batches actually run instead of queueing behind the cap.
+async function aiSlot(limit = 2) { if (_aiActive < limit) { _aiActive++; return } await new Promise(r => _aiWait.push(r)); _aiActive++ }
 function aiRelease() { _aiActive--; const n = _aiWait.shift(); if (n) n() }
 
 function hasTextAI() { return customAI.active || !!(settings.aiApiUrl && settings.aiApiKey) }
@@ -1959,15 +1961,21 @@ async function chatComplete(model, messages) {
 // ({url, key}). Returns { text } on success, { error, status } on failure.
 // No internal retries — the caller (Kotlin AI-Lyrics failover) decides what to try next.
 async function chatCompleteApi(api, model, messages, opts = {}) {
-  await aiSlot()
+  await aiSlot(opts.slotLimit || 2)
   try {
     let res
     try {
-      res = await fetch(api.url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + api.key },
-        body: JSON.stringify({ model, messages, temperature: opts.temperature ?? 0.7, max_tokens: opts.maxTokens ?? 8192 }),
-      })
+      // 30s hard timeout: a hung provider used to stall the whole
+      // translate until the app-side 90s timeout + auto-retry.
+      const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 30000)
+      try {
+        res = await fetch(api.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + api.key },
+          body: JSON.stringify({ model, messages, temperature: opts.temperature ?? 0.7, max_tokens: opts.maxTokens ?? 8192 }),
+          signal: ctrl.signal,
+        })
+      } finally { clearTimeout(to) }
     } catch (e) { return { error: 'network error' } }
     if (res.ok) {
       let data = null
@@ -6470,7 +6478,7 @@ app.post('/translatelines', async (req, res) => {
     const lyricModel = ovModel || (settings.aiModel || 'openai/gpt-oss-20b')
     async function completeLyrics(messages, opts) {
       if (customAI.active) return { text: await customAI.chat(messages) }
-      return chatCompleteApi(lyricApi, lyricModel, messages, opts)
+      return chatCompleteApi(lyricApi, lyricModel, messages, { ...(opts || {}), slotLimit: 5 })
     }
     const NATIVE = /[ऀ-ൿ]/        // any native Indic script
     const DEVA = /[ऀ-ॿ]/ // Devanagari (Hindi/Marathi)
@@ -6497,17 +6505,27 @@ app.post('/translatelines', async (req, res) => {
     if (!customAI.active && !lyricApi) return res.json({ ok: false, error: 'no AI key' })
     const sys = 'You translate song lyrics into ' + lang + '. Input is numbered lines "N| text". Return EXACTLY one line per input as "N| <translation>" — same numbers, same order, same count, no extra lines, no commentary.'
     const numbered = lines.map((l, i) => (i + 1) + '| ' + l).join('\n')
-    // Translate in batches of 10 lines: one big call makes models merge
-    // or drop lines, which broke the numbered-format parse on long songs.
-    const BATCH = 10
+    // Translate in batches of 20 lines, 3 batches in parallel: sequential
+    // 10-line batches made a 40-line song wait for 4 AI calls one after
+    // another (8-20s). Numbered format + retry + per-line fallback same.
+    const BATCH = 20
     const result = lines.slice()
     let anyOk = false
     let lastErr = null
-    for (let start = 0; start < lines.length; start += BATCH) {
+    const starts = []
+    for (let s = 0; s < lines.length; s += BATCH) starts.push(s)
+    let _nextBatch = 0
+    async function batchWorker() {
+      while (_nextBatch < starts.length) {
+        const start = starts[_nextBatch++]
+        await runBatch(start)
+      }
+    }
+    async function runBatch(start) {
       const batch = lines.slice(start, start + BATCH)
       const numberedBatch = batch.map((l, i) => (i + 1) + '| ' + l).join('\n')
       let rr = await completeLyrics([{ role: 'system', content: sys }, { role: 'user', content: numberedBatch }], { temperature: 0.2 })
-      if (!rr.text) { lastErr = rr.error || 'failed'; continue }
+      if (!rr.text) { lastErr = rr.error || 'failed'; return }
       let map = parseNumberedLines(rr.text, batch.length)
       if (!map || Object.keys(map).length < batch.length) {
         const sys2 = sys + ' You MUST keep the "N|" number prefix on every single line. Never merge two lines into one. Output exactly ' + batch.length + ' numbered lines and nothing else.'
@@ -6518,18 +6536,19 @@ app.post('/translatelines', async (req, res) => {
       if (!map) map = {}
       // Ultimate fallback: any line still missing gets its own single-line
       // call, so songs of ANY length always come back fully translated.
-      for (let i = 0; i < batch.length; i++) {
-        if (map[i] != null && String(map[i]).trim()) continue
-        if (!batch[i].trim()) { map[i] = batch[i]; continue }
+      await Promise.all(batch.map(async (line, i) => {
+        if (map[i] != null && String(map[i]).trim()) return
+        if (!line.trim()) { map[i] = line; return }
         const one = await completeLyrics([
           { role: 'system', content: 'You translate song lyrics into ' + lang + '. Reply with ONLY the translation of the single line given, no numbering, no commentary.' },
-          { role: 'user', content: batch[i] },
+          { role: 'user', content: line },
         ], { temperature: 0.2 })
         if (one.text && String(one.text).trim()) map[i] = String(one.text).trim().split('\n')[0].trim()
         else lastErr = one.error || 'unusable translation format'
-      }
+      }))
       batch.forEach((l, i) => { if (map[i] != null && String(map[i]).trim()) { result[start + i] = map[i]; anyOk = true } })
     }
+    await Promise.all([batchWorker(), batchWorker(), batchWorker()])
     if (!anyOk) return res.json({ ok: false, error: lastErr || 'failed' })
     return res.json({ ok: true, lines: result })
   } catch (e) { res.json({ ok: false, error: e && e.message ? e.message : 'error' }) }

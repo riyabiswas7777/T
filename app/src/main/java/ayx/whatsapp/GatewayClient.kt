@@ -270,10 +270,13 @@ object GatewayClient {
             // dedupes attempt 2 instead of delivering twice.
             repeat(3) { attempt ->
                 try {
+                    // 8s read timeout (pehle 20s): hung attempt pura 20s
+                    // kha jata tha. Retry safe hai — same clientMsgId par
+                    // gateway dedupe karta hai, double kabhi nahi jayega.
                     val o = if (quotedId != null) {
-                        post("/sendreply", JSONObject().put("jid", jid).put("text", text).put("quotedId", quotedId).put("clientMsgId", clientMsgId), port = port)
+                        post("/sendreply", JSONObject().put("jid", jid).put("text", text).put("quotedId", quotedId).put("clientMsgId", clientMsgId), readTimeoutMs = 8000, port = port)
                     } else {
-                        post("/sendraw", JSONObject().put("jid", jid).put("text", text).put("clientMsgId", clientMsgId), port = port)
+                        post("/sendraw", JSONObject().put("jid", jid).put("text", text).put("clientMsgId", clientMsgId), readTimeoutMs = 8000, port = port)
                     }
                     // M1: check `queued` BEFORE `ok` — a gateway may return
                     // {ok:true, queued:true} ("not sent, will retry"); treating
