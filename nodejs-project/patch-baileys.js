@@ -481,14 +481,30 @@ patchFile(path.join('Utils', 'messages-media.js'), [
       '        stream.pipe(req);'
   },
   {
+    // BUG FIX (2026-12-19, "send failed: newsletter is not defined"): the
+    // old patch REPLACED `newsletter` with `onProgress` in the destructure,
+    // but the function body still reads `newsletter` (upload host/path
+    // choice) — every media upload threw ReferenceError. Keep BOTH params.
+    // This entry repairs installs already carrying the broken patch.
+    name: 'restore newsletter param in getWAUploadToServer (broken-patch upgrade)',
+    marker: '{ mediaType, fileEncSha256B64, timeoutMs, newsletter, onProgress }',
+    optional: true,
+    target:
+      'export const getWAUploadToServer = ({ customUploadHosts, fetchAgent, logger, options }, refreshMediaConn) => {\n' +
+      '    return async (filePath, { mediaType, fileEncSha256B64, timeoutMs, onProgress }) => {',
+    replace:
+      'export const getWAUploadToServer = ({ customUploadHosts, fetchAgent, logger, options }, refreshMediaConn) => {\n' +
+      '    return async (filePath, { mediaType, fileEncSha256B64, timeoutMs, newsletter, onProgress }) => {'
+  },
+  {
     name: 'accept onProgress in getWAUploadToServer',
-    marker: '{ mediaType, fileEncSha256B64, timeoutMs, onProgress }',
+    marker: '{ mediaType, fileEncSha256B64, timeoutMs, newsletter, onProgress }',
     target:
       'export const getWAUploadToServer = ({ customUploadHosts, fetchAgent, logger, options }, refreshMediaConn) => {\n' +
       '    return async (filePath, { mediaType, fileEncSha256B64, timeoutMs, newsletter }) => {',
     replace:
       'export const getWAUploadToServer = ({ customUploadHosts, fetchAgent, logger, options }, refreshMediaConn) => {\n' +
-      '    return async (filePath, { mediaType, fileEncSha256B64, timeoutMs, onProgress }) => {'
+      '    return async (filePath, { mediaType, fileEncSha256B64, timeoutMs, newsletter, onProgress }) => {'
   },
   {
     name: 'forward onProgress from getWAUploadToServer to uploadMedia',

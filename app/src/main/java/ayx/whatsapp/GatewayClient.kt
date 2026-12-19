@@ -1649,6 +1649,22 @@ object GatewayClient {
         )
     }
 
+    // Image/video sent AS DOCUMENT (official app) purane gateway par
+    // type="document" banke stored hai — extension se asal type pehchano
+    // taaki wo photo/video ki tarah show ho, media viewer/gallery me
+    // aaye (2026-12-19: 10 JPG document chat me show nahi hue).
+    // Gateway ab naye messages ko sahi type deta hai; ye purane stored
+    // entries ke liye hai. Asli document (pdf/zip) document hi rahega.
+    internal fun normalizeMediaType(type: String?, name: String?): String? {
+        if (type != "document") return type
+        val ext = name?.substringAfterLast('.', "")?.lowercase() ?: return type
+        return when (ext) {
+            "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif" -> "image"
+            "mp4", "mov", "mkv", "webm", "3gp", "avi" -> "video"
+            else -> type
+        }
+    }
+
     // v297: internal (not private) so ChatCache can parse the disk cache
     // with the exact same shape as the gateway's /messages feed.
     internal fun parseMsgs(o: JSONObject): List<Msg> {
@@ -1667,7 +1683,7 @@ object GatewayClient {
                 out.add(Msg(
                     m.optString("chat"), m.optString("name"), m.optBoolean("fromMe", false), m.optString("text"), m.optLong("ts"),
                     mediaName = md?.optString("name")?.ifEmpty { null },
-                    mediaType = md?.optString("type")?.ifEmpty { null },
+                    mediaType = normalizeMediaType(md?.optString("type")?.ifEmpty { null }, md?.optString("name")?.ifEmpty { null }),
                     thumb = md?.optString("thumb")?.ifEmpty { null },
                     // v288 ANTI-DELETE (user order 2026-11-16 02:27 IST): a deleted
                     // message is NEVER hidden — the gateway's deleted flag is ignored

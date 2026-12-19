@@ -2440,19 +2440,24 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // v209: ayxCameraTarget removed — system default camera is used now.
     // v207: old system-intent camera launchers removed — in-app CameraX camera is used now.
     // v208: launchStatusCamera() removed — FAB sets ayxCameraTarget="status" directly.
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        if (uri != null && openChat != null) {
-            val mime = ctx.contentResolver.getType(uri) ?: "application/octet-stream"
-            val type = when {
-                mime.startsWith("image") -> "image"; mime.startsWith("video") -> "video"
-                mime.startsWith("audio") -> "audio"; else -> "document"
+    // Attach picker bhi multi: kitni bhi file/image/video ek sath
+    // (2026-12-19 user order — 10 wala cap kahin nahi).
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris: List<Uri> ->
+        if (uris.isNotEmpty() && openChat != null) {
+            val typed = uris.map { uri ->
+                val mime = ctx.contentResolver.getType(uri) ?: "application/octet-stream"
+                uri to when {
+                    mime.startsWith("image") -> "image"; mime.startsWith("video") -> "video"
+                    mime.startsWith("audio") -> "audio"; else -> "document"
+                }
             }
-            pendingMedia = uri to type
+            if (typed.size == 1) { pendingMedia = typed.first(); pendingBatch = emptyList() }
+            else { pendingBatch = typed; pendingMedia = null }
         }
     }
 
     var wallpaper by remember { mutableStateOf<ImageBitmap?>(null) }
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris: List<Uri> ->
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(999)) { uris: List<Uri> ->
         if (openChat != null && uris.isNotEmpty()) {
             // Mixed picks allowed: classify each item by its real mime type.
             val typed = uris.map { u -> u to if ((ctx.contentResolver.getType(u) ?: "").startsWith("video")) "video" else "image" }
@@ -2460,7 +2465,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             else { pendingBatch = typed; pendingMedia = null }
         }
     }
-    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris: List<Uri> ->
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(999)) { uris: List<Uri> ->
         if (openChat != null && uris.isNotEmpty()) {
             if (uris.size == 1) { pendingMedia = uris.first() to "video"; pendingBatch = emptyList() }
             else { pendingBatch = uris.map { it to "video" }; pendingMedia = null }
@@ -3795,22 +3800,31 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             pendingBatch = emptyList()
                             if (batch.isNotEmpty()) scope.launch {
                                 val albumId = if (batch.size > 1) "alb-" + System.currentTimeMillis().toString(36) + "-" + batch.size else ""
-                                var sentAny = false
+                                // Kitna bhi bada batch: sequential queue, ek
+                                // fail ho to baki rukte nahi, har ek ka
+                                // uploading bubble finally me hamesha hate.
+                                var sentCount = 0
+                                var failCount = 0
                                 for ((idx, item) in batch.withIndex()) {
                                     val (buri, btype) = item
                                     val up = UploadingMedia(mjid, buri, btype)
                                     uploading.add(up)
                                     try {
                                         val input = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(buri) }
-                                        if (input == null) { notify("can't read file") }
+                                        if (input == null) { failCount++ }
                                         else {
                                             GatewayClient.sendMediaStream(mjid, input, btype, queryName(ctx, buri) ?: "file", if (idx == 0) caption else "", albumId, batch.size)
-                                            sentAny = true
+                                            sentCount++
                                         }
-                                    } catch (e: Exception) { notify("send failed: " + e.message) }
+                                    } catch (e: Exception) { failCount++ }
                                     finally { uploading.remove(up) }
                                 }
-                                if (sentAny) { notify("sent"); runCatching { messages = GatewayClient.getMessages() } }
+                                if (sentCount > 0) runCatching { messages = GatewayClient.getMessages() }
+                                notify(when {
+                                    failCount == 0 -> "sent"
+                                    sentCount == 0 -> "send failed — try again"
+                                    else -> "$sentCount sent, $failCount failed"
+                                })
                             }
                         },
                         onSend = { text ->
@@ -8450,6 +8464,19 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                     }
                 }
                 Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    if (m.mediaType == "document") {
+                        // Asli document bubble: file naam (text me aata hai)
+                        // + tap par download/open. Image/video-as-document
+                        // parse par hi image/video ban jata hai, yaha nahi aata.
+                        Row(
+                            Modifier.clip(uiShapeFor(10)).clickable { onDownload(m) }.padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AyxIcon(Icons.Filled.Description, null, tint = textColor, modifier = Modifier.size(28.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Document — tap to download", color = textColor, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                     if (m.mediaType == "audio") {
                         if (m.mediaName != null) AudioPlayer(GatewayClient.mediaUrl(m.mediaName!!), textColor)
                         else Text("Voice message (enable Save media)", color = textColor, style = MaterialTheme.typography.bodySmall)

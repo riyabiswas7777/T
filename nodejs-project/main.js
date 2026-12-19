@@ -2952,7 +2952,15 @@ function pickMedia(node) {
   if (node.stickerMessage) return ['sticker', node.stickerMessage, 'webp']
   if (node.documentMessage) {
     const fn = node.documentMessage.fileName || ''
-    const ext = fn.includes('.') ? fn.split('.').pop() : 'bin'
+    const ext = (fn.includes('.') ? fn.split('.').pop() : 'bin').toLowerCase()
+    // Image/video sent AS DOCUMENT (official app "send as document", HD
+    // originals) must render as photo/video, not vanish into a bare
+    // [document] bubble outside the media viewer/gallery (2026-12-19:
+    // 10 JPG documents, chat me show nahi, "no media in this chat").
+    // Real documents (pdf/zip/...) stay document bubbles.
+    const mime = String(node.documentMessage.mimetype || '').toLowerCase()
+    if (mime.startsWith('image/')) return ['image', node.documentMessage, ext === 'bin' ? (mime.split('/')[1] || 'jpg') : ext]
+    if (mime.startsWith('video/')) return ['video', node.documentMessage, ext === 'bin' ? (mime.split('/')[1] || 'mp4') : ext]
     return ['document', node.documentMessage, ext]
   }
   return null
@@ -5034,8 +5042,10 @@ app.post('/sendmedia', async (req, res) => {
     if (!buf || buf.length === 0) return res.status(400).json({ ok: false, error: 'empty media' })
     const uploadId = 'up' + (++_uploadSeq) + '_' + Date.now()
     mediaUploads.set(uploadId, { state: 'pending', jid, type })
-    if (mediaUploads.size > 20) { const k = mediaUploads.keys().next().value; mediaUploads.delete(k) }
-    if (albumId && albumCount > 1) albumSessions.set(albumId, { chat: canon(jid), remaining: albumCount, expires: Date.now() + 180000 })
+    // Bade batch (kitni bhi image/video) me purane upload ka status
+    // evict na ho — app usi ko poll karke done/error janta hai.
+    if (mediaUploads.size > 500) { const k = mediaUploads.keys().next().value; mediaUploads.delete(k) }
+    if (albumId && albumCount > 1) albumSessions.set(albumId, { chat: canon(jid), remaining: albumCount, expires: Date.now() + 1800000 })
     ;(async () => {
       try {
         if (!(await ensureLive())) throw new Error('not connected — will not retry automatically')
@@ -5068,7 +5078,13 @@ app.post('/sendmedia', async (req, res) => {
         const f = /upload/i.test(String(e?.message || '')) ? lastUploadFailure() : null
         const reason = f ? ' [' + (f.reason || f.msg).slice(0, 160) + ']' : ''
         log('sendmedia bg error', uploadId, e?.message, reason)
-        mediaUploads.set(uploadId, { state: 'error', jid, type, error: (e?.message || 'send failed') + reason })
+        // Internal JS errors (e.g. "newsletter is not defined" from a
+        // broken Baileys patch) kabhi user ko mat dikhao — saaf wajah do,
+        // asal error upar log me hai.
+        const rawErr = String(e?.message || 'send failed')
+        const cleanErr = /is not defined|is not a function|Cannot read propert|undefined/.test(rawErr)
+          ? 'upload failed — try again' : rawErr
+        mediaUploads.set(uploadId, { state: 'error', jid, type, error: cleanErr + reason })
       }
     })()
     res.json({ ok: true, accepted: true, uploadId })
