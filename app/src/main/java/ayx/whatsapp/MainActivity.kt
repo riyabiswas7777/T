@@ -9968,6 +9968,186 @@ private object OneTickGuidePending {
     var pending by mutableStateOf(false)
 }
 
+/**
+ * Audience ad gate host — the ONLY place the ads website opens, and
+ * only when [startRequest] increments (a Save tap: picker Save or the
+ * Settings Save button). Toggle ON / contact select never reach here.
+ * Backend approval (or cached OFF / cooldown direct-save) calls
+ * [onSaveReady] — the caller saves the setting only then. Cancel /
+ * failure calls [onCancelled] with nothing saved, old value intact.
+ * Per-feature verification + cooldown lock live in AyxSync as before.
+ */
+@Composable
+private fun AudienceAdGateHost(
+    feature: String,
+    title: String,
+    settingName: String,
+    accentColor: Color,
+    startRequest: Int,
+    onSaveReady: () -> Unit,
+    onCancelled: () -> Unit = {},
+    onActiveChange: (Boolean) -> Unit = {},
+) {
+    val ctx = LocalContext.current
+    var gatePhase by rememberSaveable { mutableStateOf("none") } // none|waiting|verified|error
+    var gateClientKey by rememberSaveable { mutableStateOf("") }
+    var gateWatchUrl by rememberSaveable { mutableStateOf("") }
+    var gateStepsCompleted by rememberSaveable { mutableStateOf(0) }
+    var gateCurrentStep by rememberSaveable { mutableStateOf(1) }
+    var gateTotalSteps by rememberSaveable { mutableStateOf(3) }
+    var gateError by rememberSaveable { mutableStateOf("") }
+    var gateCanRetryCheck by rememberSaveable { mutableStateOf(false) }
+    var gateNotifiedClientKey by rememberSaveable { mutableStateOf("") }
+    var gateConfirmCode by rememberSaveable { mutableStateOf("") }
+    var gateNotifyBody by rememberSaveable { mutableStateOf("") }
+    var gateSkipReason by rememberSaveable { mutableStateOf("") }
+    var gatePollTick by remember { mutableStateOf(0) }
+    var handledRequest by rememberSaveable { mutableStateOf(0) }
+
+    fun closeGate() {
+        gatePhase = "none"; gateClientKey = ""; gateWatchUrl = ""
+        gateStepsCompleted = 0; gateCurrentStep = 1; gateTotalSteps = 3
+        gateError = ""; gateCanRetryCheck = false; gateConfirmCode = ""
+        gateNotifyBody = ""; gateSkipReason = ""
+    }
+    fun openGateBrowser(url: String): Boolean = try {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))); true
+    } catch (_: Exception) { false }
+
+    // Save tap: INSTANT, synchronous, no network before ACTION_VIEW.
+    // AyxSync.audienceGateLaunch decides from prefetched/cached config:
+    // OFF / all-zero / in-cooldown = direct save, no browser, no
+    // notification. Otherwise browser opens now, polling waits for
+    // backend approval; selection/setting saves only on approval.
+    fun startSaveFlow() {
+        if (gatePhase != "none") return
+        when (val launch = AyxSync.audienceGateLaunch(ctx, feature)) {
+            is AyxSync.AudienceGateLaunch.DirectSave -> onSaveReady()
+            is AyxSync.AudienceGateLaunch.Unavailable -> {
+                gateError = "Ad verification could not start. Restart the app once and save again — your setting was not saved."
+                gateCanRetryCheck = false; gatePhase = "error"
+            }
+            is AyxSync.AudienceGateLaunch.OpenBrowser -> {
+                gateClientKey = launch.clientKey; gateWatchUrl = launch.watchUrl
+                gateConfirmCode = ""; gateNotifyBody = ""; gateSkipReason = ""
+                gateStepsCompleted = 0; gateCurrentStep = 1
+                gateTotalSteps = launch.totalSteps; gatePhase = "waiting"
+                if (!openGateBrowser(launch.watchUrl)) {
+                    gateError = "The browser did not open. Enable a browser app and try again — your setting was not saved."
+                    gateCanRetryCheck = false; gatePhase = "error"
+                }
+            }
+        }
+    }
+    LaunchedEffect(startRequest) {
+        if (startRequest > 0 && startRequest != handledRequest) {
+            handledRequest = startRequest; startSaveFlow()
+        }
+    }
+    LaunchedEffect(gatePhase) { onActiveChange(gatePhase != "none") }
+
+    // Returning from browser: check verdict immediately.
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && gatePhase == "waiting") gatePollTick += 1
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Poll backend verdict while user watches in browser. Save ONLY on
+    // approval; expiry/deadline = retry UI, nothing saved.
+    LaunchedEffect(gatePhase, gateClientKey, gatePollTick) {
+        if (gatePhase != "waiting" || gateClientKey.isEmpty()) return@LaunchedEffect
+        val deadline = System.currentTimeMillis() + 31 * 60 * 1000L
+        while (System.currentTimeMillis() < deadline) {
+            val verdict = withTimeoutOrNull(12000L) {
+                withContext(Dispatchers.IO) { AyxSync.audienceAdClientKeyVerdict(ctx, gateClientKey) }
+            }
+            if (gatePhase != "waiting") return@LaunchedEffect
+            if (verdict != null) {
+                gateStepsCompleted = verdict.stepsCompleted
+                gateCurrentStep = verdict.currentStep
+                if (verdict.totalSteps > 0) gateTotalSteps = verdict.totalSteps
+                if (verdict.completed == true) {
+                    gateConfirmCode = verdict.confirmCode ?: ""
+                    gateNotifyBody = verdict.notifyBody ?: ""
+                    gateSkipReason = verdict.skipReason ?: ""
+                    gatePhase = "verified"; return@LaunchedEffect
+                }
+                if (verdict.expired) {
+                    gateError = "The ad session expired. Save again and complete the ads — your setting was not saved."
+                    gateCanRetryCheck = false; gatePhase = "error"; return@LaunchedEffect
+                }
+            }
+            delay(2500L)
+        }
+        if (gatePhase == "waiting") {
+            gateError = "Ad verification is not complete yet. Finish the step in your browser and tap Retry check, or restart the ads."
+            gateCanRetryCheck = true; gatePhase = "error"
+        }
+    }
+
+    // Approved: "Setting unlocked" notification, then caller saves.
+    // Cooldown/disabled skip = already verified: no notification again.
+    LaunchedEffect(gatePhase, gateClientKey) {
+        if (gatePhase != "verified") return@LaunchedEffect
+        if (gateSkipReason.isEmpty() &&
+            gateNotifiedClientKey != gateClientKey &&
+            AyxSync.markAudienceAdNotified(ctx, gateConfirmCode.ifEmpty { gateClientKey })
+        ) {
+            gateNotifiedClientKey = gateClientKey
+            runCatching {
+                NotificationHelper.notifyUpdate(
+                    ctx,
+                    "ad_verified_$gateClientKey",
+                    if (gateConfirmCode.isNotEmpty()) "Setting unlocked \u2022 Code $gateConfirmCode" else "Setting unlocked",
+                    gateNotifyBody.ifBlank { "Your $settingName setting is unlocked and saved." },
+                )
+            }
+        }
+        delay(if (gateConfirmCode.isNotEmpty()) 2800L else 1400L)
+        if (gatePhase == "verified") { closeGate(); onSaveReady() }
+    }
+
+    if (gatePhase != "none") {
+        AudienceAdGateDialog(
+            title = title, accentColor = accentColor, phase = gatePhase,
+            stepsCompleted = gateStepsCompleted, currentStep = gateCurrentStep,
+            totalSteps = gateTotalSteps, error = gateError,
+            canRetryCheck = gateCanRetryCheck, confirmCode = gateConfirmCode,
+            notifyBody = gateNotifyBody,
+            onOpenBrowser = {
+                if (gateWatchUrl.isNotEmpty() && !openGateBrowser(gateWatchUrl)) {
+                    gateError = "The browser did not open. Enable a browser app and try again — your setting was not saved."
+                    gateCanRetryCheck = false; gatePhase = "error"
+                }
+            },
+            onRetryCheck = { gatePhase = "waiting" },
+            onRestart = { closeGate(); startSaveFlow() },
+            onCancel = { closeGate(); onCancelled() },
+        )
+    }
+}
+
+/** Full-width Save button shown while a gated setting change is unsaved. */
+@Composable
+private fun PendingSettingSaveButton(onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        shape = RoundedCornerShape(16.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = AYX_RED),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).height(48.dp),
+    ) { Text("Save", fontWeight = FontWeight.Bold) }
+    Text(
+        "Not saved yet — tap Save to verify and apply this setting.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+    )
+}
+
 @Composable
 private fun AudiencePickerDialog(
     title: String,
@@ -9990,6 +10170,7 @@ private fun AudiencePickerDialog(
     // to consume OneTickGuidePending exactly once).
     onGuideShown: () -> Unit = {},
     accentColor: Color = AYX_GREEN,
+    settingName: String = title,
     onDismiss: () -> Unit,
     onSave: (Boolean, List<String>) -> Unit,
 ) {
@@ -10003,101 +10184,16 @@ private fun AudiencePickerDialog(
     ) { mutableStateOf(if (initialAll) emptySet() else initialJids.toSet()) }
     val all = picked.isEmpty()
     val ctx = LocalContext.current
-    // ---- Audience save ad gate (backend audience_ads + server-verified
-    // session; see AyxSync.audienceGateLaunch). Instant open (owner
-    // order 2026-12-17): save tap opens the browser IMMEDIATELY with a
-    // locally generated client key — no network wait — the backend
-    // binds the session on page load, and this picker shows a waiting
-    // screen polling the verdict by client key. Config + cooldown are
-    // prefetched when the picker opens; cached OFF / all-zero /
-    // in-cooldown saves directly with no browser. Gate state is
-    // saveable so rotation / returning from the browser resumes the
-    // SAME client key; selection saves only on backend approval.
+    // Save tap only: increments saveRequest -> AudienceAdGateHost opens
+    // the ads website (or direct-saves in cooldown/backend OFF).
+    // Selecting contacts / opening this picker never opens ads.
     var savingDone by remember { mutableStateOf(false) }
-    // "none" | "waiting" | "verified" | "error"
-    var gatePhase by rememberSaveable { mutableStateOf("none") }
-    var gateClientKey by rememberSaveable { mutableStateOf("") }
-    var gateWatchUrl by rememberSaveable { mutableStateOf("") }
-    var gateStepsCompleted by rememberSaveable { mutableStateOf(0) }
-    var gateCurrentStep by rememberSaveable { mutableStateOf(1) }
-    var gateTotalSteps by rememberSaveable { mutableStateOf(3) }
-    var gateError by rememberSaveable { mutableStateOf("") }
-    var gateCanRetryCheck by rememberSaveable { mutableStateOf(false) }
-    var gateNotifiedClientKey by rememberSaveable { mutableStateOf("") }
-    // Secure confirmation code from the backend approval (same code
-    // shown big on the /watch/ page); empty when backend sends none.
-    var gateConfirmCode by rememberSaveable { mutableStateOf("") }
-    var gateNotifyTitle by rememberSaveable { mutableStateOf("") }
-    var gateNotifyBody by rememberSaveable { mutableStateOf("") }
-    var gateSkipReason by rememberSaveable { mutableStateOf("") }
-    var gatePollTick by remember { mutableStateOf(0) }
-
+    var saveRequest by rememberSaveable { mutableStateOf(0) }
+    var gateActive by rememberSaveable { mutableStateOf(false) }
     fun doSave() {
         if (savingDone) return
         savingDone = true
         onSave(picked.isEmpty(), picked.toList())
-    }
-
-    fun closeGate() {
-        // Abort: no save, picker + selection stay exactly as they were.
-        gatePhase = "none"
-        gateClientKey = ""
-        gateWatchUrl = ""
-        gateStepsCompleted = 0
-        gateCurrentStep = 1
-        gateTotalSteps = 3
-        gateError = ""
-        gateCanRetryCheck = false
-        gateConfirmCode = ""
-        gateNotifyTitle = ""
-        gateNotifyBody = ""
-    }
-
-    // Open the watch page in the user's external browser (plain
-    // ACTION_VIEW; no WebView, no Custom Tab). False = no browser
-    // could take it, caller lands on the retry UI with nothing saved.
-    // The URL carries the client key: never log it.
-    fun openGateBrowser(url: String): Boolean = try {
-        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        true
-    } catch (_: Exception) {
-        false
-    }
-
-    // Every save tap: INSTANT, synchronous, no network before the
-    // ACTION_VIEW intent. AyxSync.audienceGateLaunch decides from the
-    // prefetched/cached config only — direct save when cached OFF /
-    // all-zero durations / in-cooldown, otherwise the browser opens
-    // right now with a fresh client key and polling (below) waits for
-    // backend approval. If the backend then says OFF/cooldown, the
-    // page shows already-verified and polling auto-saves.
-    fun startSaveFlow() {
-        if (savingDone || gatePhase != "none") return
-        when (val launch = AyxSync.audienceGateLaunch(ctx, feature)) {
-            is AyxSync.AudienceGateLaunch.DirectSave -> doSave()
-            is AyxSync.AudienceGateLaunch.Unavailable -> {
-                gateError = "Ad verification could not start. Restart the app once and save again — your selection was not saved."
-                gateCanRetryCheck = false
-                gatePhase = "error"
-            }
-            is AyxSync.AudienceGateLaunch.OpenBrowser -> {
-                gateClientKey = launch.clientKey
-                gateWatchUrl = launch.watchUrl
-                gateConfirmCode = ""
-                gateNotifyTitle = ""
-                gateNotifyBody = ""
-                gateSkipReason = ""
-                gateStepsCompleted = 0
-                gateCurrentStep = 1
-                gateTotalSteps = launch.totalSteps
-                gatePhase = "waiting"
-                if (!openGateBrowser(launch.watchUrl)) {
-                    gateError = "The browser did not open. Enable a browser app and try again — your selection was not saved."
-                    gateCanRetryCheck = false
-                    gatePhase = "error"
-                }
-            }
-        }
     }
     var searchOpen by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -10139,99 +10235,6 @@ private fun AudiencePickerDialog(
         (query.isBlank() || chatInfoDisplayName(it).contains(query, true) ||
             it.name.contains(query, true) || it.chatName.contains(query, true) ||
             it.verifiedName.contains(query, true) || it.jid.substringBefore('@').contains(query))
-    }
-
-    // Returning from the browser (ON_RESUME) restarts the poll effect
-    // so the verdict is checked immediately, not up to 2.5s later.
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && gatePhase == "waiting") {
-                gatePollTick += 1
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
-
-    // While the user watches in the browser: poll the backend verdict
-    // (step progress for the waiting screen). Save happens ONLY on
-    // backend approval. Session expiry (30 min server-side) or the
-    // local deadline lands on the retry UI with nothing saved.
-    LaunchedEffect(gatePhase, gateClientKey, gatePollTick) {
-        if (gatePhase != "waiting" || gateClientKey.isEmpty()) return@LaunchedEffect
-        val deadline = System.currentTimeMillis() + 31 * 60 * 1000L
-        while (System.currentTimeMillis() < deadline) {
-            val verdict = withTimeoutOrNull(12000L) {
-                withContext(Dispatchers.IO) {
-                    AyxSync.audienceAdClientKeyVerdict(ctx, gateClientKey)
-                }
-            }
-            if (gatePhase != "waiting") return@LaunchedEffect
-            if (verdict != null) {
-                gateStepsCompleted = verdict.stepsCompleted
-                gateCurrentStep = verdict.currentStep
-                if (verdict.totalSteps > 0) gateTotalSteps = verdict.totalSteps
-                if (verdict.completed == true) {
-                    gateConfirmCode = verdict.confirmCode ?: ""
-                    gateNotifyTitle = verdict.notifyTitle ?: ""
-                    gateNotifyBody = verdict.notifyBody ?: ""
-                    gateSkipReason = verdict.skipReason ?: ""
-                    gatePhase = "verified"
-                    return@LaunchedEffect
-                }
-                if (verdict.expired) {
-                    gateError = "The ad session expired. Save again and complete the ads — your selection was not saved."
-                    gateCanRetryCheck = false
-                    gatePhase = "error"
-                    return@LaunchedEffect
-                }
-            }
-            delay(2500L)
-        }
-        if (gatePhase == "waiting") {
-            gateError = "Ad verification is not complete yet. Finish the step in your browser and tap Retry check, or restart the ads."
-            gateCanRetryCheck = true
-            gatePhase = "error"
-        }
-    }
-
-    // Backend approved: WhatsAyX notification + in-app confirmation,
-    // then the audience selection saves. Notification permission denied
-    // only drops the notification (notifyUpdate swallows it); the
-    // in-app confirmation and save still happen.
-    LaunchedEffect(gatePhase, gateClientKey) {
-        if (gatePhase != "verified") return@LaunchedEffect
-        // Cooldown/disabled skip = pehle se verified: dobara
-        // notification nahi (owner 2026-12-18, 3 code/notification
-        // ek hi kaam par aaye the). Asli ad-verified par bhi ek
-        // code = ek hi notification, prefs dedupe ke sath.
-        if (gateSkipReason.isEmpty() &&
-            gateNotifiedClientKey != gateClientKey &&
-            AyxSync.markAudienceAdNotified(ctx, gateConfirmCode.ifEmpty { gateClientKey })
-        ) {
-            gateNotifiedClientKey = gateClientKey
-            runCatching {
-                NotificationHelper.notifyUpdate(
-                    ctx,
-                    "ad_verified_$gateClientKey",
-                    gateNotifyTitle.ifBlank {
-                        if (gateConfirmCode.isNotEmpty()) {
-                            "Verification complete • Code $gateConfirmCode"
-                        } else {
-                            "Verification complete"
-                        }
-                    },
-                    gateNotifyBody.ifBlank {
-                        "Your ad verification is approved. Saving your $title selection."
-                    },
-                )
-            }
-        }
-        // A little longer when a code is shown, so it can be matched
-        // with the code on the ad page before the gate closes.
-        delay(if (gateConfirmCode.isNotEmpty()) 2800L else 1400L)
-        if (gatePhase == "verified") doSave()
     }
 
     ActivityContactPicker(onDismiss) {
@@ -10316,45 +10319,27 @@ private fun AudiencePickerDialog(
                     }
                 }
             }
-            FloatingActionButton(
-                onClick = { startSaveFlow() },
+            ExtendedFloatingActionButton(
+                onClick = { saveRequest++ },
+                icon = { AyxIcon(Icons.Filled.Check, "save") },
+                text = { Text("Save", fontWeight = FontWeight.Bold) },
                 containerColor = accentColor,
                 contentColor = Color.White,
                 shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp),
-            ) {
-                AyxIcon(Icons.Filled.Check, "done")
-            }
+            )
         }
     }
-    if (gatePhase != "none") {
-        AudienceAdGateDialog(
-            title = title,
-            accentColor = accentColor,
-            phase = gatePhase,
-            stepsCompleted = gateStepsCompleted,
-            currentStep = gateCurrentStep,
-            totalSteps = gateTotalSteps,
-            error = gateError,
-            canRetryCheck = gateCanRetryCheck,
-            confirmCode = gateConfirmCode,
-            notifyBody = gateNotifyBody,
-            onOpenBrowser = {
-                if (gateWatchUrl.isNotEmpty() && !openGateBrowser(gateWatchUrl)) {
-                    gateError = "The browser did not open. Enable a browser app and try again — your selection was not saved."
-                    gateCanRetryCheck = false
-                    gatePhase = "error"
-                }
-            },
-            onRetryCheck = { gatePhase = "waiting" },
-            onRestart = {
-                closeGate()
-                startSaveFlow()
-            },
-            onCancel = { closeGate() },
-        )
-    }
-    if (showGuide && gatePhase == "none") AudienceGuideDialog(
+    AudienceAdGateHost(
+        feature = feature, title = title, settingName = settingName,
+        accentColor = accentColor, startRequest = saveRequest,
+        onSaveReady = { doSave() },
+        onCancelled = {
+            Toast.makeText(ctx, "Setting not saved — tap Save to try again", Toast.LENGTH_LONG).show()
+        },
+        onActiveChange = { gateActive = it },
+    )
+    if (showGuide && !gateActive) AudienceGuideDialog(
         icon = guideIcon,
         color = guideColor,
         title = title,
@@ -10415,7 +10400,7 @@ private fun AudienceAdGateDialog(
                         Text(
                             when (phase) {
                                 "waiting" -> "Step ${currentStep.coerceIn(1, totalSteps.coerceAtLeast(1))} of ${totalSteps.coerceAtLeast(1)}"
-                                "verified" -> "Verification complete"
+                                "verified" -> "Setting unlocked"
                                 else -> "Verification incomplete"
                             },
                             style = MaterialTheme.typography.titleMedium,
@@ -10461,7 +10446,7 @@ private fun AudienceAdGateDialog(
                             Spacer(Modifier.height(6.dp))
                             Text(
                                 "The browser is open — complete ${totalSteps.coerceAtLeast(1)} step(s) there. " +
-                                    "As soon as you finish, this screen confirms automatically and your selection is saved. " +
+                                    "As soon as you finish, this screen confirms automatically and your setting is saved. " +
                                     "If you close it midway, nothing will be saved.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -10527,13 +10512,13 @@ private fun AudienceAdGateDialog(
                             }
                             Spacer(Modifier.height(16.dp))
                             Text(
-                                "Verification complete",
+                                "Setting unlocked",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                notifyBody.ifBlank { "Server approved. Saving your selection…" },
+                                notifyBody.ifBlank { "Server approved. Saving your setting…" },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -10574,7 +10559,7 @@ private fun AudienceAdGateDialog(
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                error.ifBlank { "Ad verification could not be completed. Your selection has not been saved." },
+                                error.ifBlank { "Ad verification could not be completed. Your setting has not been saved." },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -10621,19 +10606,45 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
     val cacheSize by produceState(0L, refreshTick) {
         value = withContext(Dispatchers.IO) { AppStorage.cacheSize(ctx) }
     }
+    // Gated settings (owner order): toggle ON = DRAFT only, nothing
+    // saved, no ads website. User selects contacts, taps Save (picker
+    // Save or the Save button here) -> ads gate -> verification ke
+    // baad hi setting save. Cancel/fail = purani value, saaf message.
+    // Toggle OFF (saved ON) = direct save, no ads. Draft clears once
+    // the saved settings value catches up (patch success).
+    var draftAlwaysOnline by rememberSaveable { mutableStateOf(false) }
+    var draftFreeze by rememberSaveable { mutableStateOf(false) }
+    var draftHideStatus by rememberSaveable { mutableStateOf(false) }
+    var draftOneTick by rememberSaveable { mutableStateOf(false) }
+    var saveGateFeature by rememberSaveable { mutableStateOf("") }
+    var saveGateRequest by rememberSaveable { mutableStateOf(0) }
+    LaunchedEffect(settings.alwaysOnline) { if (settings.alwaysOnline) draftAlwaysOnline = false }
+    LaunchedEffect(settings.stayOffline) { if (settings.stayOffline) draftFreeze = false }
+    LaunchedEffect(settings.hideStatusRead) { if (settings.hideStatusRead) draftHideStatus = false }
+    LaunchedEffect(settings.oneTickMode) { if (settings.oneTickMode) draftOneTick = false }
+    // Prefetch gate config/cooldown on settings open so the Save tap
+    // decision needs no network (cooldown/OFF = direct save).
+    LaunchedEffect(Unit) { launch(Dispatchers.IO) { runCatching { AyxSync.prefetchAudienceAdGate(ctx) } } }
 
     SettingsGroup("Security") {
         ActionRow(Icons.Filled.Lock, CAT_GENERAL, "Application protection", "App passcode, fingerprint and face unlock", openProtection)
     }
     SettingsGroup("Online & Privacy") {
-        SettingRow(Icons.Filled.Bolt, CAT_GENERAL, "Always online", "Keep showing online", settings.alwaysOnline) { onToggle(JSONObject().put("alwaysOnline", it)) }
+        SettingRow(Icons.Filled.Bolt, CAT_GENERAL, "Always online", "Keep showing online", settings.alwaysOnline || draftAlwaysOnline) {
+            if (it) draftAlwaysOnline = true
+            else if (draftAlwaysOnline && !settings.alwaysOnline) draftAlwaysOnline = false
+            else onToggle(JSONObject().put("alwaysOnline", false))
+        }
         // Always online audience (separate, Freeze/Single-tick jaisa):
         // kisko online show karna hai, kisko nahi. Everyone = purana
         // behaviour; selected = online sirf unhi ko dikhega.
         var showAlwaysOnlineFor by remember { mutableStateOf(false) }
+        if (settings.alwaysOnline || draftAlwaysOnline)
         ActionRow(Icons.Filled.Bolt, CAT_GENERAL, if (settings.alwaysOnlineAll) "Always online for everyone" else "Always online for ${settings.alwaysOnlineJids.size} selected", null) { showAlwaysOnlineFor = true }
+        if (draftAlwaysOnline && !settings.alwaysOnline) PendingSettingSaveButton { saveGateFeature = "always_online"; saveGateRequest++ }
         if (showAlwaysOnlineFor) AudiencePickerDialog(
             title = "Always online for",
+            settingName = "Always online",
             accentColor = AYX_RED,
             allLabel = "Everyone",
             guideKey = "always_online",
@@ -10650,20 +10661,22 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             onDismiss = { showAlwaysOnlineFor = false },
             onSave = { all, jids ->
                 showAlwaysOnlineFor = false
-                onToggle(JSONObject().put("alwaysOnlineAll", all).put("alwaysOnlineJids", org.json.JSONArray(jids)))
+                onToggle(JSONObject().put("alwaysOnline", true).put("alwaysOnlineAll", all).put("alwaysOnlineJids", org.json.JSONArray(jids)))
             },
         )
         var showFreezeGuide by remember { mutableStateOf(false) }
-        SettingRow(Icons.Filled.CloudOff, Color(0xFFFF7EB6), "Freeze last seen", "Your last seen stays frozen and you never show online — everyone's last seen still shows to you", settings.stayOffline) {
-            onToggle(JSONObject().put("stayOffline", it))
-            if (it) showFreezeGuide = true
+        SettingRow(Icons.Filled.CloudOff, Color(0xFFFF7EB6), "Freeze last seen", "Your last seen stays frozen and you never show online — everyone's last seen still shows to you", settings.stayOffline || draftFreeze) {
+            if (it) { draftFreeze = true; showFreezeGuide = true }
+            else if (draftFreeze && !settings.stayOffline) draftFreeze = false
+            else onToggle(JSONObject().put("stayOffline", false))
         }
         if (showFreezeGuide) FreezeLastSeenGuideDialog { showFreezeGuide = false }
-        if (settings.stayOffline) {
+        if (settings.stayOffline || draftFreeze) {
             var showFreezeFor by remember { mutableStateOf(false) }
             ActionRow(Icons.Filled.CloudOff, Color(0xFFFF7EB6), if (settings.freezeAll) "Freeze for everyone" else "Freeze for ${settings.freezeJids.size} selected", null) { showFreezeFor = true }
             if (showFreezeFor) AudiencePickerDialog(
                 title = "Freeze for",
+                settingName = "Freeze last seen",
                 accentColor = AYX_RED,
                 allLabel = "Everyone",
                 guideKey = "freeze",
@@ -10680,17 +10693,23 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
                 onDismiss = { showFreezeFor = false },
                 onSave = { all, jids ->
                     showFreezeFor = false
-                    onToggle(JSONObject().put("freezeAll", all).put("freezeJids", org.json.JSONArray(jids)))
+                    onToggle(JSONObject().put("stayOffline", true).put("freezeAll", all).put("freezeJids", org.json.JSONArray(jids)))
                 },
             )
         }
+        if (draftFreeze && !settings.stayOffline) PendingSettingSaveButton { saveGateFeature = "freeze"; saveGateRequest++ }
         SettingRow(Icons.Filled.Bolt, Color(0xFF4DD0C4), "Human-like presence", "For each AI reply: read it, come online + type, reply, then go back offline", settings.aiPresenceFlow) { onToggle(JSONObject().put("aiPresenceFlow", it)) }
-        SettingRow(Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), "Hide status view", "Don't show senders you saw their status", settings.hideStatusRead) { onToggle(JSONObject().put("hideStatusRead", it)) }
-        if (settings.hideStatusRead) {
+        SettingRow(Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), "Hide status view", "Don't show senders you saw their status", settings.hideStatusRead || draftHideStatus) {
+            if (it) draftHideStatus = true
+            else if (draftHideStatus && !settings.hideStatusRead) draftHideStatus = false
+            else onToggle(JSONObject().put("hideStatusRead", false))
+        }
+        if (settings.hideStatusRead || draftHideStatus) {
             var showHideStatusFor by remember { mutableStateOf(false) }
             ActionRow(Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), if (settings.hideStatusAll) "Hide status for everyone" else "Hide status for ${settings.hideStatusJids.size} selected", null) { showHideStatusFor = true }
             if (showHideStatusFor) AudiencePickerDialog(
                 title = "Hide status for",
+                settingName = "Hide status view",
                 accentColor = AYX_RED,
                 allLabel = "Everyone",
                 guideKey = "hide_status",
@@ -10707,10 +10726,11 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
                 onDismiss = { showHideStatusFor = false },
                 onSave = { all, jids ->
                     showHideStatusFor = false
-                    onToggle(JSONObject().put("hideStatusAll", all).put("hideStatusJids", org.json.JSONArray(jids)))
+                    onToggle(JSONObject().put("hideStatusRead", true).put("hideStatusAll", all).put("hideStatusJids", org.json.JSONArray(jids)))
                 },
             )
         }
+        if (draftHideStatus && !settings.hideStatusRead) PendingSettingSaveButton { saveGateFeature = "hide_status"; saveGateRequest++ }
         // Single tick mode: gateway stops every delivered/read receipt (even
         // after opening/replying); my own outgoing ticks stay normal.
         LaunchedEffect(settings.oneTickMode) { ChatStyle.setOneTickMode(settings.oneTickMode) }
@@ -10720,15 +10740,19 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         // Pending flag process-level hai (OneTickGuidePending) — purana
         // remember flag Settings recompose/dispose par kho jata tha aur
         // dialog kabhi show hi nahi hota tha.
-        SettingRow(Icons.Filled.Done, Color(0xFF4DD0C4), "Single tick mode", "Everyone sees only one tick — no delivered or read ticks, even after you reply. You stay online as normal", settings.oneTickMode) {
-            ChatStyle.setOneTickMode(it); onToggle(JSONObject().put("oneTickMode", it))
-            OneTickGuidePending.pending = it
+        SettingRow(Icons.Filled.Done, Color(0xFF4DD0C4), "Single tick mode", "Everyone sees only one tick — no delivered or read ticks, even after you reply. You stay online as normal", settings.oneTickMode || draftOneTick) {
+            // Draft only on ON: ChatStyle/gateway change after Save +
+            // verification (LaunchedEffect on settings.oneTickMode).
+            if (it) { draftOneTick = true; OneTickGuidePending.pending = true }
+            else if (draftOneTick && !settings.oneTickMode) { draftOneTick = false; OneTickGuidePending.pending = false }
+            else { OneTickGuidePending.pending = false; onToggle(JSONObject().put("oneTickMode", false)) }
         }
-        if (settings.oneTickMode) {
+        if (settings.oneTickMode || draftOneTick) {
             var showOneTickFor by remember { mutableStateOf(false) }
             ActionRow(Icons.Filled.Done, Color(0xFF4DD0C4), if (settings.oneTickAll) "Single tick for everyone" else "Single tick for ${settings.oneTickJids.size} selected", null) { showOneTickFor = true }
             if (showOneTickFor) AudiencePickerDialog(
                 title = "Single tick for",
+                settingName = "Single tick",
                 accentColor = AYX_RED,
                 allLabel = "Everyone",
                 guideKey = "single_tick",
@@ -10750,10 +10774,45 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
                 onDismiss = { showOneTickFor = false },
                 onSave = { all, jids ->
                     showOneTickFor = false
-                    onToggle(JSONObject().put("oneTickAll", all).put("oneTickJids", org.json.JSONArray(jids)))
+                    onToggle(JSONObject().put("oneTickMode", true).put("oneTickAll", all).put("oneTickJids", org.json.JSONArray(jids)))
                 },
             )
         }
+        if (draftOneTick && !settings.oneTickMode) PendingSettingSaveButton { saveGateFeature = "single_tick"; saveGateRequest++ }
+        // Settings Save button gate: ads website khulti hai sirf yaha
+        // (Save tap) ya picker Save par — toggle/select par kabhi nahi.
+        if (saveGateFeature.isNotEmpty()) AudienceAdGateHost(
+            feature = saveGateFeature,
+            title = when (saveGateFeature) {
+                "always_online" -> "Always online for"
+                "freeze" -> "Freeze for"
+                "hide_status" -> "Hide status for"
+                else -> "Single tick for"
+            },
+            settingName = when (saveGateFeature) {
+                "always_online" -> "Always online"
+                "freeze" -> "Freeze last seen"
+                "hide_status" -> "Hide status view"
+                else -> "Single tick"
+            },
+            accentColor = AYX_RED,
+            startRequest = saveGateRequest,
+            onSaveReady = {
+                // Verification complete / cooldown / backend OFF:
+                // ab asal setting + current audience save hoti hai.
+                when (saveGateFeature) {
+                    "always_online" -> onToggle(JSONObject().put("alwaysOnline", true).put("alwaysOnlineAll", settings.alwaysOnlineAll).put("alwaysOnlineJids", org.json.JSONArray(settings.alwaysOnlineJids)))
+                    "freeze" -> onToggle(JSONObject().put("stayOffline", true).put("freezeAll", settings.freezeAll).put("freezeJids", org.json.JSONArray(settings.freezeJids)))
+                    "hide_status" -> onToggle(JSONObject().put("hideStatusRead", true).put("hideStatusAll", settings.hideStatusAll).put("hideStatusJids", org.json.JSONArray(settings.hideStatusJids)))
+                    else -> onToggle(JSONObject().put("oneTickMode", true).put("oneTickAll", settings.oneTickAll).put("oneTickJids", org.json.JSONArray(settings.oneTickJids)))
+                }
+                saveGateFeature = ""
+            },
+            onCancelled = {
+                saveGateFeature = ""
+                Toast.makeText(ctx, "Setting not saved — tap Save to try again", Toast.LENGTH_LONG).show()
+            },
+        )
     }
     SettingsGroup("Messages & Media") {
         SettingRow(Icons.Filled.DoneAll, CAT_WALLPAPER, "Auto-read messages", "Mark incoming chats as read", settings.autoRead) { onToggle(JSONObject().put("autoRead", it)) }
