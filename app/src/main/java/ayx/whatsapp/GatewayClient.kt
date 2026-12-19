@@ -1223,6 +1223,10 @@ object GatewayClient {
         /** v8.57: WhatsApp verified business name (business accounts) —
          *  shown when no saved contact name exists, before pushname. */
         val verifiedName: String = "",
+        /** Community announcement group (Baileys isCommunity). */
+        val isCommunity: Boolean = false,
+        /** Parent community jid jab ye group kisi community ke andar hai. */
+        val linkedParent: String = "",
     )
 
     suspend fun getChats(): List<ChatInfo> = withContext(Dispatchers.IO) {
@@ -1244,6 +1248,8 @@ object GatewayClient {
                 o.optBoolean("archived", false), o.optBoolean("muted", false),
                 o.optInt("unreadCount", 0),
                 o.optString("verifiedName"),
+                o.optBoolean("isCommunity", false),
+                o.optString("linkedParent"),
             )
         }
 
@@ -1823,5 +1829,6 @@ internal fun GatewayClient.ChatInfo.toJson(): JSONObject {
     o.put("lastMediaType", lastMediaType)
     o.put("archived", archived); o.put("muted", muted); o.put("unreadCount", unreadCount)
     o.put("verifiedName", verifiedName)
+    o.put("isCommunity", isCommunity); o.put("linkedParent", linkedParent)
     return o
 }

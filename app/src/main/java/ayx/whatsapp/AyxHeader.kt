@@ -30,6 +30,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DonutLarge
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.MaterialTheme
@@ -166,6 +168,20 @@ object AyxNaviSettings {
     // Independent Navigation Bar Blur strength.
     val blurDp = ChatStyle.navigationBlurDp
     val scrollMotion = mutableStateOf(true)    // gentle shrink + motion blur while scrolling
+    // Group / Community alag tab (Appearance toggle, default OFF —
+    // jab tak ON na karo navigation bar me show nahi hoga).
+    val showGroupTab = mutableStateOf(false)
+    val showCommunityTab = mutableStateOf(false)
+
+    /** Navigation tabs order: Home, [Group], [Community], Status, Settings. */
+    fun tabs(): List<String> = buildList {
+        add("home")
+        if (showGroupTab.value) add("group")
+        if (showCommunityTab.value) add("community")
+        add("status")
+        add("settings")
+    }
+    fun tabIndex(kind: String): Int = tabs().indexOf(kind).coerceAtLeast(0)
 
     val styles: List<Pair<String, String>> = listOf(
         "new" to "New (Default)",
@@ -181,6 +197,8 @@ object AyxNaviSettings {
         prefs = ctx.getSharedPreferences("ayxnavi", Context.MODE_PRIVATE)
         naviStyle.value = "new" // Classic navigation removed ?: "new"
         scrollMotion.value = prefs!!.getBoolean("scrollMotion", true)
+        showGroupTab.value = prefs!!.getBoolean("showGroupTab", false)
+        showCommunityTab.value = prefs!!.getBoolean("showCommunityTab", false)
     }
 
     fun setStyle(s: String) {
@@ -190,6 +208,16 @@ object AyxNaviSettings {
     }
 
     fun setBlurDp(dp: Int) = ChatStyle.setNavigationBlurDp(dp)
+
+    fun setShowGroupTab(on: Boolean) {
+        showGroupTab.value = on
+        prefs?.edit()?.putBoolean("showGroupTab", on)?.apply()
+    }
+
+    fun setShowCommunityTab(on: Boolean) {
+        showCommunityTab.value = on
+        prefs?.edit()?.putBoolean("showCommunityTab", on)?.apply()
+    }
 
     fun setScrollMotion(on: Boolean) {
         scrollMotion.value = on
@@ -1049,14 +1077,16 @@ fun AyxFloatingNaviBar(
     // phase, so a swipe moves the Navi in the same frame — no settled-page
     // wait and no second spring chasing the pager. Settings previews have
     // no pager, so they keep a spring between selected tabs.
+    val navTabs = AyxNaviSettings.tabs()
+    val lastTab = (navTabs.size - 1).coerceAtLeast(0)
     val fallbackPositionState = animateFloatAsState(
-        targetValue = selectedTab.coerceIn(0, 2).toFloat(),
+        targetValue = selectedTab.coerceIn(0, lastTab).toFloat(),
         animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium),
         label = "naviPillSlide",
     )
     val positionState: State<Float> = pagerPositionState ?: fallbackPositionState
-    val nearestTab by remember(positionState) {
-        derivedStateOf { positionState.value.roundToInt().coerceIn(0, 2) }
+    val nearestTab by remember(positionState, lastTab) {
+        derivedStateOf { positionState.value.roundToInt().coerceIn(0, lastTab) }
     }
 
     if (navStyle == "new") {
@@ -1077,9 +1107,10 @@ fun AyxFloatingNaviBar(
                     capsuleShape,
                 ),
         ) {
+            val tabW = if (navTabs.size <= 3) 76.dp else 68.dp
             Box(
                 Modifier
-                    .width(242.dp)
+                    .width(tabW * navTabs.size + 14.dp)
                     .height(62.dp)
                     .padding(horizontal = 7.dp, vertical = 6.dp),
             ) {
@@ -1087,110 +1118,62 @@ fun AyxFloatingNaviBar(
                     Modifier
                         .offset {
                             IntOffset(
-                                x = (positionState.value.coerceIn(0f, 2f) * 76.dp.toPx()).roundToInt(),
+                                x = (positionState.value.coerceIn(0f, lastTab.toFloat()) * tabW.toPx()).roundToInt(),
                                 y = 0,
                             )
                         }
-                        .width(76.dp)
+                        .width(tabW)
                         .fillMaxHeight()
                         .clip(RoundedCornerShape(25.dp))
                         .background(selC.copy(alpha = 0.18f))
                         .border(1.dp, selC.copy(alpha = 0.30f), RoundedCornerShape(25.dp)),
                 )
                 Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(
-                        Modifier
-                            .width(76.dp)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(25.dp))
-                            .ayxPressClick(pressedScale = 0.96f, onClick = { onSelectPage(0) }),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        AyxIcon(
-                            Icons.Filled.Home,
-                            "Home",
-                            tint = if (activeIdx == 0) selC else dimC,
-                            modifier = Modifier.size(21.dp).graphicsLayer {
-                                val proximity = (1f - abs(positionState.value - 0f)).coerceIn(0f, 1f)
-                                val s = 0.96f + 0.12f * proximity
-                                scaleX = s
-                                scaleY = s
-                            },
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            "Home",
-                            color = if (activeIdx == 0) selC else dimC,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (activeIdx == 0) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                    }
-                    Column(
-                        Modifier
-                            .width(76.dp)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(25.dp))
-                            .ayxPressClick(
-                                pressedScale = 0.96f,
-                                onClick = { onSelectPage(1) },
-                                onLongClick = {
-                                    navHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onStatusLongPress()
+                    navTabs.forEachIndexed { idx, kind ->
+                        val label = when (kind) {
+                            "group" -> "Group"; "community" -> "Community"
+                            "status" -> "Status"; "settings" -> "Settings"; else -> "Home"
+                        }
+                        val icon = when (kind) {
+                            "group" -> Icons.Filled.Group; "community" -> Icons.Filled.Groups
+                            "status" -> Icons.Filled.DonutLarge; "settings" -> Icons.Filled.Settings
+                            else -> Icons.Filled.Home
+                        }
+                        Column(
+                            Modifier
+                                .width(tabW)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(25.dp))
+                                .ayxPressClick(
+                                    pressedScale = 0.96f,
+                                    onClick = { if (kind == "settings") onOpenSettings() else onSelectPage(idx) },
+                                    onLongClick = if (kind == "status") {
+                                        { navHaptics.performHapticFeedback(HapticFeedbackType.LongPress); onStatusLongPress() }
+                                    } else null,
+                                ),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
+                        ) {
+                            AyxIcon(
+                                icon,
+                                label,
+                                tint = if (activeIdx == idx) selC else dimC,
+                                modifier = Modifier.size(21.dp).graphicsLayer {
+                                    val proximity = (1f - abs(positionState.value - idx)).coerceIn(0f, 1f)
+                                    val sc = 0.96f + 0.12f * proximity
+                                    scaleX = sc
+                                    scaleY = sc
                                 },
-                            ),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        AyxIcon(
-                            Icons.Filled.DonutLarge,
-                            "Status",
-                            tint = if (activeIdx == 1) selC else dimC,
-                            modifier = Modifier.size(21.dp).graphicsLayer {
-                                val proximity = (1f - abs(positionState.value - 1f)).coerceIn(0f, 1f)
-                                val s = 0.96f + 0.12f * proximity
-                                scaleX = s
-                                scaleY = s
-                            },
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            "Status",
-                            color = if (activeIdx == 1) selC else dimC,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (activeIdx == 1) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                        )
-                    }
-                    Column(
-                        Modifier
-                            .width(76.dp)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(25.dp))
-                            .ayxPressClick(pressedScale = 0.96f, onClick = onOpenSettings),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center,
-                    ) {
-                        AyxIcon(
-                            Icons.Filled.Settings,
-                            "Settings",
-                            tint = if (activeIdx == 2) selC else dimC,
-                            modifier = Modifier.size(21.dp).graphicsLayer {
-                                val proximity = (1f - abs(positionState.value - 2f)).coerceIn(0f, 1f)
-                                val s = 0.96f + 0.12f * proximity
-                                scaleX = s
-                                scaleY = s
-                            },
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            "Settings",
-                            color = if (activeIdx == 2) selC else dimC,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (activeIdx == 2) FontWeight.Bold else FontWeight.Medium,
-                            maxLines = 1,
-                        )
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                label,
+                                color = if (activeIdx == idx) selC else dimC,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (activeIdx == idx) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }

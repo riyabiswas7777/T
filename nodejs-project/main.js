@@ -1017,8 +1017,11 @@ async function fetchAllGroupChats() {
       const row = chatMap.get(jid)
       const subject = String(g.subject || '').trim()
       if (!row) made++
-      if (!row || (subject && row.name !== subject)) {
-        touchChat(jid, { ...(subject ? { name: subject, chatName: subject } : {}) })
+      // Community pehchan Baileys metadata se: isCommunity = community
+      // announcement group, linkedParent = community ke andar wala group.
+      const comm = { isCommunity: !!(g.isCommunity || g.isCommunityAnnounce), linkedParent: g.linkedParent ? canon(g.linkedParent) : '' }
+      if (!row || (subject && row.name !== subject) || row.isCommunity !== comm.isCommunity || (row.linkedParent || '') !== comm.linkedParent) {
+        touchChat(jid, { ...(subject ? { name: subject, chatName: subject } : {}), ...comm })
       }
     }
     _groupFetchDiag = { ok: true, groups: Object.keys(groups || {}).length, made, at: Date.now() }
@@ -1276,6 +1279,7 @@ async function fetchGroupSubject(jid) {
       const meta = await sock.groupMetadata(jid)
       const subject = (meta && meta.subject) || ''
       const participants = (meta && Array.isArray(meta.participants)) ? meta.participants.length : 0
+      touchChat(jid, { isCommunity: !!(meta && (meta.isCommunity || meta.isCommunityAnnounce)), linkedParent: meta && meta.linkedParent ? canon(meta.linkedParent) : '' })
       if (subject) {
         groupSubjects[jid] = { subject, participants, ts: Date.now() }
         saveGroupSubjectsDebounced()

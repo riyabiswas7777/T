@@ -163,7 +163,10 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.DonutLarge
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Block
@@ -2239,6 +2242,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // an attachment staged in one chat must NEVER follow you into another chat → drop it whenever the open chat changes
     LaunchedEffect(openChat) { pendingMedia = null; sendViewOnce = false; pendingBatch = emptyList() }
     var chatsPage by remember { mutableStateOf(0) }
+    // Group/Community tab ON/OFF (Appearance) se page index badalta hai:
+    // Home, [Group], [Community], Status, Settings.
+    val navTabs = AyxNaviSettings.tabs()
+    val statusPageIdx = navTabs.indexOf("status").coerceAtLeast(0)
+    val settingsPageIdx = navTabs.indexOf("settings").coerceAtLeast(0)
     // Continuous pager position for the floating Navi. ChatsWithStatus
     // writes currentPage + offsetFraction here; the Navi reads it only in
     // layout/draw phase, so swipe tracking does not recompose the app.
@@ -2255,19 +2263,19 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // swiping back to Status (the recorded delay). Crossing halfway in
     // either direction flips this immediately; derivedStateOf still
     // recomposes only on the crossing, never per swipe frame.
-    val settingsApproaching by remember {
+    val settingsApproaching by remember(settingsPageIdx) {
         derivedStateOf {
             AyxNaviSettings.naviStyle.value == "new" &&
-                homePagerPosition.floatValue >= 1.5f
+                homePagerPosition.floatValue >= settingsPageIdx - 0.5f
         }
     }
     var preSettingsTab by remember { mutableStateOf(0) }
     val activeNaviStyle = AyxNaviSettings.naviStyle.value
-    LaunchedEffect(activeNaviStyle) {
-        if (activeNaviStyle != "new" && chatsPage > 1) chatsPage = preSettingsTab.coerceIn(0, 1)
+    LaunchedEffect(activeNaviStyle, settingsPageIdx) {
+        if (chatsPage > settingsPageIdx) chatsPage = settingsPageIdx
     }
-    LaunchedEffect(chatsPage) {
-        if (chatsPage in 0..1) preSettingsTab = chatsPage
+    LaunchedEffect(chatsPage, settingsPageIdx) {
+        if (chatsPage < settingsPageIdx) preSettingsTab = chatsPage
     }
     var lastStatusesFetchAt by remember { mutableStateOf(0L) }
     // Offscreen Status page composes only after history sync settles (or the
@@ -2457,22 +2465,24 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     }
 
     var wallpaper by remember { mutableStateOf<ImageBitmap?>(null) }
-    // OpenMultipleDocuments: koi cap nahi — PickMultipleVisualMedia(999) system
-    // limit (MediaStore.getPickImagesMaxLimit) se zyada tha, crash hua 19 Dec.
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
-        if (openChat != null && uris.isNotEmpty()) {
-            // Mixed picks allowed: classify each item by its real mime type.
-            val typed = uris.map { u -> u to if ((ctx.contentResolver.getType(u) ?: "").startsWith("video")) "video" else "image" }
-            if (typed.size == 1) { pendingMedia = typed.first(); pendingBatch = emptyList() }
-            else { pendingBatch = typed; pendingMedia = null }
-        }
+    // Google photo picker wapas (user order) — maxItems system limit ke
+    // andar hi rakho: PickMultipleVisualMedia(999) limit se zyada tha,
+    // 19 Dec crash hua tha. Unlimited ke liye folder wala rasta alag hai.
+    val googlePickLimit = remember {
+        if (android.os.Build.VERSION.SDK_INT >= 33)
+            runCatching { MediaStore.getPickImagesMaxLimit() }.getOrDefault(50).coerceIn(2, 100)
+        else 50
     }
-    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> ->
-        if (openChat != null && uris.isNotEmpty()) {
-            if (uris.size == 1) { pendingMedia = uris.first() to "video"; pendingBatch = emptyList() }
-            else { pendingBatch = uris.map { it to "video" }; pendingMedia = null }
-        }
+    fun stagePicked(uris: List<Uri>, forceVideo: Boolean = false) {
+        if (openChat == null || uris.isEmpty()) return
+        val typed = uris.map { u -> u to if (forceVideo || (ctx.contentResolver.getType(u) ?: "").startsWith("video")) "video" else "image" }
+        if (typed.size == 1) { pendingMedia = typed.first(); pendingBatch = emptyList() }
+        else { pendingBatch = typed; pendingMedia = null }
     }
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(googlePickLimit)) { uris: List<Uri> -> stagePicked(uris) }
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(googlePickLimit)) { uris: List<Uri> -> stagePicked(uris, forceVideo = true) }
+    // Folder se unlimited photo/video (OpenMultipleDocuments, koi cap nahi).
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> -> stagePicked(uris) }
     fun loadWallpaper() {
         // Decode on IO: this used to decode a 1440px JPEG on the MAIN
         // thread inside LaunchedEffect at first composition — a tens-of-ms
@@ -3063,7 +3073,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     // there; from Home, at most every 20s during sync and
                     // every 10s after. Fetching + merging + persisting the
                     // full status list every second was pure startup load.
-                    val statusFetchDue = status.registered && (chatsPage == 1 ||
+                    val statusFetchDue = status.registered && (chatsPage == statusPageIdx ||
                         System.currentTimeMillis() - lastStatusFetchAt >= if (ayxBootQuiet()) 20_000L else 10_000L)
                     if (statusFetchDue) lastStatusFetchAt = System.currentTimeMillis()
                     val statusesDeferred = if (statusFetchDue) async(Dispatchers.IO) { runCatching { GatewayClient.getStatuses() }.getOrNull() } else null
@@ -3183,7 +3193,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     }
     LaunchedEffect(toast) { if (toast != null) { delay(2500); toast = null } }
 
-    BackHandler(enabled = mediaViewer != null || infoChat != null || openChat != null || storyView != null || screen == "settings" || screen == "newchat" || screen == "profile" || screen == "ayxupdates" || (screen == "chats" && chatsPage == 2 && AyxNaviSettings.naviStyle.value == "new")) {
+    BackHandler(enabled = mediaViewer != null || infoChat != null || openChat != null || storyView != null || screen == "settings" || screen == "newchat" || screen == "profile" || screen == "ayxupdates" || (screen == "chats" && chatsPage == settingsPageIdx && AyxNaviSettings.naviStyle.value == "new")) {
         when {
             mediaViewer != null -> mediaViewer = null
             infoChat != null -> infoChat = null
@@ -3194,15 +3204,15 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 val parent = settingsParent(settingsPage)
                 if (parent == "home" && AyxNaviSettings.naviStyle.value == "new") {
                     settingsPage = "home"
-                    chatsPage = 2
-                    homePagerPosition.floatValue = 2f
+                    chatsPage = settingsPageIdx
+                    homePagerPosition.floatValue = settingsPageIdx.toFloat()
                     screen = "chats"
                 } else {
                     settingsPage = parent
                 }
             }
-            screen == "chats" && chatsPage == 2 && AyxNaviSettings.naviStyle.value == "new" -> {
-                chatsPage = preSettingsTab.coerceIn(0, 1)
+            screen == "chats" && chatsPage == settingsPageIdx && AyxNaviSettings.naviStyle.value == "new" -> {
+                chatsPage = preSettingsTab.coerceIn(0, statusPageIdx)
             }
             else -> screen = "chats"
         }
@@ -3674,7 +3684,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             runCatching { GatewayClient.getGroupName(c) }
         }
     }
-    val inSettingsTab = screen == "settings" || (screen == "chats" && AyxNaviSettings.naviStyle.value == "new" && chatsPage == 2)
+    val inSettingsTab = screen == "settings" || (screen == "chats" && AyxNaviSettings.naviStyle.value == "new" && chatsPage == settingsPageIdx)
     val homeTitle = when {
         screen == "ayxupdates" -> "AyX Announcements"
         !isSessionActive && !status.hasQr && !status.needRelogin -> "Connecting…"
@@ -3913,8 +3923,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             }
                         },
                         onAttach = { picker.launch("*/*") },
-                        onPickChatPhoto = { photoPicker.launch(arrayOf("image/*", "video/*")) },
-                        onPickChatVideo = { videoPicker.launch(arrayOf("video/*")) },
+                        onPickChatPhoto = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                        onPickChatVideo = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                        onPickChatFolder = { folderPicker.launch(arrayOf("image/*", "video/*")) },
                         onCamera = { openCamera() },
                         onReplySend = { text, qid, qtext ->
                             val ts = System.currentTimeMillis()
@@ -4011,7 +4022,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             isSessionActive && openChat == null && screen == "chats" &&
                 AyxNaviSettings.scrollMotion.value && !LookFeelStore.disableAnimations.value &&
                 ((chatsPage == 0 && homeChatListState.isScrollInProgress) ||
-                 (chatsPage == 1 && homeStatusListState.isScrollInProgress))
+                 (chatsPage == statusPageIdx && homeStatusListState.isScrollInProgress))
         }
     }
     val scrollCompactState = animateFloatAsState(
@@ -4048,7 +4059,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     }.then(if (openChat != null) Modifier.clearAndSetSemantics {} else Modifier),
                 ) {
                     AnimatedVisibility(
-                        visible = chatsPage == 1,
+                        visible = chatsPage == statusPageIdx,
                         enter = fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.72f) + slideInVertically(tween(200)) { it / 2 },
                         exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.72f) + slideOutVertically(tween(140)) { it / 2 },
                     ) {
@@ -4062,15 +4073,15 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     AyxDockFab(
                         onClick = {
                             ensureContacts()
-                            if (chatsPage == 1) statusPickerOpen = true
+                            if (chatsPage == statusPageIdx) statusPickerOpen = true
                             else screen = "newchat"
                         },
-                        contentDescription = if (chatsPage == 1) "Add status" else "New chat",
-                        accentTint = chatsPage == 1,
+                        contentDescription = if (chatsPage == statusPageIdx) "Add status" else "New chat",
+                        accentTint = chatsPage == statusPageIdx,
                     ) {
                         AyxIcon(
                             Icons.Filled.Add,
-                            if (chatsPage == 1) "add status" else "new chat",
+                            if (chatsPage == statusPageIdx) "add status" else "new chat",
                             modifier = Modifier.size(27.dp),
                         )
                     }
@@ -4164,7 +4175,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             // Start from wherever the pager actually is, then
                             // finish together with the screen transition.
                             settingsAnim.snapTo(
-                                (homePagerPosition.floatValue - 1f).coerceIn(0f, 1f),
+                                (homePagerPosition.floatValue - (settingsPageIdx - 1)).coerceIn(0f, 1f),
                             )
                         }
                         settingsAnim.animateTo(
@@ -4195,12 +4206,12 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             // pager par return wala path miss tha. Swipe ke time
             // (homePagerScrolling) finger tracking as-is rehta hai.
             val committedSettings = screen == "settings" ||
-                (screen == "chats" && chatsPage == 2 && !homePagerScrolling)
+                (screen == "chats" && chatsPage == settingsPageIdx && !homePagerScrolling)
             val settingsProgress: () -> Float = {
                 when {
                     committedSettings -> 1f
                     pagerSettingsMode ->
-                        (homePagerPosition.floatValue - 1f).coerceIn(0f, 1f)
+                        (homePagerPosition.floatValue - (settingsPageIdx - 1)).coerceIn(0f, 1f)
                     else -> settingsAnim.value
                 }
             }
@@ -4240,7 +4251,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             }
             val headerCompactActive by remember {
                 derivedStateOf {
-                    screen == "chats" && chatsPage < 2 && scrollCompactState.value > 0.001f
+                    screen == "chats" && chatsPage < settingsPageIdx && scrollCompactState.value > 0.001f
                 }
             }
             Box(
@@ -4333,14 +4344,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                             val parent = settingsParent(settingsPage)
                                             if (parent == "home" && AyxNaviSettings.naviStyle.value == "new") {
                                                 settingsPage = "home"
-                                                chatsPage = 2
-                                                homePagerPosition.floatValue = 2f
+                                                chatsPage = settingsPageIdx
+                                                homePagerPosition.floatValue = settingsPageIdx.toFloat()
                                                 screen = "chats"
                                             } else {
                                                 settingsPage = parent
                                             }
-                                        } else if (screen == "chats" && (chatsPage == 2 || settingsApproaching)) {
-                                            chatsPage = preSettingsTab.coerceIn(0, 1)
+                                        } else if (screen == "chats" && (chatsPage == settingsPageIdx || settingsApproaching)) {
+                                            chatsPage = preSettingsTab.coerceIn(0, statusPageIdx)
                                         } else {
                                             screen = "chats"
                                         }
@@ -4370,7 +4381,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         // ONLY on double-tap. So: long press = per-chat
                         // reveal only, double tap = broadcast only.
                         onDoubleClick = {
-                            if (chatsPage == 1) {
+                            if (chatsPage == statusPageIdx) {
                                 if (StatusFlags.reveal) StatusFlags.reveal = false
                                 else {
                                     val km = ctx.getSystemService(KeyguardManager::class.java)
@@ -4429,7 +4440,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                                         AyxIcon(Icons.Filled.Search, "search", tint = MaterialTheme.colorScheme.onSurface)
                                                         Spacer(Modifier.width(10.dp))
                                                         Box(Modifier.weight(1f)) {
-                                                            if (searchQuery.isEmpty()) Text(if (chatsPage == 1) "Search status" else "Search chats", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                                            if (searchQuery.isEmpty()) Text(if (chatsPage == statusPageIdx) "Search status" else "Search chats", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                                             inner()
                                                         }
                                                     }
@@ -4648,7 +4659,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         interactionSource = remember { MutableInteractionSource() }, indication = null,
                         onClick = {},
                         onDoubleClick = {
-                            if (chatsPage == 1) {
+                            if (chatsPage == statusPageIdx) {
                                 if (StatusFlags.reveal) StatusFlags.reveal = false
                                 else {
                                     val km = ctx.getSystemService(KeyguardManager::class.java)
@@ -4674,14 +4685,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 val parent = settingsParent(settingsPage)
                                 if (parent == "home" && AyxNaviSettings.naviStyle.value == "new") {
                                     settingsPage = "home"
-                                    chatsPage = 2
-                                    homePagerPosition.floatValue = 2f
+                                    chatsPage = settingsPageIdx
+                                    homePagerPosition.floatValue = settingsPageIdx.toFloat()
                                     screen = "chats"
                                 } else {
                                     settingsPage = parent
                                 }
-                            } else if (screen == "chats" && (chatsPage == 2 || settingsApproaching)) {
-                                chatsPage = preSettingsTab.coerceIn(0, 1)
+                            } else if (screen == "chats" && (chatsPage == settingsPageIdx || settingsApproaching)) {
+                                chatsPage = preSettingsTab.coerceIn(0, statusPageIdx)
                             } else {
                                 screen = "chats"
                             }
@@ -5171,11 +5182,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 CompositionLocalProvider(LocalAyxChromeBackdrop provides (if (!settingsApproaching && !introVisible) homeBackdrop else null)) {
                     AyxFloatingNaviBar(
                         chatsPage = chatsPage,
-                        selectedTab = chatsPage.coerceIn(0, 2),
+                        selectedTab = chatsPage.coerceIn(0, settingsPageIdx),
                         onSelectPage = { p -> chatsPage = p; screen = "chats" },
                         onOpenSettings = {
                             preSettingsTab = chatsPage.coerceIn(0, 1)
-                            chatsPage = 2
+                            chatsPage = settingsPageIdx
                             screen = "chats"
                         },
                         onStatusLongPress = { ytLoginOpen = true },
@@ -5513,6 +5524,8 @@ private data class ChatRow(val jid: String, val msgs: List<GatewayClient.Msg>, v
     val lastMsg = msgs.maxByOrNull { it.ts }
     val lastTs = maxOf(lastMsg?.ts ?: 0L, info?.lastTs ?: 0L)
     val isGroup: Boolean get() = jid.endsWith("@g.us")
+    val isCommunity: Boolean get() = info?.isCommunity == true
+    val inCommunity: Boolean get() = isCommunity || !info?.linkedParent.isNullOrBlank()
 }
 
 // Title for a row: with messages, the existing rules (group subject, never
@@ -6152,6 +6165,7 @@ private fun ChatDetail(
     onAttach: () -> Unit,
     onPickChatPhoto: () -> Unit,
     onPickChatVideo: () -> Unit,
+    onPickChatFolder: () -> Unit = {},
     onCamera: () -> Unit,
     onReplySend: (String, String, String) -> Unit,
     onEditMsg: (GatewayClient.Msg, String) -> Unit,
@@ -7006,6 +7020,7 @@ private fun ChatDetail(
                     DropdownMenuItem(text = { Text("Camera") }, leadingIcon = { AyxIcon(Icons.Filled.PhotoCamera, null) }, onClick = { attachMenu = false; onCamera() })
                     DropdownMenuItem(text = { Text("Photos & Videos") }, leadingIcon = { AyxIcon(Icons.Filled.Image, null) }, onClick = { attachMenu = false; onPickChatPhoto() })
                     DropdownMenuItem(text = { Text("Videos") }, leadingIcon = { AyxIcon(Icons.Filled.VideoFile, null) }, onClick = { attachMenu = false; onPickChatVideo() })
+                    DropdownMenuItem(text = { Text("Folder (unlimited)") }, leadingIcon = { AyxIcon(Icons.Filled.FolderOpen, null) }, onClick = { attachMenu = false; onPickChatFolder() })
                     DropdownMenuItem(text = { Text("Files") }, leadingIcon = { AyxIcon(Icons.Filled.AttachFile, null) }, onClick = { attachMenu = false; onAttach() })
                 }
             }
@@ -9107,6 +9122,10 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
         SettingsSearchEntry("chat", "Chat", "Wallpaper, bubble style and header", "wallpaper bubble header type box", Icons.Filled.Chat, CAT_WALLPAPER),
         SettingsSearchEntry("wallpaper", "Wallpaper", "Chat background", "wallpaper background photo", Icons.Filled.Wallpaper, CAT_WALLPAPER),
         SettingsSearchEntry("glassbubbles", "Glass Bubbles", "Bubble glass style", "glass bubble style", Icons.Filled.Chat, CAT_WALLPAPER),
+        SettingsSearchEntry("appearance", "Group tab", "Appearance · Navigation bar me alag Group tab", "group tab navigation bar groups", Icons.Filled.Group, CAT_APPEARANCE, highlight = "Group tab"),
+        SettingsSearchEntry("appearance", "Community tab", "Appearance · Navigation bar me alag Community tab", "community tab navigation bar communities", Icons.Filled.Groups, CAT_APPEARANCE, highlight = "Community tab"),
+        SettingsSearchEntry("appearance", "Navigation bar", "Appearance · Group, Community, Status, Settings tabs", "navigation bar navi tabs group community", Icons.Filled.Group, CAT_APPEARANCE, highlight = "Group tab"),
+        SettingsSearchEntry("ai", "Human-like presence", "AI Assistant · Read, online + type, reply, offline", "human presence typing online ai reply", Icons.Filled.Bolt, Color(0xFF4DD0C4), highlight = "Human-like presence"),
         SettingsSearchEntry("appearance", "Appearance", "Theme, palette, font, long press, motion blur and swipe", "theme palette font colour color dark long press ios selection menu motion blur scroll swipe actions", Icons.Filled.Palette, CAT_APPEARANCE),
         SettingsSearchEntry("styleblur", "Style Blur", "Header, navigation and rounded box blur", "blur header navigation rounded box frost", Icons.Filled.BlurOn, CAT_APPEARANCE),
         SettingsSearchEntry("bluranim", "Blur Animation", "Blur motion settings", "blur animation motion", Icons.Filled.Animation, CAT_APPEARANCE),
@@ -11085,6 +11104,7 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
     SettingsGroup("Replies") {
         SettingRow(Icons.Filled.AutoAwesome, CAT_AI, "AI reply (master)", "Master switch — OFF stops ALL AI replies (text, image, voice, groups). Keyword rules still work", settings.aiReplyEnabled) { onToggle(JSONObject().put("aiReplyEnabled", it)) }
         SettingRow(Icons.Filled.Image, Color(0xFFFFB26B), "Image reply", "AI looks at incoming images (vision) then swipe-replies", settings.aiReplyImage) { onToggle(JSONObject().put("aiReplyImage", it)) }
+        SettingRow(Icons.Filled.Bolt, Color(0xFF4DD0C4), "Human-like presence", "For each AI reply: read it, come online + type, reply, then go back offline", settings.aiPresenceFlow) { onToggle(JSONObject().put("aiPresenceFlow", it)) }
         SettingRow(Icons.Filled.QuestionAnswer, Color(0xFFB69DF8), "Group AI reply", "Answer greetings/questions in groups (max 10/day); /ai works anytime", settings.groupAiEnabled) { onToggle(JSONObject().put("groupAiEnabled", it)) }
         Text("Image replies come as a swipe-left quote on the exact message. Voice note reply is now in \"AI Voice\" settings.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 2.dp, top = 2.dp, bottom = 6.dp))
@@ -12470,6 +12490,24 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
 
     // Settings → Appearance → Navi button (Style 1 = New default, Style 2 = Classic + Scroll motion; navigation blur strength lives on the Style Blur page)
     SettingsGroup("Navi button") {
+        UiToggleRow(
+            icon = Icons.Filled.Group,
+            tint = Color(0xFF4DD0C4),
+            title = "Group tab",
+            desc = "Navigation bar me alag Group tab — sirf group chats. OFF = show nahi hoga",
+            checked = AyxNaviSettings.showGroupTab.value,
+            onChange = { AyxNaviSettings.setShowGroupTab(it) },
+        )
+        UiDivider()
+        UiToggleRow(
+            icon = Icons.Filled.Groups,
+            tint = Color(0xFF82AAFF),
+            title = "Community tab",
+            desc = "Navigation bar me alag Community tab — sirf communities. OFF = show nahi hoga",
+            checked = AyxNaviSettings.showCommunityTab.value,
+            onChange = { AyxNaviSettings.setShowCommunityTab(it) },
+        )
+        UiDivider()
         val navMotion by AyxNaviSettings.scrollMotion
         UiToggleRow(
             icon = Icons.Filled.MotionPhotosOn,
@@ -14699,7 +14737,11 @@ private fun NewChatScreen(contacts: List<DeviceContact>, loading: Boolean, dpCac
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, pickerOpen: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}, listPresence: Map<String, GatewayClient.Presence> = emptyMap(), beyondViewport: Int = 1, paused: Boolean = false, onPagerScrollingChange: (Boolean) -> Unit = {}, onPagerPositionChange: (Float) -> Unit = {}, onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}, statusListState: LazyListState = rememberLazyListState(), navStyle: String = "classic", settingsStatus: GatewayClient.Status = GatewayClient.Status(), onOpenSettingsPage: (String) -> Unit = {}) {
-    val pageCount = if (navStyle == "new") 3 else 2
+    val navTabs = AyxNaviSettings.tabs()
+    val pageCount = navTabs.size
+    val statusPg = navTabs.indexOf("status").coerceAtLeast(0)
+    val groupListState = rememberLazyListState()
+    val communityListState = rememberLazyListState()
     val clampedPage = page.coerceIn(0, pageCount - 1)
     val pager = rememberPagerState(initialPage = clampedPage) { pageCount }
     // content scrolls BEHIND the glass header (topInset) and the floating bottom nav (bottom)
@@ -14777,13 +14819,13 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
         }
     }
     LaunchedEffect(pager, paused) {
-        snapshotFlow { (pager.settledPage == 1 && !pager.isScrollInProgress && !paused) }
+        snapshotFlow { (pager.settledPage == statusPg && !pager.isScrollInProgress && !paused) }
             .distinctUntilChanged()
             .collect { active ->
                 if (active) {
                     // Let swipe-settle finish cleanly at 120Hz before kicking off network/IO sync.
                     delay(300L)
-                    while (pager.settledPage == 1 && !pager.isScrollInProgress && !paused) {
+                    while (pager.settledPage == statusPg && !pager.isScrollInProgress && !paused) {
                         onLoadStatuses()
                         delay(5000)
                     }
@@ -14856,7 +14898,15 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
                     }
                 } else ChatList(rows, dpCache, query, contentPad, ayxSnippet, onToggleChatReveal, onDelete, onOpen, chatListState, clearedUnread, listPresence)
             }
-            else if (pg == 1) {
+            else if (navTabs.getOrNull(pg) == "group" || navTabs.getOrNull(pg) == "community") {
+                // Group tab: sirf group chats (personal/community nahi).
+                // Community tab: sirf community (announcement + uske groups).
+                val isComm = navTabs[pg] == "community"
+                val tabRows = rows.filter { if (isComm) it.inCommunity else it.isGroup && !it.inCommunity }
+                ChatList(tabRows, dpCache, query, contentPad, ayxSnippet, onToggleChatReveal, onDelete, onOpen,
+                    if (isComm) communityListState else groupListState, clearedUnread, listPresence)
+            }
+            else if (pg == statusPg) {
                 // v286 (user order 2026-11-15 23:59 IST): while the New Story
                 // picker is open, BLUR the status list behind it — but NOT
                 // the "WhatsAyX" header, which lives outside this pager and
