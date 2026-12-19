@@ -1107,7 +1107,7 @@ fun AyxFloatingNaviBar(
                     capsuleShape,
                 ),
         ) {
-            val tabW = if (navTabs.size <= 3) 76.dp else 68.dp
+            val tabW = when { navTabs.size <= 3 -> 76.dp; navTabs.size == 4 -> 68.dp; else -> 64.dp } // 5 tab: pill kinaro se alag rahe
             Box(
                 Modifier
                     .width(tabW * navTabs.size + 14.dp)

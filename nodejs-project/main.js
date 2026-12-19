@@ -169,6 +169,8 @@ let settings = {
   aiSystemPrompt: '',
   saveMedia: true, // hamesha auto ON, UI setting removed
   hideStatusRead: true,
+  hideStatusAll: true, // default sabse status view chhupe; false = sirf hideStatusJids se
+  hideStatusJids: [],
   // Single tick mode: senders only ever see ONE tick (sent) on their
   // messages — no delivered receipt, no read receipt, in ANY case (chat
   // opened, replied to, online). Presence/typing stay normal. The Baileys
@@ -6582,6 +6584,8 @@ app.post('/settings', (req, res) => {
   if (typeof b.alwaysOnline === 'boolean') settings.alwaysOnline = b.alwaysOnline
   if (typeof b.autoRead === 'boolean') settings.autoRead = b.autoRead
   if (typeof b.hideStatusRead === 'boolean') settings.hideStatusRead = b.hideStatusRead
+  if (typeof b.hideStatusAll === 'boolean') settings.hideStatusAll = b.hideStatusAll
+  if (Array.isArray(b.hideStatusJids)) settings.hideStatusJids = b.hideStatusJids.map(x => String(x)).filter(Boolean)
   if (typeof b.oneTickMode === 'boolean') { settings.oneTickMode = b.oneTickMode; syncOneTickFlag() }
   if (typeof b.autoReplyEnabled === 'boolean') settings.autoReplyEnabled = b.autoReplyEnabled
   if (typeof b.templatesEnabled === 'boolean') settings.templatesEnabled = b.templatesEnabled
@@ -6706,6 +6710,8 @@ app.post('/status/read', async (req, res) => {
     const id = String(req.body?.id || '')
     const sender = String(req.body?.sender || '')
     if (!id || !sender) return res.json({ ok: false, error: 'id,sender required' })
+    // Hide status view: selected logo ko receipt kabhi nahi (app ke alawa gateway guard bhi)
+    if (settings.hideStatusRead && (settings.hideStatusAll !== false || (Array.isArray(settings.hideStatusJids) && settings.hideStatusJids.includes(sender)))) return res.json({ ok: true, hidden: true })
     const key = { remoteJid: 'status@broadcast', id, participant: sender }
     await sock.readMessages([key])
     res.json({ ok: true })

@@ -3602,7 +3602,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     // receipt respects the "Hide status view" privacy setting.
                     if (!st.id.isNullOrBlank()) {
                         StatusData.markSeen(st.id)
-                        if (st.sender != AyxSync.AYX_ADMIN_SENDER && !settings.hideStatusRead) {
+                        if (st.sender != AyxSync.AYX_ADMIN_SENDER && !(settings.hideStatusRead && (settings.hideStatusAll || settings.hideStatusJids.contains(st.sender)))) {
                             scope.launch { GatewayClient.markStatusRead(st.id!!, st.sender) }
                         }
                     }
@@ -4050,7 +4050,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(bottom = 0.dp).graphicsLayer {
+                    modifier = Modifier.padding(bottom = 90.dp).graphicsLayer {
                         val p = scrollCompactState.value
                         val fabScale = 1f - p * 0.06f
                         scaleX = fabScale
@@ -9109,6 +9109,7 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
         SettingsSearchEntry("general", "Freeze for", "General · Who your last seen stays frozen for", "freeze for selected people last seen hide", Icons.Filled.CloudOff, Color(0xFFFF7EB6), highlight = "Freeze for"),
         SettingsSearchEntry("general", "Single tick for", "General · Who sees only one tick", "single tick for selected people one tick delivered read", Icons.Filled.Done, Color(0xFF4DD0C4), highlight = "Single tick for"),
         SettingsSearchEntry("general", "Hide status view", "General · View status without showing seen", "hide status view seen", Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), highlight = "Hide status view"),
+        SettingsSearchEntry("general", "Hide status for", "General · Who won't see your status view", "hide status for selected people seen", Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), highlight = "Hide status for"),
         SettingsSearchEntry("general", "Auto-read messages", "General · Mark messages read automatically", "auto read blue tick", Icons.Filled.DoneAll, CAT_WALLPAPER, highlight = "Auto-read messages"),
         SettingsSearchEntry("general", "Run in background", "General · Auto-restart gateway after reboot", "background battery restart gateway", Icons.Filled.CloudOff, CAT_AI, highlight = "Run in background"),
         SettingsSearchEntry("general", "General", "Online, privacy and messages", "online privacy messages", Icons.Filled.Tune, CAT_GENERAL),
@@ -10653,6 +10654,31 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         }
         SettingRow(Icons.Filled.Bolt, Color(0xFF4DD0C4), "Human-like presence", "For each AI reply: read it, come online + type, reply, then go back offline", settings.aiPresenceFlow) { onToggle(JSONObject().put("aiPresenceFlow", it)) }
         SettingRow(Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), "Hide status view", "Don't show senders you saw their status", settings.hideStatusRead) { onToggle(JSONObject().put("hideStatusRead", it)) }
+        if (settings.hideStatusRead) {
+            var showHideStatusFor by remember { mutableStateOf(false) }
+            ActionRow(Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), if (settings.hideStatusAll) "Hide status for everyone" else "Hide status for ${settings.hideStatusJids.size} selected", null) { showHideStatusFor = true }
+            if (showHideStatusFor) AudiencePickerDialog(
+                title = "Hide status for",
+                accentColor = AYX_RED,
+                allLabel = "Everyone",
+                guideKey = "hide_status",
+                feature = "hide_status",
+                guideIcon = Icons.Filled.RemoveRedEye,
+                guideColor = Color(0xFF82AAFF),
+                guideLines = listOf(
+                    "Select the people who will not see that you viewed their status.",
+                    "If you don't select anyone, Everyone stays ON \u2014 nobody will see your status view. People you don't select will see your view as normal.",
+                    "Search and select \u2014 that's it. Keep Hide status view ON for this to work.",
+                ),
+                initialAll = settings.hideStatusAll,
+                initialJids = settings.hideStatusJids,
+                onDismiss = { showHideStatusFor = false },
+                onSave = { all, jids ->
+                    showHideStatusFor = false
+                    onToggle(JSONObject().put("hideStatusAll", all).put("hideStatusJids", org.json.JSONArray(jids)))
+                },
+            )
+        }
         // Single tick mode: gateway stops every delivered/read receipt (even
         // after opening/replying); my own outgoing ticks stay normal.
         LaunchedEffect(settings.oneTickMode) { ChatStyle.setOneTickMode(settings.oneTickMode) }
@@ -11100,11 +11126,16 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
             if (settings.customAi.active) "Custom · " + settings.customAi.models.joinToString() else "Default", onOpenApi)
     }
 
+    // Human-like presence — AI Assistant me sabse upar, taaki dikhe.
+    // Wahi ek aiPresenceFlow value jo General me hai.
+    SettingsGroup("Presence") {
+        SettingRow(Icons.Filled.Bolt, Color(0xFF4DD0C4), "Human-like presence", "For each AI reply: read it, come online + type, reply, then go back offline", settings.aiPresenceFlow) { onToggle(JSONObject().put("aiPresenceFlow", it)) }
+    }
+
     // MAIN box — the three reply types + group
     SettingsGroup("Replies") {
         SettingRow(Icons.Filled.AutoAwesome, CAT_AI, "AI reply (master)", "Master switch — OFF stops ALL AI replies (text, image, voice, groups). Keyword rules still work", settings.aiReplyEnabled) { onToggle(JSONObject().put("aiReplyEnabled", it)) }
         SettingRow(Icons.Filled.Image, Color(0xFFFFB26B), "Image reply", "AI looks at incoming images (vision) then swipe-replies", settings.aiReplyImage) { onToggle(JSONObject().put("aiReplyImage", it)) }
-        SettingRow(Icons.Filled.Bolt, Color(0xFF4DD0C4), "Human-like presence", "For each AI reply: read it, come online + type, reply, then go back offline", settings.aiPresenceFlow) { onToggle(JSONObject().put("aiPresenceFlow", it)) }
         SettingRow(Icons.Filled.QuestionAnswer, Color(0xFFB69DF8), "Group AI reply", "Answer greetings/questions in groups (max 10/day); /ai works anytime", settings.groupAiEnabled) { onToggle(JSONObject().put("groupAiEnabled", it)) }
         Text("Image replies come as a swipe-left quote on the exact message. Voice note reply is now in \"AI Voice\" settings.",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 2.dp, top = 2.dp, bottom = 6.dp))
@@ -14745,7 +14776,7 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
     val clampedPage = page.coerceIn(0, pageCount - 1)
     val pager = rememberPagerState(initialPage = clampedPage) { pageCount }
     // content scrolls BEHIND the glass header (topInset) and the floating bottom nav (bottom)
-    val contentPad = androidx.compose.foundation.layout.PaddingValues(top = topInset + 6.dp, bottom = 118.dp)
+    val contentPad = androidx.compose.foundation.layout.PaddingValues(top = topInset + 6.dp, bottom = 168.dp)
     // v161: the chat-list search box lives HERE (a light-blur pill under
     // the unchanged glass header) instead of replacing the header title.
     val homeSearchFocus = remember { FocusRequester() }
@@ -14893,7 +14924,7 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
                             }
                         }
                         Box(Modifier.weight(1f)) {
-                            ChatList(rows, dpCache, query, androidx.compose.foundation.layout.PaddingValues(top = if (AyxHeaderSettings.floating.value && !siteHit) topInset + 6.dp else 6.dp, bottom = 118.dp), ayxSnippet, onToggleChatReveal, onDelete, onOpen, chatListState, clearedUnread, listPresence)
+                            ChatList(rows, dpCache, query, androidx.compose.foundation.layout.PaddingValues(top = if (AyxHeaderSettings.floating.value && !siteHit) topInset + 6.dp else 6.dp, bottom = 168.dp), ayxSnippet, onToggleChatReveal, onDelete, onOpen, chatListState, clearedUnread, listPresence)
                         }
                     }
                 } else ChatList(rows, dpCache, query, contentPad, ayxSnippet, onToggleChatReveal, onDelete, onOpen, chatListState, clearedUnread, listPresence)
