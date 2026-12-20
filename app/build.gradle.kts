@@ -12,8 +12,8 @@ android {
         applicationId = "ayx.whatsapp"
         minSdk = 24
         targetSdk = 34
-        versionCode = 332
-        versionName = "8.67"
+        versionCode = 333
+        versionName = "8.68"
 
         ndk {
             // Ship arm64 only for the spike (covers essentially all modern phones).
