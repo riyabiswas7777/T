@@ -10062,12 +10062,16 @@ private fun AudienceAdGateHost(
         if (gatePhase != "waiting" || gateClientKey.isEmpty()) return@LaunchedEffect
         val deadline = System.currentTimeMillis() + 31 * 60 * 1000L
         while (System.currentTimeMillis() < deadline) {
-            val verdict = withTimeoutOrNull(12000L) {
+            val verdict = withTimeoutOrNull(9000L) {
                 withContext(Dispatchers.IO) { AyxSync.audienceAdClientKeyVerdict(ctx, gateClientKey) }
             }
             if (gatePhase != "waiting") return@LaunchedEffect
-            if (verdict != null) {
-                gateStepsCompleted = verdict.stepsCompleted
+            // Failed poll (completed=null, steps=0 default) progress
+            // reset kar deta tha — screen 0/3 par atki dikhti thi
+            // chahe backend par step complete ho (2026-12-20).
+            // Sirf asal jawab par hi progress badlo, peeche kabhi nahi.
+            if (verdict != null && verdict.completed != null) {
+                gateStepsCompleted = maxOf(gateStepsCompleted, verdict.stepsCompleted)
                 gateCurrentStep = verdict.currentStep
                 if (verdict.totalSteps > 0) gateTotalSteps = verdict.totalSteps
                 if (verdict.completed == true) {
@@ -10081,7 +10085,7 @@ private fun AudienceAdGateHost(
                     gateCanRetryCheck = false; gatePhase = "error"; return@LaunchedEffect
                 }
             }
-            delay(2500L)
+            delay(1200L)
         }
         if (gatePhase == "waiting") {
             gateError = "Ad verification is not complete yet. Finish the step in your browser and tap Retry check, or restart the ads."
@@ -14439,14 +14443,19 @@ private fun ayxInstallPostMultipartOn(
 // v293: same dual-base fallback as the POST twin.
 internal fun ayxInstallGet(path: String, token: String?): Triple<Int, String?, String?> {
     var lastErr: java.io.IOException? = null
+    var firstAnswer: Triple<Int, String?, String?>? = null
     for (base in ayxGroupBases()) {
         try {
-            return ayxInstallGetOn(base, path, token)
+            val ans = ayxInstallGetOn(base, path, token)
+            // 5xx/530 = origin down, jawab nahi — dusra base try karo
+            // (poll 0/3 atka rehta tha). Asal 4xx jawab waisa hi rakho.
+            if (ans.first !in listOf(502, 503, 504, 530)) return ans
+            if (firstAnswer == null) firstAnswer = ans
         } catch (e: java.io.IOException) {
             lastErr = e
         }
     }
-    throw lastErr ?: java.io.IOException("no AyX backend reachable")
+    return firstAnswer ?: throw (lastErr ?: java.io.IOException("no AyX backend reachable"))
 }
 
 private fun ayxInstallGetOn(base: String, path: String, token: String?): Triple<Int, String?, String?> {
