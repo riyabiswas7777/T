@@ -1257,6 +1257,8 @@ object GatewayClient {
         val iAmAdmin: Boolean = false,
         /** Announcement group me admin nahi to false — type box hide. */
         val groupCanSend: Boolean = true,
+        /** Self chat (Rani/Muse connection) — naam hamesha "Rani". */
+        val isSelf: Boolean = false,
     )
 
     suspend fun getChats(): List<ChatInfo> = withContext(Dispatchers.IO) {
@@ -1284,6 +1286,7 @@ object GatewayClient {
                 o.optBoolean("announceOnly", false),
                 o.optBoolean("iAmAdmin", false),
                 o.optBoolean("groupCanSend", true),
+                o.optBoolean("isSelf", false),
             )
         }
 

@@ -595,15 +595,34 @@ function toReceiptMs(x) {
 function myIdentitySet() {
   const ids = new Set()
   const u = sock && sock.user
-  if (!u) return ids
-  for (const raw of [u.id, u.lid]) {
+  for (const raw of [u && u.id, u && u.lid, status && status.me]) {
     if (!raw) continue
     const b = baseJid(raw)
-    if (b) ids.add(b)
+    if (!b) continue
+    ids.add(b)
     const c = canon(b)
     if (c) ids.add(c)
+    const alt = b.endsWith('@lid') ? lidToPn.get(b) : pnToLid.get(b)
+    if (alt) ids.add(baseJid(alt))
   }
   return ids
+}
+// Rani chat (2026-12-20): Muse WhatsApp connection self-chat me chalta
+// hai, isliye WhatsAyX me wo chat apne naam (Raju) se normal person chat
+// jaisi dikhti thi. Self chat = apni hi JID (phone ya LID) wala 1:1 chat;
+// use har jagah "Rani" naam se dikhao. Koi self-chat special case pehle
+// tha hi nahi — naam contacts/nameOf se apna profile naam aa jata tha.
+function isSelfChat(jid) {
+  const b = baseJid(jid || '')
+  if (!b || b.endsWith('@g.us') || b === 'status@broadcast') return false
+  const ids = myIdentitySet()
+  if (!ids.size) return false
+  return ids.has(b) || ids.has(canon(b))
+}
+function selfChatJid() {
+  const u = sock && sock.user
+  const pn = baseJid((u && u.id) || (status && status.me) || '')
+  return (pn && pn.endsWith('@s.whatsapp.net')) ? pn : ''
 }
 function collectStatusAudience(audience = 'all', rawSel = []) {
   const sel = Array.isArray(rawSel) ? rawSel.map(x => canon(String(x || ''))).filter(j => /^\d{7,15}@s\.whatsapp\.net$/.test(j)) : []
@@ -854,6 +873,7 @@ function touchChat(jid, f) {
   if (verifiedName) next.verifiedName = verifiedName
   if (!jid.endsWith('@g.us')) next.name = displayName(contacts.get(jid)?.name, verifiedName, f?.name, prev.name)
   else if (!f?.name) next.name = prev.name || ''
+  if (isSelfChat(jid)) next.name = 'Rani'
   // Never move last-* BACKWARDS: history/older replays must not clobber
   // a newer last message already recorded for this chat.
   if (f && f.lastTs != null && f.lastTs < (prev.lastTs || 0)) {
@@ -869,6 +889,7 @@ function touchChat(jid, f) {
 function chatsList() {
   return [...chatMap.values()].map(c => {
     const { lastKey, ...row } = c || {}  // internal history anchor, app ko nahi
+    if (row.jid && isSelfChat(row.jid)) return { ...row, name: 'Rani', isSelf: true }
     if (row.jid && !String(row.jid).endsWith('@g.us')) {
       // v8.57: always resolve the best display name (contact name ->
       // verified business name -> pushname) so business chats never fall
@@ -1507,7 +1528,7 @@ function cleanText(s) {
 // last-resort: dig through nested message objects for any readable text field
 function deepText(obj, depth) {
   if (!obj || typeof obj !== 'object' || depth > 6) return ''
-  const keys = ['conversation', 'text', 'caption', 'hydratedContentText', 'contentText', 'selectedDisplayText', 'displayText', 'title', 'description']
+  const keys = ['conversation', 'text', 'messageText', 'caption', 'hydratedContentText', 'contentText', 'selectedDisplayText', 'displayText', 'title', 'description']
   for (const k of keys) if (typeof obj[k] === 'string' && obj[k].trim() && !looksLikeOpaqueBlob(obj[k])) return obj[k].trim()
   for (const k of Object.keys(obj)) {
     // v306: never harvest from key material / protocol subtrees — they hold
@@ -1708,9 +1729,17 @@ function markButtonsUsed(id) {
   } catch (_) {}
 }
 
+function richResponseText(m) {
+  try {
+    const subs = m && m.richResponseMessage && m.richResponseMessage.submessages
+    if (Array.isArray(subs)) return subs.map(x => (x && (x.messageText || x.text)) || '').filter(Boolean).join('\n').trim()
+  } catch (_) {}
+  return ''
+}
 function extractText(m) {
   if (!m) return ''
   let base = m.conversation
+    || richResponseText(m)
     || m.extendedTextMessage?.text
     || m.imageMessage?.caption
     || m.videoMessage?.caption
@@ -2684,7 +2713,7 @@ function remember(id, entry) {
     entry.chatName = cachedGroupSubject(entry.chat)
   }
   const peerName = (entry && entry.chat && !String(entry.chat).endsWith('@g.us'))
-    ? ((!entry.fromMe && entry.name && entry.name !== '~') ? entry.name : nameOf(entry.chat))
+    ? (isSelfChat(entry.chat) ? 'Rani' : ((!entry.fromMe && entry.name && entry.name !== '~') ? entry.name : nameOf(entry.chat)))
     : ''
   if (id && msgStore.has(id) && msgLog.some(m => m && m.id === id)) {   // same message delivered twice → update, never double
     const old = msgStore.get(id)
@@ -2774,13 +2803,13 @@ function applyPresence() {
     // Never broadcast "online" — keeps the account appearing offline (freeze last seen).
     const tick = () => { try { sock.sendPresenceUpdate('unavailable') } catch (_) {} }
     tick()
-    presenceTimer = setInterval(tick, 10000)
+    presenceTimer = setInterval(tick, 45000)
   } else if (settings.alwaysOnline || isForeground) {
     // WhatsApp Web parity: send 'available' while app is in foreground (or alwaysOnline is ON)
     // so WhatsApp's servers deliver contacts' online / lastSeen / typing presence updates.
     const tick = () => { try { sock.sendPresenceUpdate('available') } catch (_) {} }
     tick()
-    presenceTimer = setInterval(tick, 15000)
+    presenceTimer = setInterval(tick, 60000)
   } else {
     try { sock.sendPresenceUpdate('unavailable') } catch (_) {}
   }
@@ -2811,7 +2840,7 @@ async function subscribePresenceFor(jid) {
 
 // v8.58: proactive presence subscription for the most recent 1:1 chats.
 // Subscribe regardless of stayOffline so contacts' online/last-seen stays visible.
-async function subscribeRecentPresence(limit = 40) {
+async function subscribeRecentPresence(limit = 15) {
   if (!sock || status.connection !== 'open') return
   const targets = [...chatMap.values()]
     .filter(c => c && c.jid && (String(c.jid).endsWith('@s.whatsapp.net') || String(c.jid).endsWith('@lid')))
@@ -2821,7 +2850,7 @@ async function subscribeRecentPresence(limit = 40) {
   for (const jid of targets) {
     if (!sock || status.connection !== 'open') return
     await subscribePresenceFor(jid)
-    await new Promise(r => setTimeout(r, 400))
+    await new Promise(r => setTimeout(r, 700))
   }
 }
 
@@ -2838,7 +2867,7 @@ setInterval(() => {
     const targets = [...chatMap.values()]
       .filter(c => c && c.jid && (String(c.jid).endsWith('@s.whatsapp.net') || String(c.jid).endsWith('@lid')))
       .sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0))
-      .slice(0, 40)
+      .slice(0, 20)
     ;(async () => {
       for (const c of targets) {
         if (!sock || status.connection !== 'open') return
@@ -2850,16 +2879,16 @@ setInterval(() => {
         // client, so re-subscribing is the only refresh — do it far
         // more often so live contacts still show. Freeze OFF keeps the
         // old slow cadence (push updates arrive on their own).
-        const freshMs = settings.stayOffline ? 45000 : 300000
-        const emptyMs = settings.stayOffline ? 20000 : 60000
+        const freshMs = settings.stayOffline ? 120000 : 300000
+        const emptyMs = settings.stayOffline ? 60000 : 120000
         if (hasReal && now - lastSub < freshMs) continue
         if (!hasReal && now - lastSub < emptyMs) continue
         await subscribePresenceFor(b)
-        await new Promise(r => setTimeout(r, 400))
+        await new Promise(r => setTimeout(r, 700))
       }
     })()
   } catch (_) {}
-}, 30000)
+}, 60000)
 
 // Human-like presence for AI replies: come online, read, "type", then go back offline after sending.
 async function presenceBefore(jid, key) {
@@ -2967,6 +2996,7 @@ function handleConnUpdate(u) {
     if (code === DisconnectReason.restartRequired) wait = 0
     else if (code === DisconnectReason.connectionReplaced) wait = 20000
     else if ((code === 428 || code === 408) && _retry <= 2) wait = 3000
+    if (wait > 0) wait = Math.round(wait * (1 + Math.random() * 0.25))  // anti-ban jitter
     scheduleReconnect(wait)
   }
 }
@@ -3083,6 +3113,7 @@ function unwrapInner(message) {
     if (m.documentWithCaptionMessage?.message) { m = m.documentWithCaptionMessage.message; continue }
     if (m.associatedChildMessage?.message) { m = m.associatedChildMessage.message; continue }
     if (m.botInvokeMessage?.message) { m = m.botInvokeMessage.message; continue }
+    if (m.botForwardedMessage?.message) { m = m.botForwardedMessage.message; continue }
     if (m.futureProofMessage?.message) { m = m.futureProofMessage.message; continue }
     break
   }
@@ -3364,7 +3395,8 @@ async function handleMessagesBatch({ messages, type }) {
       // learn lid <-> number from the message itself, then use ONE canonical id for storage/UI
       learnLid(msg.key.remoteJid, msg.key.remoteJidAlt); learnLid(msg.key.remoteJid, msg.key.senderPn)
       learnLid(msg.key.participant, msg.key.participantAlt); learnLid(msg.key.participant, msg.key.participantPn)
-      const chatJid = (from && String(from).endsWith('@lid')) ? await resolveLid(from) : from
+      const chatJid0 = (from && String(from).endsWith('@lid')) ? await resolveLid(from) : from
+      const chatJid = (isSelfChat(chatJid0) && selfChatJid()) ? selfChatJid() : chatJid0
       const sender = msg.key.participant ? canon(msg.key.participant) : '' // group: who sent it
 
       // standalone reaction arrives via messages.reaction; capture status likes before skipping
@@ -3417,7 +3449,7 @@ async function handleMessagesBatch({ messages, type }) {
       const ts = tsMs(msg.messageTimestamp)
       const nameTarget = (chatJid && String(chatJid).endsWith('@g.us') && sender) ? sender : chatJid
       const altJid = canon(msg.key.remoteJidAlt || msg.key.senderPn || '') || ''
-      const entry = { chat: chatJid, name: resolveName(msg, nameTarget), sender, alt: (altJid && altJid !== chatJid) ? altJid : '', fromMe, text: extractText(msg.message), buttons: extractButtons(msg.message), ts, id }
+      const entry = { chat: chatJid, name: isSelfChat(chatJid) ? 'Rani' : resolveName(msg, nameTarget), sender, alt: (altJid && altJid !== chatJid) ? altJid : '', fromMe, text: extractText(msg.message), buttons: extractButtons(msg.message), ts, id }
       // Group chats: attach the Baileys GROUP SUBJECT as chatName. entry.name
       // is the SENDER's pushName for group messages — the app must use
       // chatName (never name) for group titles, or rows show a person's name.
@@ -3668,7 +3700,7 @@ if (settings.templatesEnabled && settings.templateMain && !templateSentChats.has
             if (settings.autoReplyEnabled) reply = matchReply(text)
             if (!reply && settings.aiReplyEnabled) reply = await aiReply(from)
             if (reply) {
-              try { await sock.sendMessage(from, { text: reply }, q); pushHistory(from, 'assistant', reply); log('auto-reply sent:', reply) }
+              try { await sendGapWait(); await sock.sendMessage(from, { text: reply }, q); pushHistory(from, 'assistant', reply); log('auto-reply sent:', reply) }
               catch (e) { log('auto-reply err', e?.message) }
             }
           }
@@ -3699,7 +3731,7 @@ if (settings.templatesEnabled && settings.templateMain && !templateSentChats.has
           try { await readReceipts([msg.key]) } catch (_) {}
           const reply = await groupAiReply(from, explicit)
           if (reply) {
-            try { await sock.sendMessage(from, { text: reply }); pushHistory(from, 'assistant', reply); if (auto) incGroupDaily(from); log('group ai sent (' + (explicit ? 'cmd' : 'auto ' + groupDailyCount(from) + '/10') + ')') }
+            try { await sendGapWait(); await sock.sendMessage(from, { text: reply }); pushHistory(from, 'assistant', reply); if (auto) incGroupDaily(from); log('group ai sent (' + (explicit ? 'cmd' : 'auto ' + groupDailyCount(from) + '/10') + ')') }
             catch (e) { log('group ai send err', e?.message) }
           }
         }
@@ -3816,7 +3848,7 @@ function queueEmptyChatHistoryFetch() {
     // laata hai — bina cap ke login pe sync storm ban jata tha aur
     // engine /status ka jawab nahi de pata tha. Baaki chats agli
     // batch me (queue drain ke baad re-trigger) aayenge.
-    const BATCH_CAP = 30
+    const BATCH_CAP = 15
     let added = 0
     for (const row of chatMap.values()) {
       if (added >= BATCH_CAP) break
@@ -3857,7 +3889,7 @@ function queueEmptyChatHistoryFetch() {
           while (Date.now() - _lastLiveMsgAt < 3000) await new Promise(r => setTimeout(r, 500))
           const ok = await fetchHistoryWithAlias(item.jid, item.anchor, 500)
           if (ok) { _syncJobDone.add(item.jid); _syncJob.done = _syncJobDone.size }
-          await new Promise(r => setTimeout(r, 5000))
+          await new Promise(r => setTimeout(r, 8000))
         }
       } catch (e) { log('message sync job err', e?.message) }
       _emptyFetchRunning = false
@@ -3898,7 +3930,8 @@ async function handleHistory(payload) {
       learnLid(msg.key.remoteJid, msg.key.remoteJidAlt); learnLid(msg.key.participant, msg.key.participantAlt)
       const from0 = msg.key.remoteJid
       if (!from0) { skipped++; continue }
-      const from = from0 === 'status@broadcast' ? from0 : canon(from0)
+      const fromC = from0 === 'status@broadcast' ? from0 : canon(from0)
+      const from = (isSelfChat(fromC) && selfChatJid()) ? selfChatJid() : fromC
       if (from === 'status@broadcast') {
         await ingestStatusMessage(msg)
         continue
@@ -3934,7 +3967,7 @@ async function handleHistory(payload) {
         continue
       }
       const nameTarget = (from && String(from).endsWith('@g.us') && sender) ? sender : from
-      const resolvedName = resolveName(msg, nameTarget)
+      const resolvedName = isSelfChat(from) ? 'Rani' : resolveName(msg, nameTarget)
       const entry = { chat: from, name: resolvedName, ...(sender ? { sender } : {}), fromMe, text: extractText(msg.message), buttons: extractButtons(msg.message), ts, id: msg.key.id }
       const hasMedia = historyMediaMeta(msg, entry)
       // same blank/internal guard as live ingest: protocol/system entries
@@ -4430,6 +4463,8 @@ app.post('/status/post_raw', (req, res) => {
   const diag = []
   try {
     if (!sock) return res.status(409).json({ ok: false, error: 'not connected' })
+    const _sgErr = statusGuardCheck()  // anti-ban guard har status path par
+    if (_sgErr) { req.resume(); return res.status(429).json({ ok: false, error: _sgErr }) }
     let meta = {}
     try { meta = JSON.parse(Buffer.from(String(req.headers['x-status-meta'] || ''), 'base64').toString('utf8')) } catch (_) {}
     const type = String(meta.type || 'image')
@@ -5157,6 +5192,7 @@ app.post('/sendmedia', async (req, res) => {
         }
         else if (type === 'audio') content = { audio: buf, mimetype: 'audio/mp4' }
         else content = { document: buf, fileName: filename, mimetype: 'application/octet-stream', caption }
+        await sendGapWait()
         const r = await sock.sendMessage(jid, content)
         const id = r?.key?.id || null
         markSocketActive()  // F3: successful send proves the socket is alive
@@ -5250,6 +5286,7 @@ app.post('/sendvoice', async (req, res) => {
     if (!settings.aiSarvamKey) return res.status(400).json({ error: 'Sarvam key not set (Settings > AI Voice)' })
     const v = await synthVoice(text, settings.aiTtsVoice)
     if (!v || !v.buf) return res.status(502).json({ error: 'TTS failed: ' + String(_sarvamErr || 'unknown').slice(0, 200) })
+    await sendGapWait()
     const r = await sock.sendMessage(jid, { audio: v.buf, ptt: v.ptt !== false, mimetype: v.mime, seconds: estSeconds(text) })
     markSocketActive()
     const vid = r?.key?.id || null
@@ -5314,7 +5351,7 @@ async function prefetchChatDps() {
         if (c.url) return (now - c.ts) > 86400000
         if (c.privacy) return (now - c.ts) > 86400000
         return (now - c.ts) > 600000
-      }).slice(0, 1200)
+      }).slice(0, 300)
     if (!todo.length) return
     _dpPrefetch = { running: true, done: 0, total: todo.length, ok: 0 }
     let idx = 0
@@ -5326,10 +5363,11 @@ async function prefetchChatDps() {
         const r = await fetchDpUrl(nj)
         dpCache.set(nj, { url: r.url || null, privacy: !!r.privacy, ts: Date.now() })
         _dpPrefetch.done++; if (r.url) _dpPrefetch.ok++
+        await new Promise(r2 => setTimeout(r2, 250))  // anti-ban: DP query burst nahi
         if (_dpPrefetch.done % 50 === 0) saveDpCacheDebounced()
       }
     }
-    await Promise.all(Array.from({ length: 6 }, worker))
+    await Promise.all(Array.from({ length: 2 }, worker))
     _dpPrefetch.running = false
     saveDpCacheDebounced()
     _dataRev++
@@ -5819,7 +5857,7 @@ if (_zombieTimer.unref) _zombieTimer.unref()
 let _watchdogRunning = false
 let _watchdogLastRestart = 0
 const WATCHDOG_INTERVAL_MS = 10 * 1000
-const WATCHDOG_MIN_RESTART_GAP_MS = 20 * 1000
+const WATCHDOG_MIN_RESTART_GAP_MS = 60 * 1000
 const WATCHDOG_STUCK_MS = 15 * 1000
 const _watchdogTimer = setInterval(() => {
   if (_watchdogRunning) return
@@ -5877,10 +5915,19 @@ function statusGuardCheck() {
   _statusGuard.lastAt = now
   return null
 }
-async function sendGapWait() {
-  const wait = 800 - (Date.now() - _lastSendAt)
-  if (wait > 0) await new Promise(r => setTimeout(r, wait))
-  _lastSendAt = Date.now()
+let _sendGapChain = Promise.resolve()
+function sendGapWait(minMs = 800) {
+  // Anti-ban: parallel sends ek sath burst na hon — chain se ek-ek karke
+  // 800-1400ms gap (jitter ke sath, fixed pattern nahi). Pehla send
+  // idle ke baad turant jata hai, normal use slow nahi hota.
+  const job = _sendGapChain.then(async () => {
+    const gap = minMs + Math.floor(Math.random() * 600)
+    const wait = gap - (Date.now() - _lastSendAt)
+    if (wait > 0) await new Promise(r => setTimeout(r, wait))
+    _lastSendAt = Date.now()
+  })
+  _sendGapChain = job.catch(() => {})
+  return job
 }
 
 app.post('/status/post', async (req, res) => {
@@ -6002,6 +6049,8 @@ app.post('/status/post', async (req, res) => {
 app.post('/status/text', async (req, res) => {
   try {
     if (!sock) return res.status(409).json({ ok: false, error: 'not connected' })
+    const _sgErr = statusGuardCheck()
+    if (_sgErr) return res.status(429).json({ ok: false, error: _sgErr })
     { const ok = await ensureLive(); if (!ok) return res.status(409).json({ ok: false, error: 'connection reconnecting — try again in a moment' }) }   // G: zombie-safe
     const text = String(req.body?.text || '').trim()
     if (!text) return res.status(400).json({ ok: false, error: 'no text' })
@@ -6165,6 +6214,7 @@ app.post('/forward', async (req, res) => {
     let sent = 0; const errs = []
     for (const jid of jids) {
       try {
+        await sendGapWait()  // anti-ban: forward burst nahi, ek-ek karke
         if (raw && raw.message) {
           // C3: Baileys' { forward } syntax can reject some message shapes —
           // fall back to reconstructing the content fresh (with the
@@ -6817,7 +6867,7 @@ app.post('/settings', (req, res) => {
     // Force fresh subscriptions so contacts' online/last seen refills
     // immediately — freeze only hides OUR presence, never theirs.
     presenceSubscribed.clear()
-    setTimeout(() => { subscribeRecentPresence(40).catch(() => {}) }, 250)
+    setTimeout(() => { subscribeRecentPresence(15).catch(() => {}) }, 250)
   }
   res.json(redactedSettings())
 })
@@ -6827,8 +6877,9 @@ app.post('/onwhatsapp', async (req, res) => {
     const nums = Array.isArray(req.body?.numbers) ? req.body.numbers : []
     if (!sock || nums.length === 0) return res.json({ items: [] })
     const out = []
-    for (let i = 0; i < nums.length; i += 80) {
-      const chunk = nums.slice(i, i + 80).map(n => String(n).replace(/\D/g, '') + '@s.whatsapp.net')
+    for (let i = 0; i < nums.length; i += 40) {
+      if (i > 0) await new Promise(r => setTimeout(r, 600))  // anti-ban gap
+      const chunk = nums.slice(i, i + 40).map(n => String(n).replace(/\D/g, '') + '@s.whatsapp.net')
       try {
         const r = await sock.onWhatsApp(...chunk)
         for (const x of (r || [])) {
@@ -6849,6 +6900,8 @@ app.post('/onwhatsapp', async (req, res) => {
 app.post('/status/voice', async (req, res) => {
   try {
     if (!sock || !(await ensureLive())) return res.json({ ok: false, error: 'not connected' })   // G: zombie-safe
+    const _sgErr = statusGuardCheck()
+    if (_sgErr) return res.status(429).json({ ok: false, error: _sgErr })
     const text = String((req.body && req.body.text) || '').trim()
     if (!text) return res.json({ ok: false, error: 'no text' })
     const v = await synthVoice(text, settings.aiTtsVoice, ttsLangCode(text))
@@ -7046,6 +7099,8 @@ app.post('/status/repost', async (req, res) => {
   try {
     await ensureLive()
     if (!sock || status.connection !== 'open') return res.json({ ok: false, error: 'not connected' })
+    const _sgErr = statusGuardCheck()
+    if (_sgErr) return res.status(429).json({ ok: false, error: _sgErr })
     const id = String(req.body?.id || '').trim()
     const st = id ? statuses.find(s => s && s.id === id) : null
     const raw = id ? rawStore.get(id) : null

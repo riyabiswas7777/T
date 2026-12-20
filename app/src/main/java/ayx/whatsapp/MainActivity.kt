@@ -1432,6 +1432,9 @@ private fun chatTitle(msgs: List<GatewayClient.Msg>, infoName: String? = null, i
  */
 private fun chatHeaderTitle(jid: String, feedMsgs: List<GatewayClient.Msg>, chats: List<GatewayClient.ChatInfo>): String {
     if (jid == AyxSync.AYX_ADMIN_SENDER) return "AyX"
+    // Rani chat (self chat): gateway isSelf mark karta hai — apna naam
+    // ContactStore me hone par bhi header me "Rani" hi dikhega.
+    if (chats.any { it.isSelf && it.jid == jid }) return "Rani"
     if (jid.endsWith("@g.us")) {
         GroupNameStore.nameFor(jid)?.let { if (it.isNotBlank()) return it }
         chats.firstOrNull { it.jid == jid }?.let { info ->
@@ -5537,6 +5540,7 @@ private data class ChatRow(val jid: String, val msgs: List<GatewayClient.Msg>, v
 // sender name); without messages, the gateway's chat name / contact name.
 private fun chatTitleOfRow(row: ChatRow): String {
     if (row.jid == AyxSync.AYX_ADMIN_SENDER) return "AyX"
+    if (row.info?.isSelf == true) return "Rani"
     // v8.57: name order — saved contact (inside chatTitle) -> verified
     // business name -> gateway name -> pushname -> number.
     val bestInfoName = when {
