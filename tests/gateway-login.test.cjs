@@ -13,7 +13,7 @@ const fromGateway = createRequire(entry)
 const baileys = fromGateway('@whiskeysockets/baileys')
 const source = fs.readFileSync(entry, 'utf8')
 
-async function boot(dir, aiTransport) {
+async function boot(dir, aiTransport, fetchMock) {
   let bootGateway
   let now = Date.now()
   const routes = new Map()
@@ -58,7 +58,7 @@ async function boot(dir, aiTransport) {
       return fromGateway(name)
     },
     process: { env: { WAGW_AUTH_DIR: authDir, WAGW_DATA_DIR: dir }, on() {} },
-    console: { log() {}, warn() {}, error() {} }, Buffer,
+    console: { log() {}, warn() {}, error() {} }, Buffer, fetch: fetchMock, AbortController,
     Date: class extends Date { static now() { return now } },
     setTimeout(fn, ms) {
       const timer = { fn, ms, unref() {} }
@@ -280,4 +280,39 @@ test('custom model discovery, selection and fallback apply to text, vision, lyri
   assert.equal((await restarted.request('/settings', { customAi: { mode: 'custom' } })).customAi.configured, true)
   await restarted.request('/settings', { customAi: { remove: true } })
   assert.equal((await restarted.request('/settings')).customAi.configured, false)
+})
+
+test('lyrics translate: custom 429 + refusal provider ke baad agla provider, sab fail par saaf error', async t => {
+  const dir = tempDir(t)
+  const api = 'https://provider.example/v1'
+  async function transport(url, opts) {
+    if (url.endsWith('/models')) return Response.json({ data: [{ id: 'busy' }] })
+    return Response.json({}, { status: 429 })
+  }
+  const lyricCalls = []
+  async function fetchMock(url, opts) {
+    const key = String(opts.headers.Authorization || '')
+    lyricCalls.push(key.replace('Bearer ','').length + ':' + key.slice(-4))
+    if (key.includes('refusal-key')) return Response.json({ choices: [{ message: { content: 'I cannot translate or reproduce the full lyrics of copyrighted songs. It is a popular song composed by someone.' } }] })
+    if (key.includes('busy-key')) return Response.json({}, { status: 429 })
+    return Response.json({ choices: [{ message: { content: '1| first translated\n2| second translated' } }] })
+  }
+  const app = await boot(dir, transport, fetchMock)
+  const result = await app.request('/ai/models', { base: api, key: 'fixture-key' })
+  await app.request('/settings', { customAi: { mode: 'custom', token: result.token, models: ['busy'] } })
+  await app.request('/settings', { aiLyricsApis: [
+    { name: 'Refusal', url: 'https://lyric.example/chat/completions', key: 'refusal-key', model: 'm1' },
+    { name: 'Good', url: 'https://lyric.example/chat/completions', key: 'good-key', model: 'm2' },
+  ] })
+  const out = await app.request('/translatelines', { lines: ['line one', 'line two'], lang: 'English' })
+  assert.equal(out.ok, true)
+  assert.deepEqual([...out.lines], ['first translated', 'second translated'])
+  assert.deepEqual(lyricCalls, ['11:-key', '8:-key'])
+  // Sab provider 429: user ko saaf error, model naam / HTTP code nahi
+  await app.request('/settings', { aiLyricsApis: [
+    { name: 'Busy', url: 'https://lyric.example/chat/completions', key: 'busy-key', model: 'm3' },
+  ] })
+  const fail = await app.request('/translatelines', { lines: ['line one'], lang: 'English' })
+  assert.equal(fail.ok, false)
+  assert.equal(fail.error, 'The translation service is busy right now. Please try again in a minute.')
 })

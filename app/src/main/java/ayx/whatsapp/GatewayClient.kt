@@ -512,10 +512,13 @@ object GatewayClient {
     suspend fun translateLinesEx(lines: List<String>, romanize: Boolean, lang: String = "English"): Pair<List<String>, String?> = withContext(Dispatchers.IO) {
         val settings = runCatching { getSettings() }.getOrNull()
         val apis = settings?.let { lyricApis(it) }.orEmpty()
+        // Custom AI active ho tab bhi saved AI Lyrics APIs failover me rahenge:
+        // pehle custom wala ek hi attempt tha, uska 429 seedha user ko fail
+        // dikhta tha (20 Dec). Ab sab try honge, fail sirf sab fail par.
         val attempts: List<LyricApi?> = when {
-            settings?.customAi?.active == true -> listOf(null)
+            settings?.customAi?.active == true -> listOf(null) + apis
             romanize -> listOf(null) + apis
-            else -> apis
+            else -> apis.ifEmpty { listOf(null) }
         }
         if (attempts.isEmpty()) return@withContext lines to "no AI key"
         val failures = mutableListOf<String>()
@@ -530,7 +533,15 @@ object GatewayClient {
                     val o = post("/translatelines", body, readTimeoutMs = 90000)
                     if (o.optBoolean("ok", false)) {
                         val out = o.optJSONArray("lines") ?: return lines to "bad response"
-                        (0 until out.length()).map { out.optString(it) } to null
+                        val mapped = (0 until out.length()).map { out.optString(it) }
+                        // Copyright lecture / summary wali line translation nahi hai —
+                        // aisa jawab fail maano, agla provider try hoga.
+                        val refusal = mapped.any { l ->
+                            val t = l.lowercase()
+                            "copyright" in t || "cannot translate" in t || "can't translate" in t ||
+                                "cannot reproduce" in t || "composed by" in t || "sung by" in t
+                        }
+                        if (refusal) lines to "refusal" else mapped to null
                     } else lines to o.optString("error", "failed").ifBlank { "failed" }
                 } catch (e: java.net.SocketTimeoutException) { lines to "timeout" }
                 catch (e: Exception) { lines to (e.message ?: "connection error") }
@@ -542,9 +553,18 @@ object GatewayClient {
                 if (second.second == null) r = second
             }
             if (r.second == null) return@withContext r
-            failures.add("${api?.name?.ifBlank { "API" } ?: "default"}: ${r.second}")
+            failures.add(r.second!!)
         }
-        lines to failures.joinToString(" · ")
+        // User ko saaf chhota English error — model naam / HTTP code kabhi nahi.
+        val clean = when {
+            failures.any { it.contains("no AI key", ignoreCase = true) } && apis.isEmpty() &&
+                settings?.customAi?.active != true -> "no AI key"
+            failures.any {
+                it.contains("429") || it.contains("rate limit", true) || it.contains("busy", true)
+            } -> "The translation service is busy right now. Please try again in a minute."
+            else -> "Translation could not be completed. Please try again."
+        }
+        lines to clean
     }
     data class Song(
         val title: String,

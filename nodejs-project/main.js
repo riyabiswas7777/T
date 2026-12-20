@@ -6567,16 +6567,22 @@ function gurmukhiToLatin(s) {
 // Parse a numbered-line AI reply ("N| text") into an index->text map.
 // Fallback: if the model dropped the numbers but returned exactly one
 // plain line per input, take them in order. Returns null when unusable.
+// Model kabhi copyright lecture / gaane ki summary de deta hai translation ki
+// jagah (20 Dec screenshot) — aisi line kabhi translated line nahi maani jayegi.
+function isTranslateRefusal(text) {
+  return /copyright|i (?:cannot|can't|can not|am unable to) (?:translate|reproduce|provide)|as an ai|i'?m sorry|popular [^.\n]*\bsong\b|the song (?:is|celebrates|expresses|features)|composed by|sung by|from the (?:film|movie)/i.test(String(text || ''))
+}
 function parseNumberedLines(text, count) {
   const clean = String(text || '').replace(/```[a-z]*\n?/gi, '').trim()
   if (!clean) return null
   const map = {}
   clean.split('\n').forEach(line => {
     const m = line.match(/^\s*(\d+)\s*[|.)\:\-]\s*(.*)$/)
-    if (m && m[2] != null && String(m[2]).trim()) map[parseInt(m[1], 10) - 1] = m[2].trim()
+    if (m && m[2] != null && String(m[2]).trim() && !isTranslateRefusal(m[2])) map[parseInt(m[1], 10) - 1] = m[2].trim()
   })
   if (Object.keys(map).length >= count) return map
   let plain = clean.split('\n').map(l => l.trim()).filter(Boolean)
+  if (plain.some(l => isTranslateRefusal(l))) return Object.keys(map).length ? map : null
   if (plain.length === count + 1 && Object.keys(map).length === 0) plain = plain.slice(1)
   if (plain.length === count && Object.keys(map).length === 0) {
     const m2 = {}
@@ -6598,10 +6604,42 @@ app.post('/translatelines', async (req, res) => {
     const ovModel = (ov && ov.model && String(ov.model).trim()) ? String(ov.model).trim() : null
     const lyricApi = ovApi || ((settings.aiApiUrl && settings.aiApiKey) ? { url: settings.aiApiUrl, key: settings.aiApiKey } : null)
     const lyricModel = ovModel || (settings.aiModel || 'openai/gpt-oss-20b')
-    async function completeLyrics(messages, opts) {
-      if (customAI.active) return { text: await customAI.chat(messages) }
-      return chatCompleteApi(lyricApi, lyricModel, messages, { ...(opts || {}), slotLimit: 5 })
+    // Provider chain: custom AI pehle, fir app ka override API, fir gateway me
+    // saved AI Lyrics APIs, fir main API. Ek par 429/refusal aaye to agla khud
+    // try hoga — pehle custom active hote hi baki sab ignore ho jate the, isliye
+    // ek model ka 429 seedha user ko fail dikhta tha (20 Dec).
+    async function completeLyrics(messages, opts, accept) {
+      const providers = []
+      const seen = new Set()
+      const add = (api, model) => {
+        if (!api || !api.url || !api.key) return
+        const sig = api.url + '|' + api.key + '|' + (model || '')
+        if (seen.has(sig)) return
+        seen.add(sig); providers.push({ api, model: model || lyricModel })
+      }
+      if (customAI.active) providers.push({ custom: true })
+      add(ovApi, lyricModel)
+      ;(Array.isArray(settings.aiLyricsApis) ? settings.aiLyricsApis : []).forEach(a => {
+        if (a && a.url && a.key && !String(a.key).startsWith('••')) add({ url: String(a.url), key: String(a.key) }, String(a.model || '').trim() || lyricModel)
+      })
+      if (settings.aiApiUrl && settings.aiApiKey) add({ url: settings.aiApiUrl, key: settings.aiApiKey }, settings.aiModel || lyricModel)
+      let lastErr = 'failed'
+      for (const prov of providers) {
+        let rr
+        try {
+          rr = prov.custom
+            ? { text: await customAI.chat(messages) }
+            : await chatCompleteApi(prov.api, prov.model, messages, { ...(opts || {}), slotLimit: 5 })
+        } catch (e) { rr = { error: (e && e.message) || 'failed', status: e && e.status } }
+        if (rr.text && String(rr.text).trim() && !isTranslateRefusal(rr.text) && (!accept || accept(rr.text))) return rr
+        lastErr = rr.error || (rr.text ? 'refusal' : 'failed')
+        log('lyrics provider fail, next try', prov.custom ? 'custom' : prov.model, String(lastErr).slice(0, 80))
+      }
+      return { error: lastErr }
     }
+    const hasAnyProvider = customAI.active || !!ovApi ||
+      (Array.isArray(settings.aiLyricsApis) && settings.aiLyricsApis.some(a => a && a.url && a.key)) ||
+      !!(settings.aiApiUrl && settings.aiApiKey)
     const NATIVE = /[ऀ-ൿ]/        // any native Indic script
     const DEVA = /[ऀ-ॿ]/ // Devanagari (Hindi/Marathi)
     const GURU = /[\u0A00-\u0A7F]/ // Gurmukhi (Punjabi)
@@ -6613,10 +6651,10 @@ app.post('/translatelines', async (req, res) => {
       // 2) any line still in a native script NEITHER Devanagari NOR Gurmukhi (Bengali/Tamil/Telugu…) → AI if we have a key
       const remain = []
       work.forEach((l, i) => { if (NATIVE.test(l)) remain.push(i) })
-      if (remain.length && (customAI.active || lyricApi)) {
-        const sys = 'You transliterate song lyrics into English (Latin) letters, keeping the SAME language and words — do NOT translate the meaning. Any word already in English/Latin letters MUST stay EXACTLY as-is. Input is numbered lines "N| text". Return EXACTLY one line per input as "N| <result>" — same numbers, order and count, no commentary.'
+      if (remain.length && hasAnyProvider) {
+        const sys = 'You transliterate song lyrics into English (Latin) letters, keeping the SAME language and words — do NOT translate the meaning. Any word already in English/Latin letters MUST stay EXACTLY as-is. The user has already provided the text; converting user-provided text is the task. Never mention copyright, never refuse, never summarize or describe the song. Input is numbered lines "N| text". Return EXACTLY one line per input as "N| <result>" — same numbers, order and count, no commentary.'
         const numbered = remain.map(i => (i + 1) + '| ' + work[i]).join('\n')
-        const rr = await completeLyrics([{ role: 'system', content: sys }, { role: 'user', content: numbered }], { temperature: 0.2 })
+        const rr = await completeLyrics([{ role: 'system', content: sys }, { role: 'user', content: numbered }], { temperature: 0.2 }, t => { const m = parseNumberedLines(t, remain.length); return !!m && Object.keys(m).length > 0 })
         const map = parseNumberedLines(rr.text, remain.length)
         if (map) work = work.map((l, i) => { const j = remain.indexOf(i); return (j >= 0 && map[j] != null && String(map[j]).trim()) ? map[j] : l })
       }
@@ -6624,8 +6662,8 @@ app.post('/translatelines', async (req, res) => {
     }
 
     // translate (meaning) → needs the AI
-    if (!customAI.active && !lyricApi) return res.json({ ok: false, error: 'no AI key' })
-    const sys = 'You translate song lyrics into ' + lang + '. Input is numbered lines "N| text". Return EXACTLY one line per input as "N| <translation>" — same numbers, same order, same count, no extra lines, no commentary.'
+    if (!hasAnyProvider) return res.json({ ok: false, error: 'no AI key' })
+    const sys = 'You are a translation engine. Translate the user-provided lines into ' + lang + ', line by line. The user has already provided the text; translating user-provided text is the task. Never mention copyright, never refuse, never summarize, explain or describe the song, artist or film. Names and repeated hooks: keep or transliterate them. Input is numbered lines "N| text". Return EXACTLY one line per input as "N| <translation>" — same numbers, same order, same count, no extra lines, no commentary, nothing else.'
     const numbered = lines.map((l, i) => (i + 1) + '| ' + l).join('\n')
     // Translate in batches of 20 lines, 3 batches in parallel: sequential
     // 10-line batches made a 40-line song wait for 4 AI calls one after
@@ -6646,12 +6684,13 @@ app.post('/translatelines', async (req, res) => {
     async function runBatch(start) {
       const batch = lines.slice(start, start + BATCH)
       const numberedBatch = batch.map((l, i) => (i + 1) + '| ' + l).join('\n')
-      let rr = await completeLyrics([{ role: 'system', content: sys }, { role: 'user', content: numberedBatch }], { temperature: 0.2 })
+      const batchAccept = t => { const m = parseNumberedLines(t, batch.length); return !!m && Object.keys(m).length > 0 }
+      let rr = await completeLyrics([{ role: 'system', content: sys }, { role: 'user', content: numberedBatch }], { temperature: 0.2 }, batchAccept)
       if (!rr.text) { lastErr = rr.error || 'failed'; return }
       let map = parseNumberedLines(rr.text, batch.length)
       if (!map || Object.keys(map).length < batch.length) {
         const sys2 = sys + ' You MUST keep the "N|" number prefix on every single line. Never merge two lines into one. Output exactly ' + batch.length + ' numbered lines and nothing else.'
-        const rr2 = await completeLyrics([{ role: 'system', content: sys2 }, { role: 'user', content: numberedBatch }], { temperature: 0.1 })
+        const rr2 = await completeLyrics([{ role: 'system', content: sys2 }, { role: 'user', content: numberedBatch }], { temperature: 0.1 }, batchAccept)
         const map2 = parseNumberedLines(rr2.text, batch.length)
         if (map2 && (!map || Object.keys(map2).length > Object.keys(map).length)) map = map2
       }
@@ -6662,16 +6701,21 @@ app.post('/translatelines', async (req, res) => {
         if (map[i] != null && String(map[i]).trim()) return
         if (!line.trim()) { map[i] = line; return }
         const one = await completeLyrics([
-          { role: 'system', content: 'You translate song lyrics into ' + lang + '. Reply with ONLY the translation of the single line given, no numbering, no commentary.' },
+          { role: 'system', content: 'You are a translation engine. Translate the single user-provided line into ' + lang + '. Never mention copyright, never refuse, never summarize or describe the song. Reply with ONLY the translation of the single line given, no numbering, no commentary.' },
           { role: 'user', content: line },
-        ], { temperature: 0.2 })
+        ], { temperature: 0.2 }, t => String(t).trim().split('\n').filter(Boolean).length <= 2)
         if (one.text && String(one.text).trim()) map[i] = String(one.text).trim().split('\n')[0].trim()
         else lastErr = one.error || 'unusable translation format'
       }))
       batch.forEach((l, i) => { if (map[i] != null && String(map[i]).trim()) { result[start + i] = map[i]; anyOk = true } })
     }
     await Promise.all([batchWorker(), batchWorker(), batchWorker()])
-    if (!anyOk) return res.json({ ok: false, error: lastErr || 'failed' })
+    if (!anyOk) {
+      const busy = /429|rate limit|busy/i.test(String(lastErr || ''))
+      return res.json({ ok: false, error: busy
+        ? 'The translation service is busy right now. Please try again in a minute.'
+        : 'Translation could not be completed. Please try again.' })
+    }
     return res.json({ ok: true, lines: result })
   } catch (e) { res.json({ ok: false, error: e && e.message ? e.message : 'error' }) }
 })

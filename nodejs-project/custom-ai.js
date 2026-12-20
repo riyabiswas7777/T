@@ -93,10 +93,12 @@ function createCustomAI(dir, transport = (...args) => fetch(...args)) {
       if (res.ok) {
         const result = await readResult(res)
         if (result) return result
-        last = model + ' returned no usable result.'
+        last = 'The AI service could not complete the request. Please try again.'
       } else {
         await res.body?.cancel()
-        const err = Error(model + ' returned HTTP ' + res.status + '.')
+        const err = Error(res.status === 429
+          ? 'The AI service is busy right now. Please try again in a minute.'
+          : 'The AI service could not complete the request. Please try again.')
         err.status = res.status
         if (res.status === 401) throw err
         last = err

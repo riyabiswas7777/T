@@ -17341,7 +17341,7 @@ private fun AiLyricsTranslateSheet(
             translating = false
             when {
                 err != null && err.contains("no AI key", ignoreCase = true) -> needKey = true
-                err != null -> error = "Translation failed: ${err.take(140)}"
+                err != null -> error = err
                 out.size != srcLines.size || out.zip(srcLines).all { (a, b) -> a == b } ->
                     error = "Translation unavailable — the backend returned no usable translation."
                 else -> translated = romanizeStrings(out)
