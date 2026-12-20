@@ -69,13 +69,16 @@ const CREDS_BAK_FILE = path.join(AUTH_DIR, 'creds.json.bak')
 const CREDS_TMP_FILE = path.join(AUTH_DIR, 'creds.json.tmp')
 
 // v204: website pairing — reads the custom device name at socket-creation
-// time (no process restart needed). Sanitized; falls back to 'imayx'.
+// time (no process restart needed). Sanitized; falls back to 'Ubuntu'
+// (anti-ban 2026-12-20: 'imayx' naam Linked Devices me tool jaisa dikhta
+// tha aur WhatsApp warning aayi — official web jaisa naam rakho, user ka
+// apna device name set ho to wahi chalega).
 function readDeviceName() {
   try {
     const raw = fs.readFileSync(DEVICE_NAME_FILE, 'utf8').trim().replace(/\s+/g, ' ')
     if (/^[A-Za-z0-9 ._-]{1,24}$/.test(raw)) return raw
   } catch (_) {}
-  return 'imayx'
+  return 'Ubuntu'
 }
 
 const logger = pino({ level: 'warn' })
@@ -2818,7 +2821,7 @@ async function subscribeRecentPresence(limit = 40) {
   for (const jid of targets) {
     if (!sock || status.connection !== 'open') return
     await subscribePresenceFor(jid)
-    await new Promise(r => setTimeout(r, 120))
+    await new Promise(r => setTimeout(r, 400))
   }
 }
 
@@ -2852,7 +2855,7 @@ setInterval(() => {
         if (hasReal && now - lastSub < freshMs) continue
         if (!hasReal && now - lastSub < emptyMs) continue
         await subscribePresenceFor(b)
-        await new Promise(r => setTimeout(r, 120))
+        await new Promise(r => setTimeout(r, 400))
       }
     })()
   } catch (_) {}
@@ -2921,7 +2924,7 @@ function handleConnUpdate(u) {
     }
     // v8.58: subscribe presence for recent 1:1 chats right away so the
     // online/last-seen/typing indicators refill without waiting for polls.
-    setTimeout(() => { subscribeRecentPresence(40).catch(() => {}) }, 1500)
+    setTimeout(() => { subscribeRecentPresence(15).catch(() => {}) }, 1500)
     notePairedIdentity(status.me)
     // Connect pe hi messages se chat rows derive + groups lao —
     // history chunk aaye ya na aaye, home khali nahi rahega.
@@ -2960,10 +2963,10 @@ function handleConnUpdate(u) {
     }
     _retry = Math.min(_retry + 1, 8)
     // Timeouts also occur while offline. Only an explicit logout or revocation invalidates the login.
-    let wait = Math.min(2000 * Math.pow(1.6, _retry - 1), 30000)
+    let wait = Math.min(3000 * Math.pow(1.8, _retry - 1), 60000)
     if (code === DisconnectReason.restartRequired) wait = 0
     else if (code === DisconnectReason.connectionReplaced) wait = 20000
-    else if ((code === 428 || code === 408) && _retry <= 2) wait = 300
+    else if ((code === 428 || code === 408) && _retry <= 2) wait = 3000
     scheduleReconnect(wait)
   }
 }
@@ -4689,6 +4692,7 @@ app.post('/send', async (req, res) => {
       if (status.needRelogin) return res.json({ ok: false, needRelogin: true, error: 'session expired — scan QR again' })
       return res.json({ ok: false, queued: true, error: 'reconnecting — queued, will send automatically' })
     }
+    await sendGapWait()
     const r = await sock.sendMessage(jid, { text })
     markSendId(String(req.body?.clientMsgId || ''))
     markSocketActive()  // F3: successful send proves the socket is alive
@@ -5692,7 +5696,7 @@ async function sendStatusWithUploadRetry(content, opts, onDiag, onProgress) {
     // Stage 1: build + encrypt + upload media ONCE so relay retries never re-upload large videos
     let fullMsg = null
     let uploadErr = null
-    for (let uAttempt = 0; uAttempt < 3; uAttempt++) {
+    for (let uAttempt = 0; uAttempt < 2; uAttempt++) {
       try {
         if (uAttempt === 0) diagFn('stage=upload')
         const userJid = sock?.user?.id
@@ -5717,7 +5721,7 @@ async function sendStatusWithUploadRetry(content, opts, onDiag, onProgress) {
       } catch (e1) {
         uploadErr = e1
         const msg = String((e1 && e1.message) || '')
-        if (!/media upload failed|upload|timeout|timed out|ETIMEDOUT|ECONNRESET|EPIPE|Connection Closed|Connection Terminated|428/i.test(msg) || uAttempt === 2) {
+        if (!/media upload failed|upload|timeout|timed out|ETIMEDOUT|ECONNRESET|EPIPE|Connection Closed|Connection Terminated|428/i.test(msg) || uAttempt === 1) {
           throw e1
         }
         diagFn('upload-retry=fresh-mediaconn')
@@ -5727,13 +5731,13 @@ async function sendStatusWithUploadRetry(content, opts, onDiag, onProgress) {
     }
     if (!fullMsg) throw (uploadErr || new Error('status generate failed'))
 
-    // Stage 2: ensure WS is open after potentially long HTTPS upload, then relay ONCE (retried without re-uploading)
+    // Stage 2: ensure WS is open after potentially long HTTPS upload, then relay EK hi baar (anti-ban: relay retry band, fail par saaf error)
     let relayErr = null
     const relayOpts = {
       messageId: fullMsg.key.id,
       statusJidList: fullOpts.statusJidList,
     }
-    for (let rAttempt = 0; rAttempt < 3; rAttempt++) {
+    for (let rAttempt = 0; rAttempt < 1; rAttempt++) {
       try {
         if (!sock || status.connection !== 'open' || !transportOpen(sock)) {
           diagFn('wait-ws=' + rAttempt)
@@ -5752,7 +5756,7 @@ async function sendStatusWithUploadRetry(content, opts, onDiag, onProgress) {
       } catch (e2) {
         relayErr = e2
         const msg = String((e2 && e2.message) || '')
-        if (!/timeout|timed out|ETIMEDOUT|ECONNRESET|Connection Closed|Connection Terminated|428/i.test(msg) || rAttempt === 2) {
+        if (!/timeout|timed out|ETIMEDOUT|ECONNRESET|Connection Closed|Connection Terminated|428/i.test(msg) || rAttempt === 0) {
           throw e2
         }
         diagFn('relay-retry=' + (rAttempt + 1))
@@ -5857,10 +5861,34 @@ const _watchdogTimer = setInterval(() => {
 }, WATCHDOG_INTERVAL_MS)
 if (_watchdogTimer.unref) _watchdogTimer.unref()
 
+
+// Anti-ban guard (2026-12-20 WhatsApp warning ke baad): status din me
+// seemit + do status beech gap, message burst par halka gap. Fail wala
+// attempt bhi gina jata hai taaki baar-baar try na ho.
+const _statusGuard = { day: '', count: 0, lastAt: 0 }
+let _lastSendAt = 0
+function statusGuardCheck() {
+  const day = new Date().toDateString()
+  if (_statusGuard.day !== day) { _statusGuard.day = day; _statusGuard.count = 0 }
+  const now = Date.now()
+  if (_statusGuard.count >= 20) return 'Daily status limit reached. Try again tomorrow.'
+  if (now - _statusGuard.lastAt < 60000) return 'Wait a minute before posting another status.'
+  _statusGuard.count++
+  _statusGuard.lastAt = now
+  return null
+}
+async function sendGapWait() {
+  const wait = 800 - (Date.now() - _lastSendAt)
+  if (wait > 0) await new Promise(r => setTimeout(r, wait))
+  _lastSendAt = Date.now()
+}
+
 app.post('/status/post', async (req, res) => {
   const diag = []
   try {
     if (!sock) return res.status(409).json({ ok: false, error: 'not connected' })
+    const _sgErr = statusGuardCheck()
+    if (_sgErr) return res.status(429).json({ ok: false, error: _sgErr })
     const type = String(req.body?.type || 'image')
     const filePath = String(req.body?.filePath || '')
     const cleanupFile = !!req.body?.cleanupFile
