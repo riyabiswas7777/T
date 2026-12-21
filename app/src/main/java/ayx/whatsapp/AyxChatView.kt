@@ -65,6 +65,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -486,7 +487,8 @@ fun AyxSupportChatScreen(
                 backdropState = LocalAyxChromeBackdrop.current,
                 backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 ||
                     ChatStyle.roundedBoxBlurDp.value > 0 ||
-                    ChatStyle.navigationBlurDp.value > 0,
+                    ChatStyle.navigationBlurDp.value > 0 ||
+                    AyxNaviSettings.liquidGlass.value,
                 backdropBackground = MaterialTheme.colorScheme.background,
             ),
         ) {
@@ -610,7 +612,8 @@ fun AyxSupportChatScreen(
                 IconButton(
                     onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                     enabled = !sending,
-                    modifier = Modifier.size(48.dp),
+                    // v338: + icon Liquid Glass ON par glass, type box nahi.
+                    modifier = Modifier.size(48.dp).ayxLiquidGlassButton(CircleShape),
                 ) {
                     AyxIcon(Icons.Filled.Add, "add", modifier = Modifier.size(24.dp))
                 }
@@ -641,9 +644,16 @@ fun AyxSupportChatScreen(
                         }
                     },
                     enabled = canSend,
-                    modifier = Modifier.onGloballyPositioned { lc ->
-                        textAnimBus.sendTargetWindow = lc.positionInWindow() + Offset(lc.size.width / 2f, lc.size.height / 2f)
-                    },
+                    modifier = Modifier.ayxLiquidGlassButton(CircleShape, MaterialTheme.colorScheme.primary)
+                        .onGloballyPositioned { lc ->
+                            textAnimBus.sendTargetWindow = lc.positionInWindow() + Offset(lc.size.width / 2f, lc.size.height / 2f)
+                        },
+                    colors = if (AyxNaviSettings.liquidGlass.value) IconButtonDefaults.filledIconButtonColors(
+                        containerColor = Color.Transparent,
+                        contentColor = Color.White,
+                        disabledContainerColor = Color.Transparent,
+                        disabledContentColor = Color.White.copy(alpha = 0.5f),
+                    ) else IconButtonDefaults.filledIconButtonColors(),
                 ) {
                     if (sending) {
                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)

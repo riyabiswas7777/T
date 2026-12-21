@@ -354,6 +354,12 @@ private class AyxPillSliceCache {
     var width = -1f
     var height = -1f
     var radiusDp = -1f
+    // v338: last good slice geometry, taaki page change (Home<->Status)
+    // ke beech backdrop ek frame ke liye ready na ho to purana blurred
+    // slice hi dikhe — glass blur gayab/flicker nahi, smooth rahe.
+    var hasSlice = false
+    var lastMargin = 0f
+    var lastRecScale = 0.25f
 }
 
 /**
@@ -570,12 +576,26 @@ fun Modifier.ayxLiquidGlassBackdrop(
             // rebind after a page change) redraws the glass instead
             // of keeping a sharp/empty first frame.
             val backdropVersion = state.version.intValue
+            val w = size.width
+            val h = size.height
             if (backdropVersion < 0 || !state.ready) {
+                // v338 smooth: backdrop rebind ke beech wala frame —
+                // last good blurred slice hi draw karo, glass kabhi
+                // sharp/see-through flash nahi karega (Status page par
+                // nav box aate time blur smooth rahega).
+                if (sliceCache.hasSlice && w > 1f && h > 1f) {
+                    runCatching {
+                        clipRect(0f, 0f, w, h) {
+                            translate(left = -sliceCache.lastMargin, top = -sliceCache.lastMargin) {
+                                val up = 1f / sliceCache.lastRecScale
+                                scale(up, up, Offset.Zero) { drawLayer(blurLayer) }
+                            }
+                        }
+                    }
+                }
                 drawContent()
                 return@drawWithContent
             }
-            val w = size.width
-            val h = size.height
             if (w <= 1f || h <= 1f) {
                 drawContent()
                 return@drawWithContent
@@ -640,6 +660,9 @@ fun Modifier.ayxLiquidGlassBackdrop(
                     sliceCache.width = w
                     sliceCache.height = h
                     sliceCache.radiusDp = blurDp
+                    sliceCache.hasSlice = true
+                    sliceCache.lastMargin = margin
+                    sliceCache.lastRecScale = recScale
                 }
                 clipRect(0f, 0f, w, h) {
                     translate(left = -margin, top = -margin) {
@@ -792,6 +815,34 @@ fun AyxDarkGlassPill(
             .ayxDarkGlass(RoundedCornerShape(24.dp)),
         contentAlignment = Alignment.CenterStart,
     ) { content() }
+}
+
+/**
+ * v338: Liquid Glass material for standalone icon buttons (chat composer
+ * + / send, status upload send). Toggle OFF = modifier bilkul unchanged
+ * (purana button jaisa hai waisa), ON = real backdrop blur + AGSL
+ * refraction + plugin rim, SAME size/shape — sirf material badalta hai.
+ * [tint] diya ho (green send) to wahi rang translucent glass me rehta
+ * hai; backdrop na mile to tint zyada opaque, taaki button hamesha
+ * padhne layak rahe. Caller FilledIconButton ka containerColor liquid
+ * ON par Transparent rakhe, warna solid rang glass ko dhak dega.
+ */
+@Composable
+fun Modifier.ayxLiquidGlassButton(shape: Shape, tint: Color? = null): Modifier {
+    if (!AyxNaviSettings.liquidGlass.value) return this
+    val backdrop = LocalAyxChromeBackdrop.current
+    val base = tint ?: MaterialTheme.colorScheme.surfaceContainerHigh
+    val alpha = when {
+        tint != null && backdrop != null -> 0.45f
+        tint != null -> 0.78f
+        backdrop != null -> 0.30f
+        else -> 0.82f
+    }
+    return this
+        .clip(shape)
+        .ayxLiquidGlassBackdrop(backdrop, 24.dp)
+        .background(base.copy(alpha = alpha))
+        .border(BorderStroke(1.dp, ayxLiquidGlassRim()), shape)
 }
 
 /** Shared WhatsAyX-style modal header row used by fullscreen Status modals (Crop / Translate / Trimmer). */
@@ -1578,4 +1629,95 @@ fun Modifier.ayxCaptionGlassBlur(
                 drawRect(botLineCol, topLeft = botTopLeft, size = lineSize)
             }
         }
+}
+
+/**
+ * v338: Liquid Glass for Status Viewer bottom buttons (reply box ke
+ * right wale repost / like / send gol button). Media backdrop slice ->
+ * blur 14dp (plugin GLASS_BLUR_RADIUS, downscaled) -> AGSL refraction
+ * + plugin rim, SAME size/shape. Toggle OFF = modifier unchanged.
+ * Type box khud glass NAHI hota, sirf ye button. Caller Surface ka
+ * color liquid ON par Transparent rakhe.
+ */
+@Composable
+fun Modifier.ayxStatusLiquidGlass(
+    state: StatusBackdropState,
+    shape: Shape,
+    tint: Color = Color(0xFF141820),
+): Modifier {
+    if (!AyxNaviSettings.liquidGlass.value) return this
+    val blurLayer = rememberGraphicsLayer()
+    val myPos = remember { FloatArray(2) }
+    val shader = remember {
+        if (Build.VERSION.SDK_INT >= 33) {
+            runCatching { android.graphics.RuntimeShader(AYX_LIQUID_GLASS_AGSL) }.getOrNull()
+        } else null
+    }
+    val effectCache = remember { AyxLiquidEffectCache() }
+    return this
+        .clip(shape)
+        .onGloballyPositioned { coords ->
+            val pos = coords.positionInRoot()
+            myPos[0] = pos.x
+            myPos[1] = pos.y
+        }
+        .drawWithContent {
+            val w = size.width
+            val h = size.height
+            val src = state.mediaLayer
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                src != null && state.ready > 0f && w > 1f && h > 1f
+            ) {
+                val blurDp = 14f
+                val recScale = ayxBlurRecordScale(blurDp)
+                val margin = blurDp.dp.toPx()
+                val recW = ((w + margin * 2f) * recScale).toInt().coerceAtLeast(1)
+                val recH = ((h + margin * 2f) * recScale).toInt().coerceAtLeast(1)
+                val radiusPx = 24.dp.toPx() * recScale
+                val effectKey = "$recW,$recH,$radiusPx"
+                if (effectCache.key != effectKey) {
+                    effectCache.key = effectKey
+                    val r = (blurDp.dp.toPx() * recScale).coerceAtLeast(0.5f)
+                    val blurFx = android.graphics.RenderEffect.createBlurEffect(
+                        r, r, android.graphics.Shader.TileMode.CLAMP,
+                    )
+                    effectCache.effect = if (shader != null) {
+                        shader.setFloatUniform("size", recW.toFloat(), recH.toFloat())
+                        shader.setFloatUniform("inset", margin * recScale)
+                        shader.setFloatUniform("radius", radiusPx)
+                        shader.setFloatUniform("k", 0.35f)
+                        android.graphics.RenderEffect.createChainEffect(
+                            android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content"),
+                            blurFx,
+                        ).asComposeRenderEffect()
+                    } else {
+                        blurFx.asComposeRenderEffect()
+                    }
+                }
+                if (blurLayer.renderEffect !== effectCache.effect) {
+                    blurLayer.renderEffect = effectCache.effect
+                }
+                runCatching {
+                    blurLayer.record(this, layoutDirection, IntSize(recW, recH)) {
+                        scale(recScale, recScale, Offset.Zero) {
+                            translate(
+                                left = state.originX - myPos[0] + margin,
+                                top = state.originY - myPos[1] + margin,
+                            ) {
+                                drawLayer(src)
+                            }
+                        }
+                    }
+                    clipRect(0f, 0f, w, h) {
+                        translate(left = -margin, top = -margin) {
+                            val up = 1f / recScale
+                            scale(up, up, Offset.Zero) { drawLayer(blurLayer) }
+                        }
+                    }
+                }
+            }
+            drawContent()
+        }
+        .background(tint.copy(alpha = 0.34f))
+        .border(BorderStroke(1.dp, ayxLiquidGlassRim()), shape)
 }

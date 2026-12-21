@@ -100,6 +100,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -6813,7 +6814,9 @@ private fun ChatDetail(
               // keep working when Header Background Blur is Off.
               backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 ||
                   ChatStyle.roundedBoxBlurDp.value > 0 ||
-                  ChatStyle.navigationBlurDp.value > 0,
+                  ChatStyle.navigationBlurDp.value > 0 ||
+                  // v338: composer ke + / send icon glass ke liye.
+                  AyxNaviSettings.liquidGlass.value,
               backdropBackground = MaterialTheme.colorScheme.background,
           ).then(if (menuBlur > 0.dp) Modifier.blur(menuBlur) else Modifier),
       ) {
@@ -7050,7 +7053,9 @@ private fun ChatDetail(
                 // 48dp button / 24dp glyph like the send button, so icon
                 // -pack bitmaps cannot render it at a stray size.
                 BackHandler(enabled = attachMenu) { attachMenu = false }
-                IconButton(onClick = { attachMenu = true }, modifier = Modifier.size(48.dp)) { AyxIcon(Icons.Filled.Add, "add", modifier = Modifier.size(24.dp)) }
+                // v338: + icon Liquid Glass ON par glass circle, same
+                // 48dp. Type box khud glass nahi hota.
+                IconButton(onClick = { attachMenu = true }, modifier = Modifier.size(48.dp).ayxLiquidGlassButton(CircleShape)) { AyxIcon(Icons.Filled.Add, "add", modifier = Modifier.size(24.dp)) }
                 DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }, properties = PopupProperties(focusable = false), shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = ayxMenuAlpha(0.94f)), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
                     DropdownMenuItem(text = { Text("Camera") }, leadingIcon = { AyxIcon(Icons.Filled.PhotoCamera, null) }, onClick = { attachMenu = false; onCamera() })
                     DropdownMenuItem(text = { Text("Photos & Videos") }, leadingIcon = { AyxIcon(Icons.Filled.Image, null) }, onClick = { attachMenu = false; onPickChatPhoto() })
@@ -7077,9 +7082,17 @@ private fun ChatDetail(
                 // latest message so the sent bubble is visible.
                 scrollChatToBottom()
             }, enabled = (input.isNotBlank() || pendingMedia != null || pendingBatch.isNotEmpty()) && canSend,
-                modifier = Modifier.onGloballyPositioned { lc ->
-                    textAnimBus.sendTargetWindow = lc.positionInWindow() + Offset(lc.size.width / 2f, lc.size.height / 2f)
-                }) { AyxIcon(Icons.AutoMirrored.Filled.Send, "send") }
+                // v338: send icon bhi Liquid Glass ON par glass, same size.
+                modifier = Modifier.ayxLiquidGlassButton(CircleShape, MaterialTheme.colorScheme.primary)
+                    .onGloballyPositioned { lc ->
+                        textAnimBus.sendTargetWindow = lc.positionInWindow() + Offset(lc.size.width / 2f, lc.size.height / 2f)
+                    },
+                colors = if (AyxNaviSettings.liquidGlass.value) IconButtonDefaults.filledIconButtonColors(
+                    containerColor = Color.Transparent,
+                    contentColor = Color.White,
+                    disabledContainerColor = Color.Transparent,
+                    disabledContentColor = Color.White.copy(alpha = 0.5f),
+                ) else IconButtonDefaults.filledIconButtonColors()) { AyxIcon(Icons.AutoMirrored.Filled.Send, "send") }
         }
         // Composer text size: default bodyLarge is 16sp - user asked for a bigger type box (+3sp).
         val composerTextStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 19.sp)
@@ -11242,99 +11255,167 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
     // the confirm button actually enables it. Turning OFF is instant.
     var showAiReplyWarning by remember { mutableStateOf(false) }
     if (showAiReplyWarning) {
-        // v336: dialog sundar + animated warning (emoji nahi), Cancel
-        // hamesha LEFT side par, confirm right par.
+        // v338: premium warning dialog — Lottie-quality draw-on warning
+        // sign (stroke path khinchta hai, fir fill + "!" aata hai), soft
+        // amber glow pulse, glass card. Cancel hamesha LEFT, confirm right.
         Dialog(onDismissRequest = { showAiReplyWarning = false }) {
+            val cardIn = remember { Animatable(0f) }
+            LaunchedEffect(Unit) {
+                cardIn.animateTo(1f, tween(420, easing = CubicBezierEasing(0.34f, 1.4f, 0.64f, 1f)))
+            }
             Surface(
-                shape = uiShapeFor(28),
-                color = dialogBg().copy(alpha = ayxDialogAlpha()),
+                shape = uiShapeFor(30),
+                color = Color.Transparent,
                 tonalElevation = 0.dp,
-                modifier = Modifier.fillMaxWidth(),
+                shadowElevation = 0.dp,
+                modifier = Modifier.fillMaxWidth().graphicsLayer {
+                    val sc = 0.92f + 0.08f * cardIn.value
+                    scaleX = sc; scaleY = sc
+                    alpha = cardIn.value.coerceIn(0f, 1f)
+                },
             ) {
                 Column(
-                    Modifier.padding(horizontal = 24.dp, vertical = 26.dp),
+                    Modifier
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
+                                    MaterialTheme.colorScheme.surface.copy(alpha = 0.97f),
+                                )
+                            )
+                        )
+                        .border(
+                            BorderStroke(
+                                1.dp,
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = 0.22f),
+                                        Color.White.copy(alpha = 0.05f),
+                                        Color(0xFFFFB020).copy(alpha = 0.18f),
+                                    )
+                                ),
+                            ),
+                            uiShapeFor(30),
+                        )
+                        .padding(horizontal = 26.dp, vertical = 28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    // Animated warning: pulsing ring + halka shake wala
-                    // amber triangle, beech me "!" — emoji ke badle.
-                    val warnTransition = rememberInfiniteTransition(label = "aiWarn")
-                    val pulse by warnTransition.animateFloat(
+                    // Draw-on warning sign: pehle triangle ki outline
+                    // smooth khinchti hai, fir amber fill fade-in, fir
+                    // "!" stroke draw hota hai. Peeche soft glow pulse.
+                    val drawIn = remember { Animatable(0f) }
+                    LaunchedEffect(Unit) {
+                        drawIn.animateTo(1f, tween(950, easing = CubicBezierEasing(0.65f, 0f, 0.35f, 1f)))
+                    }
+                    val glowTransition = rememberInfiniteTransition(label = "aiWarnGlow")
+                    val glow by glowTransition.animateFloat(
                         initialValue = 0f, targetValue = 1f,
-                        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
-                        label = "aiWarnPulse",
+                        animationSpec = infiniteRepeatable(tween(1900, easing = LinearEasing), RepeatMode.Reverse),
+                        label = "aiWarnGlowPulse",
                     )
-                    Box(Modifier.size(84.dp), contentAlignment = Alignment.Center) {
-                        Canvas(Modifier.size(84.dp)) {
-                            val c = center
+                    Box(Modifier.size(96.dp), contentAlignment = Alignment.Center) {
+                        Canvas(Modifier.fillMaxSize()) {
+                            val p = drawIn.value
+                            // Soft radial glow, halka saans leta hua.
                             drawCircle(
-                                color = Color(0xFFFFB020).copy(alpha = 0.10f + 0.10f * pulse),
-                                radius = size.minDimension / 2f * (0.82f + 0.18f * pulse),
-                                center = c,
+                                brush = Brush.radialGradient(
+                                    listOf(
+                                        Color(0xFFFFB020).copy(alpha = (0.16f + 0.07f * glow) * p),
+                                        Color.Transparent,
+                                    )
+                                ),
+                                radius = size.minDimension / 2f,
+                                center = center,
                             )
-                            drawCircle(
-                                color = Color(0xFFFFB020).copy(alpha = 0.35f - 0.20f * pulse),
-                                radius = size.minDimension / 2f * (0.62f + 0.30f * pulse),
-                                center = c,
-                                style = Stroke(width = 2.dp.toPx()),
-                            )
-                        }
-                        Box(
-                            Modifier
-                                .size(56.dp)
-                                .graphicsLayer {
-                                    val sc = 1f + 0.06f * pulse
-                                    scaleX = sc; scaleY = sc
-                                    rotationZ = (pulse - 0.5f) * 5f
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Canvas(Modifier.fillMaxSize()) {
-                                val w = size.width; val h = size.height
-                                val tri = Path().apply {
-                                    moveTo(w / 2f, h * 0.06f)
-                                    lineTo(w * 0.96f, h * 0.90f)
-                                    lineTo(w * 0.04f, h * 0.90f)
-                                    close()
-                                }
+                            val w = size.width; val h = size.height
+                            val tri = Path().apply {
+                                moveTo(w / 2f, h * 0.16f)
+                                quadraticBezierTo(w / 2f, h * 0.10f, w * 0.565f, h * 0.20f)
+                                lineTo(w * 0.845f, h * 0.72f)
+                                quadraticBezierTo(w * 0.885f, h * 0.80f, w * 0.795f, h * 0.80f)
+                                lineTo(w * 0.205f, h * 0.80f)
+                                quadraticBezierTo(w * 0.115f, h * 0.80f, w * 0.155f, h * 0.72f)
+                                lineTo(w * 0.435f, h * 0.20f)
+                                quadraticBezierTo(w / 2f, h * 0.10f, w / 2f, h * 0.16f)
+                                close()
+                            }
+                            // Fill: outline ke baad fade-in.
+                            val fillA = ((p - 0.45f) / 0.4f).coerceIn(0f, 1f)
+                            if (fillA > 0f) {
                                 drawPath(
                                     tri,
                                     brush = Brush.verticalGradient(
-                                        listOf(Color(0xFFFFC94D), Color(0xFFFF9E00))
+                                        listOf(
+                                            Color(0xFFFFC94D).copy(alpha = fillA),
+                                            Color(0xFFFF9E00).copy(alpha = fillA),
+                                        )
                                     ),
                                 )
-                                drawPath(
-                                    tri,
-                                    color = Color(0xFFFFB020).copy(alpha = 0.55f),
-                                    style = Stroke(width = 3.dp.toPx(), join = androidx.compose.ui.graphics.StrokeJoin.Round),
-                                )
                             }
-                            Text(
-                                "!",
-                                color = Color(0xFF2A1A00),
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.ExtraBold,
-                                modifier = Modifier.padding(top = 14.dp),
+                            // Outline draw-on (PathMeasure segment).
+                            val measure = PathMeasure()
+                            measure.setPath(tri, false)
+                            val seg = Path()
+                            measure.getSegment(0f, measure.length * (p / 0.62f).coerceIn(0f, 1f), seg, true)
+                            drawPath(
+                                seg,
+                                color = Color(0xFFFFB020),
+                                style = Stroke(
+                                    width = 3.5.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                    join = androidx.compose.ui.graphics.StrokeJoin.Round,
+                                ),
                             )
+                            // "!" — line fir dot, dono draw-on.
+                            val bang = ((p - 0.62f) / 0.3f).coerceIn(0f, 1f)
+                            if (bang > 0f) {
+                                val cx = w / 2f
+                                val top = h * 0.38f
+                                val bot = h * 0.60f
+                                drawLine(
+                                    color = Color(0xFF2A1A00),
+                                    start = Offset(cx, top),
+                                    end = Offset(cx, top + (bot - top) * bang),
+                                    strokeWidth = 5.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                )
+                                if (bang > 0.75f) {
+                                    drawCircle(
+                                        color = Color(0xFF2A1A00),
+                                        radius = 3.dp.toPx() * ((bang - 0.75f) / 0.25f).coerceIn(0f, 1f),
+                                        center = Offset(cx, h * 0.70f),
+                                    )
+                                }
+                            }
                         }
                     }
-                    Spacer(Modifier.height(16.dp))
+                    Spacer(Modifier.height(18.dp))
                     Text(
                         "Warning: AI reply",
-                        style = MaterialTheme.typography.titleLarge,
+                        style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.3).sp,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "I noticed that when users use AI reply, WhatsApp shows them a warning. " +
+                            "My recommendation: don't use it.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        lineHeight = 21.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "I noticed that when users use AI reply, WhatsApp shows them a warning. " +
-                            "My recommendation: don't use it.\n\n" +
-                            "If you still choose to use it, don't keep it on for long. " +
+                        "If you still choose to use it, don't keep it on for long. " +
                             "You can safely use the other features — nothing will be shown to you about those.",
                         style = MaterialTheme.typography.bodyMedium,
+                        lineHeight = 21.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
                     )
-                    Spacer(Modifier.height(22.dp))
+                    Spacer(Modifier.height(24.dp))
                     Row(
                         Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -11344,8 +11425,9 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
                         OutlinedButton(
                             onClick = { showAiReplyWarning = false },
                             shape = uiShapeFor(16),
-                            modifier = Modifier.weight(1f).height(50.dp),
-                        ) { Text("Cancel") }
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)),
+                            modifier = Modifier.weight(1f).height(52.dp),
+                        ) { Text("Cancel", fontWeight = FontWeight.SemiBold) }
                         Button(
                             onClick = {
                                 showAiReplyWarning = false
@@ -11356,11 +11438,13 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
                                 containerColor = Color(0xFFFFB020),
                                 contentColor = Color(0xFF2A1A00),
                             ),
-                            modifier = Modifier.weight(1.35f).height(50.dp),
+                            elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp),
+                            modifier = Modifier.weight(1.35f).height(52.dp),
                         ) {
                             Text(
                                 "I understand, turn it on",
                                 style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center,
                             )
                         }
@@ -16953,12 +17037,18 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                     }
                                 }
                                 Spacer(Modifier.width(8.dp))
+                                // v338: status upload send button Liquid
+                                // Glass ON par green glass, same 48dp size.
                                 FilledIconButton(enabled = mediaUri != null,
                                     onClick = {
                                         val effTrimEnd = if (vTrimStart == 0L && (videoDuration == 0L || vTrimEnd >= videoDuration - 400L)) 0L else vTrimEnd
                                         onUpload(caption.trim(), audience, selected.toList(), song, trimStart, trimEnd, if (lyricsHidden) emptyList() else displayLyrics, lyricY, lyricScale, animStyle, romanize, editedBytes, vTrimStart, effTrimEnd, videoMuted, mediaUri, mediaType, lyricsHidden)
                                     },
-                                    modifier = Modifier.size(48.dp), colors = IconButtonDefaults.filledIconButtonColors(containerColor = AYX_GREEN)) { AyxIcon(Icons.AutoMirrored.Filled.Send, "upload", tint = Color.White) }
+                                    modifier = Modifier.size(48.dp).ayxLiquidGlassButton(CircleShape, AYX_GREEN),
+                                    colors = IconButtonDefaults.filledIconButtonColors(
+                                        containerColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else AYX_GREEN,
+                                        disabledContainerColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else AYX_GREEN.copy(alpha = 0.4f),
+                                    )) { AyxIcon(Icons.AutoMirrored.Filled.Send, "upload", tint = Color.White) }
                             }
                         }
                         Spacer(Modifier.height(10.dp))
@@ -19384,7 +19474,10 @@ private fun StatusUserPage(
                     }) { _, dy -> dyAcc += dy }
                 },
         ) {
-            Box(Modifier.fillMaxSize().ayxRecordMediaBackdrop(statusBackdrop, st.mediaType != "video" && st.text.isNotBlank())) {
+            // v338: Liquid Glass ON par reply-box ke right wale button
+            // media backdrop se glass bante hain, isliye recording tab
+            // bhi chalegi jab caption blur nahi chahiye.
+            Box(Modifier.fillMaxSize().ayxRecordMediaBackdrop(statusBackdrop, AyxNaviSettings.liquidGlass.value || (st.mediaType != "video" && st.text.isNotBlank()))) {
                 AnimatedContent(
                     targetState = currentKey to st,
                     contentKey = { it.first },
@@ -19841,29 +19934,43 @@ private fun StatusUserPage(
                                 onOpenRepost(RepostTarget(sender, snapName, snapItem, false))
                             }
                         }
+                        // v338: type box ke RIGHT wale button Liquid Glass
+                        // ON par glass (same size), type box khud nahi.
                         if (replyText.isNotBlank()) {
+                            val liquidBtn = AyxNaviSettings.liquidGlass.value
                             FilledIconButton(enabled = !replySending, onClick = {
                                 replySending = true
                                 onReply(sender, st, replyText.trim()) { accepted ->
                                     replySending = false
                                     replyAccepted = accepted
                                 }
-                            }) {
+                            },
+                                modifier = Modifier.ayxStatusLiquidGlass(statusBackdrop, CircleShape, AYX_GREEN),
+                                colors = if (liquidBtn) IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = Color.Transparent,
+                                    contentColor = Color.White,
+                                    disabledContainerColor = Color.Transparent,
+                                    disabledContentColor = Color.White.copy(alpha = 0.5f),
+                                ) else IconButtonDefaults.filledIconButtonColors()) {
                                 AyxIcon(Icons.AutoMirrored.Filled.Send, "send")
                             }
                         } else {
                             Surface(
-                                modifier = Modifier.size(46.dp).clip(CircleShape).clickable(onClick = lockRepost),
+                                modifier = Modifier.size(46.dp).clip(CircleShape)
+                                    .ayxStatusLiquidGlass(statusBackdrop, CircleShape)
+                                    .clickable(onClick = lockRepost),
                                 shape = CircleShape,
-                                color = Color.Black.copy(alpha = 0.48f),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                color = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else Color.Black.copy(alpha = 0.48f),
+                                border = if (AyxNaviSettings.liquidGlass.value) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     AyxIcon(Icons.Filled.Repeat, "Repost status", tint = Color.White, modifier = Modifier.size(21.dp))
                                 }
                             }
                             Surface(
-                                modifier = Modifier.size(46.dp).clip(CircleShape).clickable {
+                                modifier = Modifier.size(46.dp).clip(CircleShape)
+                                    .ayxStatusLiquidGlass(statusBackdrop, CircleShape)
+                                    .clickable {
                                     val sid = st.id ?: return@clickable
                                     val nextLiked = !isLiked
                                     likedState[sid] = nextLiked
@@ -19881,8 +19988,13 @@ private fun StatusUserPage(
                                     }
                                 },
                                 shape = CircleShape,
-                                color = Color.Black.copy(alpha = 0.48f),
-                                border = BorderStroke(1.dp, if (isLiked) Color(0xFF25D366).copy(alpha = 0.7f) else Color.White.copy(alpha = 0.22f)),
+                                color = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else Color.Black.copy(alpha = 0.48f),
+                                // Liked wala green ring glass par bhi dikhe.
+                                border = when {
+                                    isLiked -> BorderStroke(1.dp, Color(0xFF25D366).copy(alpha = 0.7f))
+                                    AyxNaviSettings.liquidGlass.value -> null
+                                    else -> BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
+                                },
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     AyxIcon(
