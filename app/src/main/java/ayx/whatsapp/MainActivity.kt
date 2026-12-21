@@ -231,6 +231,7 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.ViewCarousel
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -11231,8 +11232,41 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
     }
 
     // MAIN box — the three reply types + group
+    // v335: turning AI reply ON always shows the WhatsApp-warning dialog
+    // first (user order 2026-12-21); Cancel leaves the switch OFF, only
+    // the confirm button actually enables it. Turning OFF is instant.
+    var showAiReplyWarning by remember { mutableStateOf(false) }
+    if (showAiReplyWarning) {
+        AlertDialog(tonalElevation = 0.dp,
+            onDismissRequest = { showAiReplyWarning = false },
+            containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
+            shape = uiShapeFor(24),
+            icon = { AyxIcon(Icons.Filled.Warning, null, tint = Color(0xFFFFB020)) },
+            title = { Text("Warning: AI reply") },
+            text = {
+                Text(
+                    "I noticed that when users use AI reply, WhatsApp shows them a warning. " +
+                        "My recommendation: don't use it.\n\n" +
+                        "If you still choose to use it, don't keep it on for long. " +
+                        "You can safely use the other features — nothing will be shown to you about those."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showAiReplyWarning = false
+                    onToggle(JSONObject().put("aiReplyEnabled", true))
+                }) { Text("I understand, turn it on") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAiReplyWarning = false }) { Text("Cancel") }
+            },
+        )
+    }
     SettingsGroup("Replies") {
-        SettingRow(Icons.Filled.AutoAwesome, CAT_AI, "AI reply (master)", "Master switch — OFF stops ALL AI replies (text, image, voice, groups). Keyword rules still work", settings.aiReplyEnabled) { onToggle(JSONObject().put("aiReplyEnabled", it)) }
+        SettingRow(Icons.Filled.AutoAwesome, CAT_AI, "AI reply (master)", "Master switch — OFF stops ALL AI replies (text, image, voice, groups). Keyword rules still work", settings.aiReplyEnabled) {
+            if (it && !settings.aiReplyEnabled) showAiReplyWarning = true
+            else onToggle(JSONObject().put("aiReplyEnabled", it))
+        }
         SettingRow(Icons.Filled.Image, Color(0xFFFFB26B), "Image reply", "AI looks at incoming images (vision) then swipe-replies", settings.aiReplyImage) { onToggle(JSONObject().put("aiReplyImage", it)) }
         SettingRow(Icons.Filled.QuestionAnswer, Color(0xFFB69DF8), "Group AI reply", "Answer greetings/questions in groups (max 10/day); /ai works anytime", settings.groupAiEnabled) { onToggle(JSONObject().put("groupAiEnabled", it)) }
         Text("Image replies come as a swipe-left quote on the exact message. Voice note reply is now in \"AI Voice\" settings.",
@@ -15899,7 +15933,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
     DisposableEffect(Unit) { onDispose { runCatching { player.release() }; runCatching { exoPlayer?.release() } } }
     // Pause the song preview when the app goes to background (user leaves WhatsAyX mid-preview).
     PauseOnBackground(player) { playing = false }
-    LaunchedEffect(playing) { while (playing) { previewPos = runCatching { player.currentPosition.toLong() }.getOrDefault(previewPos); if (trimEnd > 0 && previewPos >= trimEnd) { runCatching { player.seekTo(trimStart.toInt()) }; previewPos = trimStart }; delay(90) } }
+    LaunchedEffect(playing) { while (playing) { previewPos = runCatching { player.currentPosition.toLong() }.getOrDefault(previewPos); if (trimEnd > 0 && previewPos >= trimEnd) { runCatching { player.seekTo(trimStart.toInt()) }; previewPos = trimStart }; delay(50) } }
     // Song–video trim sync (Instagram/WhatsApp behaviour): with a video AND
     // a song attached, the song window's LENGTH follows the video trim
     // length — a 60 s video selection means 60 s of song, never a fixed
@@ -21084,7 +21118,7 @@ private fun AudioTrimmer(
     var ready by remember { mutableStateOf(false) }
     var startMs by remember { mutableStateOf(initialStart) }
     var endMs by remember { mutableStateOf(if (initialEnd > initialStart) initialEnd else 15000L) }
-    var posMs by remember { mutableStateOf(0L) }
+    var posMs by remember { mutableStateOf(initialStart) }
     var playing by remember { mutableStateOf(false) }
     PauseOnBackground(player) { playing = false }
     var lyrics by remember { mutableStateOf<List<Pair<Long, String>>>(emptyList()) }
@@ -21136,7 +21170,7 @@ private fun AudioTrimmer(
         while (playing) {
             posMs = runCatching { player.currentPosition.toLong() }.getOrDefault(posMs)
             if (posMs >= endMs) { runCatching { player.seekTo(startMs.toInt()) }; posMs = startMs }
-            delay(80)
+            delay(50)
         }
     }
     val karaokeLyrics = remember(lyrics, startMs) { reanchorUntimedLyrics(lyrics, startMs) }
@@ -21414,7 +21448,12 @@ private fun AudioTrimmer(
                         ) {
                             WaveformTrimmer(bars, durationMs, startMs, endMs, posMs, edgeHandles = true) { ns, ne ->
                                 startMs = ns; endMs = ne
-                                if (ready) { runCatching { player.seekTo(ns.toInt()) }; posMs = ns }
+                                // v335: lyric position follows the clip move
+                                // IMMEDIATELY, ready or not — gating posMs on
+                                // `ready` left the synced-lyrics card frozen
+                                // on stale lines while dragging the clip.
+                                posMs = ns
+                                if (ready) runCatching { player.seekTo(ns.toInt()) }
                             }
                         }
                         if (durationMs > 6000L) {
@@ -21429,7 +21468,8 @@ private fun AudioTrimmer(
                                         val newLen = nl.toLong().coerceIn(5000L, maxLen)
                                         endMs = (startMs + newLen).coerceAtMost(durationMs)
                                         if (endMs - startMs < newLen) startMs = (endMs - newLen).coerceAtLeast(0L)
-                                        if (ready) { runCatching { player.seekTo(startMs.toInt()) }; posMs = startMs }
+                                        posMs = startMs
+                                        if (ready) runCatching { player.seekTo(startMs.toInt()) }
                                     },
                                     valueRange = 5000f..maxLen.toFloat(),
                                     modifier = Modifier.weight(1f).padding(horizontal = 10.dp),
@@ -21769,15 +21809,48 @@ private suspend fun getCachedLyrics(title: String, artist: String, durationSec: 
     return lyrics
 }
 
+/**
+ * v335 lyrics-timing guard (user order 2026-12-21, rare-case "lyrics bigad
+ * jata hai"): some providers hand back timestamps in SECONDS instead of
+ * milliseconds, or plain untimed lines stamped i*4000ms. Against a
+ * millisecond playback position every seconds-stamped line is already
+ * "past", so the trimmer/editor froze on the LAST lines no matter where
+ * the clip was moved; untimed lines re-anchored to the trim start showed
+ * the same first lines at every clip position. Normalize once, at fetch:
+ *  - sort + drop exact duplicates / negative stamps,
+ *  - seconds-unit stamps (whole song fits inside durationSec as a plain
+ *    number) are scaled to ms,
+ *  - untimed plain lines are spread evenly across the REAL song length,
+ *    so moving the clip shows the lines of that part of the song.
+ * Genuine synced ms timestamps pass through untouched — no added delay.
+ */
+private fun normalizeLyricTimestamps(lyrics: List<Pair<Long, String>>, durationSec: Int): List<Pair<Long, String>> {
+    if (lyrics.isEmpty()) return lyrics
+    val clean = lyrics.filter { it.first >= 0L && it.second.isNotBlank() }
+        .sortedBy { it.first }
+        .distinctBy { it.first to it.second }
+    if (clean.isEmpty() || durationSec < 30) return clean
+    val durationMs = durationSec.toLong() * 1000L
+    val last = clean.last().first
+    if (isUntimedLyrics(clean) && clean.size > 1) {
+        val step = durationMs / clean.size
+        return clean.mapIndexed { i, pr -> (i * step) to pr.second }
+    }
+    if (clean.size >= 4 && last in 10L..(durationSec * 115L / 100L)) {
+        return clean.map { (it.first * 1000L) to it.second }
+    }
+    return clean
+}
+
 /** Provider-aware lyrics fetch: routes YT Music tracks through YouTubeMusicClient synced sources without altering JioSaavn. */
 private suspend fun getSongLyrics(song: GatewayClient.Song, durationSec: Int = song.durationSec): List<Pair<Long, String>> {
     val isYtm = song.provider == MusicProviders.YTMUSIC || song.videoId.isNotBlank() || YouTubeMusicClient.isYtMusicUrl(song.url)
-    if (!isYtm) return getCachedLyrics(song.title, song.artist, durationSec)
+    if (!isYtm) return normalizeLyricTimestamps(getCachedLyrics(song.title, song.artist, durationSec), durationSec)
     val vid = YouTubeMusicClient.extractVideoId(song)
     val cacheKeyTitle = if (!vid.isNullOrBlank()) "ytm:$vid" else song.title
-    LyricsCache.get(cacheKeyTitle, song.artist, durationSec)?.let { return it }
+    LyricsCache.get(cacheKeyTitle, song.artist, durationSec)?.let { return normalizeLyricTimestamps(it, durationSec) }
     val fetched = YouTubeMusicClient.getSyncedLyrics(vid, song.title, song.artist, durationSec)
-    val romanized = romanizeLyricPairs(fetched)
+    val romanized = normalizeLyricTimestamps(romanizeLyricPairs(fetched), durationSec)
     if (romanized.isNotEmpty()) LyricsCache.put(cacheKeyTitle, song.artist, romanized, durationSec)
     return romanized
 }
