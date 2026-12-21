@@ -5152,6 +5152,26 @@ app.post('/profile/picture', async (req, res) => {
   } catch (e) { res.json({ ok: false, error: 'Profile photo could not be updated. Try again.' }) }
 })
 
+
+app.post('/profile/picture/remove', async (req, res) => {
+  try {
+    if (!sock || !sock.user?.id) return res.status(400).json({ ok: false, error: 'not connected' })
+    try { await ensureLive() } catch (_) {}
+    const mePhone = baseJid(sock.user.id)
+    const meLid = sock.user.lid ? baseJid(sock.user.lid) : ''
+    let lastErr = null
+    for (const jid of [...new Set([mePhone, meLid].filter(Boolean))]) {
+      try { await withTimeout(sock.removeProfilePicture(jid), 20000, 'removeProfilePicture'); lastErr = null; break }
+      catch (e) { lastErr = e; log('profile picture remove fail', jid, e?.message) }
+    }
+    if (lastErr) return res.json({ ok: false, error: 'Profile photo could not be removed. Try again.' })
+    dpCache.delete(sock.user.id); dpCache.delete(mePhone); if (meLid) dpCache.delete(meLid)
+    saveDpCacheDebounced()
+    _dataRev++
+    res.json({ ok: true })
+  } catch (e) { res.json({ ok: false, error: 'Profile photo could not be removed. Try again.' }) }
+})
+
 // C2: media upload tracking — /sendmedia accepts immediately and uploads in the
 // background (large videos were timing out the HTTP request with no retry).
 // The app polls /sendmedia/status/:id for completion.

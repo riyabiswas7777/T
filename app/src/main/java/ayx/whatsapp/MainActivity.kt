@@ -2669,6 +2669,25 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             }
         }
     }
+    fun removeProfileDp() {
+        scope.launch {
+            profileDpUploading = true
+            try {
+                val ok = GatewayClient.removeProfilePicture()
+                if (ok) {
+                    val me = myJid ?: status.me
+                    if (me != null) {
+                        val at = me.indexOf('@')
+                        val normKey = if (at > 0 && me.contains(':')) me.substringBefore(':') + me.substring(at) else me
+                        dpCache.remove(normKey); dpCache.remove(me)
+                    }
+                    profileDpVersion++
+                    notify("profile photo removed")
+                } else notify("failed to remove profile photo")
+            } catch (e: Exception) { notify("failed: ${e.message}") }
+            finally { profileDpUploading = false }
+        }
+    }
     val profilePicPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri != null) pendingDpCropUri = uri
     }
@@ -4945,6 +4964,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         dpVersion = profileDpVersion,
                         dpCache = dpCache,
                         onPickPhoto = { profilePicPicker.launch("image/*") },
+                        onRemovePhoto = { removeProfileDp() },
                         onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { persistProfileMeta(name = n); notify("name updated") }.onFailure { notify("name: ${it.message}") } } },
                         onSaveNote = { bio ->
                             scope.launch {
@@ -15928,6 +15948,60 @@ private fun StyledLyricLine(text: String, lineStart: Long, posMs: Long, style: I
         }
         return
     }
+    // Candy styles (Alight Motion XML): pastel blue #90B3FD, elastic
+    // bounce, letter spread. Rang user ne colour pick kiya ho to wahi,
+    // warna XML wala pastel blue.
+    if (style == LyricsStyleStore.CANDY_POP || style == LyricsStyleStore.CANDY_LETTERS || style == LyricsStyleStore.CANDY_BOUNCE) {
+        val candyColor = if (LyricsStyleStore.colorArgb.value != 0) lyricColor else Color(0xFF90B3FD)
+        fun elastic(t: Float): Float {
+            if (t <= 0f) return 0f; if (t >= 1f) return 1f
+            val c4 = (2.0 * Math.PI) / 3.0
+            return (Math.pow(2.0, -10.0 * t) * kotlin.math.sin((t * 10.0 - 0.75) * c4) + 1.0).toFloat()
+        }
+        if (style == LyricsStyleStore.CANDY_LETTERS) {
+            val totalChars = words.sumOf { it.length }.coerceAtLeast(1)
+            var ci = 0
+            FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)) {
+                words.forEach { w ->
+                    Row {
+                        for (ch in w) {
+                            val cp = (ph * (1f + (totalChars - 1) * 0.04f) - ci * 0.04f).coerceIn(0f, 1f); ci++
+                            val e = elastic(cp)
+                            Text(ch.toString(), color = candyColor, fontSize = (LyricsStyleStore.LYRIC_BASE_SP * scale).sp, fontWeight = FontWeight.Black, lineHeight = (LyricsStyleStore.LYRIC_LINE_SP * scale).sp,
+                                modifier = Modifier.graphicsLayer {
+                                    alpha = (cp * 2f).coerceIn(0f, 1f)
+                                    scaleX = 0.3f + 0.7f * e; scaleY = 0.3f + 0.7f * e
+                                    translationY = (1f - e) * 30f
+                                })
+                        }
+                    }
+                }
+            }
+            return
+        }
+        val lineE = elastic(ph)
+        FlowRow(
+            modifier.graphicsLayer {
+                if (style == LyricsStyleStore.CANDY_BOUNCE) {
+                    scaleX = 0.7f + 0.3f * lineE; scaleY = 0.7f + 0.3f * lineE
+                    alpha = (ph * 2f).coerceIn(0f, 1f)
+                }
+            },
+            horizontalArrangement = Arrangement.spacedBy(if (style == LyricsStyleStore.CANDY_BOUNCE) (7f + 10f * (1f - ph)).dp else 7.dp, Alignment.CenterHorizontally),
+        ) {
+            words.forEachIndexed { i, w ->
+                val wp = (ph * (1f + (words.size - 1) * 0.07f) - i * 0.07f).coerceIn(0f, 1f)
+                val e = elastic(wp)
+                Text(w, color = candyColor, fontSize = (LyricsStyleStore.LYRIC_BASE_SP * scale).sp, fontWeight = FontWeight.Black, lineHeight = (LyricsStyleStore.LYRIC_LINE_SP * scale).sp,
+                    modifier = if (style == LyricsStyleStore.CANDY_POP) Modifier.graphicsLayer {
+                        alpha = (wp * 2f).coerceIn(0f, 1f)
+                        scaleX = 0.3f + 0.7f * e; scaleY = 0.3f + 0.7f * e
+                        translationY = (1f - e) * 36f
+                    } else Modifier)
+            }
+        }
+        return
+    }
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)) {
         words.forEachIndexed { i, w ->
             val wp = if (style == LyricsStyleStore.PLAIN) 1f else (ph * 1.3f - i * 0.055f).coerceIn(0f, 1f)
@@ -20141,10 +20215,12 @@ private fun ProfileScreen(
     dpVersion: Int,
     dpCache: MutableMap<String, ImageBitmap?>,
     onPickPhoto: () -> Unit,
+    onRemovePhoto: () -> Unit,
     onSaveName: (String) -> Unit,
     onSaveNote: (String) -> Unit,
 ) {
-    val nameFocus = remember { FocusRequester() }
+    var showNameDlg by remember { mutableStateOf(false) }
+    var showRemoveDpDlg by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf(savedName) }
     var noteDraft by remember { mutableStateOf(savedNote) }
     var showNoteDlg by remember { mutableStateOf(false) }
@@ -20169,7 +20245,7 @@ private fun ProfileScreen(
                     modifier = Modifier
                         .widthIn(min = 96.dp, max = 230.dp)
                         .clip(RoundedCornerShape(22.dp))
-                        .clickable { nameFocus.requestFocus() },
+                        .clickable { name = savedName; showNameDlg = true },
                 ) {
                     Text(
                         text = savedName.ifBlank { "Your name" },
@@ -20230,7 +20306,12 @@ private fun ProfileScreen(
                 }
             }
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(10.dp))
+        TextButton(onClick = { showRemoveDpDlg = true }, enabled = !dpUploading) {
+            AyxIcon(Icons.Filled.Delete, null, tint = AYX_RED, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Remove DP", color = AYX_RED)
+        }
         TextButton(onClick = { noteDraft = savedNote; showNoteDlg = true }) {
             Text(
                 savedNote.ifBlank { "Add a note" },
@@ -20248,24 +20329,51 @@ private fun ProfileScreen(
                 Text(number, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        Spacer(Modifier.height(22.dp))
-        StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.34f), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp)) {
-                Text("DISPLAY NAME", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                Spacer(Modifier.height(6.dp))
-                OutlinedTextField(name, { name = it }, placeholder = { Text("Your name") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth().focusRequester(nameFocus),
-                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = AYX_GREEN, unfocusedBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)))
-                Text("Shows on your WhatsApp profile.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        val nameChanged = name.trim().isNotBlank() && name.trim() != savedName.trim()
-        Button(onClick = { if (name.isNotBlank()) onSaveName(name.trim()) }, enabled = nameChanged, modifier = Modifier.fillMaxWidth().height(50.dp), shape = uiShapeFor(14)) {
-            AyxIcon(Icons.Filled.CheckCircle, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Save name")
-        }
 
     }
 
+    if (showNameDlg) {
+        Dialog(onDismissRequest = { showNameDlg = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                shape = uiShapeFor(24),
+                color = dialogBg(),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
+            ) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Your name", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(name, { name = it }, placeholder = { Text("Your name") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth(),
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = AYX_GREEN, unfocusedBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)))
+                    Text("Shows on your WhatsApp profile.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { showNameDlg = false }) { Text("Cancel") }
+                        Button(onClick = { if (name.isNotBlank()) { showNameDlg = false; onSaveName(name.trim()) } }, enabled = name.trim().isNotBlank() && name.trim() != savedName.trim(), shape = uiShapeFor(20),
+                            colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN, contentColor = Color.White)) { Text("Save", fontWeight = FontWeight.Bold) }
+                    }
+                }
+            }
+        }
+    }
+    if (showRemoveDpDlg) {
+        Dialog(onDismissRequest = { showRemoveDpDlg = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Surface(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                shape = uiShapeFor(24),
+                color = dialogBg(),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
+            ) {
+                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Remove DP?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text("Your profile photo will be removed from WhatsApp.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { showRemoveDpDlg = false }) { Text("Cancel") }
+                        Button(onClick = { showRemoveDpDlg = false; onRemovePhoto() }, shape = uiShapeFor(20),
+                            colors = ButtonDefaults.buttonColors(containerColor = AYX_RED, contentColor = Color.White)) { Text("Remove", fontWeight = FontWeight.Bold) }
+                    }
+                }
+            }
+        }
+    }
     if (showNoteDlg) {
         Dialog(onDismissRequest = { showNoteDlg = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(
@@ -20975,6 +21083,13 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                             modifier = Modifier.height(34.dp).clip(uiShapeFor(12)).clickable {
                                                 ytFolder = if (ytFolder == id) "default" else id
                                                 if (ytFolder != "playlists") selectedYtPlaylist = null
+                                                // Liked/Recent kholte hi asal YT Music se
+                                                // force sync: original app me like remove
+                                                // ya dobara like (upar aana) turant dikhe,
+                                                // 5-min cache wala purana order na rahe.
+                                                if (ytFolder == "liked" || ytFolder == "recent") {
+                                                    scope.launch { loadYtLibrary(force = true) }
+                                                }
                                             },
                                         ) {
                                             Row(

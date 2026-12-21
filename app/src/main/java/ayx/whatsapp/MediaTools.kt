@@ -787,13 +787,14 @@ object MediaTools {
             7 -> { alpha = ease }   // Rotate: tilt applied at draw time below
             8 -> { }   // Text Motion: baked as its SETTLED end-state. The per-character glide is a live-preview motion (StyledLyricLine, TextAnimEasing); a baked frame has no per-character timeline, so the full line is drawn at once, sharp — the same end-state the preview settles into.
             9 -> { }   // Letters: baked settled, same as Text Motion — the letter-by-letter build is a live-preview motion driven by the line window; a frame render draws the full line.
+            10, 11, 12 -> { alpha = (p * 2f).coerceIn(0f, 1f); sc = 0.7f + 0.3f * ease }   // Candy: elastic preview ka settled bake, pastel rang niche
         }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             // v169 (user): the active line is COLORED (the picked lyric
             // colour — v173: LyricsStyleStore, Default = LYRIC_ACCENT;
             // the editor preview matches) and carries NO black shadow.
             // (Was: white text over a 10f black shadowLayer.)
-            color = lyricColor; textSize = baseSize * sc; textAlign = Paint.Align.CENTER
+            color = if (animStyle in 10..12 && LyricsStyleStore.colorArgb.value == 0) 0xFF90B3FD.toInt() else lyricColor; textSize = baseSize * sc; textAlign = Paint.Align.CENTER
             typeface = font ?: android.graphics.Typeface.DEFAULT_BOLD
             this.alpha = (255 * alpha).toInt().coerceIn(0, 255)
         }

@@ -454,7 +454,34 @@ object YouTubeMusicClient {
                     body = body,
                     headers = webRemixHeaders(visitor),
                 )
-                parseSearchResults(json)
+                // Search limited aata tha: pehla page hi ~20 gaane deta
+                // hai. Continuation page by page aur lao (8 page tak),
+                // dedupe videoId se. Page fail ho to jo mila wahi rakho.
+                val collected = LinkedHashMap<String, GatewayClient.Song>()
+                parseSearchResults(json).forEach { if (it.videoId.isNotBlank()) collected.putIfAbsent(it.videoId, it) }
+                var cont = findContinuationToken(json)
+                val seenTokens = HashSet<String>()
+                var page = 1
+                while (!cont.isNullOrBlank() && page < 8 && seenTokens.add(cont)) {
+                    val nextBody = JSONObject().apply {
+                        put("context", webRemixContextJson(visitor))
+                        put("continuation", cont)
+                    }
+                    val nextJson = runCatching {
+                        postJson(
+                            url = "https://music.youtube.com/youtubei/v1/search?prettyPrint=false",
+                            body = nextBody,
+                            headers = webRemixHeaders(visitor),
+                        )
+                    }.getOrNull() ?: break
+                    val batch = ArrayList<GatewayClient.Song>()
+                    collectSongsRecursive(nextJson, batch)
+                    if (batch.isEmpty()) parseSearchResults(nextJson).forEach { batch.add(it) }
+                    batch.forEach { if (it.videoId.isNotBlank()) collected.putIfAbsent(it.videoId, it) }
+                    cont = findContinuationToken(nextJson)
+                    page++
+                }
+                collected.values.toList()
             }
             if (res.isSuccess) {
                 return res.getOrDefault(emptyList()) to ""
@@ -544,6 +571,11 @@ object YouTubeMusicClient {
                     likedFetchedAt = System.currentTimeMillis()
                     finalList to ""
                 } else if (res.isSuccess) {
+                    // Server ne khali list di = asal me koi liked nahi
+                    // (ya sab remove ho gaye). Purana cache saaf karo,
+                    // warna TTL ke andar remove kiya gaana wapas dikhta tha.
+                    cachedLikedSongs = emptyList()
+                    likedFetchedAt = System.currentTimeMillis()
                     emptyList<GatewayClient.Song>() to ""
                 } else {
                     val err = res.exceptionOrNull()?.message ?: "Could not load Liked songs"

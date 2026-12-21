@@ -46,6 +46,14 @@ object LyricsStyleStore {
     const val ROTATE = 7
     const val TEXT_MOTION = 8
     const val LETTERS = 9
+    // Candy styles (Alight Motion XML "text animation candy style",
+    // user Drive file 2026-12-21): BubbleBobble bubble font, pastel
+    // blue #90B3FD, elastic bounce in/out, letter-spacing spread,
+    // fade. Font app me nahi hai, isliye heavy rounded look ke liye
+    // FontWeight.Black + pastel rang + elastic motion wahi rakha hai.
+    const val CANDY_POP = 10
+    const val CANDY_LETTERS = 11
+    const val CANDY_BOUNCE = 12
 
     /**
      * THE shared lyric size definition (editor preview ⇄ photo bake).
@@ -73,16 +81,17 @@ object LyricsStyleStore {
 
     data class Option(val id: Int, val label: String, val desc: String)
 
+    // Slide Up / Pop / Rotate / Fade / Plain user order par hataye
+    // (2026-12-21), unki jagah Candy style aaye. Purana saved style
+    // in ids par ho to init() default Reveal par gira deta hai.
     val OPTIONS = listOf(
         Option(REVEAL, "Default · Reveal", "Words appear one by one — newest word highlights in accent"),
         Option(BLUR, "Blur", "Each line melts cleanly from a soft blur"),
-        Option(SLIDE, "Slide Up", "Lines glide smoothly upward into place"),
-        Option(POP, "Pop", "Words pop in with a crisp spring scale"),
-        Option(ROTATE, "Rotate", "Each line tilts smoothly into place"),
-        Option(FADE, "Fade", "Soft crossfade between sung lines"),
-        Option(PLAIN, "Plain", "Clean static line with no motion"),
         Option(TEXT_MOTION, "Text Motion", "Letters glide in one by one with bounce"),
         Option(LETTERS, "Letters", "Letters reveal as sung — H, HE, HEL, HELLO"),
+        Option(CANDY_POP, "Candy Pop", "Pastel candy words elastic bounce in"),
+        Option(CANDY_LETTERS, "Candy Letters", "Candy letters spring in one by one"),
+        Option(CANDY_BOUNCE, "Candy Bounce", "Whole candy line bounces with letter spread"),
     )
 
     val style = mutableStateOf(REVEAL)
@@ -93,12 +102,13 @@ object LyricsStyleStore {
         if (prefs != null) return
         val p = ctx.getSharedPreferences("ayx_lyrics_style", Context.MODE_PRIVATE)
         prefs = p
-        style.value = p.getInt("style", REVEAL)
+        val saved = p.getInt("style", REVEAL)
+        style.value = if (OPTIONS.any { it.id == saved }) saved else REVEAL
         colorArgb.value = p.getInt("color", 0)
     }
 
     fun setStyle(v: Int) {
-        style.value = v
+        style.value = if (OPTIONS.any { it.id == v }) v else REVEAL
         prefs?.edit()?.putInt("style", v)?.apply()
     }
 

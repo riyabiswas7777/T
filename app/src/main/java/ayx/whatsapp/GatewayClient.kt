@@ -457,6 +457,9 @@ object GatewayClient {
     suspend fun setProfilePicture(dataB64: String): Boolean = withContext(Dispatchers.IO) {
         post("/profile/picture", JSONObject().put("data", dataB64)).optBoolean("ok", false)
     }
+    suspend fun removeProfilePicture(): Boolean = withContext(Dispatchers.IO) {
+        post("/profile/picture/remove", JSONObject()).optBoolean("ok", false)
+    }
     suspend fun deleteChat(jid: String): Boolean = withContext(Dispatchers.IO) {
         try { post("/chat/delete", JSONObject().put("jid", jid)).optBoolean("ok", false) }
         catch (ce: kotlinx.coroutines.CancellationException) { throw ce }

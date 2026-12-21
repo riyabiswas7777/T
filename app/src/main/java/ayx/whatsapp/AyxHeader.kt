@@ -677,10 +677,18 @@ fun Modifier.ayxLiquidGlassBackdrop(
 
 /** Plugin panel rim: 1dp stroke, vertical gradient white stops. */
 fun ayxLiquidGlassRim(): Brush = Brush.verticalGradient(
-    0f to Color.White.copy(alpha = 0.38f),
-    0.3f to Color.White.copy(alpha = 0.09f),
-    0.7f to Color.White.copy(alpha = 0.06f),
-    1f to Color.White.copy(alpha = 0.19f),
+    0f to Color.White.copy(alpha = 0.75f),
+    0.25f to Color.White.copy(alpha = 0.22f),
+    0.7f to Color.White.copy(alpha = 0.10f),
+    1f to Color.White.copy(alpha = 0.40f),
+)
+
+/** Liquid glass specular sheen: upar tez safed chamak, beech saaf, niche halki. */
+fun ayxLiquidGlassSheen(): Brush = Brush.verticalGradient(
+    0f to Color.White.copy(alpha = 0.20f),
+    0.35f to Color.White.copy(alpha = 0.04f),
+    0.75f to Color.Transparent,
+    1f to Color.White.copy(alpha = 0.08f),
 )
 
 /**
@@ -701,9 +709,10 @@ fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false, homeChrome: Bo
             .ayxLiquidGlassBackdrop(backdrop, corner)
             .background(
                 MaterialTheme.colorScheme.surfaceContainerHigh.copy(
-                    alpha = if (backdrop != null) 0.30f else 0.82f,
+                    alpha = if (backdrop != null) 0.10f else 0.82f,
                 ),
             )
+            .background(ayxLiquidGlassSheen())
             .border(BorderStroke(1.dp, ayxLiquidGlassRim()), shape)
     }
     // Rounded Box Blur drives every floating glass piece identically:
@@ -835,7 +844,7 @@ fun Modifier.ayxLiquidGlassButton(shape: Shape, tint: Color? = null): Modifier {
     val alpha = when {
         tint != null && backdrop != null -> 0.45f
         tint != null -> 0.78f
-        backdrop != null -> 0.30f
+        backdrop != null -> 0.12f
         else -> 0.82f
     }
     return this
@@ -1347,7 +1356,7 @@ fun AyxFloatingNaviBar(
         // Same fixed hard-frost tint as the chat/Home header pill; Off
         // or below Android 12 (no RenderEffect) uses the readable
         // near-solid fallback instead of see-through sharp content.
-        val tintAlpha = if (liquidGlass) 0.30f else if (navBlurActive) 0.42f else pillAlpha
+        val tintAlpha = if (liquidGlass) 0.08f else if (navBlurActive) 0.42f else pillAlpha
         // Plugin poora: blur 14 + AGSL refraction + panel rim gradient
         // (0x60/0x18/0x10/0x30 white stops), panel alpha bahut kam.
         Box(
@@ -1358,6 +1367,7 @@ fun AyxFloatingNaviBar(
                     else Modifier.ayxGlassBackdrop(backdrop, navBlurRadius, enabled = navBlurActive)
                 )
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = tintAlpha))
+                .then(if (liquidGlass) Modifier.background(ayxLiquidGlassSheen()) else Modifier)
                 .then(
                     if (liquidGlass) Modifier.border(
                         BorderStroke(1.dp, ayxLiquidGlassRim()),
@@ -1415,7 +1425,7 @@ fun AyxFloatingNaviBar(
                                 ) else Modifier
                             )
                             .background(
-                                if (liquidGlass) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
+                                if (liquidGlass) Color.White.copy(alpha = 0.10f)
                                 else selC.copy(alpha = 0.18f)
                             )
                             .border(
@@ -1424,11 +1434,11 @@ fun AyxFloatingNaviBar(
                                     if (liquidGlass) Brush.verticalGradient(
                                         // Plugin lens ring stops:
                                         // 0x90/0x20/0x00/0x00/0x18 white
-                                        0f to Color.White.copy(alpha = 0.56f),
-                                        0.2f to Color.White.copy(alpha = 0.13f),
+                                        0f to Color.White.copy(alpha = 0.85f),
+                                        0.2f to Color.White.copy(alpha = 0.28f),
                                         0.45f to Color.Transparent,
                                         0.8f to Color.Transparent,
-                                        1f to Color.White.copy(alpha = 0.09f),
+                                        1f to Color.White.copy(alpha = 0.30f),
                                     ) else Brush.verticalGradient(
                                         listOf(selC.copy(alpha = 0.30f), selC.copy(alpha = 0.30f))
                                     ),
