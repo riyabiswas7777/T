@@ -78,7 +78,7 @@ fun AyxZoomPage(
             Modifier
                 .graphicsLayer { scaleX = 1f; scaleY = 1f }
                 .then(
-                    if (motionBlur) Modifier.blur(motionBlurRadiusFor(progress, true))
+                    if (motionBlur) Modifier.safeBlur(motionBlurRadiusFor(progress, true))
                     else Modifier,
                 ),
         ) {

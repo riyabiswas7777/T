@@ -12,6 +12,8 @@ import ayx.whatsapp.ui.ayxDialogAlpha
 import ayx.whatsapp.ui.ayxGlassAlpha
 import ayx.whatsapp.ui.ayxMenuAlpha
 import ayx.whatsapp.ui.ayxBlurBackground
+import ayx.whatsapp.ui.safeBlur
+import ayx.whatsapp.ui.safeBlurEffect
 import ayx.whatsapp.ui.ayxTransitionFor
 import android.app.Activity
 import android.content.Context
@@ -4540,7 +4542,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 1,
                                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                                modifier = Modifier.blur(titleBlur.dp),
+                                                modifier = Modifier.safeBlur(titleBlur.dp),
                                             )
                                         }
                                     }
@@ -4761,7 +4763,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         }
     ) { pad ->
         val homeBlur by animateDpAsState(if (textStatusDlg || (showSetName && openChat == null)) 16.dp else 0.dp, label = "homeblur")
-        Box(Modifier.fillMaxSize().then(if (homeBlur > 0.dp) Modifier.blur(homeBlur) else Modifier)) {
+        Box(Modifier.fillMaxSize().then(if (homeBlur > 0.dp) Modifier.safeBlur(homeBlur) else Modifier)) {
         Box(Modifier.fillMaxSize().consumeWindowInsets(pad)) {
             // chatsPage intentionally NOT in the key: the HorizontalPager
             // already animates Chats<->Status swipes. Including it made
@@ -5762,7 +5764,7 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
     // An unconditional .blur(0.dp) still routes the scrolling list
     // through the blur render path on every remount — cheap insurance
     // against the remount scroll stutter/lock after Settings/Profile back.
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().clipToBounds().motionBlur(listState).then(if (blurDp > 0.dp) Modifier.blur(blurDp) else Modifier), contentPadding = contentPad) {
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().clipToBounds().motionBlur(listState).then(if (blurDp > 0.dp) Modifier.safeBlur(blurDp) else Modifier), contentPadding = contentPad) {
         // v296: show "No chats yet" ONLY after the first chats fetch has
         // completed (ayxChatsFirstLoadDone). During restore / first load
         // groups is empty because nothing has loaded yet — the empty text
@@ -6845,7 +6847,7 @@ private fun ChatDetail(
                   // v338: composer ke + / send icon glass ke liye.
                   AyxNaviSettings.liquidGlass.value,
               backdropBackground = MaterialTheme.colorScheme.background,
-          ).then(if (menuBlur > 0.dp) Modifier.blur(menuBlur) else Modifier),
+          ).then(if (menuBlur > 0.dp) Modifier.safeBlur(menuBlur) else Modifier),
       ) {
         wallpaper?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         // full-bleed column; only bottom (nav bar + keyboard) is inset, top stays under the floating header
@@ -8214,7 +8216,7 @@ private fun ViewerZoomBlur(
                 }
                 val r = if (UiAnimationSettings.motionBlurEnabled.value) q * 6f else 0f
                 renderEffect = if (Build.VERSION.SDK_INT >= 31 && r > 0.5f)
-                    BlurEffect(r, r, TileMode.Clamp) else null
+                    safeBlurEffect(r, r) else null
             }
         ) { content(requestClose, settled) }
     }
@@ -15253,7 +15255,7 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
         state = pager,
         beyondViewportPageCount = beyondViewport,
         flingBehavior = homePagerFling,
-        modifier = Modifier.fillMaxSize().clipToBounds().then(if (updateBlurDp > 0.dp) Modifier.blur(updateBlurDp) else Modifier),
+        modifier = Modifier.fillMaxSize().clipToBounds().then(if (updateBlurDp > 0.dp) Modifier.safeBlur(updateBlurDp) else Modifier),
     ) { pg ->
         Box(Modifier.fillMaxSize().clipToBounds()) {
             if (pg == 0) {
@@ -15322,7 +15324,7 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
                 // Same conditional-blur pattern as updateBlur (an unconditional
                 // .blur(0.dp) still routes the list through the blur layer).
                 val pickerBlur = if (pickerOpen) 20.dp else 0.dp
-                Box(Modifier.fillMaxSize().then(if (pickerBlur > 0.dp) Modifier.blur(pickerBlur) else Modifier)) {
+                Box(Modifier.fillMaxSize().then(if (pickerBlur > 0.dp) Modifier.safeBlur(pickerBlur) else Modifier)) {
                     StatusScreen(statuses, contentPad, onOpenStatus, dpCache, onToggleStatusReveal, onOpenMyStatusSheet, onAddStatus, statusListState, searchQuery = if (searchMode) query else "")
                 }
             } else {
@@ -15387,7 +15389,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
     val statusBlurDp by animateDpAsState(if (IosSelectionSettings.enabled.value && (menuSender != null || showMyStatusMenu)) 11.dp else 0.dp, label = "statusblur")
 
     LazyColumn(
-        Modifier.fillMaxSize().clipToBounds().motionBlur(listState).then(if (statusBlurDp > 0.dp) Modifier.blur(statusBlurDp) else Modifier),
+        Modifier.fillMaxSize().clipToBounds().motionBlur(listState).then(if (statusBlurDp > 0.dp) Modifier.safeBlur(statusBlurDp) else Modifier),
         state = listState,
         contentPadding = contentPad,
     ) {
@@ -15935,7 +15937,7 @@ private fun StyledLyricLine(text: String, lineStart: Long, posMs: Long, style: I
                                 translationY = (1f - e) * 44f
                                 scaleX = 0.82f + 0.18f * e
                                 scaleY = 0.82f + 0.18f * e
-                            }.blur(((1f - ap) * 2.5f).dp))
+                            }.safeBlur(((1f - ap) * 2.5f).dp))
                         gi++
                     }
                 }
@@ -15966,7 +15968,7 @@ private fun StyledLyricLine(text: String, lineStart: Long, posMs: Long, style: I
                             modifier = Modifier.graphicsLayer {
                                 alpha = cp
                                 translationY = (1f - e) * 52f
-                            }.blur(((1f - cp) * 2.5f).dp))   // v173: motion-blur trail while the letter glides; 0 once settled
+                            }.safeBlur(((1f - cp) * 2.5f).dp))   // v173: motion-blur trail while the letter glides; 0 once settled
                     }
                 }
             }
@@ -16071,7 +16073,7 @@ private fun StyledLyricLine(text: String, lineStart: Long, posMs: Long, style: I
                         alpha = be
                         scaleX = 0.97f + 0.03f * be
                         scaleY = 0.97f + 0.03f * be
-                    }.blur(((1f - be) * 9f).dp)
+                    }.safeBlur(((1f - be) * 9f).dp)
                 }
                 LyricsStyleStore.ROTATE -> Modifier.graphicsLayer { alpha = wp; rotationZ = (1f - ease) * -8f; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 1f) }
                 else -> Modifier
@@ -16567,7 +16569,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                 // (CaptionFieldTint below); the sheet's rise stays
                 // imePadding, a layout-phase read that never recomposed.
                 // ---- Media layer: framed cleanly below the top header + cutout bar so screenshots never bleed behind notification icons or New Story ----
-                Box(Modifier.fillMaxSize().padding(top = headerClearPad, bottom = 76.dp).background(Color.Black).blur(editorBlur).clickable(
+                Box(Modifier.fillMaxSize().padding(top = headerClearPad, bottom = 76.dp).background(Color.Black).safeBlur(editorBlur).clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) { focusManager.clearFocus() }, contentAlignment = Alignment.Center) {
@@ -17703,7 +17705,7 @@ private fun AiLyricsTranslateSheet(
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     alpha = 0.56f,
-                    modifier = Modifier.fillMaxSize().blur(18.dp),
+                    modifier = Modifier.fillMaxSize().safeBlur(18.dp),
                 )
             }
             Box(
@@ -19588,7 +19590,7 @@ private fun StatusUserPage(
                 ) { (slotKey, slotItem) ->
                     val isLiveSlot = slotKey == currentKey
                     val mediaMod = Modifier.fillMaxSize()
-                        .then(if (isLiveSlot && itemMotionBlurDp > 0.4.dp) Modifier.blur(itemMotionBlurDp) else Modifier)
+                        .then(if (isLiveSlot && itemMotionBlurDp > 0.4.dp) Modifier.safeBlur(itemMotionBlurDp) else Modifier)
                     Box(mediaMod) {
                         if (slotItem.mediaType == "audio" && slotItem.mediaName != null) {
                             val darkSt = MaterialTheme.colorScheme.surface.luminance() < 0.5f
@@ -19789,7 +19791,7 @@ private fun StatusUserPage(
                         shape = CircleShape,
                         color = Color.Black.copy(alpha = 0.42f),
                         border = BorderStroke(0.75.dp, Color.White.copy(alpha = 0.22f)),
-                        modifier = Modifier.then(if (itemTextMotionBlurDp > 0.3.dp) Modifier.blur(itemTextMotionBlurDp) else Modifier),
+                        modifier = Modifier.then(if (itemTextMotionBlurDp > 0.3.dp) Modifier.safeBlur(itemTextMotionBlurDp) else Modifier),
                     ) {
                         AnimatedContent(
                             targetState = "${ii + 1}/${items.size}",
@@ -19841,7 +19843,7 @@ private fun StatusUserPage(
                                     targetState = timeLabel to st.deleted,
                                     transitionSpec = { fadeIn(tween(150)) togetherWith ExitTransition.None },
                                     label = "statusMetaBlurFloat",
-                                    modifier = Modifier.then(if (itemTextMotionBlurDp > 0.3.dp) Modifier.blur(itemTextMotionBlurDp) else Modifier),
+                                    modifier = Modifier.then(if (itemTextMotionBlurDp > 0.3.dp) Modifier.safeBlur(itemTextMotionBlurDp) else Modifier),
                                 ) { (tl, isDel) ->
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         if (tl.isNotBlank()) Text(tl, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelSmall, maxLines = 1)
@@ -19879,7 +19881,7 @@ private fun StatusUserPage(
                                     targetState = timeLabel to st.deleted,
                                     transitionSpec = { fadeIn(tween(150)) togetherWith ExitTransition.None },
                                     label = "statusMetaBlurFlat",
-                                    modifier = Modifier.then(if (itemTextMotionBlurDp > 0.3.dp) Modifier.blur(itemTextMotionBlurDp) else Modifier),
+                                    modifier = Modifier.then(if (itemTextMotionBlurDp > 0.3.dp) Modifier.safeBlur(itemTextMotionBlurDp) else Modifier),
                                 ) { (tl, isDel) ->
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         if (tl.isNotBlank()) Text(tl, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelMedium, maxLines = 1)
@@ -21561,7 +21563,7 @@ private fun AudioTrimmer(
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     alpha = if (hasLyrics) 0.56f else 0.70f,
-                    modifier = Modifier.fillMaxSize().blur(bgBlur),
+                    modifier = Modifier.fillMaxSize().safeBlur(bgBlur),
                 )
             }
             Box(

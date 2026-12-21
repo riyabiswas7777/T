@@ -1,5 +1,8 @@
 package ayx.whatsapp
 
+import ayx.whatsapp.ui.safeAndroidBlurEffect
+import ayx.whatsapp.ui.safeBlurEffect
+
 import android.content.Context
 import android.os.Build
 import androidx.compose.animation.core.Spring
@@ -412,7 +415,7 @@ fun Modifier.ayxGlassBackdrop(
             // setting must stay a light 5dp softness, not jump to hard.
             val recScale = ayxBlurRecordScale(blurRadiusDp.value)
             val r = (blurRadiusDp.toPx() * recScale).coerceAtLeast(0.5f)
-            val effect = effRef[0] ?: BlurEffect(r, r, TileMode.Clamp).also { effRef[0] = it }
+            val effect = effRef[0] ?: safeBlurEffect(r, r).also { effRef[0] = it }
             runCatching {
                 // Pill bounds relative to the backdrop capture origin.
                 val relTop = myPos[1] - state.originY
@@ -614,21 +617,22 @@ fun Modifier.ayxLiquidGlassBackdrop(
             val effectKey = "$recW,$recH,${(k * 50).toInt()},${radiusPx.toInt()}"
             if (effectCache.key != effectKey) {
                 effectCache.key = effectKey
-                val r = (blurDp.dp.toPx() * recScale).coerceAtLeast(0.5f)
-                val blurFx = android.graphics.RenderEffect.createBlurEffect(
-                    r, r, android.graphics.Shader.TileMode.CLAMP,
-                )
-                effectCache.effect = if (shader != null && k > 0.02f) {
-                    shader.setFloatUniform("size", recW.toFloat(), recH.toFloat())
-                    shader.setFloatUniform("inset", margin * recScale)
-                    shader.setFloatUniform("radius", radiusPx)
-                    shader.setFloatUniform("k", k)
-                    android.graphics.RenderEffect.createChainEffect(
-                        android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content"),
-                        blurFx,
-                    ).asComposeRenderEffect()
-                } else {
-                    blurFx.asComposeRenderEffect()
+                // Crash guard (TECNO nativePtr): radius floored/capped,
+                // creation runCatching — fail = no blur, tint/rim only.
+                val blurFx = safeAndroidBlurEffect(blurDp.dp.toPx() * recScale)
+                effectCache.effect = when {
+                    blurFx == null -> null
+                    shader != null && k > 0.02f -> runCatching {
+                        shader.setFloatUniform("size", recW.toFloat(), recH.toFloat())
+                        shader.setFloatUniform("inset", margin * recScale)
+                        shader.setFloatUniform("radius", radiusPx)
+                        shader.setFloatUniform("k", k)
+                        android.graphics.RenderEffect.createChainEffect(
+                            android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content"),
+                            blurFx,
+                        ).asComposeRenderEffect()
+                    }.getOrElse { blurFx.asComposeRenderEffect() }
+                    else -> blurFx.asComposeRenderEffect()
                 }
             }
             if (blurLayer.renderEffect !== effectCache.effect) {
@@ -1118,11 +1122,11 @@ fun Modifier.ayxEdgeBlurs(
             cache.bottomEdgePx = botEdgePx
             cache.topEffect = if (activeTop) {
                 val r = (topMaxRadius.toPx() * topScale).coerceAtLeast(0.5f)
-                BlurEffect(r, r, TileMode.Clamp)
+                safeBlurEffect(r, r)
             } else null
             cache.bottomEffect = if (activeBot) {
                 val r = (bottomMaxRadius.toPx() * botScale).coerceAtLeast(0.5f)
-                BlurEffect(r, r, TileMode.Clamp)
+                safeBlurEffect(r, r)
             } else null
             // Header gradient: ORIGINAL build-100/120 era mask
             // (803869b "Hard frosted blur" / d269d54, restored verbatim
@@ -1628,7 +1632,7 @@ fun Modifier.ayxCaptionGlassBlur(
             val w = size.width
             val h = size.height
             val r = blurRadiusDp.toPx().coerceAtLeast(8f)
-            val effect = cachedEffect[0] ?: BlurEffect(r, r, TileMode.Clamp).also { cachedEffect[0] = it }
+            val effect = cachedEffect[0] ?: safeBlurEffect(r, r).also { cachedEffect[0] = it }
             val scrimBrush = Brush.verticalGradient(scrimColors)
             val borderPx = 0.75.dp.toPx()
             val topLineCol = Color.White.copy(alpha = 0.16f)
@@ -1703,21 +1707,21 @@ fun Modifier.ayxStatusLiquidGlass(
                 val effectKey = "$recW,$recH,$radiusPx"
                 if (effectCache.key != effectKey) {
                     effectCache.key = effectKey
-                    val r = (blurDp.dp.toPx() * recScale).coerceAtLeast(0.5f)
-                    val blurFx = android.graphics.RenderEffect.createBlurEffect(
-                        r, r, android.graphics.Shader.TileMode.CLAMP,
-                    )
-                    effectCache.effect = if (shader != null) {
-                        shader.setFloatUniform("size", recW.toFloat(), recH.toFloat())
-                        shader.setFloatUniform("inset", margin * recScale)
-                        shader.setFloatUniform("radius", radiusPx)
-                        shader.setFloatUniform("k", 0.35f)
-                        android.graphics.RenderEffect.createChainEffect(
-                            android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content"),
-                            blurFx,
-                        ).asComposeRenderEffect()
-                    } else {
-                        blurFx.asComposeRenderEffect()
+                    // Crash guard (TECNO nativePtr): see ayxLiquidGlassBackdrop.
+                    val blurFx = safeAndroidBlurEffect(blurDp.dp.toPx() * recScale)
+                    effectCache.effect = when {
+                        blurFx == null -> null
+                        shader != null -> runCatching {
+                            shader.setFloatUniform("size", recW.toFloat(), recH.toFloat())
+                            shader.setFloatUniform("inset", margin * recScale)
+                            shader.setFloatUniform("radius", radiusPx)
+                            shader.setFloatUniform("k", 0.35f)
+                            android.graphics.RenderEffect.createChainEffect(
+                                android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content"),
+                                blurFx,
+                            ).asComposeRenderEffect()
+                        }.getOrElse { blurFx.asComposeRenderEffect() }
+                        else -> blurFx.asComposeRenderEffect()
                     }
                 }
                 if (blurLayer.renderEffect !== effectCache.effect) {

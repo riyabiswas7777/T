@@ -1,6 +1,7 @@
 package ayx.whatsapp
 
 import android.os.Build
+import ayx.whatsapp.ui.safeBlur
 import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.animation.core.animateDpAsState
@@ -359,7 +360,7 @@ fun MyStatusSheet(
                 LazyColumn(
                     Modifier
                         .fillMaxSize()
-                        .then(if (sheetBlurDp > 0.dp) Modifier.blur(sheetBlurDp) else Modifier)
+                        .then(if (sheetBlurDp > 0.dp) Modifier.safeBlur(sheetBlurDp) else Modifier)
                         .ayxTopBlur(headerHeight, blurEnabled, ayxHeaderBackgroundBlurRadiusDp(), centerFromTop = statusTopPad + 30.dp, backdropBackground = MaterialTheme.colorScheme.background),
                     contentPadding = PaddingValues(
                         top = headerHeight + 8.dp,

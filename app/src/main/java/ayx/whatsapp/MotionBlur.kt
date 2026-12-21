@@ -18,6 +18,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
+import ayx.whatsapp.ui.safeBlurEffect
 import kotlin.math.abs
 import kotlin.math.min
 
@@ -127,7 +128,7 @@ fun Modifier.motionBlur(state: LazyListState): Modifier {
         // without recomposing the list. Cached effect per step.
         renderEffect = if (radius > 0.5f) {
             val step = radius.toInt()
-            effectCache[step] ?: BlurEffect(0f, step.toFloat(), TileMode.Clamp).also { effectCache[step] = it }
+            effectCache[step] ?: safeBlurEffect(0f, step.toFloat())?.also { effectCache[step] = it }
         } else null
     }
 }

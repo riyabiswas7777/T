@@ -145,7 +145,7 @@ fun <T> AyxAnimatedScreen(
                         scaleX = 1f - 0.01f * f
                         scaleY = 1f - 0.01f * f
                         if (android.os.Build.VERSION.SDK_INT >= 31) {
-                            renderEffect = BlurEffect(r, r, TileMode.Clamp)
+                            renderEffect = safeBlurEffect(r, r)
                         }
                     }
                 }
