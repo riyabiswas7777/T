@@ -32,7 +32,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DonutLarge
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -84,6 +86,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
+import kotlin.math.sin
 import kotlin.math.roundToInt
 
 /**
@@ -172,6 +175,10 @@ object AyxNaviSettings {
     // jab tak ON na karo navigation bar me show nahi hoga).
     val showGroupTab = mutableStateOf(false)
     val showCommunityTab = mutableStateOf(false)
+    // Liquid Glass Navigation (exteraGram plugin look, user file
+    // 2026-12-21): default OFF, ON par sirf navigation bar + search
+    // button liquid glass style me. OFF = purana wala nav, koi change nahi.
+    val liquidGlass = mutableStateOf(false)
 
     /** Navigation tabs order: Home, [Group], [Community], Status, Settings. */
     fun tabs(): List<String> = buildList {
@@ -199,6 +206,7 @@ object AyxNaviSettings {
         scrollMotion.value = prefs!!.getBoolean("scrollMotion", true)
         showGroupTab.value = prefs!!.getBoolean("showGroupTab", false)
         showCommunityTab.value = prefs!!.getBoolean("showCommunityTab", false)
+        liquidGlass.value = prefs!!.getBoolean("liquidGlassNav", false)
     }
 
     fun setStyle(s: String) {
@@ -217,6 +225,11 @@ object AyxNaviSettings {
     fun setShowCommunityTab(on: Boolean) {
         showCommunityTab.value = on
         prefs?.edit()?.putBoolean("showCommunityTab", on)?.apply()
+    }
+
+    fun setLiquidGlass(on: Boolean) {
+        liquidGlass.value = on
+        prefs?.edit()?.putBoolean("liquidGlassNav", on)?.apply()
     }
 
     fun setScrollMotion(on: Boolean) {
@@ -1048,9 +1061,12 @@ fun AyxFloatingNaviBar(
     modifier: Modifier = Modifier,
 ) {
     val navStyle by AyxNaviSettings.naviStyle
+    val liquidGlass by AyxNaviSettings.liquidGlass
     val navHaptics = LocalHapticFeedback.current
-    val selC = MaterialTheme.colorScheme.primary
-    val dimC = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.74f)
+    // Liquid Glass (plugin): selected tab panel ke upar lens jaisa —
+    // text/icon safed-onSurface, baki dim. OFF par purane rang hi.
+    val selC = if (liquidGlass) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary
+    val dimC = MaterialTheme.colorScheme.onSurface.copy(alpha = if (liquidGlass) 0.55f else 0.74f)
     val pillAlpha = AyxNaviSettings.pillAlpha()
     val backdrop = LocalAyxChromeBackdrop.current
     val navBlurRadius = ayxNavigationBlurRadiusDp()
@@ -1091,20 +1107,40 @@ fun AyxFloatingNaviBar(
 
     if (navStyle == "new") {
         val activeIdx = nearestTab
-        val capsuleShape = RoundedCornerShape(31.dp)
+        val capsuleShape = RoundedCornerShape(if (liquidGlass) 30.dp else 31.dp)
         // Same fixed hard-frost tint as the chat/Home header pill; Off
         // or below Android 12 (no RenderEffect) uses the readable
         // near-solid fallback instead of see-through sharp content.
-        val tintAlpha = if (navBlurActive) 0.42f else pillAlpha
+        val tintAlpha = if (liquidGlass) 0.38f else if (navBlurActive) 0.42f else pillAlpha
+        // Plugin: GLASS_BLUR_RADIUS 14, panel alpha bahut kam, upar
+        // highlight ring. Blur sirf is capsule ke andar, header locked.
+        val liquidBlurActive = liquidGlass && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdrop != null
         Box(
-            // No shadow / gradient glow border — flat hairline over hard frost.
             motionMod
                 .clip(capsuleShape)
-                .ayxGlassBackdrop(backdrop, navBlurRadius, enabled = navBlurActive)
+                .ayxGlassBackdrop(
+                    backdrop,
+                    if (liquidGlass) 14.dp else navBlurRadius,
+                    enabled = if (liquidGlass) liquidBlurActive else navBlurActive,
+                )
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = tintAlpha))
-                .border(
-                    BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
-                    capsuleShape,
+                .then(
+                    if (liquidGlass) Modifier.border(
+                        BorderStroke(
+                            1.dp,
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color.White.copy(alpha = 0.38f),
+                                    Color.White.copy(alpha = 0.06f),
+                                    Color.White.copy(alpha = 0.20f),
+                                )
+                            ),
+                        ),
+                        capsuleShape,
+                    ) else Modifier.border(
+                        BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
+                        capsuleShape,
+                    )
                 ),
         ) {
             val tabW = when { navTabs.size <= 3 -> 76.dp; navTabs.size == 4 -> 68.dp; else -> 64.dp } // 5 tab: pill kinaro se alag rahe
@@ -1124,9 +1160,32 @@ fun AyxFloatingNaviBar(
                         }
                         .width(tabW)
                         .fillMaxHeight()
+                        // Plugin lens squeeze: chalte time lens sikudta
+                        // hai (REST_SCALE_X 0.94), rukne par pura khulta hai.
+                        .graphicsLayer {
+                            if (liquidGlass) {
+                                val frac = positionState.value - kotlin.math.floor(positionState.value)
+                                val moving = sin(frac * Math.PI.toFloat()).coerceIn(0f, 1f)
+                                scaleX = 0.97f - 0.06f * moving
+                                scaleY = 1f + 0.03f * moving
+                            }
+                        }
                         .clip(RoundedCornerShape(25.dp))
-                        .background(selC.copy(alpha = 0.18f))
-                        .border(1.dp, selC.copy(alpha = 0.30f), RoundedCornerShape(25.dp)),
+                        .background(
+                            if (liquidGlass) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.16f)
+                            else selC.copy(alpha = 0.18f)
+                        )
+                        .border(
+                            BorderStroke(
+                                1.dp,
+                                if (liquidGlass) Brush.verticalGradient(
+                                    listOf(Color.White.copy(alpha = 0.45f), Color.White.copy(alpha = 0.08f))
+                                ) else Brush.verticalGradient(
+                                    listOf(selC.copy(alpha = 0.30f), selC.copy(alpha = 0.30f))
+                                ),
+                            ),
+                            RoundedCornerShape(25.dp),
+                        ),
                 )
                 Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                     navTabs.forEachIndexed { idx, kind ->
@@ -1229,6 +1288,49 @@ fun AyxFloatingNaviBar(
                 }
             }
         }
+    }
+}
+
+/**
+ * Liquid Glass search button (plugin: SEARCH_SIZE_DP 62, gap 10dp,
+ * alag gol glass button navigation pill ke side me). Sirf tab dikhta
+ * hai jab Liquid Glass Navigation ON ho; click par wahi purana
+ * header search khulta/band hota hai.
+ */
+@Composable
+fun AyxLiquidGlassSearchButton(open: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val backdrop = LocalAyxChromeBackdrop.current
+    val blurActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && backdrop != null
+    val src = remember { MutableInteractionSource() }
+    Box(
+        modifier
+            .ayxPress(src, pressedScale = 0.92f)
+            .size(62.dp)
+            .clip(CircleShape)
+            .ayxGlassBackdrop(backdrop, 14.dp, enabled = blurActive)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.38f))
+            .border(
+                BorderStroke(
+                    1.dp,
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.White.copy(alpha = 0.38f),
+                            Color.White.copy(alpha = 0.06f),
+                            Color.White.copy(alpha = 0.20f),
+                        )
+                    ),
+                ),
+                CircleShape,
+            )
+            .clickable(interactionSource = src, indication = null, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        AyxIcon(
+            if (open) Icons.Filled.Close else Icons.Filled.Search,
+            if (open) "Close search" else "Search",
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(27.dp),
+        )
     }
 }
 

@@ -5189,6 +5189,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     .then(if (openChat != null) Modifier.clearAndSetSemantics {} else Modifier),
             ) {
                 CompositionLocalProvider(LocalAyxChromeBackdrop provides (if (!settingsApproaching && !introVisible) homeBackdrop else null)) {
+                  Row(verticalAlignment = Alignment.CenterVertically) {
                     AyxFloatingNaviBar(
                         chatsPage = chatsPage,
                         selectedTab = chatsPage.coerceIn(0, settingsPageIdx),
@@ -5202,6 +5203,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         compactProgress = { if (screen == "chats" && !settingsApproaching) scrollCompactState.value else 0f },
                         pagerPositionState = homePagerPosition,
                     )
+                    // Liquid Glass ON par alag gol search button pill ke
+                    // side me (plugin jaisa, 62dp + 10dp gap). Click par
+                    // wahi purana header search khulta/band hota hai.
+                    if (AyxNaviSettings.liquidGlass.value) {
+                        Spacer(Modifier.width(10.dp))
+                        AyxLiquidGlassSearchButton(open = searchMode, onClick = {
+                            searchMode = !searchMode
+                            if (!searchMode) searchQuery = ""
+                        })
+                    }
+                  }
                 }
             }
             if (ytLoginOpen) {
@@ -11237,30 +11249,132 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
     // the confirm button actually enables it. Turning OFF is instant.
     var showAiReplyWarning by remember { mutableStateOf(false) }
     if (showAiReplyWarning) {
-        AlertDialog(tonalElevation = 0.dp,
-            onDismissRequest = { showAiReplyWarning = false },
-            containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
-            shape = uiShapeFor(24),
-            icon = { AyxIcon(Icons.Filled.Warning, null, tint = Color(0xFFFFB020)) },
-            title = { Text("Warning: AI reply") },
-            text = {
-                Text(
-                    "I noticed that when users use AI reply, WhatsApp shows them a warning. " +
-                        "My recommendation: don't use it.\n\n" +
-                        "If you still choose to use it, don't keep it on for long. " +
-                        "You can safely use the other features — nothing will be shown to you about those."
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showAiReplyWarning = false
-                    onToggle(JSONObject().put("aiReplyEnabled", true))
-                }) { Text("I understand, turn it on") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAiReplyWarning = false }) { Text("Cancel") }
-            },
-        )
+        // v336: dialog sundar + animated warning (emoji nahi), Cancel
+        // hamesha LEFT side par, confirm right par.
+        Dialog(onDismissRequest = { showAiReplyWarning = false }) {
+            Surface(
+                shape = uiShapeFor(28),
+                color = dialogBg().copy(alpha = ayxDialogAlpha()),
+                tonalElevation = 0.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    Modifier.padding(horizontal = 24.dp, vertical = 26.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    // Animated warning: pulsing ring + halka shake wala
+                    // amber triangle, beech me "!" — emoji ke badle.
+                    val warnTransition = rememberInfiniteTransition(label = "aiWarn")
+                    val pulse by warnTransition.animateFloat(
+                        initialValue = 0f, targetValue = 1f,
+                        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
+                        label = "aiWarnPulse",
+                    )
+                    Box(Modifier.size(84.dp), contentAlignment = Alignment.Center) {
+                        Canvas(Modifier.size(84.dp)) {
+                            val c = center
+                            drawCircle(
+                                color = Color(0xFFFFB020).copy(alpha = 0.10f + 0.10f * pulse),
+                                radius = size.minDimension / 2f * (0.82f + 0.18f * pulse),
+                                center = c,
+                            )
+                            drawCircle(
+                                color = Color(0xFFFFB020).copy(alpha = 0.35f - 0.20f * pulse),
+                                radius = size.minDimension / 2f * (0.62f + 0.30f * pulse),
+                                center = c,
+                                style = Stroke(width = 2.dp.toPx()),
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .size(56.dp)
+                                .graphicsLayer {
+                                    val sc = 1f + 0.06f * pulse
+                                    scaleX = sc; scaleY = sc
+                                    rotationZ = (pulse - 0.5f) * 5f
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Canvas(Modifier.fillMaxSize()) {
+                                val w = size.width; val h = size.height
+                                val tri = Path().apply {
+                                    moveTo(w / 2f, h * 0.06f)
+                                    lineTo(w * 0.96f, h * 0.90f)
+                                    lineTo(w * 0.04f, h * 0.90f)
+                                    close()
+                                }
+                                drawPath(
+                                    tri,
+                                    brush = Brush.verticalGradient(
+                                        listOf(Color(0xFFFFC94D), Color(0xFFFF9E00))
+                                    ),
+                                )
+                                drawPath(
+                                    tri,
+                                    color = Color(0xFFFFB020).copy(alpha = 0.55f),
+                                    style = Stroke(width = 3.dp.toPx(), join = androidx.compose.ui.graphics.StrokeJoin.Round),
+                                )
+                            }
+                            Text(
+                                "!",
+                                color = Color(0xFF2A1A00),
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                modifier = Modifier.padding(top = 14.dp),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        "Warning: AI reply",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "I noticed that when users use AI reply, WhatsApp shows them a warning. " +
+                            "My recommendation: don't use it.\n\n" +
+                            "If you still choose to use it, don't keep it on for long. " +
+                            "You can safely use the other features — nothing will be shown to you about those.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(22.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        // Cancel LEFT par hi rahega.
+                        OutlinedButton(
+                            onClick = { showAiReplyWarning = false },
+                            shape = uiShapeFor(16),
+                            modifier = Modifier.weight(1f).height(50.dp),
+                        ) { Text("Cancel") }
+                        Button(
+                            onClick = {
+                                showAiReplyWarning = false
+                                onToggle(JSONObject().put("aiReplyEnabled", true))
+                            },
+                            shape = uiShapeFor(16),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFFFB020),
+                                contentColor = Color(0xFF2A1A00),
+                            ),
+                            modifier = Modifier.weight(1.35f).height(50.dp),
+                        ) {
+                            Text(
+                                "I understand, turn it on",
+                                style = MaterialTheme.typography.labelLarge,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
     SettingsGroup("Replies") {
         SettingRow(Icons.Filled.AutoAwesome, CAT_AI, "AI reply (master)", "Master switch — OFF stops ALL AI replies (text, image, voice, groups). Keyword rules still work", settings.aiReplyEnabled) {
@@ -12548,6 +12662,18 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             desc = "Home, status and chat: blurred background, item floats in place, pop-in menu",
             checked = IosSelectionSettings.enabled.value,
             onChange = { IosSelectionSettings.setEnabled(it) },
+        )
+        UiDivider()
+        // Liquid Glass Navigation (user plugin file 2026-12-21): default
+        // OFF. ON karne par sirf navigation bar aur search button liquid
+        // glass style me hoga, baki sab purana hi rahega.
+        UiToggleRow(
+            icon = Icons.Filled.Search,
+            tint = Color(0xFF82AAFF),
+            title = "Liquid Glass Navigation",
+            desc = "Liquid glass navigation bar with a separate glass search button. OFF = old navigation bar",
+            checked = AyxNaviSettings.liquidGlass.value,
+            onChange = { AyxNaviSettings.setLiquidGlass(it) },
         )
     }
 
