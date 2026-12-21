@@ -4067,14 +4067,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             // of the condition: the fade exit made the FAB vanish in place
             // before the chat slide covered it and return late on Back —
             // now the opaque chat overlay covers/reveals it frame by frame.
+            // Ghost fix: pager slide 280ms hai, FAB ka alag slide/scale
+            // exit dono pages ke upar overlap dikhata tha. Ab sirf fade,
+            // pager ke barabar duration — koi alag movement nahi.
             AnimatedVisibility(
                 visible = isSessionActive && screen == "chats" && !settingsApproaching,
-                enter = fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
-                    slideInVertically(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 2 } +
-                    scaleIn(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), initialScale = 0.85f),
-                exit = fadeOut(tween(140, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
-                    slideOutVertically(tween(160, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 2 } +
-                    scaleOut(tween(160, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), targetScale = 0.85f),
+                enter = fadeIn(tween(280, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))),
+                exit = fadeOut(tween(280, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))),
             ) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -4950,9 +4949,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     LaunchedEffect(Unit) {
                         val info = GatewayClient.getMeInfo()
                         if (info != null) {
+                            // Blank About bhi persist: remote clear/expire
+                            // local me reflect ho, purana note wapas na aaye.
                             persistProfileMeta(
                                 name = info.name.trim().takeIf { it.isNotBlank() },
-                                note = info.about.trim().takeIf { it.isNotBlank() },
+                                note = info.about.trim(),
                             )
                         }
                     }
@@ -4970,16 +4971,19 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             scope.launch {
                                 runCatching { GatewayClient.setProfileBio(bio) }
                                     .onSuccess { synced ->
-                                        persistProfileMeta(note = bio)
-                                        notify(when {
-                                            bio.isBlank() -> "Note cleared"
-                                            synced -> "Note updated"
-                                            else -> "Note saved"
-                                        })
+                                        // Sirf asal sync par persist + success
+                                        // toast. Pehle fail par bhi local save
+                                        // ho jata tha — app me note dikhta,
+                                        // WhatsApp par nahi.
+                                        if (synced) {
+                                            persistProfileMeta(note = bio)
+                                            notify(if (bio.isBlank()) "Note cleared" else "Note updated")
+                                        } else {
+                                            notify("Note sync nahi hua, dobara try karo")
+                                        }
                                     }
                                     .onFailure {
-                                        persistProfileMeta(note = bio)
-                                        notify("Note saved locally")
+                                        notify("Note sync nahi hua: ${it.message ?: "error"}")
                                     }
                             }
                         },
@@ -5199,12 +5203,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             // frame on Back, visible every frame until covered.
             val showFloatingNavi = isSessionActive && screen == "chats" &&
                 !settingsApproaching
+            // Ghost fix: sirf fade, pager slide (280ms) ke barabar —
+            // alag slide exit Settings/Status dono ke upar nav ghost
+            // dikhata tha (user video).
             AnimatedVisibility(
                 visible = showFloatingNavi,
-                enter = fadeIn(tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
-                    slideInVertically(tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 2 },
-                exit = fadeOut(tween(140, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) +
-                    slideOutVertically(tween(160, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { it / 2 },
+                enter = fadeIn(tween(280, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))),
+                exit = fadeOut(tween(280, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))),
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp)
                     // Composed under the chat overlay: keep it out of
                     // the accessibility tree while a chat covers it.
@@ -5416,13 +5421,15 @@ private fun AyxDockFab(
         else if (accentTint) Color(0xFF128C7E)
         else if (dark) Color.White.copy(alpha = 0.96f)
         else scheme.onSurface
+    val liquid = AyxNaviSettings.liquidGlass.value
     Box(
         modifier = Modifier
             .ayxPress(src, pressedScale)
             .size(size)
-            .clip(CircleShape)
-            .background(baseFill)
-            .border(1.dp, rimColor, CircleShape)
+            // Liquid Glass ON: Home + / Status + / text-status FAB glass,
+            // size same. OFF: purana solid wala.
+            .then(if (liquid) Modifier.ayxGlass(CircleShape) else Modifier.clip(CircleShape).background(baseFill).border(1.dp, rimColor, CircleShape))
+            .then(if (liquid && accentTint) Modifier.background(AYX_GREEN.copy(alpha = 0.18f)) else Modifier)
             .clickable(interactionSource = src, indication = null, onClickLabel = contentDescription, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -7002,7 +7009,10 @@ private fun ChatDetail(
         ) {
             SmallFloatingActionButton(
                 onClick = { jumpScope.launch { listState.animateScrollToItem(0) } },
-                containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                // Liquid Glass ON: niche jaane wala button glass, size same.
+                modifier = if (AyxNaviSettings.liquidGlass.value) Modifier.ayxGlass(CircleShape) else Modifier,
+                containerColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent
+                    else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                 contentColor = MaterialTheme.colorScheme.onSurface
             ) { AyxIcon(Icons.Filled.KeyboardArrowDown, "jump to latest") }
         }
@@ -12991,7 +13001,7 @@ private fun StyleBlurStrengthSlider(value: Int, onSelect: (Int) -> Unit) {
     Slider(
         value = stepIndex.toFloat(),
         onValueChange = { idx ->
-            ChatStyle.styleBlurSteps.getOrNull(idx.toInt().coerceIn(0, ChatStyle.styleBlurSteps.lastIndex))
+            ChatStyle.styleBlurSteps.getOrNull(kotlin.math.round(idx).toInt().coerceIn(0, ChatStyle.styleBlurSteps.lastIndex))
                 ?.let { onSelect(it) }
         },
         valueRange = 0f..ChatStyle.styleBlurSteps.lastIndex.toFloat(),
@@ -13124,13 +13134,18 @@ private fun StyleBlurRoundedPreview(state: AyxChromeBackdropState) {
                 backdropState = state,
                 // Capture only: no full-width edge blur in this preview,
                 // so the surround stays clear and only the boxes frost.
-                backdropCaptureEnabled = ChatStyle.roundedBoxBlurDp.value > 0,
+                backdropCaptureEnabled = ChatStyle.roundedBoxBlurDp.value > 0 ||
+                    AyxNaviSettings.liquidGlass.value,
                 backdropBackground = bg,
             ),
         ) {
-            StyleBlurSampleRows(count = 1, topPadding = 128.dp)
+            // Text header pills ke PEECHE/upar se shuru: pehle rows
+            // 128dp niche thi, pills khali bg par the — slider badalne
+            // par preview me kuch dikhta hi nahi tha.
+            StyleBlurSampleRows(count = 4, topPadding = 10.dp)
         }
-        StyleBlurZoneLabel("Blur here", Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 8.dp))
+        StyleBlurZoneLabel("Blur here", Modifier.align(Alignment.TopEnd).padding(end = 10.dp, top = 56.dp))
+        StyleBlurZoneLabel("Sharp here", Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 8.dp))
         CompositionLocalProvider(LocalAyxChromeBackdrop provides state) {
             Column(
                 Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp),
@@ -13223,9 +13238,11 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
                 backdropBackground = bg,
             ),
         ) {
-            StyleBlurSampleRows(count = 2, topPadding = 72.dp)
+            // Text strip/header ke peeche upar se: pehle 72dp niche
+            // shuru hota tha, blur strip khali bg par tha.
+            StyleBlurSampleRows(count = 4, topPadding = 10.dp)
         }
-        StyleBlurZoneLabel("Blur here", Modifier.align(Alignment.CenterStart).padding(start = 10.dp, bottom = 40.dp))
+        StyleBlurZoneLabel("Blur here", Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 56.dp))
         StyleBlurZoneLabel("Sharp here", Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 8.dp))
         CompositionLocalProvider(LocalAyxChromeBackdrop provides state) {
             if (chat) {
@@ -15442,9 +15459,13 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                             Modifier
                                 .align(Alignment.BottomEnd)
                                 .size(20.dp)
-                                .clip(CircleShape)
-                                .background(AYX_GREEN)
-                                .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                                // Liquid Glass ON: Status + badge glass (green halka), size same.
+                                .then(
+                                    if (AyxNaviSettings.liquidGlass.value)
+                                        Modifier.ayxGlass(CircleShape).background(AYX_GREEN.copy(alpha = 0.35f))
+                                    else Modifier.clip(CircleShape).background(AYX_GREEN)
+                                        .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
+                                )
                                 .clickable { onAddStatus() },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -15455,7 +15476,11 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("My Status", style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-                            Surface(shape = CircleShape, color = AYX_GREEN.copy(alpha = 0.16f)) {
+                            Surface(
+                                shape = CircleShape,
+                                color = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else AYX_GREEN.copy(alpha = 0.16f),
+                                modifier = if (AyxNaviSettings.liquidGlass.value) Modifier.ayxGlass(CircleShape) else Modifier,
+                            ) {
                                 Text(
                                     "${mine.size} uploaded",
                                     color = AYX_GREEN,
@@ -20245,13 +20270,14 @@ private fun ProfileScreen(
                     modifier = Modifier
                         .widthIn(min = 96.dp, max = 230.dp)
                         .clip(RoundedCornerShape(22.dp))
-                        .clickable { name = savedName; showNameDlg = true },
+                        .clickable { noteDraft = savedNote; showNoteDlg = true },
                 ) {
                     Text(
-                        text = savedName.ifBlank { "Your name" },
+                        // Thought bubble = NOTE (pehle galti se naam dikhta tha).
+                        text = savedNote.ifBlank { "Add a note" },
                         style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (savedName.isNotBlank()) FontWeight.Medium else FontWeight.Normal,
-                        color = if (savedName.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        fontWeight = if (savedNote.isNotBlank()) FontWeight.Medium else FontWeight.Normal,
+                        color = if (savedNote.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                         textAlign = TextAlign.Center,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -20312,9 +20338,10 @@ private fun ProfileScreen(
             Spacer(Modifier.width(6.dp))
             Text("Remove DP", color = AYX_RED)
         }
-        TextButton(onClick = { noteDraft = savedNote; showNoteDlg = true }) {
+        // Naam par tap = name change (header name wala order).
+        TextButton(onClick = { name = savedName; showNameDlg = true }) {
             Text(
-                savedNote.ifBlank { "Add a note" },
+                savedName.ifBlank { "Your name" },
                 style = MaterialTheme.typography.titleMedium,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.weight(1f, fill = false),
@@ -20322,7 +20349,7 @@ private fun ProfileScreen(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(Modifier.width(6.dp))
-            AyxIcon(Icons.Filled.Edit, "Edit note", modifier = Modifier.size(16.dp))
+            AyxIcon(Icons.Filled.Edit, "Edit name", modifier = Modifier.size(16.dp))
         }
         if (number.isNotBlank()) {
             Surface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f)) {

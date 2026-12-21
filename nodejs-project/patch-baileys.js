@@ -38,6 +38,27 @@ patchFile(path.join('Socket', 'messages-recv.js'), [
     replace: "if (!((globalThis.__ayxOneTickFor ? globalThis.__ayxOneTickFor(msg.key.remoteJid, participant) : globalThis.__ayxOneTickMode) && node.tag !== 'status'))"
   },
   {
+    // Baileys 7.2.3: receipt answerDecrypted wrapper ke andar hai.
+    // Ack wrapper chalega, sirf delivered receipt suppress hoga.
+    name: 'single tick mode: suppress auto delivered receipt (baileys 7.2.3)',
+    marker: '__ayxOneTickMode',
+    optional: true,
+    target:
+      '                        acked = true;\n' +
+      '                        await answerDecrypted(node, () => sendReceipt(msg.key.remoteJid, participant, [msg.key.id], type, \n' +
+      '                        // WAWebDeliveryReceiptClassUtils: personal and channel statuses, and group statuses flagged\n' +
+      '                        // on the stanza; a wrapped post in a plain <message> gets no class\n' +
+      "                        msg.statusKind === 'personal' || msg.statusKind === 'channel' || isGroupStatusStanza(node)\n" +
+      "                            ? 'status'\n" +
+      '                            : undefined));',
+    replace:
+      '                        acked = true;\n' +
+      "                        await answerDecrypted(node, () => (!((globalThis.__ayxOneTickFor ? globalThis.__ayxOneTickFor(msg.key.remoteJid, participant) : globalThis.__ayxOneTickMode) && node.tag !== 'status') ? sendReceipt(msg.key.remoteJid, participant, [msg.key.id], type, \n" +
+      "                        msg.statusKind === 'personal' || msg.statusKind === 'channel' || isGroupStatusStanza(node)\n" +
+      "                            ? 'status'\n" +
+      '                            : undefined) : Promise.resolve()));'
+  },
+  {
     // Single tick mode (gateway settings.oneTickMode, mirrored to
     // globalThis.__ayxOneTickMode): suppress Baileys' AUTOMATIC delivered
     // receipt so senders only ever see one tick — even after the chat is

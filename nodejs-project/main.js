@@ -5107,25 +5107,29 @@ app.post('/profile/name', async (req, res) => {
 app.post('/profile/bio', async (req, res) => {
   try {
     const bio = String(req.body?.bio || '').trim().slice(0, 139)
-    let synced = false
-    let waErr = ''
-    if (sock) {
-      try { await ensureLive() } catch (_) {}
-      if (status.connection === 'open') {
-        try {
-          await withTimeout(sock.updateProfileStatus(bio || ' '), 8000, 'updateProfileStatus')
-          synced = true
-        } catch (e) {
-          waErr = (e && e.message) || 'update failed'
-        }
-      }
+    // Baileys 7.2.3: updateProfileStatus naye Mex tareeke se About
+    // set karta hai, khali string = clear, WhatsApp mana kare to
+    // throw karta hai. Strict: sync fail ho to local save NAHI aur
+    // ok:false — pehle fail par bhi ok:true + local save hota tha,
+    // app me note dikhta tha WhatsApp par nahi.
+    if (!sock) return res.json({ ok: false, bio, synced: false, error: 'not connected' })
+    try { await ensureLive() } catch (_) {}
+    if (status.connection !== 'open') {
+      return res.json({ ok: false, bio, synced: false, error: 'not connected' })
+    }
+    try {
+      await withTimeout(sock.updateProfileStatus(bio), 8000, 'updateProfileStatus')
+    } catch (e) {
+      log('profile bio fail', e?.message)
+      return res.json({ ok: false, bio, synced: false, error: 'Note could not be updated. Try again.' })
     }
     savedProfile.bio = bio
     savedProfile.bioSetAt = Date.now()
-    if (synced) savedProfile.lastRemoteBio = bio
+    savedProfile.lastRemoteBio = bio
     saveProfileFile()
-    res.json({ ok: true, bio, synced, ...(waErr ? { error: waErr } : {}) })
-  } catch (e) { res.status(500).json({ error: e?.message }) }
+    _dataRev++
+    res.json({ ok: true, bio, synced: true })
+  } catch (e) { res.json({ ok: false, synced: false, error: 'Note could not be updated. Try again.' }) }
 })
 
 app.post('/profile/picture', async (req, res) => {

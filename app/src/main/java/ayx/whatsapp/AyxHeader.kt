@@ -554,6 +554,7 @@ fun Modifier.ayxLiquidGlassBackdrop(
     state: AyxChromeBackdropState?,
     cornerRadiusDp: Dp,
     refractionK: () -> Float = { 0.35f },
+    blurRadiusDp: Float = 14f,
 ): Modifier {
     if (state == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
     val blurLayer = rememberGraphicsLayer()
@@ -601,7 +602,9 @@ fun Modifier.ayxLiquidGlassBackdrop(
                 return@drawWithContent
             }
             // Plugin: GLASS_BLUR_RADIUS 14 + downscaled record.
-            val blurDp = 14f
+            // Style Blur slider liquid mode me bhi kaam kare: caller
+            // Rounded Box value pass karta hai, 0 = plugin default 14.
+            val blurDp = if (blurRadiusDp > 0f) blurRadiusDp else 14f
             val recScale = ayxBlurRecordScale(blurDp)
             val margin = blurDp.dp.toPx()
             val recW = ((w + margin * 2f) * recScale).toInt().coerceAtLeast(1)
@@ -706,10 +709,13 @@ fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false, homeChrome: Bo
         val corner = if (shape == CircleShape) 22.dp else 24.dp
         return this
             .clip(shape)
-            .ayxLiquidGlassBackdrop(backdrop, corner)
+            .ayxLiquidGlassBackdrop(
+                backdrop, corner,
+                blurRadiusDp = ChatStyle.roundedBoxBlurDp.value.toFloat(),
+            )
             .background(
                 MaterialTheme.colorScheme.surfaceContainerHigh.copy(
-                    alpha = if (backdrop != null) 0.10f else 0.82f,
+                    alpha = if (backdrop != null) 0.08f else 0.82f,
                 ),
             )
             .background(ayxLiquidGlassSheen())
@@ -1378,12 +1384,12 @@ fun AyxFloatingNaviBar(
                     )
                 ),
         ) {
-            val tabW = when { navTabs.size <= 3 -> 76.dp; navTabs.size == 4 -> 68.dp; else -> 64.dp } // 5 tab: pill kinaro se alag rahe
+            val tabW = when { navTabs.size <= 3 -> 80.dp; navTabs.size == 4 -> 68.dp; else -> 64.dp } // 5 tab: pill kinaro se alag rahe
             Box(
                 Modifier
                     .width(tabW * navTabs.size + 14.dp)
-                    .height(62.dp)
-                    .padding(horizontal = 7.dp, vertical = 6.dp),
+                    .height(64.dp)
+                    .padding(horizontal = 7.dp, vertical = 4.dp),
             ) {
                 Box(
                     Modifier
@@ -1400,10 +1406,13 @@ fun AyxFloatingNaviBar(
                         // speed se), rukne par rest. Size tabW wahi hai.
                         .graphicsLayer {
                             if (liquidGlass) {
+                                // Rest par bhi bada gol lens (image jaisa):
+                                // pehle rest scaleX 0.94 squeeze tha, rukte
+                                // hi lens chhota ho jata tha — "same" lagta tha.
                                 val frac = positionState.value - kotlin.math.floor(positionState.value)
                                 val lift = sin(frac * Math.PI.toFloat()).coerceIn(0f, 1f)
-                                scaleX = 0.94f + 0.20f * lift
-                                scaleY = 1f + 0.29f * lift
+                                scaleX = 1f + 0.14f * lift
+                                scaleY = 1f + 0.18f * lift
                             }
                         },
                 ) {
@@ -1419,14 +1428,21 @@ fun AyxFloatingNaviBar(
                                         val frac = positionState.value -
                                             kotlin.math.floor(positionState.value)
                                         val lift = sin(frac * Math.PI.toFloat()).coerceIn(0f, 1f)
-                                        // Plugin: k = min(1.4, lift) * STRENGTH(0.5)
-                                        0.12f + minOf(1.4f, lift) * 0.5f
+                                        // Rest par bhi refraction dikhe.
+                                        0.35f + minOf(1.4f, lift) * 0.5f
                                     },
                                 ) else Modifier
                             )
                             .background(
-                                if (liquidGlass) Color.White.copy(alpha = 0.10f)
-                                else selC.copy(alpha = 0.18f)
+                                // Lens safed-halka gol: pehle white 0.10 tha,
+                                // kaale bg par selected tab dikhta hi nahi tha.
+                                if (liquidGlass) Brush.verticalGradient(
+                                    0f to Color.White.copy(alpha = 0.26f),
+                                    0.5f to Color.White.copy(alpha = 0.16f),
+                                    1f to Color.White.copy(alpha = 0.20f),
+                                ) else Brush.verticalGradient(
+                                    listOf(selC.copy(alpha = 0.18f), selC.copy(alpha = 0.18f))
+                                )
                             )
                             .border(
                                 BorderStroke(
@@ -1477,9 +1493,9 @@ fun AyxFloatingNaviBar(
                                 icon,
                                 label,
                                 tint = if (activeIdx == idx) selC else dimC,
-                                modifier = Modifier.size(21.dp).graphicsLayer {
+                                modifier = Modifier.size(23.dp).graphicsLayer {
                                     val proximity = (1f - abs(positionState.value - idx)).coerceIn(0f, 1f)
-                                    val sc = 0.96f + 0.12f * proximity
+                                    val sc = 0.94f + 0.18f * proximity
                                     scaleX = sc
                                     scaleY = sc
                                 },
