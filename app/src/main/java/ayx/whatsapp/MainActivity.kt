@@ -4994,8 +4994,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
                             topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
                             bottomStripHeight = homeBotBlurH,
-                            bottomEnabled = !settingsApproaching &&
-                                ChatStyle.navigationBlurDp.value > 0 && !introVisible,
+                            bottomEnabled = ChatStyle.navigationBlurDp.value > 0 && !introVisible,
+                            bottomOverlayEnabled = !settingsApproaching,
                             bottomMaxRadius = ayxNavigationBlurRadiusDp(),
                             // Anchor = Navi label TEXT center line: new
                             // capsule 62dp at nav+12, label center
@@ -5012,7 +5012,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             backdropCaptureEnabled = !introVisible &&
                                 (ChatStyle.headerBackgroundBlurDp.value > 0 ||
                                     ChatStyle.roundedBoxBlurDp.value > 0 ||
-                                    (ChatStyle.navigationBlurDp.value > 0 && !settingsApproaching)),
+                                    ChatStyle.navigationBlurDp.value > 0 ||
+                                    AyxNaviSettings.liquidGlass.value),
                             backdropBackground = MaterialTheme.colorScheme.background,
                             // Frozen from the FIRST open frame (derived
                             // synchronously, not via LaunchedEffect) and
@@ -5188,9 +5189,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     // the accessibility tree while a chat covers it.
                     .then(if (openChat != null) Modifier.clearAndSetSemantics {} else Modifier),
             ) {
-                CompositionLocalProvider(LocalAyxChromeBackdrop provides (if (!settingsApproaching && !introVisible) homeBackdrop else null)) {
-                  Row(verticalAlignment = Alignment.CenterVertically) {
-                    AyxFloatingNaviBar(
+                CompositionLocalProvider(LocalAyxChromeBackdrop provides (if (!introVisible) homeBackdrop else null)) {
+                  AyxFloatingNaviBar(
                         chatsPage = chatsPage,
                         selectedTab = chatsPage.coerceIn(0, settingsPageIdx),
                         onSelectPage = { p -> chatsPage = p; screen = "chats" },
@@ -5203,17 +5203,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         compactProgress = { if (screen == "chats" && !settingsApproaching) scrollCompactState.value else 0f },
                         pagerPositionState = homePagerPosition,
                     )
-                    // Liquid Glass ON par alag gol search button pill ke
-                    // side me (plugin jaisa, 62dp + 10dp gap). Click par
-                    // wahi purana header search khulta/band hota hai.
-                    if (AyxNaviSettings.liquidGlass.value) {
-                        Spacer(Modifier.width(10.dp))
-                        AyxLiquidGlassSearchButton(open = searchMode, onClick = {
-                            searchMode = !searchMode
-                            if (!searchMode) searchQuery = ""
-                        })
-                    }
-                  }
+                    // Search icon header par hi hai (user order
+                    // 2026-12-21): side wala gol button hata diya,
+                    // header search circle glass style me hoga jab
+                    // Liquid Glass ON ho, same 44dp size.
                 }
             }
             if (ytLoginOpen) {
@@ -12665,13 +12658,13 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         )
         UiDivider()
         // Liquid Glass Navigation (user plugin file 2026-12-21): default
-        // OFF. ON karne par sirf navigation bar aur search button liquid
-        // glass style me hoga, baki sab purana hi rahega.
+        // OFF. ON karne par navigation bar, header, search aur status
+        // buttons real liquid glass style me, same size. OFF = purana.
         UiToggleRow(
             icon = Icons.Filled.Search,
             tint = Color(0xFF82AAFF),
             title = "Liquid Glass Navigation",
-            desc = "Liquid glass navigation bar with a separate glass search button. OFF = old navigation bar",
+            desc = "Real liquid glass navigation bar, header and buttons. Search stays in the header. OFF = old style",
             checked = AyxNaviSettings.liquidGlass.value,
             onChange = { AyxNaviSettings.setLiquidGlass(it) },
         )
