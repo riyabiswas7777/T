@@ -2756,6 +2756,27 @@ function remember(id, entry) {
 
 let isForeground = false
 let _freezePrivacyAt = 0
+let _privacyErr = null
+// Privacy list ke JID hamesha phone-number JID hone chahiye.
+// Audience picker chats se select karta hai aur aajkal zyadaatar
+// chats @lid id par aati hain — @lid (ya :device wala) JID privacy
+// list me jaaye to WhatsApp server poori list chup-chaap ignore /
+// reject kar deta hai, setting saved dikhti hai par kaam nahi karti
+// (Hide DP separate contact, owner report 2026-12-22). Isliye har
+// list yahi se guzregi: LID -> phone JID (map na ho to Baileys LID
+// store se poochho), device hissa hatao, sirf @s.whatsapp.net rakho.
+async function privacyJids(list) {
+  const out = []
+  for (const raw of (Array.isArray(list) ? list : [])) {
+    let j = baseJid(String(raw || ''))
+    if (!j) continue
+    if (j.endsWith('@lid')) j = await resolveLid(j)
+    j = canon(baseJid(j))
+    if (j && j.endsWith('@s.whatsapp.net') && !out.includes(j)) out.push(j)
+  }
+  return out
+}
+const privacyListNode = (jids) => [{ tag: 'list', attrs: {}, content: jids.map(j => ({ tag: 'user', attrs: { jid: j } })) }]
 function applyFreezePrivacy() {
   // Per-contact audience privacy (ek hi 'last' category dono use karte
   // hain, isliye ek hi jagah decide hota hai):
@@ -2777,26 +2798,30 @@ function applyFreezePrivacy() {
   const now = Date.now()
   if (now - _freezePrivacyAt < 5000) return
   _freezePrivacyAt = now
-  const cats = []
-  if (freezeSubset) {
-    cats.push({ tag: 'category', attrs: { name: 'last', value: 'contact_blacklist' },
-      content: [{ tag: 'list', attrs: {}, content: settings.freezeJids.map(j => ({ tag: 'user', attrs: { jid: String(j) } })) }] })
-    if (settings._onlinePrivacySet) cats.push({ tag: 'category', attrs: { name: 'online', value: 'all' } })
-  } else if (onlineSubset) {
-    cats.push({ tag: 'category', attrs: { name: 'last', value: 'contact_whitelist' },
-      content: [{ tag: 'list', attrs: {}, content: settings.alwaysOnlineJids.map(j => ({ tag: 'user', attrs: { jid: String(j) } })) }] })
-    cats.push({ tag: 'category', attrs: { name: 'online', value: 'match_last_seen' } })
-  } else {
-    cats.push({ tag: 'category', attrs: { name: 'last', value: 'all' } })
-    if (settings._onlinePrivacySet) cats.push({ tag: 'category', attrs: { name: 'online', value: 'all' } })
-  }
-  const node = { tag: 'iq', attrs: { type: 'set', xmlns: 'privacy', to: 's.whatsapp.net' },
-    content: [{ tag: 'privacy', attrs: {}, content: cats }] }
-  sock.query(node, 10000).then(() => {
+  ;(async () => {
+    const cats = []
+    if (freezeSubset) {
+      const jids = await privacyJids(settings.freezeJids)
+      if (!jids.length) { _privacyErr = 'freeze: selected contacts ke phone JID nahi mile'; log(_privacyErr); return }
+      cats.push({ tag: 'category', attrs: { name: 'last', value: 'contact_blacklist' }, content: privacyListNode(jids) })
+      if (settings._onlinePrivacySet) cats.push({ tag: 'category', attrs: { name: 'online', value: 'all' } })
+    } else if (onlineSubset) {
+      const jids = await privacyJids(settings.alwaysOnlineJids)
+      if (!jids.length) { _privacyErr = 'alwaysOnline: selected contacts ke phone JID nahi mile'; log(_privacyErr); return }
+      cats.push({ tag: 'category', attrs: { name: 'last', value: 'contact_whitelist' }, content: privacyListNode(jids) })
+      cats.push({ tag: 'category', attrs: { name: 'online', value: 'match_last_seen' } })
+    } else {
+      cats.push({ tag: 'category', attrs: { name: 'last', value: 'all' } })
+      if (settings._onlinePrivacySet) cats.push({ tag: 'category', attrs: { name: 'online', value: 'all' } })
+    }
+    const node = { tag: 'iq', attrs: { type: 'set', xmlns: 'privacy', to: 's.whatsapp.net' },
+      content: [{ tag: 'privacy', attrs: {}, content: cats }] }
+    await sock.query(node, 10000)
     settings._freezePrivacySet = !!freezeSubset
     settings._onlinePrivacySet = !!onlineSubset
+    _privacyErr = null
     saveSettings()
-  }).catch(e => log('audience privacy err', e && e.message))
+  })().catch(e => { _privacyErr = 'audience privacy: ' + (e && e.message); log('audience privacy err', e && e.message) })
 }
 let _dpPrivacyAt = 0
 function applyDpPrivacy() {
@@ -2815,21 +2840,36 @@ function applyDpPrivacy() {
   _dpPrivacyAt = now
   const send = (value, jids) => {
     const cat = { tag: 'category', attrs: { name: 'profile', value } }
-    if (jids && jids.length) cat.content = [{ tag: 'list', attrs: {}, content: jids.map(j => ({ tag: 'user', attrs: { jid: String(j) } })) }]
+    if (jids && jids.length) cat.content = privacyListNode(jids)
     const node = { tag: 'iq', attrs: { type: 'set', xmlns: 'privacy', to: 's.whatsapp.net' },
       content: [{ tag: 'privacy', attrs: {}, content: [cat] }] }
     return sock.query(node, 10000)
   }
-  const doApply = () => {
-    if (active) {
-      const subset = settings.hideDpAll === false && Array.isArray(settings.hideDpJids) && settings.hideDpJids.length
-      send(subset ? 'contact_blacklist' : 'none', subset ? settings.hideDpJids : null)
-        .then(() => { settings._dpPrivacySet = true; saveSettings() })
-        .catch(e => log('hide dp privacy err', e && e.message))
-    } else {
-      send(settings._dpPrivacyPrev || 'all', null)
-        .then(() => { settings._dpPrivacySet = false; saveSettings() })
-        .catch(e => log('hide dp restore err', e && e.message))
+  const doApply = async () => {
+    try {
+      if (active) {
+        const subset = settings.hideDpAll === false && Array.isArray(settings.hideDpJids) && settings.hideDpJids.length
+        // Selected contacts ke phone JID banao — @lid list server
+        // ignore kar deta tha, yahi "separate contact kaam nahi
+        // karta" ki wajah thi. Ek bhi phone JID na mile to galat
+        // 'none' (sabse hide) mat bhejo, error diag me dikhao.
+        const jids = subset ? await privacyJids(settings.hideDpJids) : []
+        if (subset && !jids.length) {
+          _privacyErr = 'hideDp: selected contacts ke phone JID nahi mile'
+          log(_privacyErr)
+          return
+        }
+        await send(subset ? 'contact_blacklist' : 'none', jids)
+        settings._dpPrivacySet = true
+      } else {
+        await send(settings._dpPrivacyPrev || 'all', null)
+        settings._dpPrivacySet = false
+      }
+      _privacyErr = null
+      saveSettings()
+    } catch (e) {
+      _privacyErr = 'hideDp privacy: ' + (e && e.message)
+      log('hide dp privacy err', e && e.message)
     }
   }
   if (active && !settings._dpPrivacySet && !settings._dpPrivacyPrev && sock.fetchPrivacySettings) {
@@ -7475,7 +7515,7 @@ app.get('/diag', (req, res) => {
     idleSec: Math.round((now - _lastSocketActivity) / 1000),
     lastUpsert: _diagLastUpsert ? { agoSec: Math.round((now - _diagLastUpsert.at) / 1000), type: _diagLastUpsert.type, n: _diagLastUpsert.n } : null,
     lastClose: _diagLastClose ? { code: _diagLastClose.code, msg: _diagLastClose.msg, agoSec: Math.round((now - _diagLastClose.at) / 1000) } : null,
-    dpErr: _dpErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, chats: chatMap.size, msgChats: _msgChatsDistinct, derivedChats: _derivedChatsLast, lastChunk: _lastChunk ? { chats: _lastChunk.chats, messages: _lastChunk.messages, contacts: _lastChunk.contacts, added: _lastChunk.added, skipped: _lastChunk.skipped, chatRows: _lastChunk.chatRows, syncType: _lastChunk.syncType, progress: _lastChunk.progress, agoSec: Math.round((now - _lastChunk.at) / 1000) } : null, historyChunks: _historyChunks, historySyncDone: !!_historySyncCompleteAt, initialSyncDone, personalChats: [...chatMap.keys()].filter(j => String(j).endsWith('@s.whatsapp.net')).length, groupChats: [...chatMap.keys()].filter(j => String(j).endsWith('@g.us')).length, personalDerived: _personalDerivedLast, contacts: contacts.size, groupFetch: _groupFetchDiag, appState: _appStateDiag, dpPrefetch: _dpPrefetch, dpCached: [...dpCache.values()].filter(v => v && v.url).length, syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total }, statuses: statuses.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
+    dpErr: _dpErr, privacyErr: _privacyErr, hideDp: { on: !!settings.hideDp, all: settings.hideDpAll !== false, selected: Array.isArray(settings.hideDpJids) ? settings.hideDpJids.length : 0, applied: !!settings._dpPrivacySet }, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, chats: chatMap.size, msgChats: _msgChatsDistinct, derivedChats: _derivedChatsLast, lastChunk: _lastChunk ? { chats: _lastChunk.chats, messages: _lastChunk.messages, contacts: _lastChunk.contacts, added: _lastChunk.added, skipped: _lastChunk.skipped, chatRows: _lastChunk.chatRows, syncType: _lastChunk.syncType, progress: _lastChunk.progress, agoSec: Math.round((now - _lastChunk.at) / 1000) } : null, historyChunks: _historyChunks, historySyncDone: !!_historySyncCompleteAt, initialSyncDone, personalChats: [...chatMap.keys()].filter(j => String(j).endsWith('@s.whatsapp.net')).length, groupChats: [...chatMap.keys()].filter(j => String(j).endsWith('@g.us')).length, personalDerived: _personalDerivedLast, contacts: contacts.size, groupFetch: _groupFetchDiag, appState: _appStateDiag, dpPrefetch: _dpPrefetch, dpCached: [...dpCache.values()].filter(v => v && v.url).length, syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total }, statuses: statuses.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
     presence: {
       known: presences.size, subscribed: presenceSubscribed.size, subOk: _presenceSubCount,
       lastUpdateAgoSec: _presenceLastUpdateAt ? Math.round((now - _presenceLastUpdateAt) / 1000) : null,
