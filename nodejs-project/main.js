@@ -5185,17 +5185,15 @@ app.post('/profile/picture', async (req, res) => {
     const buf = Buffer.from(b64, 'base64')
     if (!buf.length) return res.status(400).json({ ok: false, error: 'empty image' })
     try { await ensureLive() } catch (_) {}
-    // Sahi JID: device part hata ke phone JID; fail ho to LID form
-    // pe ek retry. Timeout pakka, warna query latak jati thi.
-    const mePhone = baseJid(sock.user.id)
-    const meLid = sock.user.lid ? baseJid(sock.user.lid) : ''
-    let lastErr = null
-    for (const jid of [...new Set([mePhone, meLid].filter(Boolean))]) {
-      try { await withTimeout(sock.updateProfilePicture(jid, buf), 20000, 'updateProfilePicture'); lastErr = null; break }
-      catch (e) { lastErr = e; log('profile picture fail', jid, e?.message) }
-    }
-    if (lastErr) return res.json({ ok: false, error: 'Profile photo could not be updated. Try again.' })
-    dpCache.delete(sock.user.id); dpCache.delete(mePhone); if (meLid) dpCache.delete(meLid)
+    // Sirf creds.me.id: Baileys updateProfilePicture me me.id ke
+    // alawa har JID (LID bhi) target=<dusra user> ban jata hai aur
+    // server item-not-found deta hai (2026-12-22 diag dpErr wahi
+    // tha). Exact me.id = bina target, apni DP. LID retry kabhi nahi.
+    const meJid = baseJid((state && state.creds && state.creds.me && state.creds.me.id) || sock.user.id)
+    try { await withTimeout(sock.updateProfilePicture(meJid, buf), 20000, 'updateProfilePicture') }
+    catch (e) { log('profile picture fail', meJid, e?.message); return res.json({ ok: false, error: 'Profile photo could not be updated. Try again.' }) }
+    dpCache.delete(sock.user.id); dpCache.delete(meJid)
+    if (sock.user.lid) dpCache.delete(baseJid(sock.user.lid))
     saveDpCacheDebounced()
     _dataRev++
     res.json({ ok: true })
@@ -5207,15 +5205,14 @@ app.post('/profile/picture/remove', async (req, res) => {
   try {
     if (!sock || !sock.user?.id) return res.status(400).json({ ok: false, error: 'not connected' })
     try { await ensureLive() } catch (_) {}
-    const mePhone = baseJid(sock.user.id)
-    const meLid = sock.user.lid ? baseJid(sock.user.lid) : ''
-    let lastErr = null
-    for (const jid of [...new Set([mePhone, meLid].filter(Boolean))]) {
-      try { await withTimeout(sock.removeProfilePicture(jid), 20000, 'removeProfilePicture'); lastErr = null; break }
-      catch (e) { lastErr = e; log('profile picture remove fail', jid, e?.message) }
-    }
-    if (lastErr) return res.json({ ok: false, error: 'Profile photo could not be removed. Try again.' })
-    dpCache.delete(sock.user.id); dpCache.delete(mePhone); if (meLid) dpCache.delete(meLid)
+    // Upar wala hi rule: sirf creds.me.id, LID target item-not-found.
+    const meJid = baseJid((state && state.creds && state.creds.me && state.creds.me.id) || sock.user.id)
+    try { await withTimeout(sock.removeProfilePicture(meJid), 20000, 'removeProfilePicture') }
+    catch (e) { log('profile picture remove fail', meJid, e?.message); return res.json({ ok: false, error: 'Profile photo could not be removed. Try again.' }) }
+    // Negative cache: /dp aur /me hasDp turant sahi (DP hai hi nahi).
+    dpCache.set(meJid, { url: null, privacy: false, ts: Date.now() })
+    dpCache.delete(sock.user.id)
+    if (sock.user.lid) dpCache.set(baseJid(sock.user.lid), { url: null, privacy: false, ts: Date.now() })
     saveDpCacheDebounced()
     _dataRev++
     res.json({ ok: true })
@@ -5426,6 +5423,10 @@ async function fetchDpUrl(nj) {
         // community / phone jid) phir bhi try karo; sab fail hon
         // tabhi privacy-negative cache hoga.
         if (code === 401 || code === 403 || /not-authorized|forbidden/i.test(msg)) { sawPrivacy = true; break }
+        // 404 item-not-found = is JID ki DP hai hi nahi (removed /
+        // kabhi lagayi nahi) — ye error nahi, diag me dpErr bana ke
+        // asal DP-update fail jaisa dikhta tha (2026-12-22).
+        if (code === 404 || /item-not-found|not-found/i.test(msg)) break
         _dpErr = msg.slice(0, 80)
       }
     }
@@ -7381,7 +7382,19 @@ app.get('/me', async (req, res) => {
     })()
     await Promise.race([_bioFetchFlight, new Promise(r => setTimeout(r, 900))])
   }
-  res.json({ jid, name: liveName || savedProfile.name || '', about: savedProfile.bio || '', number, resolved, lid: isLid })
+  // hasDp: app Profile screen Remove DP button sirf tab dikhaye
+  // jab asal DP ho (removed DP par button dikh raha tha). Cache
+  // fresh ho to wahi, warna ek fetch; pata na chale to null.
+  let hasDp = null
+  try {
+    const c = meTarget ? dpCache.get(baseJid(meTarget)) : null
+    if (c && (Date.now() - c.ts) < 600000) hasDp = !!c.url
+    else if (sock && status.connection === 'open' && meTarget) {
+      const r = await Promise.race([fetchDpUrl(baseJid(meTarget)), new Promise(r2 => setTimeout(() => r2(null), 2500))])
+      if (r) { hasDp = !!r.url; dpCache.set(baseJid(meTarget), { url: r.url || null, privacy: !!r.privacy, ts: Date.now() }); saveDpCacheDebounced() }
+    }
+  } catch (_) {}
+  res.json({ jid, name: liveName || savedProfile.name || '', about: savedProfile.bio || '', number, resolved, lid: isLid, hasDp })
 })
 app.get('/statuses', (req, res) => {
   const cutoff = Date.now() - 24 * 3600 * 1000

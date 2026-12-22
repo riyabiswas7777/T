@@ -1510,7 +1510,7 @@ object GatewayClient {
      * gateway via Baileys' LID store). `number` is digits only; `resolved`
      * is false when the LID could not be decoded (number is then the raw
      * LID digits). `lid` is true when the paired identity is a LID. */
-    data class MeInfo(val jid: String, val name: String, val number: String, val resolved: Boolean, val lid: Boolean, val about: String = "")
+    data class MeInfo(val jid: String, val name: String, val number: String, val resolved: Boolean, val lid: Boolean, val about: String = "", val hasDp: Boolean? = null)
 
     suspend fun getMeInfo(): MeInfo? = withContext(Dispatchers.IO) {
         try {
@@ -1522,6 +1522,7 @@ object GatewayClient {
                 resolved = o.optBoolean("resolved", false),
                 lid = o.optBoolean("lid", false),
                 about = o.optString("about", ""),
+                hasDp = if (o.has("hasDp") && !o.isNull("hasDp")) o.optBoolean("hasDp") else null,
             )
         } catch (e: Exception) { null }
     }
@@ -1623,6 +1624,8 @@ object GatewayClient {
     suspend fun dpBytes(jid: String, fresh: Boolean = false): ByteArray? = dpBytesOn(activePort, jid, fresh)
 
     private val photoLoads = Array(32) { kotlinx.coroutines.sync.Mutex() }
+
+    fun deleteDp(jid: String) { ChatPhotos.delete(activePort, jid) }
 
     fun saveDp(jid: String, bytes: ByteArray) {
         val port = activePort

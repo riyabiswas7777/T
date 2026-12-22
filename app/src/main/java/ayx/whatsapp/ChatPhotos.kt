@@ -116,6 +116,20 @@ internal object ChatPhotos {
         for (jid in jids) if (peek(port, jid) == null) read(port, jid)?.let { decode(port, jid, it, epoch) }
     }
 
+    /** Ek JID ki DP disk + memory se hatao (own DP remove par —
+     * warna purani photo placeholder ki jagah wapas aa jati thi). */
+    @Synchronized fun delete(port: Int, jid: String) {
+        if (!::directory.isInitialized || jid.isBlank()) return
+        thumbnails.remove("$port/${normalize(jid)}")
+        runCatching { file(port, jid).delete() }
+        runCatching { java.io.File(file(port, jid).path + ".bak").delete() }
+        if (port == NodeRuntime.PORT) {
+            val oldName = normalize(jid).replace(Regex("[^A-Za-z0-9]"), "_") + ".jpg"
+            runCatching { File(imported, oldName).delete() }
+            runCatching { File(legacy, oldName).delete() }
+        }
+    }
+
     @Synchronized fun clear(ctx: Context) {
         init(ctx)
         generation++

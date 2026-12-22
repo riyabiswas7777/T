@@ -2374,6 +2374,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     var savedProfileAbout by remember { mutableStateOf(myJidPrefs.getString("profile_note_" + AccountStore.activeId(), "") ?: "") }
     var profileDpUploading by remember { mutableStateOf(false) }
     var profileDpVersion by remember { mutableStateOf(0) }
+    // Asal DP hai ya nahi (gateway /me hasDp) — Remove DP button
+    // sirf tab, removed DP par button dikh raha tha (2026-12-22).
+    var profileHasDp by remember { mutableStateOf<Boolean?>(null) }
     var pendingDpCropUri by remember { mutableStateOf<Uri?>(null) }
     var showMyStatusSheet by remember { mutableStateOf(false) }
     fun persistProfileMeta(name: String? = null, note: String? = null) {
@@ -2667,6 +2670,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 val ok = GatewayClient.setProfilePicture(Base64.encodeToString(bytes, Base64.NO_WRAP))
                 if (ok) {
                     if (me != null) withContext(Dispatchers.IO) { GatewayClient.saveDp(me, bytes) }
+                    profileHasDp = true
                     profileDpVersion++
                     notify("profile photo updated")
                 } else {
@@ -2698,7 +2702,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         val at = me.indexOf('@')
                         val normKey = if (at > 0 && me.contains(':')) me.substringBefore(':') + me.substring(at) else me
                         dpCache.remove(normKey); dpCache.remove(me)
+                        withContext(Dispatchers.IO) { GatewayClient.deleteDp(me); GatewayClient.deleteDp(normKey) }
                     }
+                    profileHasDp = false
                     profileDpVersion++
                     notify("profile photo removed")
                 } else notify("failed to remove profile photo")
@@ -5007,6 +5013,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     LaunchedEffect(Unit) {
                         val info = GatewayClient.getMeInfo()
                         if (info != null) {
+                            if (info.hasDp != null) profileHasDp = info.hasDp
+                            // Blank About bhi persist: remote clear/expire
+                            // local me reflect ho, purana note wapas na aaye.
                             persistProfileMeta(
                                 name = info.name.trim().takeIf { it.isNotBlank() },
                                 note = info.about.trim(),
@@ -5019,6 +5028,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         savedNote = savedProfileAbout,
                         dpUploading = profileDpUploading,
                         dpVersion = profileDpVersion,
+                        hasDp = profileHasDp,
                         dpCache = dpCache,
                         topPadding = pad.calculateTopPadding(),
                         bottomPadding = pad.calculateBottomPadding() + 20.dp,
@@ -20456,6 +20466,7 @@ private fun ProfileScreen(
     savedNote: String,
     dpUploading: Boolean,
     dpVersion: Int,
+    hasDp: Boolean?,
     dpCache: MutableMap<String, ImageBitmap?>,
     onPickPhoto: () -> Unit,
     onRemovePhoto: () -> Unit,
@@ -20553,7 +20564,8 @@ private fun ProfileScreen(
             }
         }
         Spacer(Modifier.height(10.dp))
-        TextButton(onClick = { showRemoveDpDlg = true }, enabled = !dpUploading) {
+        // DP hai hi nahi (removed / kabhi nahi) to Remove button nahi.
+        if (hasDp == true) TextButton(onClick = { showRemoveDpDlg = true }, enabled = !dpUploading) {
             AyxIcon(Icons.Filled.Delete, null, tint = AYX_RED, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
             Text("Remove DP", color = AYX_RED)
