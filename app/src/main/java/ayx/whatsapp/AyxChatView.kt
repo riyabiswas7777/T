@@ -252,7 +252,7 @@ fun AyxSupportChatHeader(
     val pillShape = uiShapeFor(24)
     val pillBg = MaterialTheme.colorScheme.surface.copy(alpha = ChatStyle.headerAlpha())
 
-    Box(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 6.dp)) {
+    Box(Modifier.fillMaxWidth().ayxHeaderOffBand().statusBarsPadding().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 6.dp)) {
         Row(Modifier.padding(start = 2.dp, end = 2.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             if (AyxHeaderSettings.floating.value) {
                 AyxGlassCircle(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = onBar) }

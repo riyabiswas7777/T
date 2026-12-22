@@ -704,68 +704,110 @@ fun ayxLiquidGlassSheen(): Brush = Brush.verticalGradient(
  * renders real Android 12+ RenderEffect Gaussian blur inside the pill/circle under the tint.
  */
 @Composable
-fun Modifier.ayxGlass(shape: Shape, transparent: Boolean = false, homeChrome: Boolean = false): Modifier {
+fun Modifier.ayxGlass(
+    shape: Shape,
+    transparent: Boolean = false,
+    homeChrome: Boolean = false,
+    // Header pieces (title pill / header circles) respect the Header
+    // Background Blur setting as master: Off = NO blur inside the
+    // pill/circle at all, solid readable tint, content behind can
+    // never bleed/overlap through it (user bug 2026-12-22: header
+    // blur off kiya fir bhi rounded box blur show ho raha tha).
+    // Non-header glass buttons (FAB, scroll-down, status badge)
+    // pass headerGate=false so their Liquid Glass stays untouched.
+    headerGate: Boolean = true,
+    // Style Blur previews isolate one setting: Rounded preview
+    // passes the rounded value with headerGate=false, Header
+    // preview passes the header value. Null = real screen values.
+    blurOverrideDp: Int? = null,
+): Modifier {
     val backdrop = if (transparent) null else LocalAyxChromeBackdrop.current
-    // Liquid Glass ON: har header piece (title pill, search circle,
-    // status view header, chat header buttons) real glass style me,
-    // SAME size/shape — sirf material badalta hai. OFF = purana wala.
+    val roundedDp = blurOverrideDp ?: ChatStyle.roundedBoxBlurDp.value
+    val headerOff = headerGate && blurOverrideDp == null &&
+        ChatStyle.headerBackgroundBlurDp.value <= 0
+    val pillBlurOn = !transparent && !headerOff && roundedDp > 0
+    // Liquid Glass ON: har header piece real glass style me, SAME
+    // size/shape — lekin header blur Off ho to liquid backdrop blur
+    // bhi band (pehle rounded 0 par bhi 14dp default blur lag jata
+    // tha, wahi override bug tha). Solid tint + rim, blur bilkul nahi.
     if (AyxNaviSettings.liquidGlass.value && !transparent) {
         val corner = if (shape == CircleShape) 22.dp else 24.dp
-        return this
-            .clip(shape)
-            .ayxLiquidGlassBackdrop(
-                backdrop, corner,
-                blurRadiusDp = ChatStyle.roundedBoxBlurDp.value.toFloat(),
-            )
+        // Non-header buttons keep the plugin 14dp default when the
+        // rounded setting is 0; header pieces use the exact setting.
+        val liquidBlurDp = when {
+            pillBlurOn -> roundedDp.toFloat()
+            !headerGate -> 14f
+            else -> 0f
+        }
+        val base = this.clip(shape)
+        val withBackdrop = if (liquidBlurDp > 0f) {
+            base.ayxLiquidGlassBackdrop(backdrop, corner, blurRadiusDp = liquidBlurDp)
+        } else base
+        return withBackdrop
             .background(
                 MaterialTheme.colorScheme.surfaceContainerHigh.copy(
-                    alpha = if (backdrop != null) 0.08f else 0.82f,
+                    alpha = when {
+                        liquidBlurDp > 0f && backdrop != null -> 0.08f
+                        liquidBlurDp > 0f -> 0.82f
+                        else -> 0.96f
+                    },
                 ),
             )
             .background(ayxLiquidGlassSheen())
             .border(BorderStroke(1.dp, ayxLiquidGlassRim()), shape)
     }
-    // Rounded Box Blur drives every floating glass piece identically:
-    // Home WhatsAyX pill, chat username pill, Settings title pill and
-    // the matching circles. It works even when Header Background Blur
-    // is Off, and never blurs the foreground drawn on top.
-    val roundedDp = ChatStyle.roundedBoxBlurDp.value
-    val blurSettingOn = !transparent && roundedDp > 0
-    val blurOn = blurSettingOn &&
+    // Rounded Box Blur = pill/circle ke andar ka frost, lekin Header
+    // Background Blur Off ho to header piece par wo bhi nahi chalega.
+    // Dono me se ek bhi Off = solid tint, piche ka sharp content
+    // pill ke andar overlap nahi karega.
+    val blurOn = pillBlurOn &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop != null
     val raw = ChatStyle.headerAlpha()
     val a = when {
         transparent -> minOf(raw, 0.24f)
-        // Fixed hard-frost tint whenever the rounded box itself blurs,
-        // or when only the header background blurs (the translucent box
-        // then shows that background frost through it, with no extra
-        // blur pass of its own). All blur off, or below Android 12
-        // where there is no RenderEffect, uses a readable near-solid
-        // tint so sharp content can never bleed through the pill.
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            (roundedDp > 0 || ChatStyle.headerBackgroundBlurDp.value > 0) -> 0.42f
+        pillBlurOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> 0.42f
         else -> 0.96f
     }
     val tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = a)
-    // No border, no glow, no shadow line around the name pill/circles
-    // (user order: black shadow nahi hona chahiye) — the hard-frost tint
-    // alone defines the piece, identically on every header.
     return this
         .clip(shape)
-        .ayxGlassBackdrop(state = backdrop, blurRadiusDp = ayxRoundedBoxBlurRadiusDp(), enabled = blurOn)
+        .ayxGlassBackdrop(
+            state = backdrop,
+            blurRadiusDp = ayxHardBlurRadiusDp(roundedDp),
+            enabled = blurOn,
+        )
         .background(tint)
+}
+
+/**
+ * Header Background Blur Off par header ke piche solid band (bottom
+ * fade ke sath): scroll hota content header ke aas-paas sharp
+ * overlap nahi karega. Blur ON par kuch nahi lagta — blurred strip
+ * hi background hai.
+ */
+@Composable
+fun Modifier.ayxHeaderOffBand(): Modifier {
+    if (ChatStyle.headerBackgroundBlurDp.value > 0) return this
+    val bandColor = MaterialTheme.colorScheme.background
+    return this.background(
+        Brush.verticalGradient(
+            0f to bandColor,
+            0.82f to bandColor,
+            1f to bandColor.copy(alpha = 0f),
+        ),
+    )
 }
 
 /** 44dp round glass button with instant press-down response. */
 @Composable
-fun AyxGlassCircle(onClick: () -> Unit, modifier: Modifier = Modifier, transparent: Boolean = false, homeChrome: Boolean = false, enabled: Boolean = true, content: @Composable () -> Unit) {
+fun AyxGlassCircle(onClick: () -> Unit, modifier: Modifier = Modifier, transparent: Boolean = false, homeChrome: Boolean = false, enabled: Boolean = true, headerGate: Boolean = true, blurOverrideDp: Int? = null, content: @Composable () -> Unit) {
     val src = remember { MutableInteractionSource() }
     Box(
         modifier
             .ayxPress(src, pressedScale = 0.93f)
             .size(44.dp)
-            .ayxGlass(CircleShape, transparent, homeChrome)
+            .ayxGlass(CircleShape, transparent, homeChrome, headerGate, blurOverrideDp)
             .then(if (enabled) Modifier.clickable(interactionSource = src, indication = null, onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center,
     ) { content() }
@@ -773,9 +815,9 @@ fun AyxGlassCircle(onClick: () -> Unit, modifier: Modifier = Modifier, transpare
 
 /** Glass pill that holds the title / search field (centre of the header). */
 @Composable
-fun AyxGlassPill(modifier: Modifier = Modifier, transparent: Boolean = false, homeChrome: Boolean = false, content: @Composable () -> Unit) {
+fun AyxGlassPill(modifier: Modifier = Modifier, transparent: Boolean = false, homeChrome: Boolean = false, headerGate: Boolean = true, blurOverrideDp: Int? = null, content: @Composable () -> Unit) {
     Box(
-        modifier.height(44.dp).ayxGlass(RoundedCornerShape(24.dp), transparent, homeChrome),
+        modifier.height(44.dp).ayxGlass(RoundedCornerShape(24.dp), transparent, homeChrome, headerGate, blurOverrideDp),
         contentAlignment = Alignment.CenterStart,
     ) { content() }
 }
@@ -944,16 +986,33 @@ fun AyxFloatingHeader(
     // Style Blur preview reuses this exact header geometry without the
     // real status-bar inset (the preview box has no status bar).
     applyInsets: Boolean = true,
+    blurOverrideDp: Int? = null,
 ) {
+    // Header Background Blur Off: header ke piche solid band, taaki
+    // scroll hoti list ke naam/time pill ke aas-paas sharp overlap
+    // na karein (screenshot bug). Blur ON par band nahi — blurred
+    // strip hi background hai. Bottom kinara halka fade.
+    val headerBandOff = !transparent &&
+        (blurOverrideDp ?: ChatStyle.headerBackgroundBlurDp.value) <= 0
+    val bandColor = MaterialTheme.colorScheme.background
     Row(
         modifier.ayxAppear(risePx = 0f, initialScale = 1f, removeLayerWhenDone = true)
             .fillMaxWidth()
+            .then(
+                if (headerBandOff) Modifier.background(
+                    Brush.verticalGradient(
+                        0f to bandColor,
+                        0.82f to bandColor,
+                        1f to bandColor.copy(alpha = 0f),
+                    ),
+                ) else Modifier,
+            )
             .then(if (applyInsets) Modifier.statusBarsPadding().displayCutoutPadding() else Modifier)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading()
-        Box(Modifier.weight(1f).padding(horizontal = 8.dp)) { AyxGlassPill(Modifier.fillMaxWidth(), transparent, homeChrome) { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { center() } } }
+        Box(Modifier.weight(1f).padding(horizontal = 8.dp)) { AyxGlassPill(Modifier.fillMaxWidth(), transparent, homeChrome, blurOverrideDp = blurOverrideDp) { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { center() } } }
         Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { trailing() }
     }
 }

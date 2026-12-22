@@ -5430,7 +5430,7 @@ private fun AyxDockFab(
             .size(size)
             // Liquid Glass ON: Home + / Status + / text-status FAB glass,
             // size same. OFF: purana solid wala.
-            .then(if (liquid) Modifier.ayxGlass(CircleShape) else Modifier.clip(CircleShape).background(baseFill).border(1.dp, rimColor, CircleShape))
+            .then(if (liquid) Modifier.ayxGlass(CircleShape, headerGate = false) else Modifier.clip(CircleShape).background(baseFill).border(1.dp, rimColor, CircleShape))
             .then(if (liquid && accentTint) Modifier.background(AYX_GREEN.copy(alpha = 0.18f)) else Modifier)
             .clickable(interactionSource = src, indication = null, onClickLabel = contentDescription, onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -7012,7 +7012,7 @@ private fun ChatDetail(
             SmallFloatingActionButton(
                 onClick = { jumpScope.launch { listState.animateScrollToItem(0) } },
                 // Liquid Glass ON: niche jaane wala button glass, size same.
-                modifier = if (AyxNaviSettings.liquidGlass.value) Modifier.ayxGlass(CircleShape) else Modifier,
+                modifier = if (AyxNaviSettings.liquidGlass.value) Modifier.ayxGlass(CircleShape, headerGate = false) else Modifier,
                 containerColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent
                     else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
                 contentColor = MaterialTheme.colorScheme.onSurface
@@ -7582,7 +7582,7 @@ private fun ChatGlassHeader(
     }
 
     // ONE header strip + optional Telegram-style Pinned Message bar directly beneath it
-    Column(Modifier.fillMaxWidth().statusBarsPadding().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 6.dp)) {
+    Column(Modifier.fillMaxWidth().ayxHeaderOffBand().statusBarsPadding().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 6.dp)) {
     Box(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 2.dp, end = 2.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             if (selCount > 0) {
@@ -13161,23 +13161,23 @@ private fun StyleBlurRoundedPreview(state: AyxChromeBackdropState) {
                         Text("A", color = Color.White, fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.width(8.dp))
-                    AyxGlassPill(Modifier.weight(1f)) {
+                    AyxGlassPill(Modifier.weight(1f), headerGate = false, blurOverrideDp = ChatStyle.roundedBoxBlurDp.value) {
                         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                             Text(APP_NAME, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                     }
                     Spacer(Modifier.width(8.dp))
-                    AyxGlassCircle(onClick = {}) { AyxIcon(Icons.Filled.Search, "search") }
+                    AyxGlassCircle(onClick = {}, headerGate = false, blurOverrideDp = ChatStyle.roundedBoxBlurDp.value) { AyxIcon(Icons.Filled.Search, "search") }
                 }
                 Spacer(Modifier.height(16.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    AyxGlassCircle(onClick = {}) {
+                    AyxGlassCircle(onClick = {}, headerGate = false, blurOverrideDp = ChatStyle.roundedBoxBlurDp.value) {
                         AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
                     }
                     Spacer(Modifier.width(8.dp))
                     Row(
                         Modifier.weight(1f).height(44.dp)
-                            .ayxGlass(RoundedCornerShape(24.dp))
+                            .ayxGlass(RoundedCornerShape(24.dp), headerGate = false, blurOverrideDp = ChatStyle.roundedBoxBlurDp.value)
                             .padding(horizontal = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -13205,7 +13205,7 @@ private fun StyleBlurRoundedPreview(state: AyxChromeBackdropState) {
                         }
                     }
                     Spacer(Modifier.width(8.dp))
-                    AyxGlassCircle(onClick = {}) { AyxIcon(Icons.Filled.MoreVert, "menu") }
+                    AyxGlassCircle(onClick = {}, headerGate = false, blurOverrideDp = ChatStyle.roundedBoxBlurDp.value) { AyxIcon(Icons.Filled.MoreVert, "menu") }
                 }
             }
         }
@@ -13235,8 +13235,10 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
                 bottomEnabled = false,
                 bottomMaxRadius = 0.dp,
                 backdropState = state,
-                backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 ||
-                    ChatStyle.roundedBoxBlurDp.value > 0,
+                // Header preview isolate: capture/blur sirf header
+                // setting se — Off ho to pill solid, rounded wala
+                // blur yahan show nahi hoga (user bug).
+                backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
                 backdropBackground = bg,
             ),
         ) {
@@ -13251,13 +13253,13 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
                 // ChatDetail header geometry verbatim (minus status inset).
                 Box(Modifier.fillMaxWidth().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 6.dp)) {
                     Row(Modifier.padding(start = 2.dp, end = 2.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        AyxGlassCircle(onClick = {}) {
+                        AyxGlassCircle(onClick = {}, blurOverrideDp = ChatStyle.headerBackgroundBlurDp.value) {
                             AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
                         }
                         Spacer(Modifier.width(8.dp))
                         Row(
                             Modifier.weight(1f).height(44.dp)
-                                .ayxGlass(RoundedCornerShape(24.dp))
+                                .ayxGlass(RoundedCornerShape(24.dp), blurOverrideDp = ChatStyle.headerBackgroundBlurDp.value)
                                 .padding(horizontal = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
@@ -13285,13 +13287,14 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
                             }
                         }
                         Spacer(Modifier.width(8.dp))
-                        AyxGlassCircle(onClick = {}) { AyxIcon(Icons.Filled.MoreVert, "menu") }
+                        AyxGlassCircle(onClick = {}, blurOverrideDp = ChatStyle.headerBackgroundBlurDp.value) { AyxIcon(Icons.Filled.MoreVert, "menu") }
                     }
                 }
             } else {
                 // The real Home header composable, same geometry/spacing.
                 AyxFloatingHeader(
                     applyInsets = false,
+                    blurOverrideDp = ChatStyle.headerBackgroundBlurDp.value,
                     leading = {
                         Box(
                             Modifier.size(44.dp).clip(CircleShape)
@@ -13305,7 +13308,7 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
                         Text(APP_NAME, fontWeight = FontWeight.Bold, maxLines = 1)
                     },
                     trailing = {
-                        AyxGlassCircle(onClick = {}) { AyxIcon(Icons.Filled.Search, "search") }
+                        AyxGlassCircle(onClick = {}, blurOverrideDp = ChatStyle.headerBackgroundBlurDp.value) { AyxIcon(Icons.Filled.Search, "search") }
                     },
                 )
             }
@@ -15464,7 +15467,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                                 // Liquid Glass ON: Status + badge glass (green halka), size same.
                                 .then(
                                     if (AyxNaviSettings.liquidGlass.value)
-                                        Modifier.ayxGlass(CircleShape).background(AYX_GREEN.copy(alpha = 0.35f))
+                                        Modifier.ayxGlass(CircleShape, headerGate = false).background(AYX_GREEN.copy(alpha = 0.35f))
                                     else Modifier.clip(CircleShape).background(AYX_GREEN)
                                         .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
                                 )
@@ -15481,7 +15484,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                             Surface(
                                 shape = CircleShape,
                                 color = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else AYX_GREEN.copy(alpha = 0.16f),
-                                modifier = if (AyxNaviSettings.liquidGlass.value) Modifier.ayxGlass(CircleShape) else Modifier,
+                                modifier = if (AyxNaviSettings.liquidGlass.value) Modifier.ayxGlass(CircleShape, headerGate = false) else Modifier,
                             ) {
                                 Text(
                                     "${mine.size} uploaded",
