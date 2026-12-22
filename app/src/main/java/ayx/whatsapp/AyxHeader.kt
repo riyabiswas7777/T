@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -40,7 +42,13 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -1881,4 +1889,63 @@ fun Modifier.ayxStatusLiquidGlass(
         .background(tint.copy(alpha = 0.26f))
         .background(ayxLiquidGlassSheen())
         .border(BorderStroke(1.dp, ayxLiquidGlassRim()), shape)
+}
+
+/**
+ * Saare toast ek jagah se (user order 2026-12-22): Glass mode me
+ * glass pill toast, Normal me purana system toast. System text
+ * toast Android 11+ par style nahi hota, isliye Glass ke liye
+ * apna host hai jo MainActivity root me laga hai.
+ */
+object AyxToast {
+    var message by mutableStateOf<String?>(null)
+    var seq by mutableIntStateOf(0)
+    var long by mutableStateOf(false)
+
+    fun show(ctx: Context, msg: CharSequence, duration: Int) {
+        if (AyxNaviSettings.liquidGlass.value) {
+            message = msg.toString()
+            long = duration == android.widget.Toast.LENGTH_LONG
+            seq++
+        } else {
+            android.widget.Toast.makeText(ctx, msg, duration).show()
+        }
+    }
+}
+
+@Composable
+fun AyxGlassToastHost() {
+    val msg = AyxToast.message
+    val seq = AyxToast.seq
+    LaunchedEffect(seq) {
+        if (msg != null) {
+            kotlinx.coroutines.delay(if (AyxToast.long) 3500L else 2000L)
+            if (AyxToast.seq == seq) AyxToast.message = null
+        }
+    }
+    Box(
+        Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = 104.dp),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        AnimatedVisibility(
+            visible = msg != null && AyxNaviSettings.liquidGlass.value,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+        ) {
+            Box(
+                Modifier
+                    .padding(horizontal = 24.dp)
+                    .widthIn(max = 340.dp)
+                    .ayxGlass(RoundedCornerShape(24.dp), headerGate = false)
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    msg.orEmpty(),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+    }
 }

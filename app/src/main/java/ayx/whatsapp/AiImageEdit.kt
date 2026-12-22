@@ -252,7 +252,7 @@ fun AiSettingsFields(ctx: Context, dark: Boolean = true, onSaved: () -> Unit) {
             Button(onClick = {
                 AiImgSettings.save(ctx, key, model)
                 savedTick = true
-                Toast.makeText(ctx, "AI settings saved", Toast.LENGTH_SHORT).show()
+                AyxToast.show(ctx, "AI settings saved", Toast.LENGTH_SHORT)
                 onSaved()
             }) { Text("Save") }
             if (savedTick) Text("Saved ✓", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
@@ -462,7 +462,7 @@ fun AiImageEditSheet(ctx: Context, sourceUri: Uri, onDone: (ByteArray) -> Unit, 
                                 scope.launch {
                                     val ok = withContext(Dispatchers.IO) { MediaSaver.save(ctx, resultBytes(res), "ayx-ai-edit-${System.currentTimeMillis()}.jpg", "image") }
                                     saving = false
-                                    Toast.makeText(ctx, if (ok) "Saved to Pictures/WhatsAyX" else "Save failed", Toast.LENGTH_SHORT).show()
+                                    AyxToast.show(ctx, if (ok) "Saved to Pictures/WhatsAyX" else "Save failed", Toast.LENGTH_SHORT)
                                 }
                             }, enabled = !saving) { Text(if (saving) "Saving…" else "Save", color = Color(0xFF4EA1FF)) }
                             TextButton(onClick = { genResult = null; genError = null }) { Text("Discard", color = Color.White.copy(alpha = 0.7f)) }

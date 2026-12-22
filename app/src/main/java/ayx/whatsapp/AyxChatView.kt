@@ -1187,13 +1187,13 @@ fun FeedbackTicketScreen(
                 if (res.first) {
                     issue = ""
                     mediaUri = null
-                    Toast.makeText(ctx, "Ticket created", Toast.LENGTH_SHORT).show()
+                    AyxToast.show(ctx, "Ticket created", Toast.LENGTH_SHORT)
                     onTicketCreated()
                 } else if (res.second == "feedback_unavailable") {
                     errorMsg = "Currently unavailable"
                 } else {
                     errorMsg = res.second
-                    Toast.makeText(ctx, res.second, Toast.LENGTH_SHORT).show()
+                    AyxToast.show(ctx, res.second, Toast.LENGTH_SHORT)
                 }
             }
         },

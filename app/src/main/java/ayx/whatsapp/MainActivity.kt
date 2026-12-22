@@ -943,6 +943,8 @@ open class MainActivity : FragmentActivity() {
                     // v271 Orion ThemeReveal — washes the new theme in from
                     // the tap point on theme / palette changes.
                     AyxThemeRevealOverlay()
+                    // Glass mode me saare toast glass pill me.
+                    AyxGlassToastHost()
                     // v147: the update dialog wins over the crash dialog —
                     // a forced update locks the app until it is installed.
                     val upd = pendingUpdateInfo.value
@@ -1083,7 +1085,7 @@ private fun CrashReportDialog(report: String, onDone: () -> Unit) {
                     }
                     val canSend = runCatching { intent.resolveActivity(ctx.packageManager) != null }.getOrDefault(false)
                     if (!canSend) {
-                        Toast.makeText(ctx, "No mail app found — open a mail app to send the report", Toast.LENGTH_LONG).show()
+                        AyxToast.show(ctx, "No mail app found — open a mail app to send the report", Toast.LENGTH_LONG)
                     } else {
                         runCatching { ctx.startActivity(Intent.createChooser(intent, "Send crash report")) }
                         onDone()
@@ -5933,9 +5935,9 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
             onTogglePin = {
                 val res = PinnedStore.togglePinChat(jid)
                 when (res) {
-                    PinnedStore.PinChatResult.PINNED -> Toast.makeText(ctx, "Chat pinned (${PinnedStore.pinnedChatCount()}/${PinnedStore.MAX_PINNED_CHATS})", Toast.LENGTH_SHORT).show()
-                    PinnedStore.PinChatResult.UNPINNED -> Toast.makeText(ctx, "Chat unpinned", Toast.LENGTH_SHORT).show()
-                    PinnedStore.PinChatResult.LIMIT_REACHED -> Toast.makeText(ctx, "Only 5 chats can be pinned. Unpin another chat first.", Toast.LENGTH_SHORT).show()
+                    PinnedStore.PinChatResult.PINNED -> AyxToast.show(ctx, "Chat pinned (${PinnedStore.pinnedChatCount()}/${PinnedStore.MAX_PINNED_CHATS})", Toast.LENGTH_SHORT)
+                    PinnedStore.PinChatResult.UNPINNED -> AyxToast.show(ctx, "Chat unpinned", Toast.LENGTH_SHORT)
+                    PinnedStore.PinChatResult.LIMIT_REACHED -> AyxToast.show(ctx, "Only 5 chats can be pinned. Unpin another chat first.", Toast.LENGTH_SHORT)
                 }
                 menuChat = null
             },
@@ -6311,7 +6313,7 @@ private fun ChatDetail(
             val romanize = TranslateStore.lang.contains("roman", true)
             val t = GatewayClient.translate(m.text, TranslateStore.lang, romanize)
             if (t != null) TranslateStore.cache[id] = t
-            else Toast.makeText(ctx, "Translation failed. Check your AI provider and selected models.", Toast.LENGTH_SHORT).show()
+            else AyxToast.show(ctx, "Translation failed. Check your AI provider and selected models.", Toast.LENGTH_SHORT)
         }
     }
     fun onTranslateMsg(m: GatewayClient.Msg) {
@@ -6353,7 +6355,7 @@ private fun ChatDetail(
                 val sName = if (rm.fromMe) "You" else (rm.sender?.let { SetName.get(it) ?: ContactStore.nameFor(it) }
                     ?: SetName.get(chat) ?: ContactStore.nameFor(chat) ?: rm.name)
                 val added = PinnedStore.togglePinMessage(chat, rm, sName)
-                Toast.makeText(ctx, if (added) "Message pinned" else "Message unpinned", Toast.LENGTH_SHORT).show()
+                AyxToast.show(ctx, if (added) "Message pinned" else "Message unpinned", Toast.LENGTH_SHORT)
                 reactMsg = null
             },
             onEdit = { editMsg = rm; reactMsg = null },
@@ -6718,14 +6720,14 @@ private fun ChatDetail(
                 ?: rows.firstOrNull { it.id != null && it.id != m.id && it.text == qt }
         else null
         if (cand?.id != null) jumpToRow(rows.indexOfFirst { it.id == cand.id })
-        else Toast.makeText(ctx, "Original message not available", Toast.LENGTH_SHORT).show()
+        else AyxToast.show(ctx, "Original message not available", Toast.LENGTH_SHORT)
     }
     LaunchedEffect(pendingJumpId, rows, hasMoreHistory) {
         val target = pendingJumpId ?: return@LaunchedEffect
         val idx = rows.indexOfFirst { it.id == target || PinnedStore.stablePinId(it) == target }
         if (idx >= 0) { jumpToRow(idx); pendingJumpId = null; return@LaunchedEffect }
         if (!hasMoreHistory) {
-            Toast.makeText(ctx, "Original message not available", Toast.LENGTH_SHORT).show()
+            AyxToast.show(ctx, "Original message not available", Toast.LENGTH_SHORT)
             pendingJumpId = null
             return@LaunchedEffect
         }
@@ -8294,7 +8296,7 @@ private fun ViewerTopBar(
                         runCatching {
                             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                             cm.setPrimaryClip(android.content.ClipData.newPlainText("caption", caption))
-                            Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show()
+                            AyxToast.show(ctx, "Copied", Toast.LENGTH_SHORT)
                         }
                     })
                     DropdownMenuItem(text = { Text("Download") }, onClick = { menu = false; onDownload() })
@@ -8726,7 +8728,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                                     .put("rowDesc", row.desc ?: ""))
                                             } catch (_: Exception) {
                                                 UsedButtons.unmark(m.id)
-                                                Toast.makeText(ctx, "Send failed", Toast.LENGTH_SHORT).show()
+                                                AyxToast.show(ctx, "Send failed", Toast.LENGTH_SHORT)
                                             } finally { sendingInteractive = false }
                                         }
                                     },
@@ -8793,7 +8795,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                                         .put("data", data))
                                                 } catch (_: Exception) {
                                                     UsedButtons.unmark(m.id)
-                                                    Toast.makeText(ctx, "Send failed", Toast.LENGTH_SHORT).show()
+                                                    AyxToast.show(ctx, "Send failed", Toast.LENGTH_SHORT)
                                                 } finally { sendingInteractive = false }
                                             }
                                         },
@@ -8872,7 +8874,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                                     val code = btn.desc?.ifBlank { null } ?: btn.text
                                                     val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                                     cm.setPrimaryClip(android.content.ClipData.newPlainText("code", code))
-                                                    Toast.makeText(ctx, "Copied: $code", Toast.LENGTH_SHORT).show()
+                                                    AyxToast.show(ctx, "Copied: $code", Toast.LENGTH_SHORT)
                                                 }
                                                 "catalog", "payment", "info" -> infoBtn = btn
                                                 else -> {
@@ -8889,7 +8891,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                                                     .put("text", btn.text))
                                                             } catch (_: Exception) {
                                                                 UsedButtons.unmark(m.id)
-                                                                Toast.makeText(ctx, "Send failed", Toast.LENGTH_SHORT).show()
+                                                                AyxToast.show(ctx, "Send failed", Toast.LENGTH_SHORT)
                                                             }
                                                         }
                                                     }
@@ -9557,8 +9559,8 @@ private fun FontSettings(ctx: Context) {
     val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             val name = FontStore.addCustomFont(ctx, uri)
-            if (name != null) { FontStore.chooseFont(name); current = name; Toast.makeText(ctx, "Font added: $name", Toast.LENGTH_SHORT).show() }
-            else Toast.makeText(ctx, "Couldn't load that font", Toast.LENGTH_SHORT).show()
+            if (name != null) { FontStore.chooseFont(name); current = name; AyxToast.show(ctx, "Font added: $name", Toast.LENGTH_SHORT) }
+            else AyxToast.show(ctx, "Couldn't load that font", Toast.LENGTH_SHORT)
         }
     }
     SettingsGroup("Preview") {
@@ -9619,7 +9621,7 @@ private fun EmojiStylePicker(ctx: Context, scope: CoroutineScope) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         EmojiStyleRow("System default", "Your phone's built-in emoji", selected == EmojiStore.SYSTEM, true, false) {
             EmojiStore.choose(EmojiStore.SYSTEM); selected = EmojiStore.SYSTEM
-            Toast.makeText(ctx, "System emoji restored", Toast.LENGTH_SHORT).show()
+            AyxToast.show(ctx, "System emoji restored", Toast.LENGTH_SHORT)
         }
         EmojiStore.styles.forEach { st ->
             val have = EmojiStore.isDownloaded(ctx, st.key)
@@ -9627,15 +9629,15 @@ private fun EmojiStylePicker(ctx: Context, scope: CoroutineScope) {
                 if (downloading != null) return@EmojiStyleRow
                 if (have) {
                     EmojiStore.choose(st.name); selected = st.name
-                    if (EmojiStore.activeFont(ctx) == null) Toast.makeText(ctx, "Couldn't load this emoji font — re-download it", Toast.LENGTH_LONG).show() else
-                    Toast.makeText(ctx, "${st.name} emoji applied", Toast.LENGTH_SHORT).show()
+                    if (EmojiStore.activeFont(ctx) == null) AyxToast.show(ctx, "Couldn't load this emoji font — re-download it", Toast.LENGTH_LONG) else
+                    AyxToast.show(ctx, "${st.name} emoji applied", Toast.LENGTH_SHORT)
                 } else {
                     downloading = st.name
                     scope.launch {
                         val err = EmojiStore.download(ctx, st)
                         downloading = null
-                        if (err == null) { EmojiStore.choose(st.name); selected = st.name; Toast.makeText(ctx, "${st.name} downloaded & applied", Toast.LENGTH_LONG).show() }
-                        else Toast.makeText(ctx, "Download failed: $err", Toast.LENGTH_LONG).show()
+                        if (err == null) { EmojiStore.choose(st.name); selected = st.name; AyxToast.show(ctx, "${st.name} downloaded & applied", Toast.LENGTH_LONG) }
+                        else AyxToast.show(ctx, "Download failed: $err", Toast.LENGTH_LONG)
                     }
                 }
             }
@@ -9743,7 +9745,7 @@ private fun SingleTickGuideDialog(onDismiss: () -> Unit) {
                         FilledTonalButton(onClick = {
                             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                             cm.setPrimaryClip(android.content.ClipData.newPlainText("proxy", "1.1.1.1"))
-                            Toast.makeText(ctx, "Proxy host copied", Toast.LENGTH_SHORT).show()
+                            AyxToast.show(ctx, "Proxy host copied", Toast.LENGTH_SHORT)
                         }) { Text("Copy") }
                     }
                     Text(
@@ -10394,7 +10396,7 @@ private fun AudiencePickerDialog(
         accentColor = accentColor, startRequest = saveRequest,
         onSaveReady = { doSave() },
         onCancelled = {
-            Toast.makeText(ctx, "Setting not saved — tap Save to try again", Toast.LENGTH_LONG).show()
+            AyxToast.show(ctx, "Setting not saved — tap Save to try again", Toast.LENGTH_LONG)
         },
         onActiveChange = { gateActive = it },
     )
@@ -10868,7 +10870,7 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             },
             onCancelled = {
                 saveGateFeature = ""
-                Toast.makeText(ctx, "Setting not saved — tap Save to try again", Toast.LENGTH_LONG).show()
+                AyxToast.show(ctx, "Setting not saved — tap Save to try again", Toast.LENGTH_LONG)
             },
         )
     }
@@ -10901,19 +10903,19 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             scope.launch {
                 runCatching { GatewayClient.clearCache() }
                 AppStorage.clearCacheLocal(ctx); refreshTick++; busy = false
-                Toast.makeText(ctx, "Media cache cleared", Toast.LENGTH_SHORT).show()
+                AyxToast.show(ctx, "Media cache cleared", Toast.LENGTH_SHORT)
             }
         }
         StorageRow(Icons.Filled.Storage, CAT_AI, "Cache", AppStorage.fmtSize(cacheSize), enabled = !busy) {
             AppStorage.clearCacheLocal(ctx); refreshTick++
-            Toast.makeText(ctx, "Cache cleared", Toast.LENGTH_SHORT).show()
+            AyxToast.show(ctx, "Cache cleared", Toast.LENGTH_SHORT)
         }
         ActionRow(Icons.Filled.DeleteSweep, OK_GREEN, "Clear cache", "Free space — keeps chats, settings and your login") {
             busy = true
             scope.launch {
                 runCatching { GatewayClient.clearCache() }
                 AppStorage.clearCacheLocal(ctx); refreshTick++; busy = false
-                Toast.makeText(ctx, "Cache cleared", Toast.LENGTH_SHORT).show()
+                AyxToast.show(ctx, "Cache cleared", Toast.LENGTH_SHORT)
             }
         }
         ActionRow(Icons.Filled.Delete, ERR_RED, "Clear app data", "Removes everything local — you'll need to link again") { confirmClearData = true }
@@ -10936,7 +10938,7 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
                     scope.launch {
                         runCatching { GatewayClient.clearData() }
                         AppStorage.clearDataLocal(ctx)
-                        Toast.makeText(ctx, "Data cleared — restarting", Toast.LENGTH_SHORT).show()
+                        AyxToast.show(ctx, "Data cleared — restarting", Toast.LENGTH_SHORT)
                         delay(700)
                         val i = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
                         i?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -11088,7 +11090,7 @@ Rules:
                     TextButton(onClick = {
                         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                         cm.setPrimaryClip(android.content.ClipData.newPlainText("Broadcast Prompt", aiPrompt))
-                        android.widget.Toast.makeText(ctx, "Prompt copied!", android.widget.Toast.LENGTH_SHORT).show()
+                        AyxToast.show(ctx, "Prompt copied!", android.widget.Toast.LENGTH_SHORT)
                     }) { Text("Copy") }
                 }
                 Text("Copy this prompt and send it to any AI. The AI will first ask for your numbers file, then ask what message to send — type the message yourself and the AI will build the JSON. Then paste or upload the JSON here.",
@@ -11516,7 +11518,7 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 4.dp))
         LanguageSelector(settings.aiLangMode) {
             onToggle(JSONObject().put("aiLangMode", it))
-            Toast.makeText(ctx, "Reply language: " + it, Toast.LENGTH_SHORT).show()
+            AyxToast.show(ctx, "Reply language: " + it, Toast.LENGTH_SHORT)
         }
         if (settings.aiLangMode == "custom") {
             var lang by remember(settings.aiReplyLang) { mutableStateOf(settings.aiReplyLang) }
@@ -11524,7 +11526,7 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
             OutlinedTextField(lang, { lang = it }, placeholder = { Text("e.g. Reply only in Roman Bangla, English letters") },
                 shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                FilledTonalButton(onClick = { onToggle(JSONObject().put("aiReplyLang", lang.trim())); Toast.makeText(ctx, "Language saved", Toast.LENGTH_SHORT).show() }) { Text("Save") }
+                FilledTonalButton(onClick = { onToggle(JSONObject().put("aiReplyLang", lang.trim())); AyxToast.show(ctx, "Language saved", Toast.LENGTH_SHORT) }) { Text("Save") }
             }
         }
         // v215: First-time AI language selector as WhatsApp Business-style message template (user order).
@@ -11539,7 +11541,7 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
             langPrefs.edit().putBoolean("done", true).apply()
             showLangWelcome = false
             showMoreLangs = false
-            Toast.makeText(langCtx, "AI will reply in $label", Toast.LENGTH_SHORT).show()
+            AyxToast.show(langCtx, "AI will reply in $label", Toast.LENGTH_SHORT)
         }
         if (showLangWelcome && !showMoreLangs) {
             // v220: Heyo/WhatsApp Business template style — like official business API messages.
@@ -11708,7 +11710,7 @@ private fun AiApiSettings(settings: GatewayClient.Settings, onSaved: (GatewayCli
             // the gateway returns only a mask since v167. save() itself ignores
             // blanks and masks, so an untouched (masked) field can't corrupt it.
             AiKeyStore.save(ctx, key)
-            Toast.makeText(ctx, "AI settings saved", Toast.LENGTH_SHORT).show()
+            AyxToast.show(ctx, "AI settings saved", Toast.LENGTH_SHORT)
         }
         StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -11739,7 +11741,7 @@ private fun AiApiSettings(settings: GatewayClient.Settings, onSaved: (GatewayCli
                             onToggle(JSONObject().put("aiApiKey", "").put("aiApiKeyClear", true))
                             AiKeyStore.clear(ctx)
                             key = ""
-                            Toast.makeText(ctx, "API key removed", Toast.LENGTH_SHORT).show()
+                            AyxToast.show(ctx, "API key removed", Toast.LENGTH_SHORT)
                         }) { Text("Remove key", color = AYX_RED) }
                     }
                 }
@@ -12014,7 +12016,7 @@ private fun AiLyricsSettings(settings: GatewayClient.Settings, onToggle: (JSONOb
         val arr = org.json.JSONArray()
         list.forEach { arr.put(lyricApiJson(it)) }
         onToggle(JSONObject().put("aiLyricsApis", arr))
-        Toast.makeText(ctx, "AI Lyrics APIs saved", Toast.LENGTH_SHORT).show()
+        AyxToast.show(ctx, "AI Lyrics APIs saved", Toast.LENGTH_SHORT)
     }
 
     Text("Lyrics translate tries these IN ORDER — if the first fails, the next is tried automatically. Add Groq, OpenRouter and/or Agent Router keys.",
@@ -12151,7 +12153,7 @@ private fun ImageAiSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         onToggle(JSONObject()
             .put("aiVisionModel", vision.trim()).put("aiVisionApiUrl", visionUrl.trim()).put("aiVisionApiKey", visionKey.trim())
             .put("aiVisionModel2", vision2.trim()).put("aiVisionApiUrl2", vision2Url.trim()).put("aiVisionApiKey2", vision2Key.trim()))
-        Toast.makeText(ctx, "Image AI saved", Toast.LENGTH_SHORT).show()
+        AyxToast.show(ctx, "Image AI saved", Toast.LENGTH_SHORT)
     }
     StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -12179,7 +12181,7 @@ private fun ImageAiSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             FilledTonalButton(onClick = {
                 visionUrl = Env.GEMINI_CHAT_URL
                 vision = "gemini-flash-latest, gemini-3-flash, gemini-2.5-flash, gemini-2.0-flash"
-                Toast.makeText(ctx, "Gemini filled — paste your key and Save", Toast.LENGTH_LONG).show()
+                AyxToast.show(ctx, "Gemini filled — paste your key and Save", Toast.LENGTH_LONG)
             }) { Text("Use Gemini (free)") }
             OutlinedTextField(vision, { vision = it }, label = { Text("Vision model(s) — comma se multiple") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
             OutlinedTextField(visionUrl, { visionUrl = it }, label = { Text("Vision API URL") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
@@ -12194,7 +12196,7 @@ private fun ImageAiSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             FilledTonalButton(onClick = {
                 vision2Url = Env.OPENROUTER_CHAT_URL
                 vision2 = "google/gemini-2.0-flash-exp:free, qwen/qwen2.5-vl-72b-instruct:free, meta-llama/llama-3.2-11b-vision-instruct:free"
-                Toast.makeText(ctx, "OpenRouter filled — paste your key and Save", Toast.LENGTH_LONG).show()
+                AyxToast.show(ctx, "OpenRouter filled — paste your key and Save", Toast.LENGTH_LONG)
             }) { Text("Use OpenRouter (free)") }
             OutlinedTextField(vision2, { vision2 = it }, label = { Text("Fallback model(s) — comma se multiple") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
             OutlinedTextField(vision2Url, { vision2Url = it }, label = { Text("Fallback API URL") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
@@ -12607,7 +12609,7 @@ private fun LookFeelScreen(onOpenFont: () -> Unit) {
         SettingsGroup("Color & type") {
             SettingRow(Icons.Filled.AutoAwesome, Color(0xFFA855F7), "Material You", "Dynamic wallpaper colors (Android 12+)", LookFeelStore.materialYou.value) {
                 if (it && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                    Toast.makeText(ctx, "Material You needs Android 12+", Toast.LENGTH_SHORT).show()
+                    AyxToast.show(ctx, "Material You needs Android 12+", Toast.LENGTH_SHORT)
                 } else LookFeelStore.setMaterialYou(it)
             }
         }
@@ -12858,7 +12860,7 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         OutlinedTextField(tlang, { tlang = it }, label = { Text("Translate to") }, singleLine = true,
             placeholder = { Text("e.g. English, Hindi, Roman Hindi, Bangla") }, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            FilledTonalButton(onClick = { TranslateStore.chooseLang(tlang.trim().ifBlank { "English" }); Toast.makeText(ctx, "Translate language saved", Toast.LENGTH_SHORT).show() }) { Text("Save") }
+            FilledTonalButton(onClick = { TranslateStore.chooseLang(tlang.trim().ifBlank { "English" }); AyxToast.show(ctx, "Translate language saved", Toast.LENGTH_SHORT) }) { Text("Save") }
         }
     }
 
@@ -14080,7 +14082,7 @@ private fun openUrl(ctx: Context, url: String) {
     val waMatch = waMeRegex.find(url)
     if (waMatch != null) {
         val number = waMatch.groupValues[1]
-        android.widget.Toast.makeText(ctx, "Chat: " + number, android.widget.Toast.LENGTH_SHORT).show()
+        AyxToast.show(ctx, "Chat: " + number, android.widget.Toast.LENGTH_SHORT)
         return
     }
     val finalUrl = normalizeWebUrl(url)
@@ -14089,7 +14091,7 @@ private fun openUrl(ctx: Context, url: String) {
         runCatching {
             ctx.startActivity(Intent.createChooser(intent, "Open link").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.onFailure {
-            android.widget.Toast.makeText(ctx, "No browser found to open link", android.widget.Toast.LENGTH_SHORT).show()
+            AyxToast.show(ctx, "No browser found to open link", android.widget.Toast.LENGTH_SHORT)
         }
     }
 }
@@ -14110,7 +14112,7 @@ private fun openMail(ctx: Context, email: String) {
         runCatching {
             ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SENDTO, uri), "Open email app").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.onFailure {
-            Toast.makeText(ctx, "No email app found", Toast.LENGTH_SHORT).show()
+            AyxToast.show(ctx, "No email app found", Toast.LENGTH_SHORT)
         }
     }
 }
@@ -14123,7 +14125,7 @@ private fun openMail(ctx: Context, email: String) {
 private fun SupportSettings(ctx: Context) {
     LaunchedEffect(Unit) { AyxSync.refreshConfigAsync(ctx) }
     val clip = LocalClipboardManager.current
-    fun copy(v: String) { clip.setText(AnnotatedString(v)); Toast.makeText(ctx, "Copied", Toast.LENGTH_SHORT).show() }
+    fun copy(v: String) { clip.setText(AnnotatedString(v)); AyxToast.show(ctx, "Copied", Toast.LENGTH_SHORT) }
 
     // Backend-driven support details only (app_config.support, cached on
     // device). Nothing bundled: empty backend = empty state, no crash.
@@ -15809,7 +15811,7 @@ internal fun LinkText(text: String, color: Color, onPhoneClick: ((String) -> Uni
                         if (onPhoneClick != null) {
                             onPhoneClick(fullNumber)
                         } else {
-                            android.widget.Toast.makeText(ctx, "Chat: $fullNumber", android.widget.Toast.LENGTH_SHORT).show()
+                            AyxToast.show(ctx, "Chat: $fullNumber", android.widget.Toast.LENGTH_SHORT)
                         }
                     }) {
                         append(raw)
@@ -15828,7 +15830,7 @@ internal fun LinkText(text: String, color: Color, onPhoneClick: ((String) -> Uni
                             if (onPhoneClick != null) {
                                 onPhoneClick(fullNumber)
                             } else {
-                                android.widget.Toast.makeText(ctx, "Chat: " + fullNumber, android.widget.Toast.LENGTH_SHORT).show()
+                                AyxToast.show(ctx, "Chat: " + fullNumber, android.widget.Toast.LENGTH_SHORT)
                             }
                         }) {
                             append(raw)
@@ -16663,7 +16665,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                     onError = { msg ->
                                         runCatching { exoPlayer?.pause() }
                                         videoPlaying = false
-                                        runCatching { Toast.makeText(ctx, "Video preview failed — try re-selecting the video", Toast.LENGTH_LONG).show() }
+                                        runCatching { AyxToast.show(ctx, "Video preview failed — try re-selecting the video", Toast.LENGTH_LONG) }
                                     },
                                     // E1: on natural completion, reset to trim start
                                     // so replay always works (no stuck end screen).
@@ -17105,7 +17107,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                             if (showTranslateRow && song != null) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     TextButton(onClick = {
-                                        if (songLyrics.isEmpty()) { Toast.makeText(ctx, "Add a song first", Toast.LENGTH_SHORT).show() }
+                                        if (songLyrics.isEmpty()) { AyxToast.show(ctx, "Add a song first", Toast.LENGTH_SHORT) }
                                         else translateOpen = true
                                     }) { Text(if (translatedActive) "✓ AI Lyrics Translated" else "🌐 AI Lyrics Translate", color = Color.White) }
                                 }
@@ -19274,10 +19276,10 @@ private fun StatusViewer(
                                             repostBusy = false
                                             repostTarget = null
                                             if (res.first) {
-                                                Toast.makeText(ctx, "✅ Reposted to your status", Toast.LENGTH_SHORT).show()
+                                                AyxToast.show(ctx, "✅ Reposted to your status", Toast.LENGTH_SHORT)
                                                 onRefreshStatuses()
                                             } else {
-                                                Toast.makeText(ctx, "❌ " + res.second.ifBlank { "Repost failed" }, Toast.LENGTH_SHORT).show()
+                                                AyxToast.show(ctx, "❌ " + res.second.ifBlank { "Repost failed" }, Toast.LENGTH_SHORT)
                                             }
                                         }
                                     },
@@ -19946,7 +19948,7 @@ private fun StatusUserPage(
                                     onClick = {
                                         viewerMenu = false
                                         StatusFlags.toggleMuted(sender)
-                                        Toast.makeText(vctx, if (StatusFlags.isMuted(sender)) "Status muted" else "Status unmuted", Toast.LENGTH_SHORT).show()
+                                        AyxToast.show(vctx, if (StatusFlags.isMuted(sender)) "Status muted" else "Status unmuted", Toast.LENGTH_SHORT)
                                     }
                                 )
                             }
@@ -19962,7 +19964,7 @@ private fun StatusUserPage(
             ) {
                 if (st.songTitle.isNotBlank()) {
                     MusicStickerChip(st.songTitle, st.songArtist, Modifier.padding(horizontal = 16.dp)) {
-                        Toast.makeText(ctx, "♪ " + st.songTitle + if (st.songArtist.isNotBlank()) " — " + st.songArtist else "", Toast.LENGTH_SHORT).show()
+                        AyxToast.show(ctx, "♪ " + st.songTitle + if (st.songArtist.isNotBlank()) " — " + st.songArtist else "", Toast.LENGTH_SHORT)
                     }
                     Spacer(Modifier.height(10.dp))
                 }
@@ -20221,9 +20223,9 @@ private fun StatusUserPage(
                                         if (res.first) {
                                             replyAccepted = true
                                             adminMediaUri = null
-                                            Toast.makeText(ctx, "✅ Reply sent · Tap AyX to open chat", Toast.LENGTH_SHORT).show()
+                                            AyxToast.show(ctx, "✅ Reply sent · Tap AyX to open chat", Toast.LENGTH_SHORT)
                                         } else {
-                                            Toast.makeText(ctx, res.second, Toast.LENGTH_SHORT).show()
+                                            AyxToast.show(ctx, res.second, Toast.LENGTH_SHORT)
                                         }
                                     }
                                 },
@@ -20804,18 +20806,18 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                     resolvedSongs[key] = r
                     playPreview(r.url, key)
                 } else {
-                    Toast.makeText(
+                    AyxToast.show(
                         ctx,
                         if (ytLoggedIn) "Couldn't play this track on YT Music" else "Couldn't play track — sign in & retry",
                         Toast.LENGTH_LONG,
-                    ).show()
+                    )
                 }
             } else {
                 val r = MusicProviders.resolveFullAudio(ctx, sg)
                 if (resolvingKey == key) resolvingKey = null
                 if (myReq != previewReqId) return@launch
                 if (r != null) { resolvedSongs[key] = r; playPreview(r.url, key) }
-                else Toast.makeText(ctx, "Couldn't find audio for this song", Toast.LENGTH_LONG).show()
+                else AyxToast.show(ctx, "Couldn't find audio for this song", Toast.LENGTH_LONG)
             }
         }
     }
@@ -20838,7 +20840,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
             if (resolvingKey == key) resolvingKey = null
             if (myReq != selectReqId) return@launch
             if (r != null) { resolvedSongs[key] = r; runCatching { player.stop() }; previewUrl = null; previewKey = null; onSelect(r) }
-            else if (isYtm) Toast.makeText(ctx, if (ytLoggedIn) "Couldn't load YT Music audio" else "Couldn't load YT Music audio — sign in & retry", Toast.LENGTH_LONG).show()
+            else if (isYtm) AyxToast.show(ctx, if (ytLoggedIn) "Couldn't load YT Music audio" else "Couldn't load YT Music audio — sign in & retry", Toast.LENGTH_LONG)
             else { runCatching { player.stop() }; previewUrl = null; previewKey = null; onSelect(sg) }
         }
     }
@@ -20856,7 +20858,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
             val r = MusicProviders.resolveFullAudio(ctx, sg)
             resolvingKey = null
             if (r != null) { resolvedSongs[key] = r; runCatching { player.stop() }; onSelect(r) }
-            else Toast.makeText(ctx, "Couldn't find audio for this song", Toast.LENGTH_LONG).show()
+            else AyxToast.show(ctx, "Couldn't find audio for this song", Toast.LENGTH_LONG)
         }
     }
     // v257: shared cover tile (picker rows + Saved page). The cover

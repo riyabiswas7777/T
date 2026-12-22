@@ -313,15 +313,15 @@ internal fun VoicePickerScreen(settings: GatewayClient.Settings, onToggle: (JSON
             player.setDataSource(ctx, android.net.Uri.parse(GatewayClient.ttsDemoUrl(v)), demoHeaders)
             player.setOnPreparedListener { loading = null; playing = v; it.start() }
             player.setOnCompletionListener { playing = null }
-            player.setOnErrorListener { _, _, _ -> loading = null; playing = null; Toast.makeText(ctx, "Demo didn't play, try again", Toast.LENGTH_SHORT).show(); true }
+            player.setOnErrorListener { _, _, _ -> loading = null; playing = null; AyxToast.show(ctx, "Demo didn't play, try again", Toast.LENGTH_SHORT); true }
             player.prepareAsync()
-        }.onFailure { loading = null; Toast.makeText(ctx, "Demo failed", Toast.LENGTH_SHORT).show() }
+        }.onFailure { loading = null; AyxToast.show(ctx, "Demo failed", Toast.LENGTH_SHORT) }
     }
 
     fun pick(v: String) {
         selected = v
         onToggle(JSONObject().put("aiTtsVoice", v))
-        Toast.makeText(ctx, "Voice set", Toast.LENGTH_SHORT).show()
+        AyxToast.show(ctx, "Voice set", Toast.LENGTH_SHORT)
     }
 
     val scope = rememberCoroutineScope()
@@ -382,7 +382,7 @@ internal fun VoicePickerScreen(settings: GatewayClient.Settings, onToggle: (JSON
                 FilledTonalButton(onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://dashboard.sarvam.ai")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }) { Text("Get free Sarvam key") }
                 OutlinedTextField(sarvamKey, { sarvamKey = it }, label = { Text("Sarvam API key") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    FilledTonalButton(onClick = { onToggle(JSONObject().put("aiSarvamKey", sarvamKey.trim())); Toast.makeText(ctx, "Sarvam key saved", Toast.LENGTH_SHORT).show() }) { Text("Save key") }
+                    FilledTonalButton(onClick = { onToggle(JSONObject().put("aiSarvamKey", sarvamKey.trim())); AyxToast.show(ctx, "Sarvam key saved", Toast.LENGTH_SHORT) }) { Text("Save key") }
                 }
             }
         }
