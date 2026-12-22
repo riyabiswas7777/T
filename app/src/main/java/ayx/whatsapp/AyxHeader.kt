@@ -1031,10 +1031,10 @@ fun Modifier.ayxDarkGlass(
     val liquidBlurDp = ayxLiquidBlurDp(null)
     val clearGlass = liquidBlurDp <= 0f
     val a = if (liquid) (if (statusState != null) 0f
-        else if (backdrop != null) ayxGlassTintAlpha(true)
-        else AYX_GLASS_TINT_ALPHA_NO_BACKDROP)
-        else maxOf(ChatStyle.headerAlpha(), 0.62f)
-    val tint = Color(0xFF1A1E24).copy(alpha = a)
+        else if (backdrop != null) maxOf(ayxGlassTintAlpha(true), 0.50f)
+        else maxOf(AYX_GLASS_TINT_ALPHA_NO_BACKDROP, 0.66f))
+        else maxOf(ChatStyle.headerAlpha(), 0.72f)
+    val tint = Color(0xFF101318).copy(alpha = a)
     val withStatus = if (liquid && statusState != null)
         this.ayxStatusLiquidGlass(statusState, shape) else this
     return withStatus

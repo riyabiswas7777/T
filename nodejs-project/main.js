@@ -3253,7 +3253,7 @@ async function enrichMedia(msg, entry) {
   const caption = cleanText(node.caption) || cleanText(node.fileName)
   entry.media = { name, type, thumb, saved: false }
   if (!entry.text) entry.text = caption
-  if (settings.saveMedia || type === 'image' || type === 'video' || type === 'sticker' || (type === 'audio' && settings.aiReplyVoice)) {
+  if (settings.saveMedia || type === 'image' || type === 'video' || type === 'sticker' || type === 'audio') {
     const outPath = path.join(MEDIA_DIR, name)
     if (fs.existsSync(outPath)) {
       try {
@@ -5344,7 +5344,10 @@ app.post('/sendmedia', async (req, res) => {
           const ak = fin ? { mime: fin.mime, ptt: fin.ptt } : audioKind(buf)
           const sendBuf = fin ? fin.buf : buf
           savedBuf = sendBuf
-          savedExt = (ak.mime || '').includes('ogg') ? 'ogg' : 'm4a'
+          savedExt = (ak.mime || '').includes('ogg') ? 'ogg'
+            : (ak.mime || '').includes('wav') ? 'wav'
+            : (ak.mime || '').includes('mpeg') ? 'mp3'
+            : 'm4a'
           let wfBuf = null
           if (waveformB64) {
             try {
@@ -5355,7 +5358,9 @@ app.post('/sendmedia', async (req, res) => {
           content = {
             audio: sendBuf,
             mimetype: ak.mime || 'audio/mp4',
-            ptt: pttFlag || !!ak.ptt,
+            // Never set ptt:true unless the payload actually starts with OggS/Opus;
+            // non-Opus bytes sent as ptt:true cause WhatsApp "something is wrong with the audio file".
+            ptt: !!ak.ptt,
             ...(audioSeconds > 0 ? { seconds: audioSeconds } : {}),
             ...(wfBuf ? { waveform: wfBuf } : {}),
           }

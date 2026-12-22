@@ -3847,6 +3847,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         derivedStateOf { slotOptimistic.count { it.queued } }
                     }
                     val slotInfo = chats.firstOrNull { it.jid == slotChat }
+                    val allStickerPool = remember(messages) {
+                        messages.filter { it.mediaType == "sticker" && !it.deleted && !it.mediaName.isNullOrBlank() }
+                    }
                     ChatDetail(
                         historyRev = status.historyRev,
                         chat = slotChat,
@@ -3855,6 +3858,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             Lang.t("You can reply to announcements, but only community admins can send them.")
                         else Lang.t("Only admins can send messages"),
                         messages = slotMessages,
+                        globalStickerMessages = allStickerPool,
                         optimistic = slotOptimistic,
                         uploading = slotUploading,
                         canSend = true,
@@ -6324,6 +6328,7 @@ private fun ChatDetail(
     announceReadOnly: Boolean = false,
     announceNotice: String = Lang.t("Only admins can send messages"),
     messages: List<GatewayClient.Msg>,
+    globalStickerMessages: List<GatewayClient.Msg> = emptyList(),
     optimistic: List<OptMsg>,
     uploading: List<UploadingMedia> = emptyList(),
     canSend: Boolean,
@@ -7621,6 +7626,7 @@ private fun ChatDetail(
         ) {
             StickerPickerDrawer(
                 chatMessages = rows,
+                globalStickerMessages = globalStickerMessages,
                 onSendWebP = { bytes, isAnim, recTok ->
                     val qId = replyTo?.id
                     onSendStickerWebP(bytes, isAnim, qId)
@@ -8384,13 +8390,22 @@ private fun InfoGalleryCell(m: GatewayClient.Msg, previewCache: MutableMap<Strin
  * is untouched; this only draws the line.
  */
 @Composable
-private fun VoiceNoteWave(progress: Float, tint: Color, modifier: Modifier = Modifier) {
-    val phase by rememberInfiniteTransition(label = "voicewavephase").animateFloat(
-        initialValue = 0f, targetValue = 6.28318f,
-        animationSpec = infiniteRepeatable(tween(3400, easing = LinearEasing), RepeatMode.Restart),
-        label = "voicewavephase"
-    )
-    val animFrac by animateFloatAsState(progress.coerceIn(0f, 1f), animationSpec = tween(140, easing = LinearEasing), label = "voicewavefrac")
+private fun VoiceNoteWave(progress: Float, tint: Color, modifier: Modifier = Modifier, playing: Boolean = false) {
+    var phase by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(playing) {
+        if (!playing) return@LaunchedEffect
+        var lastNs = 0L
+        while (playing) {
+            androidx.compose.runtime.withFrameNanos { now ->
+                if (lastNs != 0L) {
+                    val dt = ((now - lastNs) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    phase = (phase + dt * 3.4f) % 6.28318f
+                }
+                lastNs = now
+            }
+        }
+    }
+    val animFrac by animateFloatAsState(progress.coerceIn(0f, 1f), animationSpec = tween(90, easing = LinearEasing), label = "voicewavefrac")
     val wave = remember { Path() }
     Canvas(modifier) {
         val w = size.width
@@ -8398,22 +8413,30 @@ private fun VoiceNoteWave(progress: Float, tint: Color, modifier: Modifier = Mod
         val amp = size.height * 0.30f
         val waveLen = 34.dp.toPx().coerceAtLeast(1f)
         val trackW = 2.dp.toPx()
+        fun yAt(x: Float): Float = midY + amp * kotlin.math.sin((x / waveLen) * 6.28318f + phase)
         fun buildWave(x0: Float, x1: Float) {
             wave.rewind()
             var x = x0
-            wave.moveTo(x, midY + amp * kotlin.math.sin((x / waveLen) * 6.28318f + phase))
+            wave.moveTo(x, yAt(x))
             while (x < x1) {
                 x = minOf(x + waveLen / 24f, x1)
-                wave.lineTo(x, midY + amp * kotlin.math.sin((x / waveLen) * 6.28318f + phase))
+                wave.lineTo(x, yAt(x))
             }
         }
         // faint full wave track (unplayed)
         buildWave(0f, w)
-        drawPath(wave, tint.copy(alpha = 0.3f), style = Stroke(width = trackW, cap = StrokeCap.Round))
-        if (animFrac > 0f) {
+        drawPath(wave, tint.copy(alpha = 0.32f), style = Stroke(width = trackW, cap = StrokeCap.Round))
+        if (animFrac > 0f || playing) {
             val fx = (animFrac * w).coerceIn(0f, w)
-            buildWave(0f, fx)
-            drawPath(wave, tint, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
+            if (fx > 0f) {
+                buildWave(0f, fx)
+                drawPath(wave, tint, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
+            }
+            drawCircle(
+                color = tint,
+                radius = 3.8.dp.toPx(),
+                center = androidx.compose.ui.geometry.Offset(fx, yAt(fx)),
+            )
         }
     }
 }
@@ -8427,16 +8450,11 @@ private fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false, au
     var posMs by remember(url) { mutableStateOf(0) }
     var durMs by remember(url) { mutableStateOf(0) }
     var ready by remember(url) { mutableStateOf(false) }
+    var loadFailed by remember(url) { mutableStateOf(false) }
     var wantPlay by remember(url) { mutableStateOf(autoPlay) }   // tapped before prepare finished → auto-start
-    var retried by remember(url) { mutableStateOf(false) }
+    var reloadNonce by remember(url) { mutableIntStateOf(0) }
     val player = remember(url) { MediaPlayer() }
-    // v146: never keep sounding in the background — this player had NO
-    // lifecycle pause at all (unlike every other player in the app), so
-    // an audio status kept playing after the user left the app.
     PauseOnBackground(player) { playing = false }
-    // v146: the status viewer's hold-to-pause drives [holdPause] — pause
-    // while held, resume on release only if it was playing when the
-    // hold began.
     val holdPauseNow by rememberUpdatedState(holdPause)
     var resumeAfterHold by remember(url) { mutableStateOf(false) }
     LaunchedEffect(holdPause) {
@@ -8447,33 +8465,115 @@ private fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false, au
             if (ready) { runCatching { player.start() }; playing = true }
         }
     }
-    DisposableEffect(url) {
-        runCatching {
-            player.setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_MEDIA).build())
-            val _ah = HashMap<String, String>()
-            GatewayAuth.token()?.let { _ah["X-Api-Token"] = it }
-            player.setDataSource(ctx, android.net.Uri.parse(url), _ah)
-            // v158: the prepared callback is async — if the user tapped
-            // play and left before prepare landed, PauseOnBackground's
-            // ON_PAUSE pause already fired (on a not-yet-playing
-            // player) and this start would sound in the background.
-            // Start only while the activity is RESUMED right now.
-            player.setOnPreparedListener {
+    LaunchedEffect(url, reloadNonce) {
+        ready = false
+        playing = false
+        loadFailed = false
+        progress = 0f
+        posMs = 0
+        runCatching { player.reset() }
+        player.setAudioAttributes(
+            android.media.AudioAttributes.Builder()
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+                .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                .build()
+        )
+        player.setOnCompletionListener {
+            playing = false
+            progress = 0f
+            posMs = 0
+            runCatching { player.seekTo(0) }
+        }
+        player.setOnErrorListener { _, _, _ ->
+            ready = false
+            playing = false
+            loadFailed = true
+            true
+        }
+
+        val mediaName = if (url.startsWith("http") && url.contains("/media/")) {
+            url.substringAfter("/media/").substringBefore("?").takeIf { it.isNotBlank() }
+        } else null
+
+        val localFile: File? = when {
+            url.startsWith("file://") -> {
+                val p = android.net.Uri.parse(url).path
+                if (!p.isNullOrBlank()) File(p).takeIf { it.isFile && it.length() > 0L } else null
+            }
+            mediaName != null -> withContext(Dispatchers.IO) {
+                val f = StatusMediaCache.fileFor(ctx, mediaName)
+                if (f.isFile && f.length() > 0L) return@withContext f
+                for (attempt in 0 until 3) {
+                    val bytes = runCatching { GatewayClient.mediaBytes(mediaName) }.getOrNull()
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        val tmp = File(StatusMediaCache.dir(ctx), f.name + ".tmp")
+                        runCatching {
+                            tmp.writeBytes(bytes)
+                            tmp.renameTo(f)
+                        }
+                        if (f.isFile && f.length() > 0L) return@withContext f
+                    }
+                    if (attempt < 2) delay(350L)
+                }
+                null
+            }
+            else -> null
+        }
+
+        if (localFile != null && localFile.isFile && localFile.length() > 0L) {
+            val prepared = withContext(Dispatchers.IO) {
+                runCatching {
+                    java.io.FileInputStream(localFile).use { fis ->
+                        player.setDataSource(fis.fd)
+                    }
+                    player.prepare()
+                    true
+                }.recoverCatching {
+                    player.reset()
+                    player.setDataSource(localFile.absolutePath)
+                    player.prepare()
+                    true
+                }.getOrDefault(false)
+            }
+            if (prepared) {
                 ready = true
-                runCatching { durMs = player.duration.coerceAtLeast(0) }
-                if (wantPlay && holdPauseNow) resumeAfterHold = true
-                else if (wantPlay && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                loadFailed = false
+                durMs = runCatching { player.duration.coerceAtLeast(0) }.getOrDefault(0)
+                if (wantPlay && holdPauseNow) {
+                    resumeAfterHold = true
+                } else if (wantPlay && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                     runCatching { player.start(); playing = true }
                 }
+            } else {
+                loadFailed = true
+                wantPlay = false
             }
-            player.setOnCompletionListener { playing = false; progress = 0f; posMs = 0 }
-            player.setOnErrorListener { mp, _, _ ->
-                ready = false; playing = false
-                if (!retried) { retried = true; runCatching { mp.reset(); val _ah2 = HashMap<String, String>(); GatewayAuth.token()?.let { _ah2["X-Api-Token"] = it }; mp.setDataSource(ctx, android.net.Uri.parse(url), _ah2); mp.prepareAsync() } }
-                true
+        } else if (mediaName != null) {
+            loadFailed = true
+            wantPlay = false
+        } else {
+            // Non-gateway external stream URL fallback
+            runCatching {
+                val _ah = HashMap<String, String>()
+                GatewayAuth.token()?.let { _ah["X-Api-Token"] = it }
+                player.setDataSource(ctx, android.net.Uri.parse(url), _ah)
+                player.setOnPreparedListener {
+                    ready = true
+                    loadFailed = false
+                    runCatching { durMs = player.duration.coerceAtLeast(0) }
+                    if (wantPlay && holdPauseNow) resumeAfterHold = true
+                    else if (wantPlay && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        runCatching { player.start(); playing = true }
+                    }
+                }
+                player.prepareAsync()
+            }.onFailure {
+                loadFailed = true
+                wantPlay = false
             }
-            player.prepareAsync()
         }
+    }
+    DisposableEffect(url) {
         onDispose { runCatching { if (player.isPlaying) player.stop() }; runCatching { player.release() } }
     }
     LaunchedEffect(playing) {
@@ -8481,37 +8581,87 @@ private fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false, au
             runCatching {
                 if (player.duration > 0) {
                     durMs = player.duration
-                    posMs = player.currentPosition
-                    progress = posMs.toFloat() / durMs
+                    posMs = player.currentPosition.coerceIn(0, durMs)
+                    progress = (posMs.toFloat() / durMs).coerceIn(0f, 1f)
                 }
             }
-            delay(150)
+            delay(60L)
         }
     }
     fun fmtDur(ms: Int): String {
         val s = (ms / 1000).coerceAtLeast(0)
         return "%d:%02d".format(s / 60, s % 60)
     }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.widthIn(min = 210.dp)) {
-        Box(Modifier.size(38.dp).background(tint.copy(alpha = 0.22f), CircleShape).clickable {
-            if (playing) { runCatching { player.pause() }; playing = false }
-            else if (ready) { runCatching { player.start(); playing = true } }
-            else { wantPlay = true }   // not prepared yet → start automatically once ready
-        }, contentAlignment = Alignment.Center) {
-            if (!ready && wantPlay) CircularProgressIndicator(Modifier.size(20.dp), color = tint, strokeWidth = 2.dp)
-            else AyxIcon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, "play", tint = tint, modifier = Modifier.size(24.dp))
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            if (ThemeStore.voiceNoteStyle.value == "wavy") {
-                VoiceNoteWave(progress = progress, tint = tint, modifier = Modifier.fillMaxWidth().height(16.dp))
-            } else {
-                LinearProgressIndicator(progress = { progress }, modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(99.dp)), color = tint, trackColor = tint.copy(alpha = 0.28f))
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.widthIn(min = 216.dp)) {
+        val btnBg = if (playing) AYX_GREEN else tint.copy(alpha = 0.20f)
+        val btnFg = if (playing) Color.White else tint
+        Box(
+            Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(btnBg)
+                .clickable {
+                    when {
+                        loadFailed -> {
+                            wantPlay = true
+                            reloadNonce++
+                        }
+                        playing -> {
+                            runCatching { player.pause() }
+                            playing = false
+                            wantPlay = false
+                        }
+                        ready -> {
+                            runCatching { player.start(); playing = true }
+                            wantPlay = true
+                        }
+                        else -> {
+                            wantPlay = true
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            when {
+                !ready && !loadFailed && wantPlay -> {
+                    CircularProgressIndicator(Modifier.size(20.dp), color = btnFg, strokeWidth = 2.dp)
+                }
+                loadFailed -> {
+                    Icon(Icons.Filled.Refresh, Lang.t("Retry"), tint = btnFg, modifier = Modifier.size(21.dp))
+                }
+                else -> {
+                    Icon(
+                        if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        if (playing) Lang.t("Pause") else Lang.t("Play"),
+                        tint = btnFg,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
             }
-            if (durMs > 0) {
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (ThemeStore.voiceNoteStyle.value == "wavy") {
+                VoiceNoteWave(progress = progress, tint = if (playing) AYX_GREEN else tint, modifier = Modifier.fillMaxWidth().height(18.dp), playing = playing)
+            } else {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(99.dp)),
+                    color = if (playing) AYX_GREEN else tint,
+                    trackColor = tint.copy(alpha = 0.28f),
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val statusText = when {
+                    loadFailed -> Lang.t("Tap to retry")
+                    durMs > 0 && (playing || posMs > 0) -> "${fmtDur(posMs)} / ${fmtDur(durMs)}"
+                    durMs > 0 -> fmtDur(durMs)
+                    else -> Lang.t("Voice note")
+                }
                 Text(
-                    if (playing || posMs > 0) Lang.f("%s / %s", fmtDur(posMs), fmtDur(durMs)) else fmtDur(durMs),
+                    statusText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = tint.copy(alpha = 0.72f),
+                    color = if (playing) AYX_GREEN else tint.copy(alpha = 0.78f),
+                    fontWeight = if (playing) FontWeight.SemiBold else FontWeight.Normal,
                 )
             }
         }
@@ -17409,10 +17559,6 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                         backdropBackground = Color.Black,
                     ).safeBlur(editorBlur),
                 ) {
-                    val bgBmp = if (mediaType == "image") decodedImageState.second else videoBackdropBmp
-                    if (bgBmp != null) {
-                        Image(bgBmp, null, Modifier.fillMaxSize().alpha(0.32f), contentScale = ContentScale.Crop)
-                    }
                     if (mediaType == "image" && decodedImageState.second != null) {
                         Box(Modifier.fillMaxSize().padding(top = headerClearPad, bottom = 76.dp), contentAlignment = Alignment.Center) {
                             Image(decodedImageState.second!!, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
@@ -17451,8 +17597,6 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                     if (small != null) {
                                         sheetBackdrop = small; sheetBackdropFor = curUri; sheetBackdropLive = true
                                         panelRect?.let { sheetBackdropH = with(backdropDensity) { it.height.toDp() } }
-                                        headerBackdrop = small; headerBackdropFor = curUri; headerBackdropLive = true
-                                        headerRect?.let { headerBackdropH = with(backdropDensity) { it.height.toDp() } }
                                     }
                                 }
                             }
@@ -17738,7 +17882,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                         MusicStickerChip(sng.title, sng.artist, Modifier.align(Alignment.TopCenter).padding(top = headerClearPad + 12.dp))
                     }
                 }
-                // Unified Glass X button (top-end below header) over photo or video — outside backdrop capture so it stays crisp Liquid Glass.
+                // Unified Smoked Dark-Glass X button (top-end below header) over photo or video — outside backdrop capture so it stays crisp over bright areas.
                 if (mediaUri != null) {
                     AyxDarkGlassCircle(
                         onClick = {
@@ -17749,11 +17893,13 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                             videoDuration = 0L; vTrimStart = 0L; vTrimEnd = 0L; videoPos = 0L; videoTrimOpen = false
                         },
                         size = 38.dp,
-                        modifier = Modifier.align(Alignment.TopEnd).padding(top = headerClearPad + 10.dp, end = 12.dp),
+                        modifier = Modifier.align(Alignment.TopEnd).padding(top = headerClearPad + 12.dp, end = 14.dp),
                     ) {
-                        AyxIcon(Icons.Filled.Close, "remove media", tint = Color.White, modifier = Modifier.size(19.dp))
+                        Icon(Icons.Filled.Close, Lang.t("Remove media"), tint = Color.White, modifier = Modifier.size(19.dp))
                     }
                 }
+                // Keep top header zone pure solid black so status media never bleeds behind "New Story"
+                Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(headerClearPad).background(Color.Black))
                 // ---- Top bar: matches WhatsAyX's original floating glass header or clean solid rounded header bar ----
                 if (floatingHdr) {
                     Row(

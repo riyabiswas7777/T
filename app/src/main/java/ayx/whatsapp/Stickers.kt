@@ -1,16 +1,8 @@
 package ayx.whatsapp
 
 import android.content.Context
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,39 +49,26 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.FileInputStream
 import java.security.MessageDigest
-import kotlin.math.PI
-import kotlin.math.sin
 
 // ---------------------------------------------------------------------------
-// Sticker Models: Official WhatsApp / WhatsApp Web Style
+// Sticker Models: Official WhatsApp Synced + Custom + Animated Mascots
 // ---------------------------------------------------------------------------
-
-data class NotoStickerSpec(
-    val hex: String,
-    val emoji: String,
-    val label: String,
-    val animStyle: String = "bounce",
-)
 
 data class WaSavedSticker(
     val key: String,       // mediaName or file hash
-    val fileName: String,  // local file in files/stickers/fav/ or MediaCache
+    val fileName: String,  // local file in files/stickers/fav/ or StatusMediaCache
     val isFav: Boolean,
     val mediaName: String? = null,
 )
@@ -99,58 +78,8 @@ data class CustomStickerItem(
     val filePath: String,
 )
 
-object OfficialStickerCatalog {
-    val reactions = listOf(
-        NotoStickerSpec("1f602", "\uD83D\uDE02", "Laugh", "bounce"),
-        NotoStickerSpec("1f923", "\uD83E\uDD23", "ROFL", "wobble"),
-        NotoStickerSpec("1f62d", "\uD83D\uDE2D", "Cry", "bounce"),
-        NotoStickerSpec("1f60d", "\uD83D\uDE0D", "Love Eyes", "pulse"),
-        NotoStickerSpec("1f970", "\uD83E\uDD70", "Hearts", "pulse"),
-        NotoStickerSpec("1f60e", "\uD83D\uDE0E", "Cool", "wobble"),
-        NotoStickerSpec("1f97a", "\uD83E\uDD7A", "Please", "bounce"),
-        NotoStickerSpec("1f618", "\uD83D\uDE18", "Kiss", "pulse"),
-        NotoStickerSpec("1f92f", "\uD83E\uDD2F", "Mind Blown", "pulse"),
-        NotoStickerSpec("1f631", "\uD83D\uDE31", "OMG", "wobble"),
-        NotoStickerSpec("1f621", "\uD83D\uDE21", "Angry", "wobble"),
-        NotoStickerSpec("1f914", "\uD83E\uDD14", "Think", "wobble"),
-        NotoStickerSpec("1f440", "\uD83D\uDC40", "Eyes", "wobble"),
-        NotoStickerSpec("1f480", "\uD83D\uDC80", "Dead", "bounce"),
-        NotoStickerSpec("1f605", "\uD83D\uDE05", "Sweat", "bounce"),
-        NotoStickerSpec("1f917", "\uD83E\uDD17", "Hug", "pulse"),
-    )
-
-    val love = listOf(
-        NotoStickerSpec("2764", "\u2764\uFE0F", "Heart", "pulse"),
-        NotoStickerSpec("1f496", "\uD83D\uDC96", "Sparkle Heart", "pulse"),
-        NotoStickerSpec("1f498", "\uD83D\uDC98", "Cupid", "pulse"),
-        NotoStickerSpec("1f48b", "\uD83D\uDC8B", "Kiss Mark", "pulse"),
-        NotoStickerSpec("1f494", "\uD83D\uDC94", "Heartbreak", "wobble"),
-        NotoStickerSpec("1f339", "\uD83C\uDF39", "Rose", "wobble"),
-        NotoStickerSpec("1f60a", "\uD83D\uDE0A", "Blush", "bounce"),
-        NotoStickerSpec("1f91e", "\uD83E\uDD1E", "Fingers", "bounce"),
-    )
-
-    val party = listOf(
-        NotoStickerSpec("1f525", "\uD83D\uDD25", "Fire", "pulse"),
-        NotoStickerSpec("1f389", "\uD83C\uDF89", "Party", "wobble"),
-        NotoStickerSpec("1f973", "\uD83E\uDD73", "Celebrate", "bounce"),
-        NotoStickerSpec("1f44d", "\uD83D\uDC4D", "Thumbs Up", "bounce"),
-        NotoStickerSpec("1f44f", "\uD83D\uDC4F", "Clap", "bounce"),
-        NotoStickerSpec("1f64f", "\uD83D\uDE4F", "Namaste", "pulse"),
-        NotoStickerSpec("1f4af", "\uD83D\uDCAF", "100", "pulse"),
-        NotoStickerSpec("2728", "\u2728", "Sparkles", "pulse"),
-        NotoStickerSpec("1f382", "\uD83C\uDF82", "Birthday", "bounce"),
-        NotoStickerSpec("1f942", "\uD83E\uDD42", "Cheers", "wobble"),
-        NotoStickerSpec("1f680", "\uD83D\uDE80", "Rocket", "bounce"),
-        NotoStickerSpec("1f4aa", "\uD83D\uDCAA", "Strong", "bounce"),
-    )
-
-    val allSpecs: List<NotoStickerSpec> = reactions + love + party
-    fun byHex(hex: String): NotoStickerSpec? = allSpecs.firstOrNull { it.hex == hex }
-}
-
 // ---------------------------------------------------------------------------
-// Persistent Disk Store: Noto WebP Cache + Favorites + Recents + Custom
+// Persistent Disk Store: Mascot Packs + Favorites + Recents + Custom
 // ---------------------------------------------------------------------------
 
 object StickerStore {
@@ -164,39 +93,25 @@ object StickerStore {
     val version = mutableIntStateOf(0)
 
     private fun rootDir(ctx: Context): File = File(ctx.filesDir, "stickers").apply { if (!exists()) mkdirs() }
-    private fun notoDir(ctx: Context): File = File(rootDir(ctx), "noto").apply { if (!exists()) mkdirs() }
+    private fun packDir(ctx: Context): File = File(rootDir(ctx), "packs_v2").apply { if (!exists()) mkdirs() }
     private fun favDir(ctx: Context): File = File(rootDir(ctx), "fav").apply { if (!exists()) mkdirs() }
     private fun customDir(ctx: Context): File = File(rootDir(ctx), "custom").apply { if (!exists()) mkdirs() }
 
-    fun notoFile(ctx: Context, hex: String): File = File(notoDir(ctx), "$hex.webp")
+    fun mascotFile(ctx: Context, id: String): File = File(packDir(ctx), "$id.webp")
 
-    /** Ensures a cached animated Noto WebP file exists (downloads Google Noto 512.webp, offline animated fallback). */
-    suspend fun ensureNotoStickerFile(ctx: Context, spec: NotoStickerSpec): File? = withContext(Dispatchers.IO) {
-        val f = notoFile(ctx, spec.hex)
+    /** Generates & caches an animated mascot WebP sticker on disk. */
+    suspend fun ensureMascotStickerFile(ctx: Context, spec: MascotStickerSpec): File? = withContext(Dispatchers.Default) {
+        val f = mascotFile(ctx, spec.id)
         if (f.isFile && f.length() > 64L) return@withContext f
-        val downloaded = runCatching {
-            val url = URL("https://fonts.gstatic.com/s/e/notoemoji/latest/${spec.hex}/512.webp")
-            val c = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5000
-                readTimeout = 8000
+        val bytes = renderMascotStickerWebP(spec) ?: return@withContext null
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val tmp = File(packDir(ctx), f.name + ".tmp")
+                tmp.writeBytes(bytes)
+                tmp.renameTo(f)
             }
-            if (c.responseCode in 200..299) {
-                val b = c.inputStream.use { it.readBytes() }
-                if (b.size in 128..1_200_000 && b.size >= 12 &&
-                    String(b, 0, 4, Charsets.US_ASCII) == "RIFF" &&
-                    String(b, 8, 4, Charsets.US_ASCII) == "WEBP"
-                ) b else null
-            } else null
-        }.getOrNull()
-        val finalBytes = downloaded ?: renderAnimatedEmojiWebP(spec.emoji, spec.animStyle)
-            ?: renderStaticEmojiWebP(spec.emoji)
-            ?: return@withContext null
-        runCatching {
-            val tmp = File(notoDir(ctx), f.name + ".tmp")
-            tmp.writeBytes(finalBytes)
-            tmp.renameTo(f)
         }
-        if (f.isFile && f.length() > 0L) f else null
+        if (f.isFile && f.length() > 64L) f else null
     }
 
     // ---- Favorites (Starred WhatsApp stickers) ----
@@ -262,7 +177,6 @@ object StickerStore {
         else GatewayClient.mediaBytes(mn)
         if (bytes == null || bytes.isEmpty()) return@withContext false
         val hash = sha1Hex(bytes)
-        // Avoid duplicating identical bytes
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
             if (o.optString("hash") == hash) {
@@ -285,18 +199,6 @@ object StickerStore {
         true
     }
 
-    fun removeFavoriteByKey(ctx: Context, key: String) {
-        val arr = readJsonArr(ctx, KEY_FAVS)
-        val out = JSONArray()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            if (o.optString("key") == key) {
-                runCatching { File(favDir(ctx), o.optString("file")).delete() }
-            } else out.put(o)
-        }
-        writeJsonArr(ctx, KEY_FAVS, out)
-    }
-
     // ---- Custom Stickers ----
 
     fun customList(ctx: Context): List<CustomStickerItem> {
@@ -304,30 +206,33 @@ object StickerStore {
         val out = ArrayList<CustomStickerItem>(arr.length())
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val p = o.optString("path")
-            if (p.isNotBlank() && File(p).let { it.isFile && it.length() > 0L }) {
-                out.add(CustomStickerItem(o.optString("id", p), p))
+            val fn = o.optString("file")
+            if (fn.isBlank()) continue
+            val f = File(customDir(ctx), fn)
+            if (f.isFile && f.length() > 0L) {
+                out.add(CustomStickerItem(o.optString("id", fn), f.absolutePath))
             }
         }
         return out
     }
 
-    suspend fun addCustomFromUri(ctx: Context, uri: String): CustomStickerItem? = withContext(Dispatchers.IO) {
-        val bytes = uriToStickerWebP(ctx, uri) ?: return@withContext null
-        val id = "c_" + System.currentTimeMillis()
-        val f = File(customDir(ctx), "$id.webp")
-        val tmp = File(customDir(ctx), "$id.tmp")
+    suspend fun addCustomFromUri(ctx: Context, uriString: String): Boolean = withContext(Dispatchers.IO) {
+        val bytes = uriToStickerWebP(ctx, uriString) ?: return@withContext false
+        val hash = sha1Hex(bytes)
+        val fn = "cus_$hash.webp"
+        val dest = File(customDir(ctx), fn)
+        val tmp = File(customDir(ctx), "$fn.tmp")
         tmp.writeBytes(bytes)
-        tmp.renameTo(f)
+        tmp.renameTo(dest)
         val arr = readJsonArr(ctx, KEY_CUSTOM)
-        val out = JSONArray().apply {
-            put(JSONObject().put("id", id).put("path", f.absolutePath))
-            for (i in 0 until arr.length().coerceAtMost(MAX_CUSTOM - 1)) {
-                arr.optJSONObject(i)?.let { put(it) }
-            }
+        val out = JSONArray()
+        out.put(JSONObject().put("id", hash).put("file", fn))
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("id") != hash && out.length() < MAX_CUSTOM) out.put(o)
         }
         writeJsonArr(ctx, KEY_CUSTOM, out)
-        CustomStickerItem(id, f.absolutePath)
+        true
     }
 
     fun removeCustom(ctx: Context, id: String) {
@@ -335,37 +240,55 @@ object StickerStore {
         val out = JSONArray()
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            if (o.optString("id") == id) runCatching { File(o.optString("path")).delete() }
+            if (o.optString("id") == id) runCatching { File(customDir(ctx), o.optString("file")).delete() }
             else out.put(o)
         }
         writeJsonArr(ctx, KEY_CUSTOM, out)
     }
 
-    // ---- Recents ----
+    // ---- Recents ("pack:<id>" | "file:<path>") ----
+
+    fun recentTokens(ctx: Context): List<String> {
+        val arr = readJsonArr(ctx, KEY_RECENTS)
+        val out = ArrayList<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val t = arr.optString(i)
+            if (t.isNotBlank() && !t.startsWith("noto:")) out.add(t)
+        }
+        return out
+    }
 
     fun recordRecent(ctx: Context, token: String) {
+        if (token.isBlank() || token.startsWith("noto:")) return
         val arr = readJsonArr(ctx, KEY_RECENTS)
         val out = JSONArray().apply { put(token) }
         for (i in 0 until arr.length()) {
-            val s = arr.optString(i)
-            if (s.isNotBlank() && s != token && out.length() < MAX_RECENTS) out.put(s)
+            val t = arr.optString(i)
+            if (t.isNotBlank() && t != token && !t.startsWith("noto:") && out.length() < MAX_RECENTS) out.put(t)
         }
         writeJsonArr(ctx, KEY_RECENTS, out)
     }
-
-    fun recents(ctx: Context): List<String> {
-        val arr = readJsonArr(ctx, KEY_RECENTS)
-        return (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { s -> s.isNotBlank() } }
-    }
 }
 
+private fun isWebpFile(f: File): Boolean = runCatching {
+    if (!f.isFile || f.length() < 16L) return@runCatching false
+    if (f.name.endsWith(".webp", ignoreCase = true)) return@runCatching true
+    FileInputStream(f).use { inp ->
+        val hdr = ByteArray(12)
+        inp.read(hdr) == 12 &&
+            String(hdr, 0, 4, Charsets.US_ASCII) == "RIFF" &&
+            String(hdr, 8, 4, Charsets.US_ASCII) == "WEBP"
+    }
+}.getOrDefault(false)
+
 // ---------------------------------------------------------------------------
-// WhatsApp-style Sticker Picker Drawer
+// WhatsApp / WhatsApp Web Style Sticker Picker Drawer
 // ---------------------------------------------------------------------------
 
 @Composable
 fun StickerPickerDrawer(
     chatMessages: List<GatewayClient.Msg>,
+    globalStickerMessages: List<GatewayClient.Msg> = emptyList(),
     onSendWebP: (bytes: ByteArray, isAnimated: Boolean, recentToken: String?) -> Unit,
     onAddCustom: () -> Unit,
     onClose: () -> Unit,
@@ -374,48 +297,104 @@ fun StickerPickerDrawer(
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val storeVer = StickerStore.version.intValue
-
-    // Tabs: 0 = Recent, 1 = WA Saved & Chat Stickers, 2 = Reactions, 3 = Love, 4 = Party, 5 = Custom
-    var tab by remember { mutableIntStateOf(1) }
-
-    val favs = remember(storeVer) { StickerStore.favoriteList(ctx) }
-    val customItems = remember(storeVer) { StickerStore.customList(ctx) }
-    val recentTokens = remember(storeVer) { StickerStore.recents(ctx) }
-
-    // Collect unique cached WhatsApp stickers from this chat + recent chats
-    val waChatStickers = remember(chatMessages, storeVer) {
-        val seenNames = HashSet<String>()
-        val favKeys = favs.mapNotNullTo(HashSet()) { it.mediaName ?: it.key }
-        val collected = ArrayList<WaSavedSticker>()
-        for (m in chatMessages) {
-            if (m.mediaType != "sticker" || m.deleted) continue
-            val mn = m.mediaName ?: continue
-            if (!seenNames.add(mn) || mn in favKeys) continue
-            val f = StatusMediaCache.fileFor(ctx, mn)
-            if (f.isFile && f.length() > 0L) {
-                collected.add(WaSavedSticker(key = mn, fileName = f.absolutePath, isFav = false, mediaName = mn))
-            }
-        }
-        favs + collected
-    }
-
-    LaunchedEffect(Unit) {
-        if (recentTokens.isNotEmpty() && tab == 1 && waChatStickers.isEmpty()) tab = 0
-        else if (waChatStickers.isEmpty()) tab = 2
-    }
-
     val dark = MaterialTheme.colorScheme.background.luminance() < 0.5f
     val liquid = AyxNaviSettings.liquidGlass.value
-    val drawerShape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    val drawerShape = RoundedCornerShape(24.dp)
 
+    var downloadRev by remember { mutableIntStateOf(0) }
+    val recentTokens = remember(storeVer) { StickerStore.recentTokens(ctx) }
+    val favs = remember(storeVer) { StickerStore.favoriteList(ctx) }
+    val customItems = remember(storeVer) { StickerStore.customList(ctx) }
+
+    // Collect ALL WhatsApp stickers: Favorites first, then every sticker in current chat,
+    // all synced chats, AND locally cached .webp files in StatusMediaCache.
+    val waChatStickers = remember(chatMessages, globalStickerMessages, favs, storeVer, downloadRev) {
+        val seen = HashSet<String>()
+        val list = ArrayList<WaSavedSticker>()
+        for (f in favs) {
+            list.add(f)
+            f.mediaName?.let { seen.add(it) }
+            seen.add(f.key)
+        }
+        val combinedMsgs = (chatMessages + globalStickerMessages)
+            .filter { it.mediaType == "sticker" && !it.deleted && !it.mediaName.isNullOrBlank() }
+            .sortedByDescending { it.ts }
+        for (m in combinedMsgs) {
+            val mn = m.mediaName ?: continue
+            if (!seen.add(mn)) continue
+            val f = StatusMediaCache.fileFor(ctx, mn)
+            list.add(WaSavedSticker(key = mn, fileName = f.absolutePath, isFav = false, mediaName = mn))
+        }
+        // Fallback scan of StatusMediaCache for any WebP stickers from other/archived history
+        StatusMediaCache.dir(ctx).listFiles()
+            ?.filter { !it.name.endsWith(".tmp") && isWebpFile(it) }
+            ?.sortedByDescending { it.lastModified() }
+            ?.forEach { f ->
+                if (list.size < 160 && seen.add(f.name)) {
+                    list.add(WaSavedSticker(key = f.name, fileName = f.absolutePath, isFav = false, mediaName = f.name))
+                }
+            }
+        list
+    }
+
+    // Auto-download uncached WhatsApp stickers in background so official WA history
+    // & newly received stickers appear cleanly inside the WhatsApp tab!
+    LaunchedEffect(waChatStickers) {
+        val missing = waChatStickers
+            .filter { item ->
+                val mn = item.mediaName ?: return@filter false
+                val f = File(item.fileName)
+                !f.isFile || f.length() == 0L
+            }
+            .take(36)
+        if (missing.isEmpty()) return@LaunchedEffect
+        var anyDownloaded = false
+        withContext(Dispatchers.IO) {
+            for (item in missing) {
+                val mn = item.mediaName ?: continue
+                val f = StatusMediaCache.fileFor(ctx, mn)
+                if (f.isFile && f.length() > 0L) continue
+                val bytes = runCatching { GatewayClient.mediaBytes(mn) }.getOrNull()
+                if (bytes != null && bytes.isNotEmpty()) {
+                    runCatching {
+                        val tmp = File(StatusMediaCache.dir(ctx), f.name + ".tmp")
+                        tmp.writeBytes(bytes)
+                        tmp.renameTo(f)
+                        anyDownloaded = true
+                    }
+                }
+            }
+        }
+        if (anyDownloaded) downloadRev++
+    }
+
+    // Default to WhatsApp tab when user has WA stickers, else Mochi mascot pack
+    var tab by remember {
+        mutableIntStateOf(if (recentTokens.isNotEmpty()) 0 else if (waChatStickers.isNotEmpty()) 1 else 2)
+    }
     var busyKey by remember { mutableStateOf<String?>(null) }
 
-    fun sendFileSticker(file: File, token: String?) {
+    fun sendFileSticker(file: File, token: String?, mediaName: String? = null) {
         if (busyKey != null) return
         busyKey = file.absolutePath
         scope.launch {
             try {
-                val bytes = withContext(Dispatchers.IO) { runCatching { file.readBytes() }.getOrNull() }
+                val bytes = withContext(Dispatchers.IO) {
+                    if (file.isFile && file.length() > 0L) {
+                        runCatching { file.readBytes() }.getOrNull()
+                    } else if (!mediaName.isNullOrBlank()) {
+                        val dl = runCatching { GatewayClient.mediaBytes(mediaName) }.getOrNull()
+                        if (dl != null && dl.isNotEmpty()) {
+                            runCatching {
+                                val tmp = File(StatusMediaCache.dir(ctx), file.name + ".tmp")
+                                tmp.writeBytes(dl)
+                                tmp.renameTo(file)
+                            }
+                            downloadRev++
+                        }
+                        dl
+                    } else null
+                }
                 if (bytes != null && bytes.isNotEmpty()) {
                     val anim = countAnimatedWebPFrames(bytes) > 1
                     onSendWebP(bytes, anim, token)
@@ -426,15 +405,15 @@ fun StickerPickerDrawer(
         }
     }
 
-    fun sendNotoSticker(spec: NotoStickerSpec) {
+    fun sendMascotSticker(spec: MascotStickerSpec) {
         if (busyKey != null) return
-        busyKey = spec.hex
+        busyKey = spec.id
         scope.launch {
             try {
-                val f = StickerStore.ensureNotoStickerFile(ctx, spec) ?: return@launch
+                val f = StickerStore.ensureMascotStickerFile(ctx, spec) ?: return@launch
                 val bytes = withContext(Dispatchers.IO) { runCatching { f.readBytes() }.getOrNull() } ?: return@launch
                 val anim = countAnimatedWebPFrames(bytes) > 1
-                onSendWebP(bytes, anim, "noto:${spec.hex}")
+                onSendWebP(bytes, anim, "pack:${spec.id}")
             } finally {
                 busyKey = null
             }
@@ -456,7 +435,6 @@ fun StickerPickerDrawer(
                     .border(BorderStroke(0.7.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)), drawerShape)
             )
     ) {
-        // Tab bar row (Official WhatsApp-style category strip + close button)
         Row(
             Modifier
                 .fillMaxWidth()
@@ -472,10 +450,9 @@ fun StickerPickerDrawer(
                     listOf(
                         Triple(0, Icons.Filled.Schedule, "Recent"),
                         Triple(1, Icons.Filled.Star, "WhatsApp"),
-                        Triple(2, null, "\uD83D\uDE02 Reactions"),
-                        Triple(3, null, "\u2764\uFE0F Love"),
-                        Triple(4, null, "\uD83C\uDF89 Party"),
-                        Triple(5, Icons.Filled.Add, "Custom"),
+                        Triple(2, Icons.Filled.EmojiEmotions, "Mochi"),
+                        Triple(3, Icons.Filled.Favorite, "Paws"),
+                        Triple(4, Icons.Filled.Add, "Custom"),
                     ),
                     key = { it.first },
                 ) { (idx, icon, label) ->
@@ -492,14 +469,12 @@ fun StickerPickerDrawer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        if (icon != null) {
-                            AyxIcon(
-                                icon,
-                                label,
-                                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        }
+                        AyxIcon(
+                            icon,
+                            label,
+                            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
                         Text(
                             Lang.t(label),
                             style = MaterialTheme.typography.labelMedium,
@@ -514,7 +489,6 @@ fun StickerPickerDrawer(
             }
         }
 
-        // Content Grid
         when (tab) {
             0 -> {
                 if (recentTokens.isEmpty()) {
@@ -534,16 +508,16 @@ fun StickerPickerDrawer(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(recentTokens, key = { it }) { tok ->
-                            if (tok.startsWith("noto:")) {
-                                val spec = OfficialStickerCatalog.byHex(tok.removePrefix("noto:"))
+                            if (tok.startsWith("pack:")) {
+                                val spec = AyxMascotCatalog.byId(tok.removePrefix("pack:"))
                                 if (spec != null) {
-                                    NotoStickerCell(spec, sending = busyKey == spec.hex) { sendNotoSticker(spec) }
+                                    MascotStickerCell(spec, sending = busyKey == spec.id) { sendMascotSticker(spec) }
                                 }
                             } else if (tok.startsWith("file:")) {
                                 val path = tok.removePrefix("file:")
                                 val f = File(path)
                                 if (f.isFile && f.length() > 0L) {
-                                    FileStickerCell(f, sending = busyKey == path, onClick = { sendFileSticker(f, tok) })
+                                    FileStickerCell(f, downloadRev = downloadRev, sending = busyKey == path, onClick = { sendFileSticker(f, tok) })
                                 }
                             }
                         }
@@ -575,21 +549,18 @@ fun StickerPickerDrawer(
                             val f = File(item.fileName)
                             FileStickerCell(
                                 file = f,
+                                downloadRev = downloadRev,
                                 sending = busyKey == item.fileName,
                                 isFav = item.isFav,
-                                onClick = { sendFileSticker(f, "file:${f.absolutePath}") },
+                                onClick = { sendFileSticker(f, "file:${f.absolutePath}", mediaName = item.mediaName) },
                             )
                         }
                     }
                 }
             }
 
-            2, 3, 4 -> {
-                val list = when (tab) {
-                    2 -> OfficialStickerCatalog.reactions
-                    3 -> OfficialStickerCatalog.love
-                    else -> OfficialStickerCatalog.party
-                }
+            2, 3 -> {
+                val list = if (tab == 2) AyxMascotCatalog.mochi else AyxMascotCatalog.paws
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(4),
                     modifier = Modifier.fillMaxSize(),
@@ -597,8 +568,8 @@ fun StickerPickerDrawer(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(list, key = { it.hex }) { spec ->
-                        NotoStickerCell(spec, sending = busyKey == spec.hex) { sendNotoSticker(spec) }
+                    items(list, key = { it.id }) { spec ->
+                        MascotStickerCell(spec, sending = busyKey == spec.id) { sendMascotSticker(spec) }
                     }
                 }
             }
@@ -663,12 +634,23 @@ fun StickerPickerDrawer(
 @Composable
 private fun FileStickerCell(
     file: File,
+    downloadRev: Int = 0,
     sending: Boolean,
     isFav: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val thumb = remember(file.absolutePath) {
-        runCatching { BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap() }.getOrNull()
+    var readyFile by remember(file.absolutePath, downloadRev) {
+        mutableStateOf(if (file.isFile && file.length() > 0L) file else null)
+    }
+    var thumb by remember(file.absolutePath, downloadRev) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(file.absolutePath, downloadRev) {
+        val f = file.takeIf { it.isFile && it.length() > 0L }
+        readyFile = f
+        if (f != null && thumb == null) {
+            thumb = withContext(Dispatchers.IO) {
+                runCatching { BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() }.getOrNull()
+            }
+        }
     }
     Box(
         Modifier
@@ -677,11 +659,15 @@ private fun FileStickerCell(
             .clickable(enabled = !sending, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        AnimatedStickerImage(
-            file = file,
-            fallbackBitmap = thumb,
-            modifier = Modifier.fillMaxSize().padding(4.dp),
-        )
+        if (readyFile != null || thumb != null) {
+            AnimatedStickerImage(
+                file = readyFile,
+                fallbackBitmap = thumb,
+                modifier = Modifier.fillMaxSize().padding(4.dp),
+            )
+        } else {
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 1.8.dp)
+        }
         if (isFav) {
             Box(
                 Modifier
@@ -702,19 +688,19 @@ private fun FileStickerCell(
 }
 
 @Composable
-private fun NotoStickerCell(
-    spec: NotoStickerSpec,
+private fun MascotStickerCell(
+    spec: MascotStickerSpec,
     sending: Boolean,
     onClick: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    var file by remember(spec.hex) {
-        val f = StickerStore.notoFile(ctx, spec.hex)
+    var file by remember(spec.id) {
+        val f = StickerStore.mascotFile(ctx, spec.id)
         mutableStateOf<File?>(if (f.isFile && f.length() > 64L) f else null)
     }
-    LaunchedEffect(spec.hex) {
+    LaunchedEffect(spec.id) {
         if (file == null) {
-            file = StickerStore.ensureNotoStickerFile(ctx, spec)
+            file = StickerStore.ensureMascotStickerFile(ctx, spec)
         }
     }
     val f = file
@@ -722,25 +708,17 @@ private fun NotoStickerCell(
         Modifier
             .size(74.dp)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(enabled = !sending, onClick = onClick),
+            .clickable(enabled = !sending && f != null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        if (f != null && f.isFile && f.length() > 0L) {
-            AnimatedStickerImage(file = f, modifier = Modifier.fillMaxSize().padding(6.dp))
+        if (f != null && f.isFile && f.length() > 64L) {
+            AnimatedStickerImage(file = f, modifier = Modifier.fillMaxSize().padding(3.dp))
         } else {
-            // Instant animated emoji fallback while WebP downloads/renders on disk
-            val inf = rememberInfiniteTransition(label = "notoFallback")
-            val phase by inf.animateFloat(
-                0f, 1f,
-                infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart),
-                label = "notoFallbackPhase",
-            )
-            val s = 0.92f + 0.10f * sin(phase * 2f * PI.toFloat())
-            Text(
-                spec.emoji,
-                fontSize = 36.sp,
-                modifier = Modifier.graphicsLayer { scaleX = s; scaleY = s },
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 1.8.dp)
+                Spacer(Modifier.height(3.dp))
+                Text(spec.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         if (sending) {
             CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)

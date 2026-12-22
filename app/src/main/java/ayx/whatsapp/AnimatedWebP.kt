@@ -269,7 +269,7 @@ fun countAnimatedWebPFrames(bytes: ByteArray): Int {
     return if (hasVp8x && hasAnim && anmf > 0) anmf else -1
 }
 
-private fun compressWebP(bmp: Bitmap, quality: Int, out: ByteArrayOutputStream): Boolean {
+internal fun compressWebP(bmp: Bitmap, quality: Int, out: ByteArrayOutputStream): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         bmp.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, quality, out)
     } else {
@@ -278,82 +278,42 @@ private fun compressWebP(bmp: Bitmap, quality: Int, out: ByteArrayOutputStream):
     }
 }
 
-// ---------------------------------------------------------------------------
-// Offline animated Emoji WebP generator (clean fallback when CDN offline)
-// ---------------------------------------------------------------------------
-
-fun renderStaticEmojiWebP(emoji: String, sizePx: Int = 512): ByteArray? = runCatching {
-    val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bmp)
-    val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = sizePx * 0.68f
-        textAlign = Paint.Align.CENTER
-        typeface = Typeface.DEFAULT
-    }
-    val fm = p.fontMetrics
-    val cy = sizePx / 2f - (fm.ascent + fm.descent) / 2f
-    canvas.drawText(emoji, sizePx / 2f, cy, p)
-    val out = ByteArrayOutputStream()
-    compressWebP(bmp, 90, out)
-    bmp.recycle()
-    out.toByteArray()
-}.getOrNull()
-
-fun renderAnimatedEmojiWebP(
-    emoji: String,
-    animStyle: String = "bounce",
+/**
+ * Renders a multi-frame procedural Canvas animation into a WhatsApp-ready
+ * animated WebP (512x512 transparent VP8L muxed with ANIM/ANMF chunks, staying
+ * safely under WhatsApp's 500 KB animated sticker size cap).
+ */
+internal fun renderAnimatedCanvasWebP(
+    frameCount: Int = 10,
+    delayMs: Int = 85,
     sizePx: Int = 512,
+    drawFrame: (Canvas, Int, Float) -> Unit,
 ): ByteArray? {
-    val presets = listOf(8 to sizePx, 6 to sizePx, 6 to 384, 4 to 384)
-    for ((frameCount, canvasSize) in presets) {
-        val frames = ArrayList<ByteArray>(frameCount)
-        for (i in 0 until frameCount) {
-            val phase = i.toFloat() / frameCount.coerceAtLeast(1)
-            val rad = (phase * 2.0 * PI).toFloat()
-            val bmp = Bitmap.createBitmap(canvasSize, canvasSize, Bitmap.Config.ARGB_8888)
+    val presets = listOf(
+        frameCount to sizePx,
+        minOf(frameCount, 8) to sizePx,
+        minOf(frameCount, 8) to 384,
+        minOf(frameCount, 6) to 320,
+    )
+    for ((count, dim) in presets) {
+        val frames = ArrayList<ByteArray>(count)
+        for (i in 0 until count) {
+            val t = i.toFloat() / count.coerceAtLeast(1)
+            val bmp = Bitmap.createBitmap(dim, dim, Bitmap.Config.ARGB_8888)
             val c = Canvas(bmp)
-            c.save()
-            c.translate(canvasSize / 2f, canvasSize / 2f)
-            when (animStyle) {
-                "pulse" -> {
-                    val s = 0.88f + 0.14f * ((sin(rad) + 1f) * 0.5f)
-                    c.scale(s, s)
-                    c.rotate(4f * cos(rad))
-                }
-                "wobble" -> {
-                    val rot = 12f * sin(rad)
-                    val s = 0.94f + 0.06f * cos(rad * 2f)
-                    c.rotate(rot)
-                    c.scale(s, s)
-                }
-                else -> { // bounce
-                    val dy = -canvasSize * 0.06f * kotlin.math.abs(sin(rad))
-                    val sx = 1f + 0.07f * cos(rad * 2f)
-                    val sy = 1f - 0.07f * cos(rad * 2f)
-                    c.translate(0f, dy)
-                    c.scale(sx, sy)
-                }
-            }
-            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                textSize = canvasSize * 0.64f
-                textAlign = Paint.Align.CENTER
-            }
-            val fm = p.fontMetrics
-            val y = -(fm.ascent + fm.descent) / 2f
-            c.drawText(emoji, 0f, y, p)
-            c.restore()
+            drawFrame(c, dim, t)
             val out = ByteArrayOutputStream()
             val ok = compressWebP(bmp, 90, out)
             if (ok) extractFrameChunk(out.toByteArray())?.let { frames.add(it) }
             bmp.recycle()
         }
         if (frames.size < 2) continue
-        val muxed = muxAnimatedWebP(frames, canvasSize, canvasSize, 95) ?: continue
-        if (muxed.size <= 500_000 && validateAnimatedWebP(muxed, frames.size, canvasSize, canvasSize)) {
+        val muxed = muxAnimatedWebP(frames, dim, dim, delayMs) ?: continue
+        if (muxed.size <= 490_000 && validateAnimatedWebP(muxed, frames.size, dim, dim)) {
             return muxed
         }
     }
-    return renderStaticEmojiWebP(emoji, sizePx)
+    return null
 }
 
 // ---------------------------------------------------------------------------
