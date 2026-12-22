@@ -39,7 +39,9 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.animation.AnimatedVisibility
@@ -813,8 +815,18 @@ fun Modifier.ayxGlass(
     // passes the rounded value with headerGate=false, Header
     // preview passes the header value. Null = real screen values.
     blurOverrideDp: Int? = null,
+    // Recorded content ke ANDAR wale piece (status + badge, uploaded
+    // chip, chat jump button) slice nahi kheench sakte — wo usi
+    // layer ko draw karte jo abhi record ho raha hai, recursive
+    // layer draw = native crash / app kick (user bug 2026-12-22).
+    // Unke liye tint+rim glass hi, slice band.
+    sliceBackdrop: Boolean = true,
+    // Chat screen par AGSL refraction band (sirf blur+tint+rim):
+    // chat open transition me home+chat dono ke glass shader ek
+    // sath GPU par padte the, app kick ho jata tha.
+    refractionK: Float = 0.35f,
 ): Modifier {
-    val backdrop = if (transparent) null else LocalAyxChromeBackdrop.current
+    val backdrop = if (transparent || !sliceBackdrop) null else LocalAyxChromeBackdrop.current
     val roundedDp = blurOverrideDp ?: ChatStyle.roundedBoxBlurDp.value
     val headerOff = headerGate && blurOverrideDp == null &&
         ChatStyle.headerBackgroundBlurDp.value <= 0
@@ -841,7 +853,8 @@ fun Modifier.ayxGlass(
         val clearGlass = liquidBlurDp <= 0f
         val base = this.clip(shape)
         val withBackdrop = base.ayxLiquidGlassBackdrop(
-            backdrop, corner, blurRadiusDp = liquidBlurDp, clearGlass = clearGlass,
+            backdrop, corner, refractionK = { refractionK },
+            blurRadiusDp = liquidBlurDp, clearGlass = clearGlass,
         )
         return withBackdrop
             .background(
@@ -905,13 +918,13 @@ fun Modifier.ayxHeaderOffBand(): Modifier {
 
 /** 44dp round glass button with instant press-down response. */
 @Composable
-fun AyxGlassCircle(onClick: () -> Unit, modifier: Modifier = Modifier, transparent: Boolean = false, homeChrome: Boolean = false, enabled: Boolean = true, headerGate: Boolean = true, blurOverrideDp: Int? = null, content: @Composable () -> Unit) {
+fun AyxGlassCircle(onClick: () -> Unit, modifier: Modifier = Modifier, transparent: Boolean = false, homeChrome: Boolean = false, enabled: Boolean = true, headerGate: Boolean = true, blurOverrideDp: Int? = null, refractionK: Float = 0.35f, content: @Composable () -> Unit) {
     val src = remember { MutableInteractionSource() }
     Box(
         modifier
             .ayxPress(src, pressedScale = 0.93f)
             .size(44.dp)
-            .ayxGlass(CircleShape, transparent, homeChrome, headerGate, blurOverrideDp)
+            .ayxGlass(CircleShape, transparent, homeChrome, headerGate, blurOverrideDp, refractionK = refractionK)
             .then(if (enabled) Modifier.clickable(interactionSource = src, indication = null, onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center,
     ) { content() }
@@ -934,12 +947,15 @@ fun Modifier.ayxDarkGlass(shape: Shape, statusState: StatusBackdropState? = null
     // Glass ON par asal backdrop blur+refraction, sirf dark tint
     // nahi — pehle status header kaala solid lagta tha kyunki
     // backdrop sample hi nahi hota tha (user screenshot).
-    val a = if (liquid) (if (backdrop != null) 0.10f else 0.22f)
+    val a = if (liquid) (if (statusState != null) 0.06f else if (backdrop != null) 0.10f else 0.22f)
         else maxOf(ChatStyle.headerAlpha(), 0.62f)
     val tint = Color(0xFF1A1E24).copy(alpha = a)
     // Status viewer me media backdrop hi asal glass hai.
+    // Status viewer header frosted: media image pill ke andar sharp
+    // nahi dikhni chahiye (user screenshot ghaas sharp thi, text
+    // padhna mushkil) — zyada downscale blur + gehra tint.
     val withStatus = if (liquid && statusState != null)
-        this.ayxStatusLiquidGlass(statusState, shape) else this
+        this.ayxStatusLiquidGlass(statusState, shape, frosted = true) else this
     return withStatus
         .clip(shape)
         .then(
@@ -1007,7 +1023,7 @@ fun AyxDarkGlassPill(
  * ON par Transparent rakhe, warna solid rang glass ko dhak dega.
  */
 @Composable
-fun Modifier.ayxLiquidGlassButton(shape: Shape, tint: Color? = null): Modifier {
+fun Modifier.ayxLiquidGlassButton(shape: Shape, tint: Color? = null, refractionK: Float = 0.35f): Modifier {
     if (!AyxNaviSettings.liquidGlass.value) return this
     val backdrop = LocalAyxChromeBackdrop.current
     val base = tint ?: MaterialTheme.colorScheme.surfaceContainerHigh
@@ -1019,7 +1035,7 @@ fun Modifier.ayxLiquidGlassButton(shape: Shape, tint: Color? = null): Modifier {
     }
     return this
         .clip(shape)
-        .ayxLiquidGlassBackdrop(backdrop, 24.dp)
+        .ayxLiquidGlassBackdrop(backdrop, 24.dp, refractionK = { refractionK })
         .background(base.copy(alpha = alpha))
         .background(ayxLiquidGlassSheen())
         .border(BorderStroke(1.dp, ayxLiquidGlassRim()), shape)
@@ -1853,6 +1869,8 @@ fun Modifier.ayxStatusLiquidGlass(
     state: StatusBackdropState,
     shape: Shape,
     tint: Color = Color(0xFF141820),
+    // Header ke liye frosted: image sharp nahi, sirf dhundla rang.
+    frosted: Boolean = false,
 ): Modifier {
     if (!AyxNaviSettings.liquidGlass.value) return this
     val blurLayer = rememberGraphicsLayer()
@@ -1878,12 +1896,12 @@ fun Modifier.ayxStatusLiquidGlass(
                 src != null && state.ready > 0f && w > 1f && h > 1f
             ) {
                 val blurDp = 10f
-                val recScale = ayxBlurRecordScale(blurDp)
+                val recScale = if (frosted) 0.25f else ayxBlurRecordScale(blurDp)
                 val margin = blurDp.dp.toPx()
                 val recW = ((w + margin * 2f) * recScale).toInt().coerceAtLeast(1)
                 val recH = ((h + margin * 2f) * recScale).toInt().coerceAtLeast(1)
                 val radiusPx = 24.dp.toPx() * recScale
-                val effectKey = "$recW,$recH,$radiusPx"
+                val effectKey = "$recW,$recH,$radiusPx,$frosted"
                 if (effectCache.key != effectKey) {
                     effectCache.key = effectKey
                     // Crash guard (TECNO nativePtr): see ayxLiquidGlassBackdrop.
@@ -1894,7 +1912,7 @@ fun Modifier.ayxStatusLiquidGlass(
                             shader.setFloatUniform("size", recW.toFloat(), recH.toFloat())
                             shader.setFloatUniform("inset", margin * recScale)
                             shader.setFloatUniform("radius", radiusPx)
-                            shader.setFloatUniform("k", 0.35f)
+                            shader.setFloatUniform("k", if (frosted) 0f else 0.35f)
                             android.graphics.RenderEffect.createChainEffect(
                                 android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content"),
                                 blurFx,
@@ -1927,7 +1945,7 @@ fun Modifier.ayxStatusLiquidGlass(
             }
             drawContent()
         }
-        .background(tint.copy(alpha = 0.26f))
+        .background(tint.copy(alpha = if (frosted) 0.38f else 0.26f))
         .background(ayxLiquidGlassSheen())
         .border(BorderStroke(1.dp, ayxLiquidGlassRim()), shape)
 }
@@ -1964,14 +1982,27 @@ fun AyxGlassToastHost(modifier: Modifier = Modifier) {
             if (AyxToast.seq == seq) AyxToast.message = null
         }
     }
-    // Crash ke baad glass clear hua ho to ek baar message.
-    LaunchedEffect(AyxNaviSettings.glassResetNotice.value) {
-        if (AyxNaviSettings.glassResetNotice.value) {
-            AyxToast.message = "Glass setting clear ho gayi, sab default ho gaya"
-            AyxToast.long = true
-            AyxToast.seq++
-            AyxNaviSettings.glassResetNotice.value = false
-        }
+    // Glass crash ke baad toast nahi, DIALOG (user order
+    // 2026-12-22): English me, OK tap par band. Sirf Glass
+    // crash ke liye hai, aam crash par ye nahi aata.
+    if (AyxNaviSettings.glassResetNotice.value) {
+        AlertDialog(
+            onDismissRequest = { AyxNaviSettings.glassResetNotice.value = false },
+            title = { Text("Glass setting cleared") },
+            text = {
+                Text(
+                    "The app closed unexpectedly while Glass was on, so Glass " +
+                        "has been turned off and the blur settings are back to " +
+                        "default. You can turn Glass on again from " +
+                        "Settings > Appearance."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { AyxNaviSettings.glassResetNotice.value = false }) {
+                    Text("OK")
+                }
+            },
+        )
     }
     // Sirf niche wali patti — poori screen wala Box chat tap/open
     // ke upar nahi aayega.
