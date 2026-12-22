@@ -581,31 +581,6 @@ half4 main(float2 p) {
     return g;
 }
 """
-uniform shader content;
-uniform float2 size;
-uniform float inset;
-uniform float radius;
-uniform float k;
-half4 main(float2 p) {
-    float2 halfSize = size * 0.5 - inset;
-    float r = min(radius, min(halfSize.x, halfSize.y));
-    float2 c = p - size * 0.5;
-    float2 q = float2(
-        max(abs(c.x) - (halfSize.x - r), 0.0) * sign(c.x),
-        max(abs(c.y) - (halfSize.y - r), 0.0) * sign(c.y));
-    float d = length(q);
-    float e = smoothstep(r * 0.55, r, d);
-    float2 n = d > 0.001 ? q / d : float2(0.0);
-    float2 o = -n * e * e * r * 0.6 * k;
-    half4 g = content.eval(p + o);
-    float gray = dot(g.rgb, half3(0.299, 0.587, 0.114));
-    g.rgb = mix(half3(gray), g.rgb, 1.22);
-    float rim = smoothstep(r * 0.78, r, d) * (1.0 - smoothstep(r - 1.0, r, d));
-    float topLight = clamp(0.5 - n.y * 0.5, 0.0, 1.0);
-    g.rgb += half3(rim * (0.04 + 0.11 * topLight) * min(k * 2.0, 1.0));
-    return g;
-}
-"""
 
 private class AyxLiquidEffectCache {
     var key = ""
