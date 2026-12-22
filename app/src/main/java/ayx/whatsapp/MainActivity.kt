@@ -19661,7 +19661,7 @@ private fun StatusUserPage(
             // v338: Liquid Glass ON par reply-box ke right wale button
             // media backdrop se glass bante hain, isliye recording tab
             // bhi chalegi jab caption blur nahi chahiye.
-            Box(Modifier.fillMaxSize().ayxRecordMediaBackdrop(statusBackdrop, AyxNaviSettings.liquidGlass.value || (st.mediaType != "video" && st.text.isNotBlank()))) {
+            Box(Modifier.fillMaxSize().ayxRecordMediaBackdrop(statusBackdrop, st.mediaType != "video" && st.text.isNotBlank())) {
                 AnimatedContent(
                     targetState = currentKey to st,
                     contentKey = { it.first },

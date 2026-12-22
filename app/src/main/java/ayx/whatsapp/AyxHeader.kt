@@ -1853,87 +1853,20 @@ fun Modifier.ayxStatusLiquidGlass(
     tint: Color = Color(0xFF141820),
 ): Modifier {
     if (!AyxNaviSettings.liquidGlass.value) return this
-    val blurLayer = rememberGraphicsLayer()
-    val myPos = remember { FloatArray(2) }
-    val shader = remember {
-        if (Build.VERSION.SDK_INT >= 33) {
-            runCatching { android.graphics.RuntimeShader(AYX_LIQUID_GLASS_AGSL) }.getOrNull()
-        } else null
-    }
-    val effectCache = remember { AyxLiquidEffectCache() }
+    // Status header par media slice BAND (user bug 2026-12-22,
+    // har push ek hi mistake): video status ka slice record hi
+    // nahi hota (ExoPlayer surface GraphicsLayer me kaala aata
+    // hai) isliye header flat grey padta tha, aur image status
+    // par wahi slice sharp ghaas dikhata tha — har media par
+    // alag look, yahi mismatch tha. Ab slice bilkul nahi:
+    // saaf frosted glass, har media (image/video/text) par ek
+    // jaisa, naam/time saaf padhega. Baki screens (Home/Chat/
+    // Settings) ka backdrop glass waisa hi hai — wahan content
+    // Compose ka hai, slice sahi record hota hai. Status header
+    // jaan-bujh kar frosted hai, wajah yahi video slice hai.
     return this
         .clip(shape)
-        .onGloballyPositioned { coords ->
-            val pos = coords.positionInRoot()
-            myPos[0] = pos.x
-            myPos[1] = pos.y
-        }
-        .drawWithContent {
-            val w = size.width
-            val h = size.height
-            val src = state.mediaLayer
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-                src != null && state.ready > 0f && w > 1f && h > 1f
-            ) {
-                val blurDp = 10f
-                // Baki header pieces wala hi record scale + blur:
-                // piche ka media dhundla dikhega, sharp nahi, aur
-                // naam/time text saaf padhega.
-                val recScale = ayxBlurRecordScale(blurDp)
-                val margin = blurDp.dp.toPx()
-                val recW = ((w + margin * 2f) * recScale).toInt().coerceAtLeast(1)
-                val recH = ((h + margin * 2f) * recScale).toInt().coerceAtLeast(1)
-                val radiusPx = 24.dp.toPx() * recScale
-                val effectKey = "$recW,$recH,$radiusPx"
-                if (effectCache.key != effectKey) {
-                    effectCache.key = effectKey
-                    // Crash guard (TECNO nativePtr): see ayxLiquidGlassBackdrop.
-                    val blurFx = safeAndroidBlurEffect(blurDp.dp.toPx() * recScale)
-                    effectCache.effect = when {
-                        blurFx == null -> null
-                        shader != null -> runCatching {
-                            shader.setFloatUniform("size", recW.toFloat(), recH.toFloat())
-                            shader.setFloatUniform("inset", margin * recScale)
-                            shader.setFloatUniform("radius", radiusPx)
-                            shader.setFloatUniform("k", 0.35f)
-                            android.graphics.RenderEffect.createChainEffect(
-                                android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content"),
-                                blurFx,
-                            ).asComposeRenderEffect()
-                        }.getOrElse { blurFx.asComposeRenderEffect() }
-                        else -> blurFx.asComposeRenderEffect()
-                    }
-                }
-                if (blurLayer.renderEffect !== effectCache.effect) {
-                    blurLayer.renderEffect = effectCache.effect
-                }
-                runCatching {
-                    blurLayer.record(this, layoutDirection, IntSize(recW, recH)) {
-                        scale(recScale, recScale, Offset.Zero) {
-                            translate(
-                                left = state.originX - myPos[0] + margin,
-                                top = state.originY - myPos[1] + margin,
-                            ) {
-                                drawLayer(src)
-                            }
-                        }
-                    }
-                    clipRect(0f, 0f, w, h) {
-                        translate(left = -margin, top = -margin) {
-                            val up = 1f / recScale
-                            scale(up, up, Offset.Zero) { drawLayer(blurLayer) }
-                        }
-                    }
-                }
-            }
-            drawContent()
-        }
-        // Blur/refraction/rim sab wahi ek material; tint dark
-        // canvas par thoda gehra (0.42, button wala hisaab) taaki
-        // bright media par safed naam/time saaf padhe, piche ka
-        // media dhundla dikhta rahe, solid kaala nahi.
-        .background(tint.copy(alpha = 0.42f))
-        .background(ayxLiquidGlassSheen())
+        .background(tint.copy(alpha = 0.55f))
         .border(BorderStroke(1.dp, ayxLiquidGlassRim()), shape)
 }
 
