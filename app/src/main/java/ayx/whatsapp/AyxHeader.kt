@@ -98,7 +98,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
-import kotlin.math.sin
 import kotlin.math.roundToInt
 
 /**
@@ -837,19 +836,22 @@ fun Modifier.ayxGlass(
     // tha, wahi override bug tha). Clear glass, blur bilkul nahi.
     if (AyxNaviSettings.liquidGlass.value && !transparent) {
         val corner = if (shape == CircleShape) 22.dp else 24.dp
-        // Non-header buttons keep the plugin 14dp default when the
-        // rounded setting is 0; header pieces use the exact setting.
+        // Glass mode me EK hi material har piece par (user bug
+        // 2026-12-22: "glass mismatch kitna ha upar header pe"):
+        // back circle / title pill / menu circle sab same blur,
+        // same tint, same rim. Header Blur Off ya Rounded 0 ho
+        // tab bhi glass fixed 10dp frosted-clear rahega — pehle
+        // Off par clear slice tha, har piece ke piche jo tha wahi
+        // sharp dikhta tha (ek purple, ek kaala) aur header
+        // normal/mismatch lagta tha. Solid black bhi nahi hai:
+        // piche ka content dhundla dikhega, text saaf padhega.
+        // Sirf Style Blur preview (blurOverrideDp) exact value
+        // dikhata hai, 0 par clear.
         val liquidBlurDp = when {
             blurOverrideDp != null -> blurOverrideDp.toFloat()
-            pillBlurOn -> roundedDp.toFloat()
-            !headerGate -> 10f
-            else -> 0f
+            pillBlurOn -> minOf(roundedDp, 10).toFloat()
+            else -> 10f
         }
-        // Header Blur Off = CLEAR glass: blur band, lekin solid
-        // black bhi nahi — sharp backdrop par sirf refraction,
-        // piche ka content halka dikhega (user bug 2026-12-22:
-        // "header background blur off krta ho ye black kyu ho
-        // raha ha"). Preview 0 par bhi yahi clear look.
         val clearGlass = liquidBlurDp <= 0f
         val base = this.clip(shape)
         val withBackdrop = base.ayxLiquidGlassBackdrop(
@@ -859,12 +861,7 @@ fun Modifier.ayxGlass(
         return withBackdrop
             .background(
                 MaterialTheme.colorScheme.surfaceContainerHigh.copy(
-                    alpha = when {
-                        !clearGlass && backdrop != null -> 0.08f
-                        !clearGlass -> 0.42f
-                        backdrop != null -> 0.14f
-                        else -> 0.30f
-                    },
+                    alpha = if (backdrop != null) 0.16f else 0.42f,
                 ),
             )
             .background(ayxLiquidGlassSheen())
@@ -1027,10 +1024,12 @@ fun Modifier.ayxLiquidGlassButton(shape: Shape, tint: Color? = null, refractionK
     if (!AyxNaviSettings.liquidGlass.value) return this
     val backdrop = LocalAyxChromeBackdrop.current
     val base = tint ?: MaterialTheme.colorScheme.surfaceContainerHigh
+    // Header pieces wala hi material: same tint 0.16, same rim,
+    // blur bhi wahi fixed 10dp (ayxLiquidGlassBackdrop default).
     val alpha = when {
-        tint != null && backdrop != null -> 0.45f
+        tint != null && backdrop != null -> 0.38f
         tint != null -> 0.60f
-        backdrop != null -> 0.10f
+        backdrop != null -> 0.16f
         else -> 0.42f
     }
     return this
@@ -1497,9 +1496,10 @@ fun AyxFloatingNaviBar(
     val navStyle by AyxNaviSettings.naviStyle
     val liquidGlass by AyxNaviSettings.liquidGlass
     val navHaptics = LocalHapticFeedback.current
-    // Liquid Glass (plugin): selected tab panel ke upar lens jaisa —
-    // text/icon safed-onSurface, baki dim. OFF par purane rang hi.
-    val selC = if (liquidGlass) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary
+    // Nav background glass hoga, lekin selected tap/lens
+    // ORIGINAL rahega (user order 2026-12-22) — selected rang
+    // glass me bhi purana primary hi, safed lens nahi.
+    val selC = MaterialTheme.colorScheme.primary
     val dimC = MaterialTheme.colorScheme.onSurface.copy(alpha = if (liquidGlass) 0.55f else 0.74f)
     val pillAlpha = AyxNaviSettings.pillAlpha()
     val backdrop = LocalAyxChromeBackdrop.current
@@ -1545,7 +1545,8 @@ fun AyxFloatingNaviBar(
         // Same fixed hard-frost tint as the chat/Home header pill; Off
         // or below Android 12 (no RenderEffect) uses the readable
         // near-solid fallback instead of see-through sharp content.
-        val tintAlpha = if (liquidGlass) 0.08f else if (navBlurActive) 0.42f else pillAlpha
+        // Header wala hi glass material: tint 0.16, blur 10dp, rim same.
+        val tintAlpha = if (liquidGlass) 0.16f else if (navBlurActive) 0.42f else pillAlpha
         // Plugin poora: blur 14 + AGSL refraction + panel rim gradient
         // (0x60/0x18/0x10/0x30 white stops), panel alpha bahut kam.
         Box(
@@ -1583,62 +1584,26 @@ fun AyxFloatingNaviBar(
                             )
                         }
                         .width(tabW)
-                        .fillMaxHeight()
-                        // Plugin lens physics: REST_SCALE_X 0.94, chalte
-                        // time lift (sx 0.94->1.14, sy 1->1.29, squeeze
-                        // speed se), rukne par rest. Size tabW wahi hai.
-                        .graphicsLayer {
-                            if (liquidGlass) {
-                                // Rest par bhi bada gol lens (image jaisa):
-                                // pehle rest scaleX 0.94 squeeze tha, rukte
-                                // hi lens chhota ho jata tha — "same" lagta tha.
-                                val frac = positionState.value - kotlin.math.floor(positionState.value)
-                                val lift = sin(frac * Math.PI.toFloat()).coerceIn(0f, 1f)
-                                scaleX = 1f + 0.14f * lift
-                                scaleY = 1f + 0.18f * lift
-                            }
-                        },
+                        .fillMaxHeight(),
                 ) {
+                    // Selected lens ORIGINAL (user order 2026-12-22:
+                    // "navigation bar jo background ha glass krde bas
+                    // tap ko orginal rakh") — glass backdrop/refraction/
+                    // safed ring/lift sab hataya, purana primary
+                    // highlight pill hi hai, Glass ON/OFF dono me same.
                     Box(
                         Modifier
                             .fillMaxSize()
                             .clip(RoundedCornerShape(25.dp))
-                            .then(
-                                if (liquidGlass) Modifier.ayxLiquidGlassBackdrop(
-                                    backdrop,
-                                    25.dp,
-                                    refractionK = {
-                                        val frac = positionState.value -
-                                            kotlin.math.floor(positionState.value)
-                                        val lift = sin(frac * Math.PI.toFloat()).coerceIn(0f, 1f)
-                                        // Rest par bhi refraction dikhe.
-                                        0.35f + minOf(1.4f, lift) * 0.5f
-                                    },
-                                ) else Modifier
-                            )
                             .background(
-                                // Lens safed-halka gol: pehle white 0.10 tha,
-                                // kaale bg par selected tab dikhta hi nahi tha.
-                                if (liquidGlass) Brush.verticalGradient(
-                                    0f to Color.White.copy(alpha = 0.18f),
-                                    0.5f to Color.White.copy(alpha = 0.12f),
-                                    1f to Color.White.copy(alpha = 0.14f),
-                                ) else Brush.verticalGradient(
+                                Brush.verticalGradient(
                                     listOf(selC.copy(alpha = 0.18f), selC.copy(alpha = 0.18f))
                                 )
                             )
                             .border(
                                 BorderStroke(
                                     1.dp,
-                                    if (liquidGlass) Brush.verticalGradient(
-                                        // Plugin lens ring stops:
-                                        // 0x90/0x20/0x00/0x00/0x18 white
-                                        0f to Color.White.copy(alpha = 0.32f),
-                                        0.2f to Color.White.copy(alpha = 0.14f),
-                                        0.45f to Color.Transparent,
-                                        0.8f to Color.Transparent,
-                                        1f to Color.White.copy(alpha = 0.30f),
-                                    ) else Brush.verticalGradient(
+                                    Brush.verticalGradient(
                                         listOf(selC.copy(alpha = 0.30f), selC.copy(alpha = 0.30f))
                                     ),
                                 ),
@@ -1699,7 +1664,7 @@ fun AyxFloatingNaviBar(
     } else {
         val classicActiveIdx = nearestTab.coerceIn(0, 1)
         val classicShape = RoundedCornerShape(29.dp)
-        val classicAlpha = if (liquidGlass) 0.08f else if (navBlurActive) 0.42f else pillAlpha
+        val classicAlpha = if (liquidGlass) 0.16f else if (navBlurActive) 0.42f else pillAlpha
         Box(
             motionMod
                 .clip(classicShape)
@@ -1896,7 +1861,11 @@ fun Modifier.ayxStatusLiquidGlass(
                 src != null && state.ready > 0f && w > 1f && h > 1f
             ) {
                 val blurDp = 10f
-                val recScale = if (frosted) 0.25f else ayxBlurRecordScale(blurDp)
+                // Frosted header pakka: 0.08 downscale par media
+                // detail bilkul khatm, sirf dhundla rang bachega.
+                // Pehle 0.25 tha, ghaas wali image pill ke andar
+                // sharp dikh rahi thi (user screenshot 2026-12-22).
+                val recScale = if (frosted) 0.08f else ayxBlurRecordScale(blurDp)
                 val margin = blurDp.dp.toPx()
                 val recW = ((w + margin * 2f) * recScale).toInt().coerceAtLeast(1)
                 val recH = ((h + margin * 2f) * recScale).toInt().coerceAtLeast(1)
@@ -1945,7 +1914,9 @@ fun Modifier.ayxStatusLiquidGlass(
             }
             drawContent()
         }
-        .background(tint.copy(alpha = if (frosted) 0.38f else 0.26f))
+        // Frosted header tint gehra: image sharp bilkul nahi,
+        // naam/time saaf padhega, solid kaala bhi nahi.
+        .background(tint.copy(alpha = if (frosted) 0.62f else 0.26f))
         .background(ayxLiquidGlassSheen())
         .border(BorderStroke(1.dp, ayxLiquidGlassRim()), shape)
 }
