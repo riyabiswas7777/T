@@ -9214,7 +9214,7 @@ private fun AlbumBubble(
 private fun settingsTitle(page: String): String = when (page) {
     "protection" -> "Application protection"; "general" -> "General"; "autoreply" -> "Auto-reply"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
     "apiconfig" -> "API configuration"; "imageai" -> "Image AI"; "aimemory" -> "AI Memory"; "voice" -> "AI Voice"; "font" -> "App font"; "emoji" -> "Emoji"
-    "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "styleblur" -> "Style Blur"; "bluranim" -> "Blur & Animation"; "animstyle" -> "Animation Style"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
+    "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "language" -> "Language"; "styleblur" -> "Style Blur"; "bluranim" -> "Blur & Animation"; "animstyle" -> "Animation Style"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
 }
 // parent page for nested back (Wallpaper & Glass Bubbles under Chat Settings; Image AI / AI Memory / Voice under AI Assistant; Font / Emoji / Text Animation / Message Motion / Icon Style / Blur & Animation under Appearance)
 private fun settingsParent(page: String): String = when (page) { "protection" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; "animstyle" -> "bluranim"; "styleblur" -> "appearance"; else -> "home" }
@@ -9247,6 +9247,7 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
             "wallpaper" -> SettingsSubPage(topInset) { WallpaperSettings(ctx, wallpaperVersion, onPickWallpaper, onRemoveWallpaper) }
             "glassbubbles" -> SettingsSubPage(topInset) { GlassBubblesSettingsPage() }
             "appearance" -> SettingsSubPage(topInset) { AppearanceSettings(onOpenTextAnim = { onPage("textanim") }, onOpenMsgMotion = { onPage("msgmotion") }, onOpenIconStyle = { onPage("iconstyle") }, onOpenBlurAnim = { onPage("bluranim") }, onOpenStyleBlur = { onPage("styleblur") }, onOpenFont = { onPage("font") }, onOpenEmoji = { onPage("emoji") }, onOpenLookFeel = { onPage("lookfeel") }) }
+            "language" -> SettingsSubPage(topInset) { LanguageSettingsPage() }
             "styleblur" -> SettingsSubPage(topInset) { StyleBlurSettingsPage() }
             "lookfeel" -> SettingsSubPage(topInset) { LookFeelScreen(onOpenFont = { onPage("font") }) }
             "bluranim" -> SettingsSubPage(topInset) { BlurAnimationSettingsPage(onOpenAnimStyle = { onPage("animstyle") }) }
@@ -9320,7 +9321,7 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
         SettingsSearchEntry("appearance", "Community tab", "Appearance · Navigation bar me alag Community tab", "community tab navigation bar communities", Icons.Filled.Groups, CAT_APPEARANCE, highlight = "Community tab"),
         SettingsSearchEntry("appearance", "Navigation bar", "Appearance · Group, Community, Status, Settings tabs", "navigation bar navi tabs group community", Icons.Filled.Group, CAT_APPEARANCE, highlight = "Group tab"),
         SettingsSearchEntry("ai", "Human-like presence", "AI Assistant · Read, online + type, reply, offline", "human presence typing online ai reply", Icons.Filled.Bolt, Color(0xFF4DD0C4), highlight = "Human-like presence"),
-        SettingsSearchEntry("appearance", "Language", "Appearance · App language, left right button with preview", "language bhasha russian indonesian polish hindi arabic spanish", Icons.Filled.Language, Color(0xFF4DD07A)),
+        SettingsSearchEntry("language", "Language", "App language, left right button", "language bhasha russian indonesian polish hindi arabic spanish", Icons.Filled.Language, Color(0xFF4DD07A)),
         SettingsSearchEntry("appearance", "Appearance", "Theme, palette, font, long press, motion blur and swipe", "theme palette font colour color dark long press ios selection menu motion blur scroll swipe actions", Icons.Filled.Palette, CAT_APPEARANCE),
         SettingsSearchEntry("styleblur", "Style Blur", "Header, navigation and rounded box blur", "blur header navigation rounded box frost", Icons.Filled.BlurOn, CAT_APPEARANCE),
         SettingsSearchEntry("bluranim", "Blur Animation", "Blur motion settings", "blur animation motion", Icons.Filled.Animation, CAT_APPEARANCE),
@@ -9419,6 +9420,14 @@ private fun SettingsHome(
                     UiDivider()
                     SettingsHomeRow(Icons.Filled.Palette, CAT_APPEARANCE, Lang.t("Appearance"), Lang.t("Theme, palette and font")) { onOpen("appearance") }
                     UiDivider()
+                    // Language (Raju order 2026-12-22 raat): Appearance ke
+                    // theek niche alag setting row — selector bahar nahi,
+                    // tap karne par andar khulta hai.
+                    SettingsHomeRow(
+                        Icons.Filled.Language, Color(0xFF4DD07A), "language",
+                        Lang.languages.firstOrNull { it.first == Lang.code.value }?.second ?: "English",
+                    ) { onOpen("language") }
+                    UiDivider()
                     SettingsHomeRow(Icons.Filled.Sync, CAT_AI, Lang.t("Sync"), Lang.t("Drive backup of API keys & prompts")) { onOpen("sync") }
                     UiDivider()
                     SettingsHomeRow(Icons.Filled.Share, CAT_AUTOREPLY, Lang.t("Broadcast"), Lang.t("Send bulk messages via JSON with timer")) { onOpen("broadcast") }
@@ -9458,8 +9467,20 @@ private fun SettingsHomeRow(icon: androidx.compose.ui.graphics.vector.ImageVecto
 }
 
 /**
- * Language selector (Raju order 2026-12-22 raat): Settings home me
- * Appearance ke theek niche. Left/right gol button se bhasha badalti
+ * Language page (Raju order 2026-12-22 raat): Settings home me
+ * Appearance ke theek niche sirf "Language" row hai, selector
+ * bahar nahi dikhta — tap karne par ye page khulta hai, andar
+ * left/right button wala selector. Preview nahi, sirf language.
+ */
+@Composable
+private fun LanguageSettingsPage() {
+    SettingsGroup(Lang.t("language")) {
+        LanguageSelectorRow()
+    }
+}
+
+/**
+ * Language selector: left/right gol button se bhasha badalti
  * hai, beech wale pill me current bhasha apne naam me slide hoke
  * aati hai, pill par swipe bhi chalta hai, niche dots position
  * dikhate hain. Glass mode me button + pill real liquid glass.
@@ -12938,11 +12959,6 @@ private fun VoiceNoteStyleGrid() {
 @Composable
 private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -> Unit, onOpenIconStyle: () -> Unit, onOpenBlurAnim: () -> Unit, onOpenStyleBlur: () -> Unit, onOpenFont: () -> Unit, onOpenEmoji: () -> Unit, onOpenLookFeel: () -> Unit) {
     val ctx = LocalContext.current
-    // Language (Raju order 2026-12-22 raat): Appearance ke ANDAR,
-    // Settings home par nahi. Left/right button + preview niche.
-    SettingsGroup(Lang.t("language")) {
-        LanguageSelectorRow()
-    }
     // v271 (user): the old Accent Color page is gone — palettes on the
     // Look & feel page are the only accent now. Theme + palette live on
     // the Look & feel page (Orion-style cards); this row opens it.

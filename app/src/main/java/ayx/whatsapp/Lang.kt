@@ -10,7 +10,8 @@ import java.util.Locale
  * Spanish 16, Arabic 7, Indonesian 6, Polish 4, German 3, Persian 3,
  * Portuguese/French/Italian/Romanian/Chinese 2-2, Hindi/Bengali/
  * Turkish/Urdu bhi). Pehli baar device locale se khud choose hota
- * hai, Settings me Appearance ke niche left/right button se badal sakte hain.
+ * hai, Settings me Appearance ke niche Language row ke andar
+ * left/right button se badal sakte hain.
  * "WhatsAyX" naam kabhi translate nahi hota.
  * Har UI text Lang.t("English text") / Lang.f("... %s ...", arg) se
  * jata hai (Raju order 2026-12-22: har ek text, kuch missing nahi).
