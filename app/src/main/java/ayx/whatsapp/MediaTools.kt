@@ -42,7 +42,11 @@ object MediaTools {
      */
     fun sendThumbnail(ctx: Context, uri: Uri, type: String): Triple<String, Int, Int> {
         return runCatching {
-            val bmp: Bitmap? = when (type) {
+            // Type annotation mat lagao: Bitmap? likhne se elvis-return
+            // ke baad bhi bmp nullable mana jata tha aur bmp.width par
+            // compile fail hua (CI run #263). Bina annotation ke type
+            // Bitmap (non-null) banta hai.
+            val bmp = when (type) {
                 "image" -> decodeDisplayBitmap(ctx, uri, 320)
                 "video" -> {
                     val mmr = android.media.MediaMetadataRetriever()
