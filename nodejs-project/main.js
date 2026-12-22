@@ -188,6 +188,9 @@ let settings = {
   freezeJids: [],
   alwaysOnlineAll: true, // default sabko online dikhe; false = sirf alwaysOnlineJids ko
   alwaysOnlineJids: [],
+  hideDp: false,       // DP (profile photo) chhupana ON/OFF
+  hideDpAll: true,     // default sabse DP chhupe; false = sirf hideDpJids se
+  hideDpJids: [],
   aiPresenceFlow: false, // appear offline; for each AI reply: mark read → go online + typing → reply → go offline
   aiExcludeJids: [],   // chats where NO auto-reply / AI reply is sent ("reply nothing to this person")
   aiReplyVoice: false, // transcribe incoming voice notes (Groq Whisper) then AI-reply
@@ -2795,10 +2798,53 @@ function applyFreezePrivacy() {
     saveSettings()
   }).catch(e => log('audience privacy err', e && e.message))
 }
+let _dpPrivacyAt = 0
+function applyDpPrivacy() {
+  // Hide DP per-contact (owner 2026-12-22): WhatsApp privacy category
+  // 'profile' — value contact_blacklist + list = sirf selected logo ko
+  // DP nahi dikhti, baki sabko normal (official "My contacts except"
+  // wala hi protocol). Everyone = value 'none' (kisi ko nahi).
+  // OFF karne par purani privacy wapas: pehli baar apply se pehle asal
+  // value fetch karke save karte hain, taaki contacts-only wale ka DP
+  // galti se sabke liye na khul jaye.
+  if (!sock || status.connection !== 'open') return
+  const active = !!settings.hideDp
+  if (!active && !settings._dpPrivacySet) return
+  const now = Date.now()
+  if (now - _dpPrivacyAt < 5000) return
+  _dpPrivacyAt = now
+  const send = (value, jids) => {
+    const cat = { tag: 'category', attrs: { name: 'profile', value } }
+    if (jids && jids.length) cat.content = [{ tag: 'list', attrs: {}, content: jids.map(j => ({ tag: 'user', attrs: { jid: String(j) } })) }]
+    const node = { tag: 'iq', attrs: { type: 'set', xmlns: 'privacy', to: 's.whatsapp.net' },
+      content: [{ tag: 'privacy', attrs: {}, content: [cat] }] }
+    return sock.query(node, 10000)
+  }
+  const doApply = () => {
+    if (active) {
+      const subset = settings.hideDpAll === false && Array.isArray(settings.hideDpJids) && settings.hideDpJids.length
+      send(subset ? 'contact_blacklist' : 'none', subset ? settings.hideDpJids : null)
+        .then(() => { settings._dpPrivacySet = true; saveSettings() })
+        .catch(e => log('hide dp privacy err', e && e.message))
+    } else {
+      send(settings._dpPrivacyPrev || 'all', null)
+        .then(() => { settings._dpPrivacySet = false; saveSettings() })
+        .catch(e => log('hide dp restore err', e && e.message))
+    }
+  }
+  if (active && !settings._dpPrivacySet && !settings._dpPrivacyPrev && sock.fetchPrivacySettings) {
+    sock.fetchPrivacySettings(true).then(ps => {
+      const prev = ps && ps.profile
+      if (prev && prev !== 'contact_blacklist' && prev !== 'none') { settings._dpPrivacyPrev = prev; saveSettings() }
+      doApply()
+    }).catch(() => doApply())
+  } else doApply()
+}
 function applyPresence() {
   if (presenceTimer) { clearInterval(presenceTimer); presenceTimer = null }
   if (!sock || status.connection !== 'open') return
   applyFreezePrivacy()
+  applyDpPrivacy()
   if (settings.stayOffline && settings.freezeAll !== false) {
     // Never broadcast "online" — keeps the account appearing offline (freeze last seen).
     const tick = () => { try { sock.sendPresenceUpdate('unavailable') } catch (_) {} }
@@ -6885,6 +6931,10 @@ app.post('/settings', (req, res) => {
   if (Array.isArray(b.freezeJids)) settings.freezeJids = b.freezeJids.map(x => String(x)).filter(Boolean)
   if (typeof b.alwaysOnlineAll === 'boolean') settings.alwaysOnlineAll = b.alwaysOnlineAll
   if (Array.isArray(b.alwaysOnlineJids)) settings.alwaysOnlineJids = b.alwaysOnlineJids.map(x => String(x)).filter(Boolean)
+  if (typeof b.hideDp === 'boolean') settings.hideDp = b.hideDp
+  if (typeof b.hideDpAll === 'boolean') settings.hideDpAll = b.hideDpAll
+  if (Array.isArray(b.hideDpJids)) settings.hideDpJids = b.hideDpJids.map(x => String(x)).filter(Boolean)
+  _dpPrivacyAt = 0 // DP audience change turant apply ho
   _freezePrivacyAt = 0 // audience change turant apply ho, 5s throttle na roke
   const prevStayOffline = settings.stayOffline
   if (typeof b.stayOffline === 'boolean') settings.stayOffline = b.stayOffline

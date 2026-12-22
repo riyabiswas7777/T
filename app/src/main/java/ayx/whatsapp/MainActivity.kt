@@ -10771,12 +10771,14 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
     var draftFreeze by rememberSaveable { mutableStateOf(false) }
     var draftHideStatus by rememberSaveable { mutableStateOf(false) }
     var draftOneTick by rememberSaveable { mutableStateOf(false) }
+    var draftHideDp by rememberSaveable { mutableStateOf(false) }
     var saveGateFeature by rememberSaveable { mutableStateOf("") }
     var saveGateRequest by rememberSaveable { mutableStateOf(0) }
     LaunchedEffect(settings.alwaysOnline) { if (settings.alwaysOnline) draftAlwaysOnline = false }
     LaunchedEffect(settings.stayOffline) { if (settings.stayOffline) draftFreeze = false }
     LaunchedEffect(settings.hideStatusRead) { if (settings.hideStatusRead) draftHideStatus = false }
     LaunchedEffect(settings.oneTickMode) { if (settings.oneTickMode) draftOneTick = false }
+    LaunchedEffect(settings.hideDp) { if (settings.hideDp) draftHideDp = false }
     // Prefetch gate config/cooldown on settings open so the Save tap
     // decision needs no network (cooldown/OFF = direct save).
     LaunchedEffect(Unit) { launch(Dispatchers.IO) { runCatching { AyxSync.prefetchAudienceAdGate(ctx) } } }
@@ -10885,6 +10887,41 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             )
         }
         if (draftHideStatus && !settings.hideStatusRead) PendingSettingSaveButton { saveGateFeature = "hide_status"; saveGateRequest++ }
+        // Hide profile picture (DP) per-contact: WhatsApp privacy
+        // 'profile' blacklist — selected logo ko DP nahi dikhti,
+        // baki sabko normal. Everyone = kisi ko nahi.
+        SettingRow(Icons.Filled.Person, Color(0xFFFFB74D), "Hide profile picture", "Choose who cannot see your profile picture (DP) \u2014 everyone else sees it as normal", settings.hideDp || draftHideDp) {
+            if (it) draftHideDp = true
+            else if (draftHideDp && !settings.hideDp) draftHideDp = false
+            else onToggle(JSONObject().put("hideDp", false))
+        }
+        if (settings.hideDp || draftHideDp) {
+            var showHideDpFor by remember { mutableStateOf(false) }
+            ActionRow(Icons.Filled.Person, Color(0xFFFFB74D), if (settings.hideDpAll) "Hide DP from everyone" else "Hide DP from ${settings.hideDpJids.size} selected", null) { showHideDpFor = true }
+            if (showHideDpFor) AudiencePickerDialog(
+                title = "Hide DP from",
+                settingName = "Hide profile picture",
+                accentColor = AYX_RED,
+                allLabel = "Everyone",
+                guideKey = "hide_dp",
+                feature = "hide_dp",
+                guideIcon = Icons.Filled.Person,
+                guideColor = Color(0xFFFFB74D),
+                guideLines = listOf(
+                    "Select the people who will not see your profile picture (DP).",
+                    "If you don't select anyone, Everyone stays ON \u2014 nobody will see your DP. People you don't select will see your DP as normal.",
+                    "Search and select \u2014 that's it. Keep Hide profile picture ON for this to work.",
+                ),
+                initialAll = settings.hideDpAll,
+                initialJids = settings.hideDpJids,
+                onDismiss = { showHideDpFor = false },
+                onSave = { all, jids ->
+                    showHideDpFor = false
+                    onToggle(JSONObject().put("hideDp", true).put("hideDpAll", all).put("hideDpJids", org.json.JSONArray(jids)))
+                },
+            )
+        }
+        if (draftHideDp && !settings.hideDp) PendingSettingSaveButton { saveGateFeature = "hide_dp"; saveGateRequest++ }
         // Single tick mode: gateway stops every delivered/read receipt (even
         // after opening/replying); my own outgoing ticks stay normal.
         LaunchedEffect(settings.oneTickMode) { ChatStyle.setOneTickMode(settings.oneTickMode) }
@@ -10941,12 +10978,14 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
                 "always_online" -> "Always online for"
                 "freeze" -> "Freeze for"
                 "hide_status" -> "Hide status for"
+                "hide_dp" -> "Hide DP from"
                 else -> "Single tick for"
             },
             settingName = when (saveGateFeature) {
                 "always_online" -> "Always online"
                 "freeze" -> "Freeze last seen"
                 "hide_status" -> "Hide status view"
+                "hide_dp" -> "Hide profile picture"
                 else -> "Single tick"
             },
             accentColor = AYX_RED,
@@ -10958,6 +10997,7 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
                     "always_online" -> onToggle(JSONObject().put("alwaysOnline", true).put("alwaysOnlineAll", settings.alwaysOnlineAll).put("alwaysOnlineJids", org.json.JSONArray(settings.alwaysOnlineJids)))
                     "freeze" -> onToggle(JSONObject().put("stayOffline", true).put("freezeAll", settings.freezeAll).put("freezeJids", org.json.JSONArray(settings.freezeJids)))
                     "hide_status" -> onToggle(JSONObject().put("hideStatusRead", true).put("hideStatusAll", settings.hideStatusAll).put("hideStatusJids", org.json.JSONArray(settings.hideStatusJids)))
+                    "hide_dp" -> onToggle(JSONObject().put("hideDp", true).put("hideDpAll", settings.hideDpAll).put("hideDpJids", org.json.JSONArray(settings.hideDpJids)))
                     else -> onToggle(JSONObject().put("oneTickMode", true).put("oneTickAll", settings.oneTickAll).put("oneTickJids", org.json.JSONArray(settings.oneTickJids)))
                 }
                 saveGateFeature = ""
