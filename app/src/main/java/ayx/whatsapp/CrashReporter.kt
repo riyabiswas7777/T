@@ -34,6 +34,15 @@ object CrashReporter {
         val appCtx = ctx.applicationContext
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            // Glass ON tha aur crash hua: setting clear + blur
+            // default, taaki agli baar crash-loop na bane aur
+            // clear-setting message dikhe (user order 2026-12-22).
+            runCatching {
+                val navi = appCtx.getSharedPreferences("ayxnavi", Context.MODE_PRIVATE)
+                if (navi.getBoolean("liquidGlassNav", false)) {
+                    AyxNaviSettings.clearGlassAfterCrash(appCtx)
+                }
+            }
             runCatching { writeReport(appCtx, thread, error) }
             previous?.uncaughtException(thread, error)
         }

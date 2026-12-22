@@ -130,8 +130,12 @@ fun ayxNavigationBlurRadiusDp(): Dp = 0.dp // navigation blur removed
 fun ayxRoundedBoxBlurRadiusDp(): Dp = ayxHardBlurRadiusDp(ChatStyle.roundedBoxBlurDp.value)
 
 /** C. Full-width header background radius (independent). */
-fun ayxHeaderBackgroundBlurRadiusDp(): Dp =
-    ayxHardBlurRadiusDp(ChatStyle.headerBackgroundBlurDp.value)
+fun ayxHeaderBackgroundBlurRadiusDp(): Dp {
+    // Glass mode me header blur sirf 10dp fix — slider value zyada
+    // ho tab bhi isse upar nahi jayega (user order 2026-12-22).
+    val v = ChatStyle.headerBackgroundBlurDp.value
+    return ayxHardBlurRadiusDp(if (AyxNaviSettings.liquidGlass.value) minOf(v, 10) else v)
+}
 
 /** Legacy alias: header background strength. */
 fun ayxHeaderBlurRadiusDp(): Dp = ayxHeaderBackgroundBlurRadiusDp()
@@ -189,6 +193,11 @@ object AyxNaviSettings {
     // 2026-12-21): default OFF, ON par sirf navigation bar + search
     // button liquid glass style me. OFF = purana wala nav, koi change nahi.
     val liquidGlass = mutableStateOf(false)
+    // Glass sirf Android 12+ (API 31, RenderEffect) par. Usse niche
+    // setting allow hi nahi — chip disabled + wajah dikhegi.
+    fun glassSupported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    // Crash ke baad glass clear hua ho to agli baar message dikhao.
+    val glassResetNotice = mutableStateOf(false)
 
     /** Navigation tabs order: Home, [Group], [Community], Status, Settings. */
     fun tabs(): List<String> = buildList {
@@ -216,7 +225,50 @@ object AyxNaviSettings {
         scrollMotion.value = prefs!!.getBoolean("scrollMotion", true)
         showGroupTab.value = prefs!!.getBoolean("showGroupTab", false)
         showCommunityTab.value = prefs!!.getBoolean("showCommunityTab", false)
-        liquidGlass.value = prefs!!.getBoolean("liquidGlassNav", false)
+        liquidGlass.value = glassSupported() && prefs!!.getBoolean("liquidGlassNav", false)
+        if (!glassSupported() && prefs!!.getBoolean("liquidGlassNav", false)) {
+            prefs!!.edit().putBoolean("liquidGlassNav", false).apply()
+        }
+        // Crash-loop guard: pichli baar glass ON tha aur app bina
+        // background gaye band ho gaya (crash) to setting clear +
+        // blur default, taaki dobara khulne par crash loop na bane.
+        if (liquidGlass.value && prefs!!.getBoolean("glassArmed", false)) {
+            clearGlassAfterCrash(ctx)
+            liquidGlass.value = false
+            glassResetNotice.value = true
+            prefs!!.edit().putBoolean("glassResetNotice", false).apply()
+        } else if (prefs!!.getBoolean("glassResetNotice", false)) {
+            glassResetNotice.value = true
+            prefs!!.edit().putBoolean("glassResetNotice", false).apply()
+        }
+        if (liquidGlass.value) prefs!!.edit().putBoolean("glassArmed", true).apply()
+    }
+
+    /** App background gaya = crash nahi hua, guard disarm. */
+    fun onAppBackground() {
+        prefs?.edit()?.putBoolean("glassArmed", false)?.apply()
+    }
+
+    /**
+     * Crash par glass setting clear + blur default (synchronous
+     * commit, process marne se pehle likha jaye). CrashReporter
+     * handler aur upar wala armed guard dono yahi bulate hain.
+     */
+    fun clearGlassAfterCrash(ctx: Context) {
+        runCatching {
+            ctx.getSharedPreferences("ayxnavi", Context.MODE_PRIVATE).edit()
+                .putBoolean("liquidGlassNav", false)
+                .putBoolean("glassArmed", false)
+                .putBoolean("glassResetNotice", true)
+                .commit()
+            ctx.getSharedPreferences("chatstyle", Context.MODE_PRIVATE).edit()
+                .putInt("roundedBoxBlurDp", 32)
+                .putInt("headerBackgroundBlurDp", 32)
+                .commit()
+        }
+        liquidGlass.value = false
+        ChatStyle.roundedBoxBlurDp.value = 32
+        ChatStyle.headerBackgroundBlurDp.value = 32
     }
 
     fun setStyle(s: String) {
@@ -238,8 +290,11 @@ object AyxNaviSettings {
     }
 
     fun setLiquidGlass(on: Boolean) {
-        liquidGlass.value = on
-        prefs?.edit()?.putBoolean("liquidGlassNav", on)?.apply()
+        // Support nahi hai to ON allow hi nahi.
+        val v = on && glassSupported()
+        liquidGlass.value = v
+        prefs?.edit()?.putBoolean("liquidGlassNav", v)
+            ?.putBoolean("glassArmed", v)?.apply()
     }
 
     fun setScrollMotion(on: Boolean) {
@@ -569,15 +624,10 @@ half4 main(float2 p) {
     // Adaptive luminance: bright backdrop halka dim (text padhne
     // layak), dark backdrop halka lift — clear material jaisa.
     float dim = smoothstep(0.55, 1.0, gray) * 0.16;
-    float lift = (1.0 - smoothstep(0.0, 0.35, gray)) * 0.05;
-    g.rgb = g.rgb * (1.0 - dim) + half3(lift);
-    // Two-lobe rim specular: upar tez, niche halki, kinare par hi.
-    float rimBand = 1.0 - smoothstep(0.0, bevel * 0.45, depth);
-    float topLobe = pow(clamp(-n.y, 0.0, 1.0), 2.0);
-    float botLobe = pow(clamp(n.y, 0.0, 1.0), 3.0) * 0.35;
-    float sideLobe = pow(abs(n.x), 3.0) * 0.18;
-    float spec = rimBand * (topLobe * 0.20 + botLobe * 0.12 + sideLobe) * min(k * 2.2, 1.0);
-    g.rgb += half3(spec);
+    g.rgb = g.rgb * (1.0 - dim);
+    // NO specular / light glow (user order 2026-12-22: glass on
+    // par glow light nahi, only real glass). Sirf refraction +
+    // dispersion + blur hi glass hai.
     return g;
 }
 """
@@ -592,7 +642,7 @@ fun Modifier.ayxLiquidGlassBackdrop(
     state: AyxChromeBackdropState?,
     cornerRadiusDp: Dp,
     refractionK: () -> Float = { 0.35f },
-    blurRadiusDp: Float = 14f,
+    blurRadiusDp: Float = 10f,
     // Clear material (Header Background Blur Off): blur bilkul
     // nahi, sirf SDF refraction/dispersion sharp backdrop par —
     // header transparent glass dikhega, solid black nahi.
@@ -646,7 +696,9 @@ fun Modifier.ayxLiquidGlassBackdrop(
             // Plugin: GLASS_BLUR_RADIUS 14 + downscaled record.
             // Style Blur slider liquid mode me bhi kaam kare: caller
             // Rounded Box value pass karta hai, 0 = plugin default 14.
-            val blurDp = if (clearGlass) 0f else if (blurRadiusDp > 0f) blurRadiusDp else 14f
+            // Glass blur 10dp se upar kabhi nahi (header fix 10dp,
+            // baki buttons bhi yahi cap — GPU load/crash kam).
+            val blurDp = if (clearGlass) 0f else if (blurRadiusDp > 0f) minOf(blurRadiusDp, 10f) else 10f
             val recScale = if (clearGlass) 1f else ayxBlurRecordScale(blurDp)
             val margin = if (clearGlass) 16.dp.toPx() else blurDp.dp.toPx()
             val recW = ((w + margin * 2f) * recScale).toInt().coerceAtLeast(1)
@@ -725,18 +777,19 @@ fun Modifier.ayxLiquidGlassBackdrop(
 
 /** Plugin panel rim: 1dp stroke, vertical gradient white stops. */
 fun ayxLiquidGlassRim(): Brush = Brush.verticalGradient(
-    0f to Color.White.copy(alpha = 0.75f),
-    0.25f to Color.White.copy(alpha = 0.22f),
-    0.7f to Color.White.copy(alpha = 0.10f),
-    1f to Color.White.copy(alpha = 0.40f),
+    // Halka kinara hi, tez safed glow nahi (user order).
+    0f to Color.White.copy(alpha = 0.28f),
+    0.25f to Color.White.copy(alpha = 0.10f),
+    0.7f to Color.White.copy(alpha = 0.05f),
+    1f to Color.White.copy(alpha = 0.14f),
 )
 
 /** Liquid glass specular sheen: upar tez safed chamak, beech saaf, niche halki. */
 fun ayxLiquidGlassSheen(): Brush = Brush.verticalGradient(
-    0f to Color.White.copy(alpha = 0.20f),
-    0.35f to Color.White.copy(alpha = 0.04f),
-    0.75f to Color.Transparent,
-    1f to Color.White.copy(alpha = 0.08f),
+    // Sheen/glow poora hataya — only real glass (user order
+    // 2026-12-22). Function callers ke liye rakha hai.
+    0f to Color.Transparent,
+    1f to Color.Transparent,
 )
 
 /**
@@ -777,7 +830,7 @@ fun Modifier.ayxGlass(
         val liquidBlurDp = when {
             blurOverrideDp != null -> blurOverrideDp.toFloat()
             pillBlurOn -> roundedDp.toFloat()
-            !headerGate -> 14f
+            !headerGate -> 10f
             else -> 0f
         }
         // Header Blur Off = CLEAR glass: blur band, lekin solid
@@ -795,7 +848,7 @@ fun Modifier.ayxGlass(
                 MaterialTheme.colorScheme.surfaceContainerHigh.copy(
                     alpha = when {
                         !clearGlass && backdrop != null -> 0.08f
-                        !clearGlass -> 0.82f
+                        !clearGlass -> 0.42f
                         backdrop != null -> 0.14f
                         else -> 0.30f
                     },
@@ -875,14 +928,26 @@ fun AyxGlassPill(modifier: Modifier = Modifier, transparent: Boolean = false, ho
 
 /** Dark-canvas glass look used on full-bleed dark media screens (Status Editor / Viewer / Trimmer). */
 @Composable
-fun Modifier.ayxDarkGlass(shape: Shape): Modifier {
+fun Modifier.ayxDarkGlass(shape: Shape, statusState: StatusBackdropState? = null): Modifier {
     val liquid = AyxNaviSettings.liquidGlass.value
-    val a = if (liquid) 0.30f else maxOf(ChatStyle.headerAlpha(), 0.62f)
+    val backdrop = LocalAyxChromeBackdrop.current
+    // Glass ON par asal backdrop blur+refraction, sirf dark tint
+    // nahi — pehle status header kaala solid lagta tha kyunki
+    // backdrop sample hi nahi hota tha (user screenshot).
+    val a = if (liquid) (if (backdrop != null) 0.10f else 0.22f)
+        else maxOf(ChatStyle.headerAlpha(), 0.62f)
     val tint = Color(0xFF1A1E24).copy(alpha = a)
-    return this
+    // Status viewer me media backdrop hi asal glass hai.
+    val withStatus = if (liquid && statusState != null)
+        this.ayxStatusLiquidGlass(statusState, shape) else this
+    return withStatus
         .clip(shape)
+        .then(
+            if (liquid && statusState == null && backdrop != null)
+                Modifier.ayxLiquidGlassBackdrop(backdrop, 24.dp)
+            else Modifier
+        )
         .background(tint)
-        .then(if (liquid) Modifier.background(ayxLiquidGlassSheen()) else Modifier)
         .border(
             BorderStroke(
                 1.dp,
@@ -902,6 +967,7 @@ fun AyxDarkGlassCircle(
     modifier: Modifier = Modifier,
     size: Dp = 42.dp,
     enabled: Boolean = true,
+    statusState: StatusBackdropState? = null,
     content: @Composable () -> Unit,
 ) {
     val src = remember { MutableInteractionSource() }
@@ -909,7 +975,7 @@ fun AyxDarkGlassCircle(
         modifier
             .ayxPress(src, pressedScale = 0.93f)
             .size(size)
-            .ayxDarkGlass(CircleShape)
+            .ayxDarkGlass(CircleShape, statusState)
             .clickable(interactionSource = src, indication = null, enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { content() }
@@ -947,9 +1013,9 @@ fun Modifier.ayxLiquidGlassButton(shape: Shape, tint: Color? = null): Modifier {
     val base = tint ?: MaterialTheme.colorScheme.surfaceContainerHigh
     val alpha = when {
         tint != null && backdrop != null -> 0.45f
-        tint != null -> 0.78f
+        tint != null -> 0.60f
         backdrop != null -> 0.10f
-        else -> 0.82f
+        else -> 0.42f
     }
     return this
         .clip(shape)
@@ -1538,9 +1604,9 @@ fun AyxFloatingNaviBar(
                                 // Lens safed-halka gol: pehle white 0.10 tha,
                                 // kaale bg par selected tab dikhta hi nahi tha.
                                 if (liquidGlass) Brush.verticalGradient(
-                                    0f to Color.White.copy(alpha = 0.26f),
-                                    0.5f to Color.White.copy(alpha = 0.16f),
-                                    1f to Color.White.copy(alpha = 0.20f),
+                                    0f to Color.White.copy(alpha = 0.18f),
+                                    0.5f to Color.White.copy(alpha = 0.12f),
+                                    1f to Color.White.copy(alpha = 0.14f),
                                 ) else Brush.verticalGradient(
                                     listOf(selC.copy(alpha = 0.18f), selC.copy(alpha = 0.18f))
                                 )
@@ -1551,8 +1617,8 @@ fun AyxFloatingNaviBar(
                                     if (liquidGlass) Brush.verticalGradient(
                                         // Plugin lens ring stops:
                                         // 0x90/0x20/0x00/0x00/0x18 white
-                                        0f to Color.White.copy(alpha = 0.85f),
-                                        0.2f to Color.White.copy(alpha = 0.28f),
+                                        0f to Color.White.copy(alpha = 0.32f),
+                                        0.2f to Color.White.copy(alpha = 0.14f),
                                         0.45f to Color.Transparent,
                                         0.8f to Color.Transparent,
                                         1f to Color.White.copy(alpha = 0.30f),
@@ -1811,7 +1877,7 @@ fun Modifier.ayxStatusLiquidGlass(
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 src != null && state.ready > 0f && w > 1f && h > 1f
             ) {
-                val blurDp = 14f
+                val blurDp = 10f
                 val recScale = ayxBlurRecordScale(blurDp)
                 val margin = blurDp.dp.toPx()
                 val recW = ((w + margin * 2f) * recScale).toInt().coerceAtLeast(1)
@@ -1889,7 +1955,7 @@ object AyxToast {
 }
 
 @Composable
-fun AyxGlassToastHost() {
+fun AyxGlassToastHost(modifier: Modifier = Modifier) {
     val msg = AyxToast.message
     val seq = AyxToast.seq
     LaunchedEffect(seq) {
@@ -1898,12 +1964,23 @@ fun AyxGlassToastHost() {
             if (AyxToast.seq == seq) AyxToast.message = null
         }
     }
+    // Crash ke baad glass clear hua ho to ek baar message.
+    LaunchedEffect(AyxNaviSettings.glassResetNotice.value) {
+        if (AyxNaviSettings.glassResetNotice.value) {
+            AyxToast.message = "Glass setting clear ho gayi, sab default ho gaya"
+            AyxToast.long = true
+            AyxToast.seq++
+            AyxNaviSettings.glassResetNotice.value = false
+        }
+    }
+    // Sirf niche wali patti — poori screen wala Box chat tap/open
+    // ke upar nahi aayega.
     Box(
-        Modifier.fillMaxSize().navigationBarsPadding().padding(bottom = 104.dp),
+        modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 104.dp),
         contentAlignment = Alignment.BottomCenter,
     ) {
         AnimatedVisibility(
-            visible = msg != null && AyxNaviSettings.liquidGlass.value,
+            visible = msg != null,
             enter = fadeIn() + slideInVertically { it / 2 },
             exit = fadeOut() + slideOutVertically { it / 2 },
         ) {

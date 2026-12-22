@@ -713,6 +713,8 @@ open class MainActivity : FragmentActivity() {
     }
 
     override fun onStop() {
+        // Background gaya = crash nahi, glass crash-guard disarm.
+        AyxNaviSettings.onAppBackground()
         if (startupReady && ProtectionStore.enabled(this)) {
             locked = true
             lockGeneration++
@@ -944,7 +946,7 @@ open class MainActivity : FragmentActivity() {
                     // the tap point on theme / palette changes.
                     AyxThemeRevealOverlay()
                     // Glass mode me saare toast glass pill me.
-                    AyxGlassToastHost()
+                    AyxGlassToastHost(Modifier.align(Alignment.BottomCenter))
                     // v147: the update dialog wins over the crash dialog —
                     // a forced update locks the app until it is installed.
                     val upd = pendingUpdateInfo.value
@@ -2226,7 +2228,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     val dpCache = remember(ChatPhotos.generation) { mutableStateMapOf<String, ImageBitmap?>() }
     val previewCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
 
-    fun notify(s: String) { toast = s }
+    fun notify(s: String) {
+        // Glass ON par notify wala toast bhi glass pill me —
+        // pehle "Liked status" safed system-jaisa pill aata tha
+        // kyunki ye AyxToast se jaata hi nahi tha (user screenshot).
+        if (AyxNaviSettings.liquidGlass.value) {
+            AyxToast.show(ctx, s, android.widget.Toast.LENGTH_SHORT)
+        } else toast = s
+    }
     // v202: open the swipeable media viewer on message m — the list is EVERY
     // photo+video message of this chat (sent + received, oldest first); the
     // pager starts on the tapped message. Per-page loading (full-res with
@@ -4920,7 +4929,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             backdropState = if (!introVisible) homeBackdrop else null,
                             backdropCaptureEnabled = !introVisible &&
                                 (ChatStyle.headerBackgroundBlurDp.value > 0 ||
-                                    ChatStyle.roundedBoxBlurDp.value > 0),
+                                    ChatStyle.roundedBoxBlurDp.value > 0 ||
+                                    AyxNaviSettings.liquidGlass.value),
                             backdropBackground = MaterialTheme.colorScheme.background,
                             // While settings search covers this page,
                             // the search screen records into the shared
@@ -5169,7 +5179,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         backdropState = if (!introVisible) homeBackdrop else null,
                         backdropCaptureEnabled = !introVisible &&
                             (ChatStyle.headerBackgroundBlurDp.value > 0 ||
-                                ChatStyle.roundedBoxBlurDp.value > 0),
+                                ChatStyle.roundedBoxBlurDp.value > 0 ||
+                                AyxNaviSettings.liquidGlass.value),
                         backdropBackground = MaterialTheme.colorScheme.background,
                     ),
                 ) {
@@ -9928,7 +9939,7 @@ private fun ContactPickerLayout(
                 topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
                 topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
                 backdropState = backdrop, backdropBackground = background,
-                backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 || ChatStyle.roundedBoxBlurDp.value > 0,
+                backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 || ChatStyle.roundedBoxBlurDp.value > 0 || AyxNaviSettings.liquidGlass.value,
             ),
         ) {
             LazyColumn(
@@ -12798,10 +12809,20 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
                     onClick = { AyxNaviSettings.setLiquidGlass(false) },
                     label = { Text("Normal") },
                 )
+                // Android 12 se niche Glass allow hi nahi.
                 FilterChip(
                     selected = AyxNaviSettings.liquidGlass.value,
                     onClick = { AyxNaviSettings.setLiquidGlass(true) },
+                    enabled = AyxNaviSettings.glassSupported(),
                     label = { Text("Glass") },
+                )
+            }
+            if (!AyxNaviSettings.glassSupported()) {
+                Text(
+                    "Glass needs Android 12 or newer on this phone.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp),
                 )
             }
         }
@@ -12993,9 +13014,14 @@ private fun StyleBlurSettingsPage() {
         StyleBlurHeaderPreview(homeHeaderState, chat = false)
         Spacer(Modifier.height(10.dp))
         StyleBlurHeaderPreview(chatHeaderState, chat = true)
+        // Glass mode me header blur sirf 10dp tak — slider bhi
+        // wahi rukega, upar nahi jayega (user order).
         StyleBlurStrengthSlider(
-            value = ChatStyle.headerBackgroundBlurDp.value,
+            value = if (AyxNaviSettings.liquidGlass.value)
+                minOf(ChatStyle.headerBackgroundBlurDp.value, 10)
+            else ChatStyle.headerBackgroundBlurDp.value,
             onSelect = { ChatStyle.setHeaderBackgroundBlurDp(it) },
+            maxDp = if (AyxNaviSettings.liquidGlass.value) 10 else 50,
         )
     }
 
@@ -13010,7 +13036,8 @@ private fun StyleBlurSettingsPage() {
 
 /** Value label + strength slider (Off, 5..50dp) for one setting. */
 @Composable
-private fun StyleBlurStrengthSlider(value: Int, onSelect: (Int) -> Unit) {
+private fun StyleBlurStrengthSlider(value: Int, onSelect: (Int) -> Unit, maxDp: Int = 50) {
+    val steps = ChatStyle.styleBlurSteps.filter { it <= maxDp }
     Text(
         if (value <= 0) "Off" else "${value}dp",
         style = MaterialTheme.typography.titleMedium,
@@ -13020,20 +13047,20 @@ private fun StyleBlurStrengthSlider(value: Int, onSelect: (Int) -> Unit) {
     )
     // Slider over the strength steps — dragging it updates the
     // value (and preview) live.
-    val stepIndex = ChatStyle.styleBlurSteps.indexOf(value).coerceAtLeast(0)
+    val stepIndex = steps.indexOf(value).coerceAtLeast(0)
     Slider(
         value = stepIndex.toFloat(),
         onValueChange = { idx ->
-            ChatStyle.styleBlurSteps.getOrNull(kotlin.math.round(idx).toInt().coerceIn(0, ChatStyle.styleBlurSteps.lastIndex))
+            steps.getOrNull(kotlin.math.round(idx).toInt().coerceIn(0, steps.lastIndex))
                 ?.let { onSelect(it) }
         },
-        valueRange = 0f..ChatStyle.styleBlurSteps.lastIndex.toFloat(),
-        steps = ChatStyle.styleBlurSteps.size - 2,
+        valueRange = 0f..steps.lastIndex.toFloat(),
+        steps = (steps.size - 2).coerceAtLeast(0),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
     )
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
         Text("Off", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-        Text("50dp", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text("${maxDp}dp", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -13259,7 +13286,8 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
                 // Header preview isolate: capture/blur sirf header
                 // setting se — Off ho to pill solid, rounded wala
                 // blur yahan show nahi hoga (user bug).
-                backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
+                backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                    AyxNaviSettings.liquidGlass.value,
                 backdropBackground = bg,
             ),
         ) {
@@ -19846,7 +19874,7 @@ private fun StatusUserPage(
                 val vctx = LocalContext.current
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (AyxHeaderSettings.floating.value) {
-                        AyxDarkGlassCircle(onClick = onClose, size = 38.dp) {
+                        AyxDarkGlassCircle(onClick = onClose, size = 38.dp, statusState = statusBackdrop) {
                             AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = Color.White, modifier = Modifier.size(19.dp))
                         }
                         Spacer(Modifier.width(8.dp))
@@ -19854,7 +19882,7 @@ private fun StatusUserPage(
                             Modifier
                                 .weight(1f)
                                 .height(42.dp)
-                                .ayxDarkGlass(RoundedCornerShape(24.dp))
+                                .ayxDarkGlass(RoundedCornerShape(24.dp), statusBackdrop)
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = chatTapEnabled, onClick = openViewerChat)
                                 .padding(horizontal = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -19886,7 +19914,7 @@ private fun StatusUserPage(
                         }
                         Spacer(Modifier.width(8.dp))
                         if (st.mediaType == "video") {
-                            AyxDarkGlassCircle(onClick = { muted = !muted }, size = 38.dp) {
+                            AyxDarkGlassCircle(onClick = { muted = !muted }, size = 38.dp, statusState = statusBackdrop) {
                                 AyxIcon(if (muted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, "mute", tint = Color.White, modifier = Modifier.size(19.dp))
                             }
                             Spacer(Modifier.width(8.dp))
@@ -19926,7 +19954,7 @@ private fun StatusUserPage(
                     }
                     Box {
                         if (AyxHeaderSettings.floating.value) {
-                            AyxDarkGlassCircle(onClick = { viewerMenu = true }, size = 38.dp) {
+                            AyxDarkGlassCircle(onClick = { viewerMenu = true }, size = 38.dp, statusState = statusBackdrop) {
                                 AyxIcon(Icons.Filled.MoreVert, "menu", tint = Color.White, modifier = Modifier.size(19.dp))
                             }
                         } else {
