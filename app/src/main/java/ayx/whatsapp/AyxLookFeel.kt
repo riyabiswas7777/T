@@ -428,7 +428,7 @@ object SpaceGroteskFont {
             Handler(Looper.getMainLooper()).post {
                 state.value = if (done) "ready" else "failed"
                 if (!done) {
-                    AyxToast.show(ctx, "Space Grotesk download failed — system font kept", Toast.LENGTH_SHORT)
+                    AyxToast.show(ctx, Lang.t("Space Grotesk download failed — system font kept"), Toast.LENGTH_SHORT)
                 }
                 onDone?.invoke(done)
             }

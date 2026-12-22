@@ -644,7 +644,7 @@ open class MainActivity : FragmentActivity() {
                     // Record it distinctly instead: a tagged log line with
                     // the HTTP code and the backend's own error code, plus
                     // a persisted last-error in the install store.
-                    val errMsg = "HTTP " + code + if (errCode != null) " (" + errCode + ")" else ""
+                    val errMsg = Lang.t("HTTP ") + code + if (errCode != null) " (" + errCode + ")" else ""
                     android.util.Log.w("AyxInstall", "Register rejected: $errMsg")
                     runCatching {
                         prefs.edit().putString("ayx_install_last_error",
@@ -1059,12 +1059,12 @@ private fun CrashReportDialog(report: String, onDone: () -> Unit) {
         onDismissRequest = onDone,
         containerColor = dialogBg(),
         shape = uiShapeFor(24),
-        title = { Text("App crashed") },
+        title = { Text(Lang.t("App crashed")) },
         text = {
             Text(
-                "WhatsAyX crashed the last time it ran. Please send the crash report so the " +
-                    "problem can be found and fixed. It includes where the app crashed, your " +
-                    "device model and Android version."
+                Lang.t("WhatsAyX crashed the last time it ran. Please send the crash report so the ") +
+                    Lang.t("problem can be found and fixed. It includes where the app crashed, your ") +
+                    Lang.t("device model and Android version.")
             )
         },
         confirmButton = {
@@ -1092,15 +1092,15 @@ private fun CrashReportDialog(report: String, onDone: () -> Unit) {
                     }
                     val canSend = runCatching { intent.resolveActivity(ctx.packageManager) != null }.getOrDefault(false)
                     if (!canSend) {
-                        AyxToast.show(ctx, "No mail app found — open a mail app to send the report", Toast.LENGTH_LONG)
+                        AyxToast.show(ctx, Lang.t("No mail app found — open a mail app to send the report"), Toast.LENGTH_LONG)
                     } else {
                         runCatching { ctx.startActivity(Intent.createChooser(intent, "Send crash report")) }
                         onDone()
                     }
                 }
-            }) { Text("Send crash report") }
+            }) { Text(Lang.t("Send crash report")) }
         },
-        dismissButton = { TextButton(onClick = onDone) { Text("Not now") } },
+        dismissButton = { TextButton(onClick = onDone) { Text(Lang.t("Not now")) } },
     )
 }
 
@@ -1193,18 +1193,18 @@ private fun AyxUpdateDialog(info: AyxUpdate.Info, onLater: () -> Unit) {
                         }
                     }
                     Spacer(Modifier.height(18.dp))
-                    Text("Update available", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = scheme.onSurface, textAlign = TextAlign.Center)
+                    Text(Lang.t("Update available"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = scheme.onSurface, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(6.dp))
-                    Text("WhatsAyX ${info.versionName} is ready to download.", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                    Text(Lang.f("WhatsAyX %s is ready to download.", info.versionName), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(10.dp))
                     Surface(shape = RoundedCornerShape(50), color = scheme.primaryContainer) {
-                        Text("v${info.versionName}", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = scheme.onPrimaryContainer, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
+                        Text(Lang.f("v%s", info.versionName), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = scheme.onPrimaryContainer, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
                     }
                     if (info.changelog.isNotBlank()) {
                         Spacer(Modifier.height(18.dp))
                         Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = scheme.surfaceVariant.copy(alpha = 0.55f)) {
                             Column(Modifier.padding(16.dp)) {
-                                Text("What's new", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = scheme.primary)
+                                Text(Lang.t("What's new"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = scheme.primary)
                                 Spacer(Modifier.height(5.dp))
                                 Text(info.changelog, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
                             }
@@ -1212,7 +1212,7 @@ private fun AyxUpdateDialog(info: AyxUpdate.Info, onLater: () -> Unit) {
                     }
                     if (info.force) {
                         Spacer(Modifier.height(14.dp))
-                        Text("Please update to continue using the app.", style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                        Text(Lang.t("Please update to continue using the app."), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
                     }
                     Spacer(Modifier.height(22.dp))
                     Button(
@@ -1224,11 +1224,11 @@ private fun AyxUpdateDialog(info: AyxUpdate.Info, onLater: () -> Unit) {
                     ) {
                         AyxDownloadGlyph(20.dp, scheme.onPrimary, ring = false)
                         Spacer(Modifier.width(8.dp))
-                        Text("Download", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        Text(Lang.t("Download"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     }
                     if (!info.force) {
                         Spacer(Modifier.height(6.dp))
-                        TextButton(onClick = onLater) { Text("Later", color = scheme.onSurfaceVariant) }
+                        TextButton(onClick = onLater) { Text(Lang.t("Later"), color = scheme.onSurfaceVariant) }
                     }
                 }
             }
@@ -1399,7 +1399,7 @@ private fun syncPushNamesIntoStore(msgs: List<GatewayClient.Msg>, chats: List<Ga
 }
 
 private fun chatTitle(msgs: List<GatewayClient.Msg>, infoName: String? = null, infoChatName: String? = null): String {
-    val chat = msgs.firstOrNull()?.chat ?: return "Unknown"
+    val chat = msgs.firstOrNull()?.chat ?: return Lang.t("Unknown")
     if (chat.endsWith("@g.us")) {
         // GROUP: the title is the GROUP SUBJECT — never the last sender's
         // name. (Baileys' pushName on a group message is the sender's name,
@@ -1411,13 +1411,13 @@ private fun chatTitle(msgs: List<GatewayClient.Msg>, infoName: String? = null, i
         if (!infoChatName.isNullOrBlank()) return infoChatName
         if (!infoName.isNullOrBlank()) return infoName
         msgs.firstOrNull { !it.chatName.isNullOrBlank() }?.chatName?.let { return it }
-        return "Group"
+        return Lang.t("Group")
     }
     ContactStore.nameFor(chat)?.let { if (it.isNotBlank()) return it }
     if (isUsableWaName(infoName)) return cleanWaName(infoName)
     msgs.firstOrNull { !it.fromMe && isUsableWaName(it.name) }?.let { return cleanWaName(it.name) }
     return when {
-        chat.endsWith("@lid") -> "Unknown contact"   // hidden WhatsApp id, not a phone number
+        chat.endsWith("@lid") -> Lang.t("Unknown contact")   // hidden WhatsApp id, not a phone number
         else -> { val n = chat.substringBefore("@").filter { it.isDigit() }; if (n.isNotBlank()) "+" + n else "Unknown" }
     }
     // (infoName carries the gateway's best name — verified business name
@@ -1444,10 +1444,10 @@ private fun chatTitle(msgs: List<GatewayClient.Msg>, infoName: String? = null, i
  * and chatTitleOfRow themselves are untouched.
  */
 private fun chatHeaderTitle(jid: String, feedMsgs: List<GatewayClient.Msg>, chats: List<GatewayClient.ChatInfo>): String {
-    if (jid == AyxSync.AYX_ADMIN_SENDER) return "AyX"
+    if (jid == AyxSync.AYX_ADMIN_SENDER) return Lang.t("AyX")
     // Rani chat (self chat): gateway isSelf mark karta hai — apna naam
     // ContactStore me hone par bhi header me "Rani" hi dikhega.
-    if (chats.any { it.isSelf && it.jid == jid }) return "Rani"
+    if (chats.any { it.isSelf && it.jid == jid }) return Lang.t("Rani")
     if (jid.endsWith("@g.us")) {
         GroupNameStore.nameFor(jid)?.let { if (it.isNotBlank()) return it }
         chats.firstOrNull { it.jid == jid }?.let { info ->
@@ -1455,7 +1455,7 @@ private fun chatHeaderTitle(jid: String, feedMsgs: List<GatewayClient.Msg>, chat
             if (!info.name.isNullOrBlank()) return info.name
         }
         feedMsgs.firstOrNull { !it.chatName.isNullOrBlank() }?.chatName?.let { return it }
-        return "Group"
+        return Lang.t("Group")
     }
     ContactStore.nameFor(jid)?.let { if (it.isNotBlank()) return it }
     chats.firstOrNull { it.jid == jid }?.let { info ->
@@ -1463,9 +1463,9 @@ private fun chatHeaderTitle(jid: String, feedMsgs: List<GatewayClient.Msg>, chat
         if (isUsableWaName(info.name)) return cleanWaName(info.name)
     }
     feedMsgs.firstOrNull { !it.fromMe && isUsableWaName(it.name) }?.let { return cleanWaName(it.name) }
-    if (jid.endsWith("@lid")) return "Unknown contact"
+    if (jid.endsWith("@lid")) return Lang.t("Unknown contact")
     val n = jid.substringBefore("@").filter { it.isDigit() }
-    return if (n.isNotBlank()) "+$n" else "Unknown"
+    return if (n.isNotBlank()) "+$n" else Lang.t("Unknown")
 }
 
 /** Display name of a group message's sender (for the "Sender: text" preview). */
@@ -2250,7 +2250,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         val list = messages
             .filter { it.chat == m.chat && (it.mediaType == "image" || it.mediaType == "video") && !it.deleted }
             .sortedBy { it.ts }
-        if (list.isEmpty()) { notify("no media in this chat"); return }
+        if (list.isEmpty()) { notify(Lang.t("no media in this chat")); return }
         val idx = list.indexOfFirst { it.id != null && it.id == m.id }.takeIf { it >= 0 } ?: 0
         mediaViewer = list to idx
     }
@@ -2536,8 +2536,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         if (ok && u != null && jid != null) scope.launch {
             try {
                 val bytes = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(u)?.use { it.readBytes() } }
-                if (bytes != null) { notify("sending photo…"); GatewayClient.sendMedia(jid, Base64.encodeToString(bytes, Base64.NO_WRAP), "image", "camera.jpg", "") }
-            } catch (e: Exception) { notify("send failed: ${e.message}") }
+                if (bytes != null) { notify(Lang.t("sending photo…")); GatewayClient.sendMedia(jid, Base64.encodeToString(bytes, Base64.NO_WRAP), "image", "camera.jpg", "") }
+            } catch (e: Exception) { notify(Lang.f("send failed: %s", e.message)) }
         } else {
             chatCameraFile?.delete()
         }
@@ -2549,7 +2549,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             val u = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
             chatCameraFile = f; chatCameraUri = u
             chatCameraLauncher.launch(u)
-        } catch (e: Exception) { notify("Camera failed: ${e.message}") }
+        } catch (e: Exception) { notify(Lang.f("Camera failed: %s", e.message)) }
     }
     // v282: system camera for STATUS (user order 2026-11-15 — camera icon in
     // the status picker). System DEFAULT camera only — CAMERA RULE stands:
@@ -2569,13 +2569,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             val u = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", f)
             statusCameraFile = f; statusCameraUri = u
             statusCameraLauncher.launch(u)
-        } catch (e: Exception) { notify("Camera failed: ${e.message}") }
+        } catch (e: Exception) { notify(Lang.f("Camera failed: %s", e.message)) }
     }
     val cameraPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) {
             if (pendingCameraFor == "status") launchSystemCameraStatus() else pendingCameraFor?.let { launchSystemCameraChat() }
         } else {
-            notify("Camera permission needed")
+            notify(Lang.t("Camera permission needed"))
         }
         pendingCameraFor = null
     }
@@ -2605,7 +2605,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         }
     }
     val contactsPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) doLoadContacts() else notify("contacts permission needed")
+        if (granted) doLoadContacts() else notify(Lang.t("contacts permission needed"))
     }
     // v252: notification permission restored — the manifest entry came back
     // in v234 but the runtime request was removed in v199 and never
@@ -2614,7 +2614,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // dead"). Asked once at startup (see LaunchedEffect below), same
     // pattern as contacts/camera.
     val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (!granted) notify("Notification permission needed for message alerts")
+        if (!granted) notify(Lang.t("Notification permission needed for message alerts"))
     }
     fun ensureNotificationPermission() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -2647,7 +2647,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     File(ctx.filesDir, "wallpaper.jpg").outputStream().use { input.copyTo(it) }
                 }
             }
-            loadWallpaper(); wallpaperVersion++; notify("wallpaper set")
+            loadWallpaper(); wallpaperVersion++; notify(Lang.t("wallpaper set"))
         }
     }
     fun uploadCroppedProfileDp(bytes: ByteArray) {
@@ -2672,20 +2672,20 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     if (me != null) withContext(Dispatchers.IO) { GatewayClient.saveDp(me, bytes) }
                     profileHasDp = true
                     profileDpVersion++
-                    notify("profile photo updated")
+                    notify(Lang.t("profile photo updated"))
                 } else {
                     if (normKey.isNotBlank()) {
                         dpCache[normKey] = prevBmp
                         profileDpVersion++
                     }
-                    notify("failed to update profile photo")
+                    notify(Lang.t("failed to update profile photo"))
                 }
             } catch (e: Exception) {
                 if (normKey.isNotBlank()) {
                     dpCache[normKey] = prevBmp
                     profileDpVersion++
                 }
-                notify("failed: ${e.message}")
+                notify(Lang.f("failed: %s", e.message))
             } finally {
                 profileDpUploading = false
             }
@@ -2706,9 +2706,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     }
                     profileHasDp = false
                     profileDpVersion++
-                    notify("profile photo removed")
-                } else notify("failed to remove profile photo")
-            } catch (e: Exception) { notify("failed: ${e.message}") }
+                    notify(Lang.t("profile photo removed"))
+                } else notify(Lang.t("failed to remove profile photo"))
+            } catch (e: Exception) { notify(Lang.f("failed: %s", e.message)) }
             finally { profileDpUploading = false }
         }
     }
@@ -2740,7 +2740,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     File(ctx.filesDir, "wp_${jid.hashCode()}.jpg").outputStream().use { input.copyTo(it) }
                 }
             }
-            loadChatWp(jid); notify("chat wallpaper set")
+            loadChatWp(jid); notify(Lang.t("chat wallpaper set"))
         }
     }
     var lastNotifTs by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -3028,7 +3028,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 }
             } else { unreachableSince = 0L; gatewayDownLong = false; autoRestartDone = false }
             if (status.needRelogin) {
-                if (!toldRelogin) { toldRelogin = true; notify("Session expired — scan QR again") }
+                if (!toldRelogin) { toldRelogin = true; notify(Lang.t("Session expired — scan QR again")) }
             } else toldRelogin = false
             if (!status.registered) {
                 settingsLoaded = false
@@ -3227,7 +3227,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 delivered.forEach { q ->
                                     optimistic.removeAll { it.chat == q.jid && it.text == q.text && it.ts == q.ts }
                                 }
-                                notify("${delivered.size} queued message(s) sent")
+                                notify(Lang.f("%s queued message(s) sent", delivered.size))
                             }
                         }
                 }
@@ -3296,7 +3296,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             // 'all' audience: send to every WhatsApp contact on the device so distribution never depends on
             // the gateway's accumulated contact list (which can be empty after a fresh link / clear data).
             val recipients: List<String> = if (audience == "all") deviceContacts.map { c -> c.number + "@s.whatsapp.net" } else jids
-            if (u == null) { notify("Add a photo or video first") } else {
+            if (u == null) { notify(Lang.t("Add a photo or video first")) } else {
                 NodeService.setUploadingStatus(ctx.applicationContext, true)
                 NodeService.bgScope.launch {
                 try {
@@ -3310,7 +3310,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 withContext(Dispatchers.IO) { convertToJpeg(rawBytes) } ?: rawBytes
                             } else rawBytes
                             if (bytes != null) {
-                                notify("Uploading status…")
+                                notify(Lang.t("Uploading status…"))
                                 val imgFile = withContext(Dispatchers.IO) {
                                     runCatching {
                                         File(ctx.cacheDir, "stimg_${System.currentTimeMillis()}.jpg").also { it.writeBytes(bytes) }
@@ -3348,29 +3348,29 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                                 trimmed
                                             }
                                             if (!final.exists() || final.length() == 0L) {
-                                                withContext(Dispatchers.Main) { notify("❌ Video processing produced an empty file") }
+                                                withContext(Dispatchers.Main) { notify(Lang.t("❌ Video processing produced an empty file")) }
                                                 null
                                             } else final
                                         }
                                         else {
-                                            withContext(Dispatchers.Main) { notify("Video trim failed — posting original") }
+                                            withContext(Dispatchers.Main) { notify(Lang.t("Video trim failed — posting original")) }
                                             copyUriToTempFile(ctx, u)
-                                                ?: run { withContext(Dispatchers.Main) { notify("❌ Could not read video file") }; null }
+                                                ?: run { withContext(Dispatchers.Main) { notify(Lang.t("❌ Could not read video file")) }; null }
                                         }
                                     } else {
                                         copyUriToTempFile(ctx, u)
-                                            ?: run { withContext(Dispatchers.Main) { notify("❌ Could not read video file (permission lost?)") }; null }
+                                            ?: run { withContext(Dispatchers.Main) { notify(Lang.t("❌ Could not read video file (permission lost?)")) }; null }
                                     }
                                 } catch (e: Exception) {
-                                    withContext(Dispatchers.Main) { notify("❌ Video read failed: " + (e.message ?: "unknown error")) }
+                                    withContext(Dispatchers.Main) { notify(Lang.t("❌ Video read failed: ") + (e.message ?: Lang.t("unknown error"))) }
                                     null
                                 }
                             }
-                            if (videoFile != null && videoFile.exists() && videoFile.length() > 0L) { notify("Uploading status…"); val res = GatewayClient.postStatusFile(t, videoFile, caption, audience, recipients); notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
-                            else if (videoFile != null) notify("❌ Video file is empty")
+                            if (videoFile != null && videoFile.exists() && videoFile.length() > 0L) { notify(Lang.t("Uploading status…")); val res = GatewayClient.postStatusFile(t, videoFile, caption, audience, recipients); notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
+                            else if (videoFile != null) notify(Lang.t("❌ Video file is empty"))
                         }
                     } else {
-                        notify("Creating status video…")
+                        notify(Lang.t("Creating status video…"))
                         // v146: every bake step used to collapse into one
                         // vague "video processing failed" toast — the user
                         // could never tell WHAT failed. Track the stage so
@@ -3416,14 +3416,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 } else runCatching { ctx.contentResolver.openInputStream(u)?.use { inp -> FileOutputStream(vFile).use { inp.copyTo(it) } }; true }.getOrDefault(false)
                             } else runCatching { ctx.contentResolver.openInputStream(u)?.use { inp -> FileOutputStream(vFile).use { inp.copyTo(it) } }; true }.getOrDefault(false)
                             if (!vOk) { bakeFail = "❌ Video bake failed (photo/video encode)"; return@withContext null }
-                            notify("Preparing audio…")
+                            notify(Lang.t("Preparing audio…"))
                             // song audio; if it fails, fall back to a silent AAC track so the MP4 always has audio (WhatsApp needs it)
                             val resolvedSong = if (song != null && YouTubeMusicClient.isYtMusicUrl(song.url)) {
                                 YouTubeMusicClient.resolveSongForUse(ctx, song)
                             } else song
                             val haveSong = resolvedSong != null && MediaTools.downloadAndTrimAudio(resolvedSong.url, aFile, tStart, tEnd) && aFile.length() > 0
                             val audioSrc = if (haveSong) aFile else File(dir, "sil_$stamp.m4a").also { MediaTools.makeSilentAac(durMs, it) }
-                            notify("Finalizing video…")
+                            notify(Lang.t("Finalizing video…"))
                             val muxTmp = File(dir, "mux_$stamp.mp4")
                             if (!MediaTools.muxVideoAudio(vFile, audioSrc, muxTmp)) { bakeFail = "❌ Audio mix failed (mux)"; return@withContext null }
                             // move moov atom to front (faststart) so WhatsApp can play it; fall back to raw mux if it fails
@@ -3433,7 +3433,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             outFile
                         }
                         if (finalMp4 != null && finalMp4.exists()) {
-                            notify("Uploading…")
+                            notify(Lang.t("Uploading…"))
                             // OOM fix: stream the file — never readBytes() a
                             // whole video into RAM (a ~96 MB bake OOMed).
                             val res = withContext(Dispatchers.IO) { GatewayClient.postStatusFile("video", finalMp4, caption, audience, recipients, song?.title ?: "", song?.artist ?: "") }
@@ -3442,7 +3442,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) }
                         } else notify(bakeFail)
                     }
-                } catch (e: Exception) { notify("failed: " + e.message) }
+                } catch (e: Exception) { notify(Lang.t("failed: ") + e.message) }
                 finally {
                     statusUploading = false
                     NodeService.setUploadingStatus(ctx.applicationContext, false)
@@ -3468,7 +3468,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 CircularProgressIndicator(color = Color.White, modifier = Modifier.size(48.dp))
                 Spacer(Modifier.height(12.dp))
-                Text("Uploading status…", color = Color.White, style = MaterialTheme.typography.bodyLarge)
+                Text(Lang.t("Uploading status…"), color = Color.White, style = MaterialTheme.typography.bodyLarge)
             }
         }
     }
@@ -3483,19 +3483,19 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
             shape = uiShapeFor(24),
             icon = { AyxIcon(Icons.Filled.TextFields, null, tint = AYX_GREEN) },
-            title = { Text("Text status") },
+            title = { Text(Lang.t("Text status")) },
             text = {
                 Column {
                     // live preview on the chosen background colour
                     Box(Modifier.fillMaxWidth().height(150.dp).clip(uiShapeFor(16)).background(Color(bgColors[bgIdx])), contentAlignment = Alignment.Center) {
-                        Text(vtext.ifBlank { "Type your status…" }, color = Color.White, textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold,
+                        Text(vtext.ifBlank { Lang.t("Type your status…") }, color = Color.White, textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold,
                             style = MaterialTheme.typography.titleMedium, maxLines = 6, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(18.dp))
                     }
                     Spacer(Modifier.height(12.dp))
                     if (TextAnimSettings.enabled.value) {
-                        AnimatedOutlinedField(vtext, { vtext = it }, placeholderText = "Type your status…", modifier = Modifier.fillMaxWidth(), shape = uiShapeFor(14), maxLines = 4)
+                        AnimatedOutlinedField(vtext, { vtext = it }, placeholderText = Lang.t(Lang.t("Type your status…")), modifier = Modifier.fillMaxWidth(), shape = uiShapeFor(14), maxLines = 4)
                     } else {
-                        OutlinedTextField(vtext, { vtext = it }, placeholder = { Text("Type your status…") }, modifier = Modifier.fillMaxWidth(), shape = uiShapeFor(14), maxLines = 4)
+                        OutlinedTextField(vtext, { vtext = it }, placeholder = { Text(Lang.t("Type your status…")) }, modifier = Modifier.fillMaxWidth(), shape = uiShapeFor(14), maxLines = 4)
                     }
                     Spacer(Modifier.height(10.dp))
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3511,14 +3511,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 TextButton(enabled = vtext.isNotBlank(), onClick = {
                     val t = vtext.trim(); textStatusDlg = false
                     if (t.isNotEmpty()) scope.launch {
-                        notify("Posting text status…")
+                        notify(Lang.t("Posting text status…"))
                         val res = GatewayClient.postTextStatus(t, hex(bgColors[bgIdx]), "all", emptyList())
                         notify((if (res.first) "✅ " else "❌ ") + res.second)
                         if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) }
                     }
-                }) { Text("Post", color = AYX_GREEN) }
+                }) { Text(Lang.t("Post"), color = AYX_GREEN) }
             },
-            dismissButton = { TextButton(onClick = { textStatusDlg = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { textStatusDlg = false }) { Text(Lang.t("Cancel")) } }
         )
     }
 
@@ -3571,7 +3571,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             onClose = { mediaViewer = null },
             onDownload = { msg -> downloadMedia(scope, ctx, msg) { s -> notify(s) } },
             onShare = { msg -> shareMedia(scope, ctx, msg) { s -> notify(s) } },
-            onForward = { msg -> if (msg.id == null) notify("can't forward this") else { mediaViewer = null; forwardMsg = msg } },
+            onForward = { msg -> if (msg.id == null) notify(Lang.t("can't forward this")) else { mediaViewer = null; forwardMsg = msg } },
         )
     }
     // Status viewer — wrapped in the chosen page-transition animation so the
@@ -3588,10 +3588,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 StatusMediaCache.fileFor(ctx, name).takeIf { it.exists() && it.length() > 0L }?.readBytes()
             }.getOrNull()
             val bytes = cachedBytes ?: GatewayClient.mediaBytes(name)
-            if (bytes == null) notify("turn on Save media (Settings) to download")
+            if (bytes == null) notify(Lang.t("turn on Save media (Settings) to download"))
             else {
                 val ok = MediaSaver.save(ctx, bytes, name, st.mediaType ?: "document")
-                notify(if (ok) "saved to $APP_NAME folder" else "save failed")
+                notify(if (ok) Lang.f("saved to %s folder", APP_NAME) else Lang.t("save failed"))
             }
         }
     }
@@ -3633,13 +3633,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 onReply = { senderJid, statusItem, text, complete ->
                     scope.launch {
                         val accepted = when (GatewayClient.sendStatusReply(senderJid, statusItem.id, text, senderJid, statusItem.text, statusItem.mediaType)) {
-                            is GatewayClient.SendOutcome.Sent -> { notify("Reply sent"); true }
+                            is GatewayClient.SendOutcome.Sent -> { notify(Lang.t("Reply sent")); true }
                             is GatewayClient.SendOutcome.Queued -> {
                                 statusItem.id?.let { qid -> SendQueue.enqueue(ctx, senderJid, text, qid) }
-                                notify("Reply queued — will send when reconnected")
+                                notify(Lang.t("Reply queued — will send when reconnected"))
                                 true
                             }
-                            is GatewayClient.SendOutcome.NeedRelogin -> { notify("Session expired — scan QR again"); false }
+                            is GatewayClient.SendOutcome.NeedRelogin -> { notify(Lang.t("Session expired — scan QR again")); false }
                         }
                         complete(accepted)
                     }
@@ -3714,10 +3714,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             onDownload = {
                 scope.launch {
                     val bytes = GatewayClient.dpBytes(jid)
-                    if (bytes == null) notify("no profile photo to download")
+                    if (bytes == null) notify(Lang.t("no profile photo to download"))
                     else {
                         val ok = MediaSaver.save(ctx, bytes, "dp_" + jid.substringBefore("@").filter { it.isDigit() } + ".jpg", "image")
-                        notify(if (ok) "photo saved to $APP_NAME folder" else "save failed")
+                        notify(if (ok) Lang.f("photo saved to %s folder", APP_NAME) else Lang.t("save failed"))
                     }
                 }
             },
@@ -3751,15 +3751,15 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         Dialog(onDismissRequest = { showNewChat = false }) {
             StyledSurface(shape = uiShapeFor(16), color = dialogBg()) {
                 Column(Modifier.padding(16.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("New chat", style = MaterialTheme.typography.titleLarge)
-                    OutlinedTextField(num, { num = it.filter(Char::isDigit) }, label = { Text("Number with country code") },
+                    Text(Lang.t("New chat"), style = MaterialTheme.typography.titleLarge)
+                    OutlinedTextField(num, { num = it.filter(Char::isDigit) }, label = { Text(Lang.t("Number with country code")) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone), modifier = Modifier.fillMaxWidth())
                     Button(onClick = { if (num.length in 8..15) { openChat = num + "@s.whatsapp.net"; showNewChat = false } },
-                        enabled = num.length in 8..15, modifier = Modifier.fillMaxWidth()) { Text("Start with number") }
+                        enabled = num.length in 8..15, modifier = Modifier.fillMaxWidth()) { Text(Lang.t("Start with number")) }
                     HorizontalDivider()
-                    OutlinedTextField(csearch, { csearch = it }, label = { Text("Search contacts") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(csearch, { csearch = it }, label = { Text(Lang.t("Search contacts")) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     val filtered = cts.filter { it.name.contains(csearch, true) || it.number.contains(csearch) }
-                    if (cts.isEmpty()) Text("No contacts synced yet (they sync from WhatsApp over time).", style = MaterialTheme.typography.bodySmall)
+                    if (cts.isEmpty()) Text(Lang.t("No contacts synced yet (they sync from WhatsApp over time)."), style = MaterialTheme.typography.bodySmall)
                     Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) {
                         filtered.take(80).forEach { c ->
                             Row(Modifier.fillMaxWidth().clickable { openChat = c.jid; showNewChat = false }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -3770,7 +3770,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             }
                         }
                     }
-                    TextButton(onClick = { showNewChat = false }, modifier = Modifier.align(Alignment.End)) { Text("Cancel") }
+                    TextButton(onClick = { showNewChat = false }, modifier = Modifier.align(Alignment.End)) { Text(Lang.t("Cancel")) }
                 }
             }
         }
@@ -3845,14 +3845,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         chat = slotChat,
                         announceReadOnly = slotInfo?.let { it.announceOnly && !it.groupCanSend } == true,
                         announceNotice = if (slotInfo?.isCommunityAnnounce == true)
-                            "You can reply to announcements, but only community admins can send them."
-                        else "Only admins can send messages",
+                            Lang.t("You can reply to announcements, but only community admins can send them.")
+                        else Lang.t("Only admins can send messages"),
                         messages = slotMessages,
                         optimistic = slotOptimistic,
                         uploading = slotUploading,
                         canSend = true,
                         isBlocked = slotChat in blockedJids,
-                        onUnblock = { scope.launch { runCatching { GatewayClient.blockChat(slotChat, false) }.onSuccess { notify("unblocked"); blockedJids = blockedJids - slotChat; blkPrefs.edit().putStringSet("blocked", blockedJids).apply() }.onFailure { notify("failed: ${it.message}") } } },
+                        onUnblock = { scope.launch { runCatching { GatewayClient.blockChat(slotChat, false) }.onSuccess { notify(Lang.t("unblocked")); blockedJids = blockedJids - slotChat; blkPrefs.edit().putStringSet("blocked", blockedJids).apply() }.onFailure { notify(Lang.f("failed: %s", it.message)) } } },
                         pendingMedia = pendingMedia,
                         onClearPendingMedia = { pendingMedia = null; sendViewOnce = false },
                         viewOnce = sendViewOnce,
@@ -3887,9 +3887,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 }
                                 if (sentCount > 0) runCatching { messages = GatewayClient.getMessages() }
                                 notify(when {
-                                    failCount == 0 -> "sent"
-                                    sentCount == 0 -> "send failed — try again"
-                                    else -> "$sentCount sent, $failCount failed"
+                                    failCount == 0 -> Lang.t("sent")
+                                    sentCount == 0 -> Lang.t("send failed — try again")
+                                    else -> Lang.f("%s sent, %s failed", sentCount, failCount)
                                 })
                             }
                         },
@@ -3905,18 +3905,18 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 scope.launch {
                                     try {
                                         val input = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(muri) }
-                                        if (input == null) { notify("can't read file"); return@launch }
+                                        if (input == null) { notify(Lang.t("can't read file")); return@launch }
                                         val up = UploadingMedia(mjid, muri, mtypeSend)
                                         uploading.add(up)
                                         try {
                                             val (mThumb, mW, mH) = withContext(Dispatchers.IO) { MediaTools.sendThumbnail(ctx, muri, mtypeSend) }
                                             GatewayClient.sendMediaStream(mjid, input, mtypeSend, queryName(ctx, muri) ?: "file", mcap, viewOnce = voSend, thumbB64 = mThumb, mediaWidth = mW, mediaHeight = mH)
-                                            notify(if (voSend) "sent (view once)" else "sent")
+                                            notify(if (voSend) Lang.t("sent (view once)") else Lang.t("sent"))
                                             runCatching { messages = GatewayClient.getMessages() }
                                         } finally {
                                             uploading.remove(up)
                                         }
-                                    } catch (e: Exception) { notify("send failed: " + e.message) }
+                                    } catch (e: Exception) { notify(Lang.t("send failed: ") + e.message) }
                                 }
                             } else if (SarvamTts.isVvCommand(text)) {
                                 val speakText = SarvamTts.extractText(text)
@@ -3925,10 +3925,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 VvLocal.add(ctx, slotChat, text.trim(), ts)
                                 scope.launch {
                                     try {
-                                        notify("Voice bana raha hai...")
+                                        notify(Lang.t("Voice bana raha hai..."))
                                         GatewayClient.sendVoice(slotChat, speakText)
-                                        notify("Voice bheja gaya")
-                                    } catch (e: Exception) { notify("VV error: " + e.message) }
+                                        notify(Lang.t("Voice bheja gaya"))
+                                    } catch (e: Exception) { notify(Lang.t("VV error: ") + e.message) }
                                 }
                             } else {
                                 val ts = System.currentTimeMillis()
@@ -3943,11 +3943,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                             optimistic.remove(opt)
                                             SendQueue.enqueue(ctx, slotChat, text, null, mid)
                                             optimistic.add(OptMsg(slotChat, text, ts, queued = true))
-                                            notify("Connecting… message queued — will send when reconnected")
+                                            notify(Lang.t("Connecting… message queued — will send when reconnected"))
                                         }
                                         is GatewayClient.SendOutcome.NeedRelogin -> {
                                             optimistic.remove(opt)
-                                            notify("Session expired — scan QR again")
+                                            notify(Lang.t("Session expired — scan QR again"))
                                         }
                                     }
                                 }
@@ -3995,11 +3995,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                         optimistic.remove(opt)
                                         SendQueue.enqueue(ctx, slotChat, text, qid, mid)
                                         optimistic.add(OptMsg(slotChat, text, ts, qtext, queued = true))
-                                        notify("Connecting… message queued — will send when reconnected")
+                                        notify(Lang.t("Connecting… message queued — will send when reconnected"))
                                     }
                                     is GatewayClient.SendOutcome.NeedRelogin -> {
                                         optimistic.remove(opt)
-                                        notify("Session expired — scan QR again")
+                                        notify(Lang.t("Session expired — scan QR again"))
                                     }
                                 }
                             }
@@ -4009,14 +4009,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         },
                         onEditMsg = { m, txt ->
                             val mid = m.id
-                            if (mid == null) notify("can't edit this message")
+                            if (mid == null) notify(Lang.t("can't edit this message"))
                             else scope.launch {
                                 runCatching { GatewayClient.editMessage(m.chat, mid, txt) }
-                                    .onSuccess { r -> if (r.optBoolean("ok", false)) { notify("edited"); messages = GatewayClient.getMessages() } else notify("edit failed: " + r.optString("error", "too old?")) }
-                                    .onFailure { notify("edit error: ${it.message}") }
+                                    .onSuccess { r -> if (r.optBoolean("ok", false)) { notify(Lang.t("edited")); messages = GatewayClient.getMessages() } else notify(Lang.t("edit failed: ") + r.optString("error", Lang.t("too old?"))) }
+                                    .onFailure { notify(Lang.f("edit error: %s", it.message)) }
                             }
                         },
-                        onForward = { m -> if (m.id == null) notify("can't forward this") else forwardMsg = m },
+                        onForward = { m -> if (m.id == null) notify(Lang.t("can't forward this")) else forwardMsg = m },
                         onAvatarClick = { jid -> dpView = jid },
                         previewCache = previewCache,
                         dpCache = dpCache,
@@ -4026,7 +4026,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             scope.launch {
                                 val delivered = GatewayClient.flushSendQueue(ctx)
                                 delivered.forEach { q -> optimistic.removeAll { it.chat == q.jid && it.text == q.text && it.ts == q.ts } }
-                                notify(if (delivered.isNotEmpty()) "${delivered.size} queued message(s) sent" else "Still connecting… will retry automatically")
+                                notify(if (delivered.isNotEmpty()) Lang.f("%s queued message(s) sent", delivered.size) else Lang.t("Still connecting… will retry automatically"))
                             }
                         },
                         selMode = chatSelMode,
@@ -4055,8 +4055,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         onBack = { markChatRead(slotChat); openChat = null },
                         onEdit = { showSetName = true },
                         onWallpaper = { chatWallpaperPicker.launch("image/*") },
-                        onBlock = { scope.launch { runCatching { GatewayClient.blockChat(slotChat, true) }.onSuccess { notify("blocked"); blockedJids = blockedJids + slotChat; blkPrefs.edit().putStringSet("blocked", blockedJids).apply() }.onFailure { notify("failed: ${it.message}") } } },
-                        onUnblock = { scope.launch { runCatching { GatewayClient.blockChat(slotChat, false) }.onSuccess { notify("unblocked"); blockedJids = blockedJids - slotChat; blkPrefs.edit().putStringSet("blocked", blockedJids).apply() }.onFailure { notify("failed: ${it.message}") } } },
+                        onBlock = { scope.launch { runCatching { GatewayClient.blockChat(slotChat, true) }.onSuccess { notify(Lang.t("blocked")); blockedJids = blockedJids + slotChat; blkPrefs.edit().putStringSet("blocked", blockedJids).apply() }.onFailure { notify(Lang.f("failed: %s", it.message)) } } },
+                        onUnblock = { scope.launch { runCatching { GatewayClient.blockChat(slotChat, false) }.onSuccess { notify(Lang.t("unblocked")); blockedJids = blockedJids - slotChat; blkPrefs.edit().putStringSet("blocked", blockedJids).apply() }.onFailure { notify(Lang.f("failed: %s", it.message)) } } },
                         onAvatarClick = { dpView = slotChat },
                         onInfo = { infoChat = slotChat; infoTitle = slotChatTitle },
                         onSearch = { chatSearchOpen = true },
@@ -4113,7 +4113,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     ) {
                         AyxDockFab(
                             onClick = { ensureContacts(); textStatusDlg = true },
-                            contentDescription = "Text status",
+                            contentDescription = Lang.t("Text status"),
                             size = 46.dp,
                             pressedScale = 0.90f,
                         ) { AyxIcon(Icons.Filled.Edit, "text status", modifier = Modifier.size(20.dp)) }
@@ -4124,7 +4124,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             if (chatsPage == statusPageIdx) statusPickerOpen = true
                             else screen = "newchat"
                         },
-                        contentDescription = if (chatsPage == statusPageIdx) "Add status" else "New chat",
+                        contentDescription = if (chatsPage == statusPageIdx) Lang.t("Add status") else Lang.t("New chat"),
                         accentTint = chatsPage == statusPageIdx,
                     ) {
                         AyxIcon(
@@ -4486,7 +4486,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                                         AyxIcon(Icons.Filled.Search, "search", tint = MaterialTheme.colorScheme.onSurface)
                                                         Spacer(Modifier.width(10.dp))
                                                         Box(Modifier.weight(1f)) {
-                                                            if (searchQuery.isEmpty()) Text(if (chatsPage == statusPageIdx) "Search status" else "Search chats", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                                            if (searchQuery.isEmpty()) Text(if (chatsPage == statusPageIdx) Lang.t("Search status") else Lang.t("Search chats"), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                                             inner()
                                                         }
                                                     }
@@ -4529,7 +4529,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                                     AyxIcon(Icons.Filled.Search, "search", tint = MaterialTheme.colorScheme.onSurface)
                                                     Spacer(Modifier.width(10.dp))
                                                     Box(Modifier.weight(1f)) {
-                                                        if (settingsSearchQuery.isEmpty()) Text("Search settings", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                                        if (settingsSearchQuery.isEmpty()) Text(Lang.t("Search settings"), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                                         inner()
                                                     }
                                                 }
@@ -4553,8 +4553,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                                 titleBlurAnim.animateTo(0f, tween(240))
                                             }
                                             val titleBlur = titleBlurAnim.value
-                                            Text(
-                                                title,
+                                            Text(Lang.t(title),
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 1,
                                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -4693,7 +4692,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     AyxIcon(Icons.Filled.Search, "search", tint = MaterialTheme.colorScheme.onSurface)
                                     Spacer(Modifier.width(10.dp))
                                     Box(Modifier.weight(1f)) {
-                                        if (settingsSearchQuery.isEmpty()) Text("Search settings", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                        if (settingsSearchQuery.isEmpty()) Text(Lang.t("Search settings"), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                         inner()
                                     }
                                 }
@@ -4708,14 +4707,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 if (StatusFlags.reveal) StatusFlags.reveal = false
                                 else {
                                     val km = ctx.getSystemService(KeyguardManager::class.java)
-                                    if (km != null && km.isKeyguardSecure) statusRevealUnlock.launch(km.createConfirmDeviceCredentialIntent("Show hidden statuses", "Verify to reveal"))
+                                    if (km != null && km.isKeyguardSecure) statusRevealUnlock.launch(km.createConfirmDeviceCredentialIntent(Lang.t("Show hidden statuses"), Lang.t("Verify to reveal")))
                                     else StatusFlags.reveal = true
                                 }
                             } else {
                                 if (ChatFlags.reveal) ChatFlags.reveal = false
                                 else {
                                     val km = ctx.getSystemService(KeyguardManager::class.java)
-                                    if (km != null && km.isKeyguardSecure) revealUnlock.launch(km.createConfirmDeviceCredentialIntent("Show hidden chats", "Verify to reveal"))
+                                    if (km != null && km.isKeyguardSecure) revealUnlock.launch(km.createConfirmDeviceCredentialIntent(Lang.t("Show hidden chats"), Lang.t("Verify to reveal")))
                                     else ChatFlags.reveal = true
                                 }
                             }
@@ -4878,7 +4877,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     isRegistered = { GatewayClient.status().registered },
                     notify = { s -> notify(s) },
                     onBack = { webPairOpen = false }) } else Box(Modifier.padding(pad)) { LinkScreen(qr, status.pairingCode, needsRelink = status.needRelogin,
-                    onPair = { n -> scope.launch { try { notify("code: " + GatewayClient.pair(n)) } catch (e: Exception) { notify("pair error: ${e.message}") } } },
+                    onPair = { n -> scope.launch { try { notify(Lang.t("code: ") + GatewayClient.pair(n)) } catch (e: Exception) { notify(Lang.f("pair error: %s", e.message)) } } },
                     onRefreshQr = { scope.launch { if (GatewayClient.reconnect(refreshQrOnly = true)) qr = null } },
                     onReset = { scope.launch {
                         if (GatewayClient.logout(onlyIfExpired = true)) {
@@ -4897,7 +4896,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         runCatching {
                             ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://imayx.in/login/secure?code=$code")))
                         }
-                        notify("Website pe Start tap karke QR scan karo")
+                        notify(Lang.t("Website pe Start tap karke QR scan karo"))
                         scope.launch {
                             withContext(Dispatchers.IO) {
                                 runCatching { ayxInstallPost("/api/login-secure/start", null, org.json.JSONObject().put("code", code).toString()) }
@@ -4912,11 +4911,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     "done" -> {
                                         val files = o.optJSONObject("files")
                                         if (files != null && GatewayClient.importAuth(files, o.optJSONObject("history"))) {
-                                            notify("Login done")
-                                        } else notify("Login import failed, try again")
+                                            notify(Lang.t("Login done"))
+                                        } else notify(Lang.t("Login import failed, try again"))
                                         return@launch
                                     }
-                                    "expired" -> { notify("Website login expired, try again"); return@launch }
+                                    "expired" -> { notify(Lang.t("Website login expired, try again")); return@launch }
                                 }
                             }
                         }
@@ -4962,13 +4961,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         SettingsScreen(status, settings, page = slotPage, onPage = { settingsPage = it }, wallpaperVersion = wallpaperVersion,
                             topInset = pad.calculateTopPadding(),
                             onApiSaved = { settings = it },
-                            onToggle = { patch -> scope.launch { runCatching { GatewayClient.patchSettings(patch) }.onSuccess { settings = it }.onFailure { notify("save failed: " + (it.message ?: "gateway busy")) } } },
-                            onRules = { r -> scope.launch { runCatching { GatewayClient.setRules(r) }.onSuccess { settings = it }.onFailure { notify("save failed: " + (it.message ?: "gateway busy")) } } },
-                            onLogout = { scope.launch { GatewayClient.logout(); ChatCache.clear(ctx); SessionMigration.purgePublic(ctx); notify("logged out") } }, ctx = ctx,
+                            onToggle = { patch -> scope.launch { runCatching { GatewayClient.patchSettings(patch) }.onSuccess { settings = it }.onFailure { notify(Lang.t("save failed: ") + (it.message ?: Lang.t("gateway busy"))) } } },
+                            onRules = { r -> scope.launch { runCatching { GatewayClient.setRules(r) }.onSuccess { settings = it }.onFailure { notify(Lang.t("save failed: ") + (it.message ?: Lang.t("gateway busy"))) } } },
+                            onLogout = { scope.launch { GatewayClient.logout(); ChatCache.clear(ctx); SessionMigration.purgePublic(ctx); notify(Lang.t("logged out")) } }, ctx = ctx,
                             onPickWallpaper = { wallpaperPicker.launch("image/*") },
-                            onRemoveWallpaper = { File(ctx.filesDir, "wallpaper.jpg").delete(); loadWallpaper(); wallpaperVersion++; notify("wallpaper removed") },
+                            onRemoveWallpaper = { File(ctx.filesDir, "wallpaper.jpg").delete(); loadWallpaper(); wallpaperVersion++; notify(Lang.t("wallpaper removed")) },
                             onPickPhoto = { profilePicPicker.launch("image/*") },
-                            onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { persistProfileMeta(name = n); notify("name updated") }.onFailure { notify("name: ${it.message}") } } },
+                            onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { persistProfileMeta(name = n); notify(Lang.t("name updated")) }.onFailure { notify(Lang.f("name: %s", it.message)) } } },
                             dpCache = dpCache,
                             messages = messages,
                             onOpenAyxChat = { openChat = AyxSync.AYX_ADMIN_SENDER; settingsPage = "home"; screen = "chats" })
@@ -5034,7 +5033,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         bottomPadding = pad.calculateBottomPadding() + 20.dp,
                         onPickPhoto = { profilePicPicker.launch("image/*") },
                         onRemovePhoto = { removeProfileDp() },
-                        onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { persistProfileMeta(name = n); notify("name updated") }.onFailure { notify("name: ${it.message}") } } },
+                        onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { persistProfileMeta(name = n); notify(Lang.t("name updated")) }.onFailure { notify(Lang.f("name: %s", it.message)) } } },
                         onSaveNote = { bio ->
                             scope.launch {
                                 runCatching { GatewayClient.setProfileBio(bio) }
@@ -5045,13 +5044,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                         // WhatsApp par nahi.
                                         if (synced) {
                                             persistProfileMeta(note = bio)
-                                            notify(if (bio.isBlank()) "Note cleared" else "Note updated")
+                                            notify(if (bio.isBlank()) Lang.t("Note cleared") else Lang.t("Note updated"))
                                         } else {
-                                            notify("Note sync nahi hua, dobara try karo")
+                                            notify(Lang.t("Note sync nahi hua, dobara try karo"))
                                         }
                                     }
                                     .onFailure {
-                                        notify("Note sync nahi hua: ${it.message ?: "error"}")
+                                        notify(Lang.f("Note sync nahi hua: %s", it.message ?: Lang.t("error")))
                                     }
                             }
                         },
@@ -5181,7 +5180,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     },
                     onDelete = { jid ->
                         if (jid == AyxSync.AYX_ADMIN_SENDER) {
-                            notify("AyX support chat cannot be deleted")
+                            notify(Lang.t("AyX support chat cannot be deleted"))
                         } else {
                             PinnedStore.unpinChat(jid)
                             PinnedStore.unpinAllMessages(jid)
@@ -5308,7 +5307,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 YouTubeMusicLoginDialog(
                     onLoggedIn = { label ->
                         ytLoginOpen = false
-                        notify("YT Music signed in ($label)")
+                        notify(Lang.f("YT Music signed in (%s)", label))
                     },
                     onDismiss = { ytLoginOpen = false }
                 )
@@ -5325,23 +5324,23 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
                     shape = uiShapeFor(24),
                     icon = { AyxIcon(Icons.Filled.Edit, null, tint = AYX_GREEN) },
-                    title = { Text("Set name") },
+                    title = { Text(Lang.t("Set name")) },
                     text = {
                         Column {
-                            Text("Shows only in AyX (chats, status, groups). Real WhatsApp contact name stays unchanged.",
+                            Text(Lang.t("Shows only in AyX (chats, status, groups). Real WhatsApp contact name stays unchanged."),
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.height(12.dp))
                             OutlinedTextField(nameInput, { nameInput = it }, singleLine = true,
-                                placeholder = { Text("Custom name") }, shape = uiShapeFor(14),
+                                placeholder = { Text(Lang.t("Custom name")) }, shape = uiShapeFor(14),
                                 trailingIcon = { if (nameInput.isNotEmpty()) IconButton(onClick = { nameInput = "" }) { AyxIcon(Icons.Filled.Clear, "clear") } },
                                 modifier = Modifier.fillMaxWidth())
                         }
                     },
-                    confirmButton = { TextButton(onClick = { if (isGroupName) GroupNameStore.setAlias(jidForName, nameInput) else SetName.set(jidForName, nameInput); showSetName = false; notify("name saved") }, enabled = nameInput.isNotBlank() && nameInput != saved) { Text("Save", color = AYX_GREEN) } },
+                    confirmButton = { TextButton(onClick = { if (isGroupName) GroupNameStore.setAlias(jidForName, nameInput) else SetName.set(jidForName, nameInput); showSetName = false; notify(Lang.t("name saved")) }, enabled = nameInput.isNotBlank() && nameInput != saved) { Text(Lang.t("Save"), color = AYX_GREEN) } },
                     dismissButton = {
                         Row {
-                            if (saved.isNotEmpty()) TextButton(onClick = { if (isGroupName) GroupNameStore.clearAlias(jidForName) else SetName.clear(jidForName); showSetName = false; notify("name removed") }) { Text("Remove", color = AYX_RED) }
-                            TextButton(onClick = { showSetName = false }) { Text("Cancel") }
+                            if (saved.isNotEmpty()) TextButton(onClick = { if (isGroupName) GroupNameStore.clearAlias(jidForName) else SetName.clear(jidForName); showSetName = false; notify(Lang.t("name removed")) }) { Text(Lang.t("Remove"), color = AYX_RED) }
+                            TextButton(onClick = { showSetName = false }) { Text(Lang.t("Cancel")) }
                         }
                     }
                 )
@@ -5355,14 +5354,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         val mid = fm.id
                         forwardMsg = null
                         if (mid != null && targets.isNotEmpty()) {
-                            notify("forwarding…")
+                            notify(Lang.t("forwarding…"))
                             scope.launch {
                                 runCatching { GatewayClient.forward(mid, targets) }
                                     .onSuccess { r ->
-                                        notify(if (r.optBoolean("ok", false)) "forwarded to ${r.optInt("sent", targets.size)}" else "forward failed: " + r.optString("error", ""))
+                                        notify(if (r.optBoolean(Lang.t("ok"), false)) Lang.f("forwarded to %s", r.optInt(Lang.t("sent"), targets.size)) else Lang.t("forward failed: ") + r.optString("error", ""))
                                         messages = GatewayClient.getMessages()
                                     }
-                                    .onFailure { notify("forward error: ${it.message}") }
+                                    .onFailure { notify(Lang.f("forward error: %s", it.message)) }
                             }
                         }
                     }
@@ -5377,18 +5376,18 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     onForward = { targets ->
                         forwardStatusId = null
                         if (targets.isNotEmpty()) {
-                            notify("forwarding…")
+                            notify(Lang.t("forwarding…"))
                             scope.launch {
                                 runCatching { GatewayClient.forward(sid, targets) }
                                     .onSuccess { r ->
-                                        notify(if (r.optBoolean("ok", false)) "forwarded to ${r.optInt("sent", targets.size)}" else "forward failed: " + r.optString("error", ""))
+                                        notify(if (r.optBoolean(Lang.t("ok"), false)) Lang.f("forwarded to %s", r.optInt(Lang.t("sent"), targets.size)) else Lang.t("forward failed: ") + r.optString("error", ""))
                                         messages = GatewayClient.getMessages()
                                     }
-                                    .onFailure { notify("forward error: ${it.message}") }
+                                    .onFailure { notify(Lang.f("forward error: %s", it.message)) }
                             }
                         }
                     },
-                    title = "Forward status to",
+                    title = Lang.t("Forward status to"),
                     action = "Forward"
                 )
             }
@@ -5399,7 +5398,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
 // ===== In-app forward picker: search + multi-select recent chats, then Forward =====
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ForwardPicker(messages: List<GatewayClient.Msg>, dpCache: MutableMap<String, ImageBitmap?>, onDismiss: () -> Unit, onForward: (List<String>) -> Unit, title: String = "Forward to", action: String = "Forward to") {
+private fun ForwardPicker(messages: List<GatewayClient.Msg>, dpCache: MutableMap<String, ImageBitmap?>, onDismiss: () -> Unit, onForward: (List<String>) -> Unit, title: String = Lang.t("Forward to"), action: String = Lang.t("Forward to")) {
     var query by remember { mutableStateOf("") }
     val selected = remember { mutableStateListOf<String>() }
     // recent chats derived from message log (exclude status broadcast)
@@ -5418,16 +5417,16 @@ private fun ForwardPicker(messages: List<GatewayClient.Msg>, dpCache: MutableMap
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     AyxIcon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = AYX_GREEN)
                     Spacer(Modifier.width(10.dp))
-                    Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(Lang.t(title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.weight(1f))
                     IconButton(onClick = onDismiss) { AyxIcon(Icons.Filled.Close, "close") }
                 }
                 Spacer(Modifier.height(10.dp))
                 if (TextAnimSettings.enabled.value) {
-                    AnimatedOutlinedField(query, { query = it }, placeholderText = "Search chats", singleLine = true,
+                    AnimatedOutlinedField(query, { query = it }, placeholderText = Lang.t("Search chats"), singleLine = true,
                         shape = uiShapeFor(24), leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, modifier = Modifier.fillMaxWidth())
                 } else {
-                    OutlinedTextField(query, { query = it }, placeholder = { Text("Search chats") }, singleLine = true,
+                    OutlinedTextField(query, { query = it }, placeholder = { Text(Lang.t("Search chats")) }, singleLine = true,
                         leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, shape = uiShapeFor(24), modifier = Modifier.fillMaxWidth())
                 }
                 Spacer(Modifier.height(8.dp))
@@ -5451,7 +5450,7 @@ private fun ForwardPicker(messages: List<GatewayClient.Msg>, dpCache: MutableMap
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN)) {
                     AyxIcon(Icons.AutoMirrored.Filled.ArrowForward, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp))
-                    Text(if (selected.isEmpty()) "Select chats" else "$action ${selected.size}")
+                    Text(if (selected.isEmpty()) Lang.t("Select chats") else Lang.f("%s %s", action, selected.size))
                 }
             }
         }
@@ -5460,7 +5459,7 @@ private fun ForwardPicker(messages: List<GatewayClient.Msg>, dpCache: MutableMap
 
 // resolve a chat's display title from its message log
 private fun chatTitleOf(messages: List<GatewayClient.Msg>, jid: String): String {
-    if (jid == AyxSync.AYX_ADMIN_SENDER) return "AyX"
+    if (jid == AyxSync.AYX_ADMIN_SENDER) return Lang.t("AyX")
     val msgs = messages.filter { it.chat == jid }
     return if (msgs.isNotEmpty()) chatTitle(msgs) else (ContactStore.nameFor(jid) ?: jid.substringBefore("@"))
 }
@@ -5518,7 +5517,7 @@ internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBi
             if (adminBmp != null) {
                 Image(adminBmp, "AyX", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             } else {
-                Text("A", color = AYX_GREEN, fontWeight = FontWeight.Bold,
+                Text(Lang.t("A"), color = AYX_GREEN, fontWeight = FontWeight.Bold,
                     style = MaterialTheme.typography.titleMedium)
             }
         }
@@ -5597,7 +5596,7 @@ private fun ProfilePhotoViewer(jid: String, name: String, onDownload: () -> Unit
                     loading -> CircularProgressIndicator(color = Color.White)
                     else -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         AyxIcon(Icons.Filled.Person, null, tint = Color.White.copy(alpha = 0.6f), modifier = Modifier.size(72.dp))
-                        Spacer(Modifier.height(10.dp)); Text("No profile photo", color = Color.White.copy(alpha = 0.7f))
+                        Spacer(Modifier.height(10.dp)); Text(Lang.t("No profile photo"), color = Color.White.copy(alpha = 0.7f))
                     }
                 }
             }
@@ -5623,7 +5622,7 @@ private fun HiddenReveal(label: String, revealed: Boolean, onClick: () -> Unit) 
     Row(Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         AyxIcon(if (revealed) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(14.dp))
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+        Text(Lang.t(label), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
     }
     HorizontalDivider()
 }
@@ -5642,8 +5641,8 @@ private data class ChatRow(val jid: String, val msgs: List<GatewayClient.Msg>, v
 // Title for a row: with messages, the existing rules (group subject, never
 // sender name); without messages, the gateway's chat name / contact name.
 private fun chatTitleOfRow(row: ChatRow): String {
-    if (row.jid == AyxSync.AYX_ADMIN_SENDER) return "AyX"
-    if (row.info?.isSelf == true) return "Rani"
+    if (row.jid == AyxSync.AYX_ADMIN_SENDER) return Lang.t("AyX")
+    if (row.info?.isSelf == true) return Lang.t("Rani")
     // v8.57: name order — saved contact (inside chatTitle) -> verified
     // business name -> gateway name -> pushname -> number.
     val bestInfoName = when {
@@ -5657,13 +5656,13 @@ private fun chatTitleOfRow(row: ChatRow): String {
         GroupNameStore.nameFor(jid)?.let { if (it.isNotBlank()) return it }
         if (!row.info?.chatName.isNullOrBlank()) return row.info!!.chatName
         if (!row.info?.name.isNullOrBlank()) return row.info!!.name
-        return "Group"
+        return Lang.t("Group")
     }
     ContactStore.nameFor(jid)?.let { if (it.isNotBlank()) return it }
     if (isUsableWaName(row.info?.verifiedName)) return row.info!!.verifiedName.trim()
     if (isUsableWaName(row.info?.name)) return row.info!!.name.trim()
     return when {
-        jid.endsWith("@lid") -> "Unknown contact"
+        jid.endsWith("@lid") -> Lang.t("Unknown contact")
         else -> { val n = jid.substringBefore("@").filter { it.isDigit() }; if (n.isNotBlank()) "+$n" else "Unknown" }
     }
 }
@@ -5750,8 +5749,8 @@ private fun rememberHomeRows(
                 msgs = synth,
                 info = GatewayClient.ChatInfo(
                     jid = AyxSync.AYX_ADMIN_SENDER,
-                    name = "AyX",
-                    chatName = "AyX",
+                    name = Lang.t("AyX"),
+                    chatName = Lang.t("AyX"),
                     lastTs = latestSynth?.ts ?: 0L,
                     lastText = latestSynth?.text ?: "",
                     lastFromMe = latestSynth?.fromMe ?: false,
@@ -5841,7 +5840,7 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
         if (groups.isEmpty() && !hasHidden && ayxChatsFirstLoadDone.value) {
             item {
                 Box(Modifier.fillMaxWidth().padding(top = 48.dp), contentAlignment = Alignment.Center) {
-                    Text("No chats yet.\nIncoming messages will appear here.", style = MaterialTheme.typography.bodyMedium)
+                    Text(Lang.t("No chats yet.\nIncoming messages will appear here."), style = MaterialTheme.typography.bodyMedium)
                 }
             }
         } else {
@@ -6000,9 +5999,9 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
             onTogglePin = {
                 val res = PinnedStore.togglePinChat(jid)
                 when (res) {
-                    PinnedStore.PinChatResult.PINNED -> AyxToast.show(ctx, "Chat pinned (${PinnedStore.pinnedChatCount()}/${PinnedStore.MAX_PINNED_CHATS})", Toast.LENGTH_SHORT)
-                    PinnedStore.PinChatResult.UNPINNED -> AyxToast.show(ctx, "Chat unpinned", Toast.LENGTH_SHORT)
-                    PinnedStore.PinChatResult.LIMIT_REACHED -> AyxToast.show(ctx, "Only 5 chats can be pinned. Unpin another chat first.", Toast.LENGTH_SHORT)
+                    PinnedStore.PinChatResult.PINNED -> AyxToast.show(ctx, Lang.f("Chat pinned (%s/%s)", PinnedStore.pinnedChatCount(), PinnedStore.MAX_PINNED_CHATS), Toast.LENGTH_SHORT)
+                    PinnedStore.PinChatResult.UNPINNED -> AyxToast.show(ctx, Lang.t("Chat unpinned"), Toast.LENGTH_SHORT)
+                    PinnedStore.PinChatResult.LIMIT_REACHED -> AyxToast.show(ctx, Lang.t("Only 5 chats can be pinned. Unpin another chat first."), Toast.LENGTH_SHORT)
                 }
                 menuChat = null
             },
@@ -6117,14 +6116,14 @@ private fun MuteTimerDialog(onDismiss: () -> Unit, onPick: (Long) -> Unit) {
             tonalElevation = 0.dp, shadowElevation = 0.dp,
             modifier = Modifier.fillMaxWidth().border(1.dp, onSurf.copy(alpha = 0.10f), uiShapeFor(24))) {
             Column(Modifier.padding(vertical = 8.dp)) {
-                Text("Mute for…", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                Text(Lang.t("Mute for…"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
                 HorizontalDivider(color = onSurf.copy(alpha = 0.08f))
                 opts.forEach { (label, ms) ->
                     Row(Modifier.fillMaxWidth().clickable { onPick(ms) }.padding(horizontal = 18.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
                         AyxIcon(if (ms >= ChatFlags.MUTE_FOREVER) Icons.Filled.NotificationsOff else Icons.Filled.Schedule, null, tint = AYX_GREEN, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(16.dp))
-                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                        Text(Lang.t(label), style = MaterialTheme.typography.bodyLarge)
                     }
                 }
             }
@@ -6264,7 +6263,7 @@ private fun ChatDetail(
     chat: String,
     /** Announcement group + main admin nahi: type box hide, notice dikhe. */
     announceReadOnly: Boolean = false,
-    announceNotice: String = "Only admins can send messages",
+    announceNotice: String = Lang.t("Only admins can send messages"),
     messages: List<GatewayClient.Msg>,
     optimistic: List<OptMsg>,
     uploading: List<UploadingMedia> = emptyList(),
@@ -6345,8 +6344,8 @@ private fun ChatDetail(
             if (gi.known) {
                 fetchedReadOnly = gi.announceOnly && !gi.groupCanSend
                 fetchedNotice = if (gi.isCommunityAnnounce)
-                    "You can reply to announcements, but only community admins can send them."
-                else "Only admins can send messages"
+                    Lang.t("You can reply to announcements, but only community admins can send them.")
+                else Lang.t("Only admins can send messages")
             }
         }
     }
@@ -6378,7 +6377,7 @@ private fun ChatDetail(
             val romanize = TranslateStore.lang.contains("roman", true)
             val t = GatewayClient.translate(m.text, TranslateStore.lang, romanize)
             if (t != null) TranslateStore.cache[id] = t
-            else AyxToast.show(ctx, "Translation failed. Check your AI provider and selected models.", Toast.LENGTH_SHORT)
+            else AyxToast.show(ctx, Lang.t("Translation failed. Check your AI provider and selected models."), Toast.LENGTH_SHORT)
         }
     }
     fun onTranslateMsg(m: GatewayClient.Msg) {
@@ -6420,7 +6419,7 @@ private fun ChatDetail(
                 val sName = if (rm.fromMe) "You" else (rm.sender?.let { SetName.get(it) ?: ContactStore.nameFor(it) }
                     ?: SetName.get(chat) ?: ContactStore.nameFor(chat) ?: rm.name)
                 val added = PinnedStore.togglePinMessage(chat, rm, sName)
-                AyxToast.show(ctx, if (added) "Message pinned" else "Message unpinned", Toast.LENGTH_SHORT)
+                AyxToast.show(ctx, if (added) Lang.t("Message pinned") else Lang.t("Message unpinned"), Toast.LENGTH_SHORT)
                 reactMsg = null
             },
             onEdit = { editMsg = rm; reactMsg = null },
@@ -6785,14 +6784,14 @@ private fun ChatDetail(
                 ?: rows.firstOrNull { it.id != null && it.id != m.id && it.text == qt }
         else null
         if (cand?.id != null) jumpToRow(rows.indexOfFirst { it.id == cand.id })
-        else AyxToast.show(ctx, "Original message not available", Toast.LENGTH_SHORT)
+        else AyxToast.show(ctx, Lang.t("Original message not available"), Toast.LENGTH_SHORT)
     }
     LaunchedEffect(pendingJumpId, rows, hasMoreHistory) {
         val target = pendingJumpId ?: return@LaunchedEffect
         val idx = rows.indexOfFirst { it.id == target || PinnedStore.stablePinId(it) == target }
         if (idx >= 0) { jumpToRow(idx); pendingJumpId = null; return@LaunchedEffect }
         if (!hasMoreHistory) {
-            AyxToast.show(ctx, "Original message not available", Toast.LENGTH_SHORT)
+            AyxToast.show(ctx, Lang.t("Original message not available"), Toast.LENGTH_SHORT)
             pendingJumpId = null
             return@LaunchedEffect
         }
@@ -6925,14 +6924,14 @@ private fun ChatDetail(
             Row(Modifier.fillMaxWidth().padding(top = topClear, start = 4.dp, end = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
                     if (TextAnimSettings.enabled.value) {
-                        AnimatedOutlinedField(searchQuery, { searchQuery = it }, placeholderText = "Search messages",
+                        AnimatedOutlinedField(searchQuery, { searchQuery = it }, placeholderText = Lang.t("Search messages"),
                             singleLine = true, shape = uiShapeFor(24),
                             containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
                             borderColor = Color.Transparent, focusedBorderColor = Color.Transparent,
                             leadingIcon = { AyxIcon(Icons.Filled.Search, null, tint = IOS_BLUE) },
                             modifier = Modifier.fillMaxWidth())
                     } else {
-                        OutlinedTextField(searchQuery, { searchQuery = it }, placeholder = { Text("Search messages") },
+                        OutlinedTextField(searchQuery, { searchQuery = it }, placeholder = { Text(Lang.t("Search messages")) },
                             leadingIcon = { AyxIcon(Icons.Filled.Search, null, tint = IOS_BLUE) }, singleLine = true, shape = uiShapeFor(24),
                             colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent,
                                 focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f), unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)),
@@ -6940,7 +6939,7 @@ private fun ChatDetail(
                     }
                 }
                 if (searchQuery.isNotBlank()) {
-                    Text(if (searchMatches.isEmpty()) "0/0" else "${searchPos + 1}/${searchMatches.size}",
+                    Text(if (searchMatches.isEmpty()) "0/0" else Lang.f("%s/%s", searchPos + 1, searchMatches.size),
                         style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 6.dp))
                     IconButton(onClick = { if (searchPos < searchMatches.size - 1) { searchPos++; jumpToRow(searchMatches[searchPos]) } },
                         enabled = searchPos < searchMatches.size - 1) { AyxIcon(Icons.Filled.KeyboardArrowUp, "older match") }
@@ -6980,7 +6979,7 @@ private fun ChatDetail(
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 CircularProgressIndicator(color = Color.White, modifier = Modifier.size(36.dp), strokeWidth = 3.dp)
                                 Spacer(Modifier.height(8.dp))
-                                Text("Uploading…", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                                Text(Lang.t("Uploading…"), color = Color.White, style = MaterialTheme.typography.labelMedium)
                             }
                         }
                     }
@@ -7121,9 +7120,9 @@ private fun ChatDetail(
                 .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 AyxIcon(Icons.Filled.Block, null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("This contact is blocked", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
+                Text(Lang.t("This contact is blocked"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f))
-                TextButton(onClick = onUnblock) { Text("Unblock") }
+                TextButton(onClick = onUnblock) { Text(Lang.t("Unblock")) }
             }
         }
         // v177 (user): the swipe-reply preview is a SMOOTH BLURRED ROUNDED
@@ -7143,8 +7142,8 @@ private fun ChatDetail(
                     Box(Modifier.width(3.dp).height(34.dp).background(IOS_BLUE, uiShapeFor(2)))
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(if (rt.fromMe) "You" else rt.name.ifBlank { "Reply" }, style = MaterialTheme.typography.labelMedium, color = IOS_BLUE, maxLines = 1)
-                        Text(rt.text.ifBlank { "\uD83D\uDCCE media" }, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (rt.fromMe) Lang.t("You") else rt.name.ifBlank { Lang.t("Reply") }, style = MaterialTheme.typography.labelMedium, color = IOS_BLUE, maxLines = 1)
+                        Text(rt.text.ifBlank { Lang.t("\uD83D\uDCCE media") }, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     IconButton(onClick = { replyTo = null }) { AyxIcon(Icons.Filled.Close, "cancel reply") }
                 }
@@ -7173,11 +7172,11 @@ private fun ChatDetail(
                 // 48dp. Type box khud glass nahi hota.
                 IconButton(onClick = { attachMenu = true }, modifier = Modifier.size(48.dp).ayxLiquidGlassButton(CircleShape)) { AyxIcon(Icons.Filled.Add, "add", modifier = Modifier.size(24.dp)) }
                 DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }, properties = PopupProperties(focusable = false), shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = ayxMenuAlpha(0.94f)), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
-                    DropdownMenuItem(text = { Text("Camera") }, leadingIcon = { AyxIcon(Icons.Filled.PhotoCamera, null) }, onClick = { attachMenu = false; onCamera() })
-                    DropdownMenuItem(text = { Text("Photos & Videos") }, leadingIcon = { AyxIcon(Icons.Filled.Image, null) }, onClick = { attachMenu = false; onPickChatPhoto() })
-                    DropdownMenuItem(text = { Text("Videos") }, leadingIcon = { AyxIcon(Icons.Filled.VideoFile, null) }, onClick = { attachMenu = false; onPickChatVideo() })
-                    DropdownMenuItem(text = { Text("Folder (unlimited)") }, leadingIcon = { AyxIcon(Icons.Filled.FolderOpen, null) }, onClick = { attachMenu = false; onPickChatFolder() })
-                    DropdownMenuItem(text = { Text("Files") }, leadingIcon = { AyxIcon(Icons.Filled.AttachFile, null) }, onClick = { attachMenu = false; onAttach() })
+                    DropdownMenuItem(text = { Text(Lang.t("Camera")) }, leadingIcon = { AyxIcon(Icons.Filled.PhotoCamera, null) }, onClick = { attachMenu = false; onCamera() })
+                    DropdownMenuItem(text = { Text(Lang.t("Photos & Videos")) }, leadingIcon = { AyxIcon(Icons.Filled.Image, null) }, onClick = { attachMenu = false; onPickChatPhoto() })
+                    DropdownMenuItem(text = { Text(Lang.t("Videos")) }, leadingIcon = { AyxIcon(Icons.Filled.VideoFile, null) }, onClick = { attachMenu = false; onPickChatVideo() })
+                    DropdownMenuItem(text = { Text(Lang.t("Folder (unlimited)")) }, leadingIcon = { AyxIcon(Icons.Filled.FolderOpen, null) }, onClick = { attachMenu = false; onPickChatFolder() })
+                    DropdownMenuItem(text = { Text(Lang.t("Files")) }, leadingIcon = { AyxIcon(Icons.Filled.AttachFile, null) }, onClick = { attachMenu = false; onAttach() })
                 }
             }
         }
@@ -7238,9 +7237,9 @@ private fun ChatDetail(
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp).clip(RoundedCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.errorContainer).padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text("⏳ $queuedCount message(s) queued — will send when reconnected", style = MaterialTheme.typography.labelMedium,
+                Text(Lang.f("⏳ %s message(s) queued — will send when reconnected", queuedCount), style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f))
-                TextButton(onClick = onRetryQueued) { Text("Retry now") }
+                TextButton(onClick = onRetryQueued) { Text(Lang.t("Retry now")) }
             }
         }
         // v278: typing bubble above the type box, left side — shows while the
@@ -7285,7 +7284,7 @@ private fun ChatDetail(
                     Spacer(Modifier.width(8.dp))
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         IconButton(onClick = onClearPendingBatch, modifier = Modifier.size(28.dp).background(Color.Black.copy(alpha = 0.55f), CircleShape)) { AyxIcon(Icons.Filled.Close, "clear batch", tint = Color.White, modifier = Modifier.size(16.dp)) }
-                        Text("${pendingBatch.size} items", style = MaterialTheme.typography.labelSmall)
+                        Text(Lang.f("%s items", pendingBatch.size), style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
@@ -7361,7 +7360,7 @@ private fun ChatDetail(
                                 Text("1", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
                                     color = if (viewOnce) Color.White else MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            if (viewOnce) Text("View once", style = MaterialTheme.typography.labelSmall, color = AYX_GREEN, fontWeight = FontWeight.SemiBold)
+                            if (viewOnce) Text(Lang.t("View once"), style = MaterialTheme.typography.labelSmall, color = AYX_GREEN, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     sendButton()
@@ -7386,8 +7385,8 @@ private fun TranslateLangDialog(onDismiss: () -> Unit, onPick: (String) -> Unit)
         StyledSurface(shape = uiShapeFor(24), color = dialogBg(), tonalElevation = 0.dp, shadowElevation = 0.dp,
             modifier = Modifier.fillMaxWidth().fillMaxHeight(0.82f)) {
             Column(Modifier.padding(vertical = 8.dp)) {
-                Text("Translate messages to…", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 10.dp))
-                Text("Saved as your default — change it later in Settings → General.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 8.dp))
+                Text(Lang.t("Translate messages to…"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 10.dp))
+                Text(Lang.t("Saved as your default — change it later in Settings → General."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 8.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                 LazyColumn(Modifier.weight(1f)) {
                     items(langs) { l ->
@@ -7400,9 +7399,9 @@ private fun TranslateLangDialog(onDismiss: () -> Unit, onPick: (String) -> Unit)
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(custom, { custom = it }, label = { Text("Other language") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.weight(1f))
+                    OutlinedTextField(custom, { custom = it }, label = { Text(Lang.t("Other language")) }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.weight(1f))
                     Spacer(Modifier.width(8.dp))
-                    FilledTonalButton(onClick = { if (custom.isNotBlank()) onPick(custom.trim()) }, enabled = custom.isNotBlank()) { Text("Use") }
+                    FilledTonalButton(onClick = { if (custom.isNotBlank()) onPick(custom.trim()) }, enabled = custom.isNotBlank()) { Text(Lang.t("Use")) }
                 }
             }
         }
@@ -7416,7 +7415,7 @@ private fun FontPickerDialog(ctx: Context, current: String, onDismiss: () -> Uni
         StyledSurface(shape = uiShapeFor(24), color = dialogBg(), tonalElevation = 0.dp, shadowElevation = 0.dp,
             modifier = Modifier.fillMaxWidth().fillMaxHeight(0.8f)) {
             Column(Modifier.padding(vertical = 8.dp)) {
-                Text("App font", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
+                Text(Lang.t("App font"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                 LazyColumn(Modifier.weight(1f)) {
                     items(FontStore.fonts.keys.toList()) { name ->
@@ -7540,20 +7539,20 @@ private fun EditMessageDialog(m: GatewayClient.Msg, onDismiss: () -> Unit, onSav
         containerColor = dialogBg(),
         shape = uiShapeFor(24),
         icon = { AyxIcon(Icons.Filled.Edit, null, tint = AYX_GREEN) },
-        title = { Text("Edit message") },
+        title = { Text(Lang.t("Edit message")) },
         text = {
             Column {
                 OutlinedTextField(
                     newText, { newText = it }, modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Message") }, shape = uiShapeFor(14), maxLines = 6,
+                    placeholder = { Text(Lang.t("Message")) }, shape = uiShapeFor(14), maxLines = 6,
                     trailingIcon = { if (newText.isNotEmpty()) IconButton(onClick = { newText = "" }) { AyxIcon(Icons.Filled.Clear, "clear") } }
                 )
-                Text("${newText.length} chars", style = MaterialTheme.typography.labelSmall,
+                Text(Lang.f("%s chars", newText.length), style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.align(Alignment.End).padding(top = 4.dp, end = 4.dp))
             }
         },
-        confirmButton = { TextButton(onClick = { onSave(newText.trim()) }, enabled = newText.isNotBlank() && newText.trim() != m.text) { Text("Save changes", color = AYX_GREEN) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+        confirmButton = { TextButton(onClick = { onSave(newText.trim()) }, enabled = newText.isNotBlank() && newText.trim() != m.text) { Text(Lang.t("Save changes"), color = AYX_GREEN) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(Lang.t("Cancel")) } }
     )
 }
 
@@ -7561,11 +7560,11 @@ private fun EditMessageDialog(m: GatewayClient.Msg, onDismiss: () -> Unit, onSav
 @Composable
 private fun MessageInfoDialog(m: GatewayClient.Msg, onDismiss: () -> Unit) {
     val statusText = when {
-        !m.fromMe -> "Received"
-        m.status >= 4 -> "Read"
-        m.status == 3 -> "Delivered"
-        m.status == 2 -> "Sent"
-        else -> "Pending"
+        !m.fromMe -> Lang.t("Received")
+        m.status >= 4 -> Lang.t("Read")
+        m.status == 3 -> Lang.t("Delivered")
+        m.status == 2 -> Lang.t("Sent")
+        else -> Lang.t("Pending")
     }
     // Original app dialog style: round glass box, app spacing, theme button.
     Dialog(onDismissRequest = onDismiss) {
@@ -7586,7 +7585,7 @@ private fun MessageInfoDialog(m: GatewayClient.Msg, onDismiss: () -> Unit) {
                     ) { AyxIcon(Icons.Filled.Info, null, tint = AYX_GREEN) }
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        "Message info",
+                        Lang.t("Message info"),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                     )
@@ -7602,7 +7601,7 @@ private fun MessageInfoDialog(m: GatewayClient.Msg, onDismiss: () -> Unit) {
                 }
                 Spacer(Modifier.height(20.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    FilledTonalButton(onClick = onDismiss) { Text("Close") }
+                    FilledTonalButton(onClick = onDismiss) { Text(Lang.t("Close")) }
                 }
             }
         }
@@ -7681,7 +7680,7 @@ private fun ChatGlassHeader(
                     AyxGlassCircle(onClick = onExitSel) { AyxIcon(Icons.Filled.Close, "Cancel", tint = onBar) }
                     Spacer(Modifier.width(8.dp))
                     Box(Modifier.weight(1f).height(44.dp).ayxGlass(RoundedCornerShape(24.dp)).padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
-                        Text("%1\$d selected".format(selCount), maxLines = 1, fontWeight = FontWeight.Bold, color = onBar,
+                        Text(Lang.t("%1\$d selected").format(selCount), maxLines = 1, fontWeight = FontWeight.Bold, color = onBar,
                             style = MaterialTheme.typography.titleMedium)
                     }
                     Spacer(Modifier.width(8.dp))
@@ -7690,7 +7689,7 @@ private fun ChatGlassHeader(
                     AyxGlassCircle(onClick = onDeleteSel) { AyxIcon(Icons.Filled.Delete, "Delete", tint = AYX_RED) }
                 } else {
                     IconButton(onClick = onExitSel) { AyxIcon(Icons.Filled.Close, "Cancel", tint = onBar) }
-                    Text("%1\$d selected".format(selCount), maxLines = 1, fontWeight = FontWeight.Bold, color = onBar,
+                    Text(Lang.t("%1\$d selected").format(selCount), maxLines = 1, fontWeight = FontWeight.Bold, color = onBar,
                         style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 4.dp))
                     IconButton(onClick = onSelectAll) { AyxIcon(Icons.Filled.Checklist, "Select all", tint = onBar) }
                     IconButton(onClick = onDeleteSel) { AyxIcon(Icons.Filled.Delete, "Delete", tint = AYX_RED) }
@@ -7725,12 +7724,12 @@ private fun ChatGlassHeader(
                             shadowElevation = 0.dp,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
                         ) {
-                            DropdownMenuItem(text = { Text("Info") }, leadingIcon = { AyxIcon(Icons.Filled.Info, null, tint = IOS_BLUE) }, onClick = { menu = false; onInfo() })
-                            DropdownMenuItem(text = { Text("Search") }, leadingIcon = { AyxIcon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.onSurface) }, onClick = { menu = false; onSearch() })
-                            DropdownMenuItem(text = { Text("Set name") }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null, tint = MaterialTheme.colorScheme.onSurface) }, onClick = { menu = false; onEdit() })
-                            DropdownMenuItem(text = { Text("Change wallpaper") }, leadingIcon = { AyxIcon(Icons.Filled.Wallpaper, null, tint = CAT_WALLPAPER) }, onClick = { menu = false; onWallpaper() })
-                            if (!isBlocked) DropdownMenuItem(text = { Text("Block contact", color = AYX_RED) }, leadingIcon = { AyxIcon(Icons.Filled.Block, null, tint = AYX_RED) }, onClick = { menu = false; onBlock() })
-                            else DropdownMenuItem(text = { Text("Unblock contact", color = AYX_GREEN) }, leadingIcon = { AyxIcon(Icons.Filled.CheckCircle, null, tint = AYX_GREEN) }, onClick = { menu = false; onUnblock() })
+                            DropdownMenuItem(text = { Text(Lang.t("Info")) }, leadingIcon = { AyxIcon(Icons.Filled.Info, null, tint = IOS_BLUE) }, onClick = { menu = false; onInfo() })
+                            DropdownMenuItem(text = { Text(Lang.t("Search")) }, leadingIcon = { AyxIcon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.onSurface) }, onClick = { menu = false; onSearch() })
+                            DropdownMenuItem(text = { Text(Lang.t("Set name")) }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null, tint = MaterialTheme.colorScheme.onSurface) }, onClick = { menu = false; onEdit() })
+                            DropdownMenuItem(text = { Text(Lang.t("Change wallpaper")) }, leadingIcon = { AyxIcon(Icons.Filled.Wallpaper, null, tint = CAT_WALLPAPER) }, onClick = { menu = false; onWallpaper() })
+                            if (!isBlocked) DropdownMenuItem(text = { Text(Lang.t("Block contact"), color = AYX_RED) }, leadingIcon = { AyxIcon(Icons.Filled.Block, null, tint = AYX_RED) }, onClick = { menu = false; onBlock() })
+                            else DropdownMenuItem(text = { Text(Lang.t("Unblock contact"), color = AYX_GREEN) }, leadingIcon = { AyxIcon(Icons.Filled.CheckCircle, null, tint = AYX_GREEN) }, onClick = { menu = false; onUnblock() })
                         }
                     }
                 } else if (pillOn) {
@@ -7753,12 +7752,12 @@ private fun ChatGlassHeader(
                             Box {
                                 IconButton(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
                                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
-                                    DropdownMenuItem(text = { Text("Info") }, onClick = { menu = false; onInfo() })
-                                    DropdownMenuItem(text = { Text("Search") }, leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, onClick = { menu = false; onSearch() })
-                                    DropdownMenuItem(text = { Text("Set name") }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null) }, onClick = { menu = false; onEdit() })
-                                    DropdownMenuItem(text = { Text("Change wallpaper") }, onClick = { menu = false; onWallpaper() })
-                                    if (!isBlocked) DropdownMenuItem(text = { Text("Block contact") }, onClick = { menu = false; onBlock() })
-                                    else DropdownMenuItem(text = { Text("Unblock contact") }, onClick = { menu = false; onUnblock() })
+                                    DropdownMenuItem(text = { Text(Lang.t("Info")) }, onClick = { menu = false; onInfo() })
+                                    DropdownMenuItem(text = { Text(Lang.t("Search")) }, leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, onClick = { menu = false; onSearch() })
+                                    DropdownMenuItem(text = { Text(Lang.t("Set name")) }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null) }, onClick = { menu = false; onEdit() })
+                                    DropdownMenuItem(text = { Text(Lang.t("Change wallpaper")) }, onClick = { menu = false; onWallpaper() })
+                                    if (!isBlocked) DropdownMenuItem(text = { Text(Lang.t("Block contact")) }, onClick = { menu = false; onBlock() })
+                                    else DropdownMenuItem(text = { Text(Lang.t("Unblock contact")) }, onClick = { menu = false; onUnblock() })
                                 }
                             }
                         }
@@ -7782,12 +7781,12 @@ private fun ChatGlassHeader(
                     Box {
                         IconButton(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
                         DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
-                            DropdownMenuItem(text = { Text("Info") }, onClick = { menu = false; onInfo() })
-                            DropdownMenuItem(text = { Text("Search") }, leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, onClick = { menu = false; onSearch() })
-                            DropdownMenuItem(text = { Text("Set name") }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null) }, onClick = { menu = false; onEdit() })
-                            DropdownMenuItem(text = { Text("Change wallpaper") }, onClick = { menu = false; onWallpaper() })
-                            if (!isBlocked) DropdownMenuItem(text = { Text("Block contact") }, onClick = { menu = false; onBlock() })
-                            else DropdownMenuItem(text = { Text("Unblock contact") }, onClick = { menu = false; onUnblock() })
+                            DropdownMenuItem(text = { Text(Lang.t("Info")) }, onClick = { menu = false; onInfo() })
+                            DropdownMenuItem(text = { Text(Lang.t("Search")) }, leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, onClick = { menu = false; onSearch() })
+                            DropdownMenuItem(text = { Text(Lang.t("Set name")) }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null) }, onClick = { menu = false; onEdit() })
+                            DropdownMenuItem(text = { Text(Lang.t("Change wallpaper")) }, onClick = { menu = false; onWallpaper() })
+                            if (!isBlocked) DropdownMenuItem(text = { Text(Lang.t("Block contact")) }, onClick = { menu = false; onBlock() })
+                            else DropdownMenuItem(text = { Text(Lang.t("Unblock contact")) }, onClick = { menu = false; onUnblock() })
                         }
                     }
                 }
@@ -7963,30 +7962,30 @@ private fun ChatInfoSheet(
             item {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back") }
-                    Text(if (isGroup) "Group info" else "Chat info", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(if (isGroup) Lang.t("Group info") else Lang.t("Chat info"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 }
             }
             item {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.clip(CircleShape).clickable { onAvatarClick() }) { Avatar(jid, title, dpCache, 96.dp, CircleShape) }
                     Spacer(Modifier.height(12.dp))
-                    Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-                    if (subtitle.isNotEmpty()) Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(Lang.t(title), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
+                    if (subtitle.isNotEmpty()) Text(Lang.t(subtitle), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             item {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    Text("Storage", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                    Text(Lang.t("Storage"), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(8.dp))
                     InfoRow("Photos & videos", if (pvFileCount > 0) "$pvFileCount · ${AppStorage.fmtSize(pvBytes)}" else "0")
                     Spacer(Modifier.height(6.dp))
                     InfoRow("Voice messages", if (voiceFileCount > 0) "$voiceFileCount · ${AppStorage.fmtSize(voiceBytes)}" else "0")
                     Spacer(Modifier.height(12.dp))
                     OutlinedButton(onClick = { confirmClear = true }, enabled = pvFileCount > 0, modifier = Modifier.fillMaxWidth()) {
-                        Text("Clear photos & videos")
+                        Text(Lang.t("Clear photos & videos"))
                     }
                     Text(
-                        "Only this chat's saved photos and videos are deleted. Messages, voice notes and stickers stay.",
+                        Lang.t("Only this chat's saved photos and videos are deleted. Messages, voice notes and stickers stay."),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 6.dp),
@@ -7998,15 +7997,15 @@ private fun ChatInfoSheet(
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = AYX_RED),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("Delete contact")
+                            Text(Lang.t("Delete contact"))
                         }
                     }
                 }
             }
             item {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Media, links, and docs", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
-                    if (!loading) Text("${pv.size + voice.size}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(Lang.t("Media, links, and docs"), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                    if (!loading) Text(Lang.f("%s", pv.size + voice.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             if (loading) {
@@ -8015,7 +8014,7 @@ private fun ChatInfoSheet(
                 }
             } else if (pv.isEmpty() && voice.isEmpty()) {
                 item {
-                    Text("No media in this chat yet", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                    Text(Lang.t("No media in this chat yet"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 }
             }
             items(pv.chunked(3)) { rowMsgs ->
@@ -8028,7 +8027,7 @@ private fun ChatInfoSheet(
             }
             if (voice.isNotEmpty()) {
                 item {
-                    Text("Voice messages", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp))
+                    Text(Lang.t("Voice messages"), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp))
                 }
                 items(voice) { m ->
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
@@ -8051,10 +8050,10 @@ private fun ChatInfoSheet(
             onDismissRequest = { confirmClear = false },
             containerColor = dialogBg(),
             shape = uiShapeFor(24),
-            title = { Text("Clear photos & videos?") },
-            text = { Text("Delete $pvFileCount photos & videos (${AppStorage.fmtSize(pvBytes)}) saved for this chat? Messages, voice notes and stickers are not touched. Deleted media can be downloaded again from the chat.") },
-            confirmButton = { TextButton(onClick = doClear) { Text("Clear") } },
-            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+            title = { Text(Lang.t("Clear photos & videos?")) },
+            text = { Text(Lang.f("Delete %s photos & videos (%s) saved for this chat? Messages, voice notes and stickers are not touched. Deleted media can be downloaded again from the chat.", pvFileCount, AppStorage.fmtSize(pvBytes))) },
+            confirmButton = { TextButton(onClick = doClear) { Text(Lang.t("Clear")) } },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text(Lang.t("Cancel")) } },
         )
     }
     if (confirmDeleteContact) {
@@ -8062,8 +8061,8 @@ private fun ChatInfoSheet(
             onDismissRequest = { confirmDeleteContact = false },
             containerColor = dialogBg(),
             shape = uiShapeFor(24),
-            title = { Text("Delete contact?") },
-            text = { Text("Removes this contact and its chat from your WhatsApp and from this app.") },
+            title = { Text(Lang.t("Delete contact?")) },
+            text = { Text(Lang.t("Removes this contact and its chat from your WhatsApp and from this app.")) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDeleteContact = false
@@ -8075,9 +8074,9 @@ private fun ChatInfoSheet(
                         onNotify("Contact deleted")
                         onClose()
                     }
-                }) { Text("Delete", color = AYX_RED) }
+                }) { Text(Lang.t("Delete"), color = AYX_RED) }
             },
-            dismissButton = { TextButton(onClick = { confirmDeleteContact = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { confirmDeleteContact = false }) { Text(Lang.t("Cancel")) } },
         )
     }
 }
@@ -8240,7 +8239,7 @@ private fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false, au
             }
             if (durMs > 0) {
                 Text(
-                    if (playing || posMs > 0) "${fmtDur(posMs)} / ${fmtDur(durMs)}" else fmtDur(durMs),
+                    if (playing || posMs > 0) Lang.f("%s / %s", fmtDur(posMs), fmtDur(durMs)) else fmtDur(durMs),
                     style = MaterialTheme.typography.labelSmall,
                     color = tint.copy(alpha = 0.72f),
                 )
@@ -8386,7 +8385,7 @@ private fun ViewerTopBar(
         Row(verticalAlignment = Alignment.CenterVertically) {
             ViewerRoundBtn(onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = Color.White) }
             Spacer(Modifier.width(10.dp))
-            Text(title, color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Text(Lang.t(title), color = Color.White, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             ViewerRoundBtn(onDownload) { AyxIcon(Icons.Filled.Download, "download", tint = Color.White) }
             Spacer(Modifier.width(8.dp))
             ViewerRoundBtn(onShare) { AyxIcon(Icons.Filled.Share, "share", tint = Color.White) }
@@ -8394,17 +8393,17 @@ private fun ViewerTopBar(
             Box {
                 ViewerRoundBtn({ menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = Color.White) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
-                    DropdownMenuItem(text = { Text("Forward") }, onClick = { menu = false; onForward() })
-                    if (caption.isNotBlank()) DropdownMenuItem(text = { Text("Copy caption") }, onClick = {
+                    DropdownMenuItem(text = { Text(Lang.t("Forward")) }, onClick = { menu = false; onForward() })
+                    if (caption.isNotBlank()) DropdownMenuItem(text = { Text(Lang.t("Copy caption")) }, onClick = {
                         menu = false
                         runCatching {
                             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                             cm.setPrimaryClip(android.content.ClipData.newPlainText("caption", caption))
-                            AyxToast.show(ctx, "Copied", Toast.LENGTH_SHORT)
+                            AyxToast.show(ctx, Lang.t("Copied"), Toast.LENGTH_SHORT)
                         }
                     })
-                    DropdownMenuItem(text = { Text("Download") }, onClick = { menu = false; onDownload() })
-                    DropdownMenuItem(text = { Text("Share") }, onClick = { menu = false; onShare() })
+                    DropdownMenuItem(text = { Text(Lang.t("Download")) }, onClick = { menu = false; onDownload() })
+                    DropdownMenuItem(text = { Text(Lang.t("Share")) }, onClick = { menu = false; onShare() })
                 }
             }
         }
@@ -8586,7 +8585,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                         AyxIcon(Icons.AutoMirrored.Filled.ArrowForward, null, modifier = Modifier.size(13.dp),
                             tint = if (m.fromMe) Color.White.copy(alpha = 0.7f) else textColor.copy(alpha = 0.55f))
                         Spacer(Modifier.width(4.dp))
-                        Text("Forwarded", style = MaterialTheme.typography.labelSmall, fontStyle = FontStyle.Italic,
+                        Text(Lang.t("Forwarded"), style = MaterialTheme.typography.labelSmall, fontStyle = FontStyle.Italic,
                             color = if (m.fromMe) Color.White.copy(alpha = 0.7f) else textColor.copy(alpha = 0.55f))
                     }
                 }
@@ -8643,7 +8642,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                         contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             AyxIcon(Icons.Filled.EmojiEmotions, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(44.dp))
-                            Text("Sticker", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(Lang.t("Sticker"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 } else if (hasMedia && preview != null) {
@@ -8684,19 +8683,19 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                         ) {
                             AyxIcon(Icons.Filled.Description, null, tint = textColor, modifier = Modifier.size(28.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Document — tap to download", color = textColor, style = MaterialTheme.typography.bodySmall)
+                            Text(Lang.t("Document — tap to download"), color = textColor, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     if (m.mediaType == "audio") {
                         if (m.mediaName != null) AudioPlayer(GatewayClient.mediaUrl(m.mediaName!!), textColor)
-                        else Text("Voice message (enable Save media)", color = textColor, style = MaterialTheme.typography.bodySmall)
+                        else Text(Lang.t("Voice message (enable Save media)"), color = textColor, style = MaterialTheme.typography.bodySmall)
                     }
                     // U3: deleted placeholder — WhatsApp style italic gray with blocked icon.
                     if (m.deleted) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
                             AyxIcon(Icons.Filled.Block, null, modifier = Modifier.size(16.dp), tint = textColor.copy(alpha = 0.55f))
                             Spacer(Modifier.width(6.dp))
-                            Text("This message was deleted", color = textColor.copy(alpha = 0.6f),
+                            Text(Lang.t("This message was deleted"), color = textColor.copy(alpha = 0.6f),
                                 style = MaterialTheme.typography.bodyMedium, fontStyle = FontStyle.Italic)
                         }
                     }
@@ -8707,7 +8706,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                             BubbleTimeTicks(m, textColor, Modifier.padding(start = 6.dp, top = 2.dp))
                         }
                     } else {
-                        if (hasMedia && preview == null && m.mediaType != "audio" && m.mediaType != "sticker" && m.mediaType != "image" && !isVideo) Text("[${m.mediaType}]", color = textColor, style = MaterialTheme.typography.bodySmall)
+                        if (hasMedia && preview == null && m.mediaType != "audio" && m.mediaType != "sticker" && m.mediaType != "image" && !isVideo) Text(Lang.f("[%s]", m.mediaType), color = textColor, style = MaterialTheme.typography.bodySmall)
                         // Media without caption: time + ticks right-aligned under the media.
                         if (hasMedia) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                             BubbleTimeTicks(m, textColor)
@@ -8767,9 +8766,9 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                         fun flowDateLabel(): String {
                             val t = m.text.lowercase()
                             return when {
-                                "from date" in t -> "Please Select From Date"
-                                "to date" in t -> "Please Select To Date"
-                                else -> "Please Select Date"
+                                Lang.t("from date") in t -> Lang.t("Please Select From Date")
+                                Lang.t("to date") in t -> Lang.t("Please Select To Date")
+                                else -> Lang.t("Please Select Date")
                             }
                         }
                         fun flowDateDisplay(): String = try {
@@ -8782,7 +8781,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                             ModalBottomSheet(onDismissRequest = { showListRows = false }) {
                                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(onClick = { showListRows = false }) { AyxIcon(Icons.Filled.Close, "close") }
-                                    Text(listBtn?.text ?: "Menu", style = MaterialTheme.typography.titleMedium,
+                                    Text(listBtn?.text ?: Lang.t("Menu"), style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
                                         textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                                     Spacer(Modifier.width(48.dp))
@@ -8832,7 +8831,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                                     .put("rowDesc", row.desc ?: ""))
                                             } catch (_: Exception) {
                                                 UsedButtons.unmark(m.id)
-                                                AyxToast.show(ctx, "Send failed", Toast.LENGTH_SHORT)
+                                                AyxToast.show(ctx, Lang.t("Send failed"), Toast.LENGTH_SHORT)
                                             } finally { sendingInteractive = false }
                                         }
                                     },
@@ -8840,7 +8839,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp).height(52.dp),
                                     shape = uiShapeFor(26),
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366), contentColor = Color.Black)
-                                ) { Text("Send", fontWeight = FontWeight.SemiBold) }
+                                ) { Text(Lang.t("Send"), fontWeight = FontWeight.SemiBold) }
                                 Spacer(Modifier.height(16.dp))
                             }
                         }
@@ -8850,7 +8849,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                             ModalBottomSheet(onDismissRequest = { showFlow = false }) {
                                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(onClick = { showFlow = false }) { AyxIcon(Icons.Filled.Close, "close") }
-                                    Text(m.name.ifBlank { "View Flow" }, style = MaterialTheme.typography.titleMedium,
+                                    Text(m.name.ifBlank { Lang.t("View Flow") }, style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
                                         textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                                     Spacer(Modifier.width(48.dp))
@@ -8899,7 +8898,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                                         .put("data", data))
                                                 } catch (_: Exception) {
                                                     UsedButtons.unmark(m.id)
-                                                    AyxToast.show(ctx, "Send failed", Toast.LENGTH_SHORT)
+                                                    AyxToast.show(ctx, Lang.t("Send failed"), Toast.LENGTH_SHORT)
                                                 } finally { sendingInteractive = false }
                                             }
                                         },
@@ -8907,7 +8906,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                         modifier = Modifier.fillMaxWidth().height(52.dp),
                                         shape = uiShapeFor(26),
                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF25D366), contentColor = Color.Black)
-                                    ) { Text("Continue", fontWeight = FontWeight.SemiBold) }
+                                    ) { Text(Lang.t("Continue"), fontWeight = FontWeight.SemiBold) }
                                     Spacer(Modifier.height(16.dp))
                                 }
                             }
@@ -8916,9 +8915,9 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                         if (showFlowResp && flowResp != null) {
                             AlertDialog(tonalElevation = 0.dp, onDismissRequest = { showFlowResp = false },
                                 containerColor = dialogBg().copy(alpha = ayxDialogAlpha()), shape = uiShapeFor(24),
-                                title = { Text("View Flow") },
+                                title = { Text(Lang.t("View Flow")) },
                                 text = { Text(flowResp.desc ?: "", style = MaterialTheme.typography.bodyMedium) },
-                                confirmButton = { TextButton(onClick = { showFlowResp = false }) { Text("OK") } })
+                                confirmButton = { TextButton(onClick = { showFlowResp = false }) { Text(Lang.t("OK")) } })
                         }
 
                         if (infoBtn != null) {
@@ -8926,7 +8925,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                 containerColor = dialogBg().copy(alpha = ayxDialogAlpha()), shape = uiShapeFor(24),
                                 title = { Text(infoBtn!!.text) },
                                 text = { Text(infoBtn!!.desc?.ifBlank { null } ?: infoBtn!!.text, style = MaterialTheme.typography.bodyMedium) },
-                                confirmButton = { TextButton(onClick = { infoBtn = null }) { Text("OK") } })
+                                confirmButton = { TextButton(onClick = { infoBtn = null }) { Text(Lang.t("OK")) } })
                         }
 
                         // Flow response card (official: icon + View Flow / Response sent / View response)
@@ -8940,14 +8939,14 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                     }
                                     Spacer(Modifier.width(10.dp))
                                     Column {
-                                        Text("View Flow", color = textColor, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                                        Text("Response sent", color = textColor.copy(alpha = 0.75f), style = MaterialTheme.typography.bodyMedium)
+                                        Text(Lang.t("View Flow"), color = textColor, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                                        Text(Lang.t("Response sent"), color = textColor.copy(alpha = 0.75f), style = MaterialTheme.typography.bodyMedium)
                                     }
                                 }
                                 HorizontalDivider(color = (if (m.fromMe) Color.White else textColor).copy(alpha = 0.2f), thickness = 0.5.dp)
                                 Row(Modifier.fillMaxWidth().clickable(enabled = !selMode) { showFlowResp = true }
                                     .padding(vertical = 8.dp), horizontalArrangement = Arrangement.Center) {
-                                    Text("View response", color = IOS_BLUE, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                    Text(Lang.t("View response"), color = IOS_BLUE, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                                 }
                             }
                         }
@@ -8978,7 +8977,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                                     val code = btn.desc?.ifBlank { null } ?: btn.text
                                                     val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                                                     cm.setPrimaryClip(android.content.ClipData.newPlainText("code", code))
-                                                    AyxToast.show(ctx, "Copied: $code", Toast.LENGTH_SHORT)
+                                                    AyxToast.show(ctx, Lang.f("Copied: %s", code), Toast.LENGTH_SHORT)
                                                 }
                                                 "catalog", "payment", "info" -> infoBtn = btn
                                                 else -> {
@@ -8995,7 +8994,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                                                     .put("text", btn.text))
                                                             } catch (_: Exception) {
                                                                 UsedButtons.unmark(m.id)
-                                                                AyxToast.show(ctx, "Send failed", Toast.LENGTH_SHORT)
+                                                                AyxToast.show(ctx, Lang.t("Send failed"), Toast.LENGTH_SHORT)
                                                             }
                                                         }
                                                     }
@@ -9047,7 +9046,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                     // Footer: edited marker + media actions (deleted bubbles show the placeholder above, no footer).
                     val showFooter = (m.edited || m.mediaName != null) && !m.deleted
                     if (showFooter) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (m.edited) Text("edited", style = MaterialTheme.typography.labelSmall, fontStyle = FontStyle.Italic,
+                        if (m.edited) Text(Lang.t("edited"), style = MaterialTheme.typography.labelSmall, fontStyle = FontStyle.Italic,
                             color = if (m.fromMe) Color.White.copy(alpha = 0.6f) else textColor.copy(alpha = 0.55f))
                         if (m.mediaName != null) {
                             IconButton(onClick = { onDownload(m) }, modifier = Modifier.size(22.dp)) {
@@ -9109,7 +9108,7 @@ private fun AlbumCell(
         }
         if (plusCount > 0) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
-                Text("+$plusCount", color = Color.White, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text(Lang.f("+%s", plusCount), color = Color.White, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
             }
         }
         if (selected) {
@@ -9347,7 +9346,7 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
     ) {
         if (filtered.isEmpty()) {
             Box(Modifier.fillMaxSize().padding(top = topInset), contentAlignment = Alignment.Center) {
-                Text("No settings found", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(Lang.t("No settings found"), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         } else {
             Column(
@@ -9394,8 +9393,8 @@ private fun SettingsHome(
                 }
                 Spacer(Modifier.width(16.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("Settings", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    Text("Everything about AyX, in one place", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(Lang.t("Settings"), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
+                    Text(Lang.t("Everything about AyX, in one place"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -9406,29 +9405,29 @@ private fun SettingsHome(
             Spacer(Modifier.height(2.dp))
             StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(vertical = 4.dp, horizontal = 12.dp)) {
-                    SettingsHomeRow(Icons.Filled.Tune, CAT_GENERAL, "General", "Online, privacy and messages") { onOpen("general") }
+                    SettingsHomeRow(Icons.Filled.Tune, CAT_GENERAL, Lang.t("General"), Lang.t("Online, privacy and messages")) { onOpen("general") }
                     UiDivider()
-                    SettingsHomeRow(Icons.Filled.QuestionAnswer, CAT_AUTOREPLY, "Auto-reply", "Keyword rules and automatic replies") { onOpen("autoreply") }
+                    SettingsHomeRow(Icons.Filled.QuestionAnswer, CAT_AUTOREPLY, Lang.t("Auto-reply"), Lang.t("Keyword rules and automatic replies")) { onOpen("autoreply") }
                     UiDivider()
-                    SettingsHomeRow(Icons.Filled.AutoAwesome, CAT_AI, "AI Assistant", "AI replies, groups and language") { onOpen("ai") }
+                    SettingsHomeRow(Icons.Filled.AutoAwesome, CAT_AI, Lang.t("AI Assistant"), Lang.t("AI replies, groups and language")) { onOpen("ai") }
                     UiDivider()
-                    SettingsHomeRow(Icons.Filled.GraphicEq, Color(0xFF4DD0C4), "AI Voice", "Voice reply, voice notes & voice artists") { onOpen("voice") }
+                    SettingsHomeRow(Icons.Filled.GraphicEq, Color(0xFF4DD0C4), Lang.t("AI Voice"), Lang.t("Voice reply, voice notes & voice artists")) { onOpen("voice") }
                     UiDivider()
-                    SettingsHomeRow(Icons.Filled.Chat, CAT_WALLPAPER, "Chat", "Wallpaper, bubble style and header") { onOpen("chat") }
+                    SettingsHomeRow(Icons.Filled.Chat, CAT_WALLPAPER, Lang.t("Chat"), Lang.t("Wallpaper, bubble style and header")) { onOpen("chat") }
                     UiDivider()
-                    SettingsHomeRow(Icons.Filled.Palette, CAT_APPEARANCE, "Appearance", "Theme, palette and font") { onOpen("appearance") }
+                    SettingsHomeRow(Icons.Filled.Palette, CAT_APPEARANCE, Lang.t("Appearance"), Lang.t("Theme, palette and font")) { onOpen("appearance") }
                     UiDivider()
-                    SettingsHomeRow(Icons.Filled.Sync, CAT_AI, "Sync", "Drive backup of API keys & prompts") { onOpen("sync") }
+                    SettingsHomeRow(Icons.Filled.Sync, CAT_AI, Lang.t("Sync"), Lang.t("Drive backup of API keys & prompts")) { onOpen("sync") }
                     UiDivider()
-                    SettingsHomeRow(Icons.Filled.Share, CAT_AUTOREPLY, "Broadcast", "Send bulk messages via JSON with timer") { onOpen("broadcast") }
+                    SettingsHomeRow(Icons.Filled.Share, CAT_AUTOREPLY, Lang.t("Broadcast"), Lang.t("Send bulk messages via JSON with timer")) { onOpen("broadcast") }
                     UiDivider()
                     if (AyxSync.configVersion.value >= 0 && !AyxSync.feedbackUnavailable.value && AyxSync.feedbackEnabled(androidx.compose.ui.platform.LocalContext.current)) {
-                        SettingsHomeRow(Icons.Filled.BugReport, CAT_SUPPORT, "Feedback", "Upload screenshot and report an issue to AyX") { onOpen("feedback") }
+                        SettingsHomeRow(Icons.Filled.BugReport, CAT_SUPPORT, Lang.t("Feedback"), Lang.t("Upload screenshot and report an issue to AyX")) { onOpen("feedback") }
                         UiDivider()
                     }
-                    SettingsHomeRow(Icons.Filled.Info, CAT_ABOUT, "About", "App information and reset") { onOpen("about") }
+                    SettingsHomeRow(Icons.Filled.Info, CAT_ABOUT, Lang.t("About"), Lang.t("App information and reset")) { onOpen("about") }
                     UiDivider()
-                    SettingsHomeRow(Icons.Filled.Favorite, CAT_SUPPORT, "Support Development", "Donate via UPI or crypto to support AyX") { onOpen("support") }
+                    SettingsHomeRow(Icons.Filled.Favorite, CAT_SUPPORT, Lang.t("Support Development"), Lang.t("Donate via UPI or crypto to support AyX")) { onOpen("support") }
                 }
             }
         }
@@ -9449,8 +9448,8 @@ private fun SettingsHomeRow(icon: androidx.compose.ui.graphics.vector.ImageVecto
         IconChip(icon, tint)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-            Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Lang.t(title), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+            Text(Lang.t(desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -9508,8 +9507,8 @@ private fun StatusCard(status: GatewayClient.Status) {
             PulseDot(dot)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
-                Text(subtitle,
+                Text(Lang.t(title), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
+                Text(Lang.t(subtitle),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             // v298: dead session — "Relink" runs the app's existing unlink
@@ -9534,7 +9533,7 @@ private fun StatusCard(status: GatewayClient.Status) {
                     enabled = !relinking,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) {
-                    Text(if (relinking) "..." else "Relink", style = MaterialTheme.typography.bodySmall)
+                    Text(if (relinking) "..." else Lang.t("Relink"), style = MaterialTheme.typography.bodySmall)
                 }
             }
             // v223: Manual reconnect button when stuck in "Reconnecting..."
@@ -9554,7 +9553,7 @@ private fun StatusCard(status: GatewayClient.Status) {
                     enabled = !reconnecting,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) {
-                    Text(if (reconnecting) "..." else "Reconnect", style = MaterialTheme.typography.bodySmall)
+                    Text(if (reconnecting) "..." else Lang.t("Reconnect"), style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -9606,7 +9605,7 @@ internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() ->
     Column(
         verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 6.dp),
     ) {
-        Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
+        Text(Lang.t(title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp))
         StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(vertical = if (compact) 2.dp else 4.dp, horizontal = 12.dp), content = content)
@@ -9648,8 +9647,8 @@ private fun SettingRow(icon: androidx.compose.ui.graphics.vector.ImageVector, ti
         IconChip(icon, tint)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            if (desc != null) Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(Lang.t(title), style = MaterialTheme.typography.bodyLarge)
+            if (desc != null) Text(Lang.t(desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = checked, onCheckedChange = onChange)
     }
@@ -9663,18 +9662,18 @@ private fun FontSettings(ctx: Context) {
     val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             val name = FontStore.addCustomFont(ctx, uri)
-            if (name != null) { FontStore.chooseFont(name); current = name; AyxToast.show(ctx, "Font added: $name", Toast.LENGTH_SHORT) }
-            else AyxToast.show(ctx, "Couldn't load that font", Toast.LENGTH_SHORT)
+            if (name != null) { FontStore.chooseFont(name); current = name; AyxToast.show(ctx, Lang.f("Font added: %s", name), Toast.LENGTH_SHORT) }
+            else AyxToast.show(ctx, Lang.t("Couldn't load that font"), Toast.LENGTH_SHORT)
         }
     }
-    SettingsGroup("Preview") {
+    SettingsGroup(Lang.t("Preview")) {
         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-            Text("The quick brown fox 123 😀🎉❤️", fontFamily = FontStore.family(ctx, current), style = MaterialTheme.typography.titleLarge)
+            Text(Lang.t("The quick brown fox 123 😀🎉❤️"), fontFamily = FontStore.family(ctx, current), style = MaterialTheme.typography.titleLarge)
             Spacer(Modifier.height(4.dp))
-            Text("Tap any font below — it applies across the whole app instantly.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(Lang.t("Tap any font below — it applies across the whole app instantly."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    SettingsGroup("App font") {
+    SettingsGroup(Lang.t("App font")) {
         // v270: Space Grotesk (Orion's default font) — downloads once.
         if (SpaceGroteskFont.NAME !in FontStore.fonts) {
             val dlState = SpaceGroteskFont.state.value
@@ -9684,7 +9683,7 @@ private fun FontSettings(ctx: Context) {
                 }
             }.padding(horizontal = 6.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(SpaceGroteskFont.NAME, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                Text(when (dlState) { "downloading" -> "Downloading…"; "failed" -> "Tap to retry"; else -> "Tap to download" },
+                Text(when (dlState) { "downloading" -> Lang.t("Downloading…"); "failed" -> Lang.t("Tap to retry"); else -> Lang.t("Tap to download") },
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
@@ -9697,7 +9696,7 @@ private fun FontSettings(ctx: Context) {
         }
         Spacer(Modifier.height(6.dp))
         OutlinedButton(onClick = { fontPicker.launch("*/*") }, modifier = Modifier.fillMaxWidth()) {
-            AyxIcon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Upload custom font (.ttf / .otf)")
+            AyxIcon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(Lang.t("Upload custom font (.ttf / .otf)"))
         }
     }
 }
@@ -9706,14 +9705,14 @@ private fun FontSettings(ctx: Context) {
 @Composable
 private fun EmojiSettings(ctx: Context) {
     val scope = rememberCoroutineScope()
-    SettingsGroup("Preview") {
+    SettingsGroup(Lang.t("Preview")) {
         Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
             Text("😀 😂 ❤️ 👍 🙏 🎉 🔥 ✨ 😎 🥳", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(4.dp))
-            Text("Pick a style — it downloads once, then applies across the whole app.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(Lang.t("Pick a style — it downloads once, then applies across the whole app."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
-    SettingsGroup("Emoji style") {
+    SettingsGroup(Lang.t("Emoji style")) {
         EmojiStylePicker(ctx, scope)
     }
 }
@@ -9723,30 +9722,30 @@ private fun EmojiStylePicker(ctx: Context, scope: CoroutineScope) {
     var selected by remember { mutableStateOf(EmojiStore.selected) }
     var downloading by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        EmojiStyleRow("System default", "Your phone's built-in emoji", selected == EmojiStore.SYSTEM, true, false) {
+        EmojiStyleRow(Lang.t("System default"), Lang.t("Your phone's built-in emoji"), selected == EmojiStore.SYSTEM, true, false) {
             EmojiStore.choose(EmojiStore.SYSTEM); selected = EmojiStore.SYSTEM
-            AyxToast.show(ctx, "System emoji restored", Toast.LENGTH_SHORT)
+            AyxToast.show(ctx, Lang.t("System emoji restored"), Toast.LENGTH_SHORT)
         }
         EmojiStore.styles.forEach { st ->
             val have = EmojiStore.isDownloaded(ctx, st.key)
-            EmojiStyleRow(st.name, if (have) "Downloaded · tap to apply" else "Tap to download & apply", selected == st.name, have, downloading == st.name) {
+            EmojiStyleRow(st.name, if (have) Lang.t("Downloaded · tap to apply") else Lang.t("Tap to download & apply"), selected == st.name, have, downloading == st.name) {
                 if (downloading != null) return@EmojiStyleRow
                 if (have) {
                     EmojiStore.choose(st.name); selected = st.name
-                    if (EmojiStore.activeFont(ctx) == null) AyxToast.show(ctx, "Couldn't load this emoji font — re-download it", Toast.LENGTH_LONG) else
-                    AyxToast.show(ctx, "${st.name} emoji applied", Toast.LENGTH_SHORT)
+                    if (EmojiStore.activeFont(ctx) == null) AyxToast.show(ctx, Lang.t("Couldn't load this emoji font — re-download it"), Toast.LENGTH_LONG) else
+                    AyxToast.show(ctx, Lang.f("%s emoji applied", st.name), Toast.LENGTH_SHORT)
                 } else {
                     downloading = st.name
                     scope.launch {
                         val err = EmojiStore.download(ctx, st)
                         downloading = null
-                        if (err == null) { EmojiStore.choose(st.name); selected = st.name; AyxToast.show(ctx, "${st.name} downloaded & applied", Toast.LENGTH_LONG) }
-                        else AyxToast.show(ctx, "Download failed: $err", Toast.LENGTH_LONG)
+                        if (err == null) { EmojiStore.choose(st.name); selected = st.name; AyxToast.show(ctx, Lang.f("%s downloaded & applied", st.name), Toast.LENGTH_LONG) }
+                        else AyxToast.show(ctx, Lang.f("Download failed: %s", err), Toast.LENGTH_LONG)
                     }
                 }
             }
         }
-        Text("Saved to Download/WhatsAyX/fonts/emoji · applies instantly (Android 10+).", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, start = 2.dp))
+        Text(Lang.t("Saved to Download/WhatsAyX/fonts/emoji · applies instantly (Android 10+)."), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, start = 2.dp))
     }
 }
 
@@ -9755,7 +9754,7 @@ private fun EmojiStyleRow(name: String, sub: String, selectedNow: Boolean, downl
     Row(Modifier.fillMaxWidth().clip(uiShapeFor(12)).clickable(enabled = !loading) { onClick() }.padding(horizontal = 8.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(name, style = MaterialTheme.typography.bodyLarge)
-            Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(Lang.t(sub), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         when {
             loading -> CircularProgressIndicator(Modifier.size(22.dp), color = AYX_GREEN, strokeWidth = 2.5.dp)
@@ -9788,7 +9787,7 @@ private fun SingleTickGuideDialog(onDismiss: () -> Unit) {
                     ) { AyxIcon(Icons.Filled.Done, null, tint = Color(0xFF4DD0C4)) }
                     Spacer(Modifier.width(12.dp))
                     Text(
-                        "Single Tick Mode ON",
+                        Lang.t("Single Tick Mode ON"),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                     )
@@ -9799,38 +9798,38 @@ private fun SingleTickGuideDialog(onDismiss: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        "Everyone will see only 1 tick — delivered/read will not show. You stay online as normal.",
+                        Lang.t("Everyone will see only 1 tick — delivered/read will not show. You stay online as normal."),
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Text(
-                        "Step 1 — Force stop original WhatsApp:",
+                        Lang.t("Step 1 — Force stop original WhatsApp:"),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "1. Open phone Settings\n" +
-                            "2. Tap Apps → See all apps\n" +
-                            "3. Tap WhatsApp (the original one)\n" +
-                            "4. Tap Force Stop → OK",
+                        Lang.t("1. Open phone Settings\n") +
+                            Lang.t("2. Tap Apps → See all apps\n") +
+                            Lang.t("3. Tap WhatsApp (the original one)\n") +
+                            Lang.t("4. Tap Force Stop → OK"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        "Step 2 — If double ticks still show, add a proxy inside original WhatsApp:",
+                        Lang.t("Step 2 — If double ticks still show, add a proxy inside original WhatsApp:"),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                     )
                     Text(
-                        "1. Open original WhatsApp\n" +
-                            "2. Tap Settings (bottom right / ⋮ menu)\n" +
-                            "3. Tap Storage and data\n" +
-                            "4. Tap Proxy\n" +
-                            "5. Turn ON \"Use proxy\"\n" +
-                            "6. In Proxy host, type the address below\n" +
-                            "7. Tap Save\n" +
-                            "8. Original WhatsApp will go offline — it can no longer send delivered/read ticks\n" +
-                            "9. Force stop original WhatsApp again (Step 1)\n" +
-                            "10. Open WhatsAyX and test — only 1 tick should show",
+                        Lang.t("1. Open original WhatsApp\n") +
+                            Lang.t("2. Tap Settings (bottom right / ⋮ menu)\n") +
+                            Lang.t("3. Tap Storage and data\n") +
+                            Lang.t("4. Tap Proxy\n") +
+                            Lang.t("5. Turn ON \"Use proxy\"\n") +
+                            Lang.t("6. In Proxy host, type the address below\n") +
+                            Lang.t("7. Tap Save\n") +
+                            Lang.t("8. Original WhatsApp will go offline — it can no longer send delivered/read ticks\n") +
+                            Lang.t("9. Force stop original WhatsApp again (Step 1)\n") +
+                            Lang.t("10. Open WhatsAyX and test — only 1 tick should show"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -9849,11 +9848,11 @@ private fun SingleTickGuideDialog(onDismiss: () -> Unit) {
                         FilledTonalButton(onClick = {
                             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                             cm.setPrimaryClip(android.content.ClipData.newPlainText("proxy", "1.1.1.1"))
-                            AyxToast.show(ctx, "Proxy host copied", Toast.LENGTH_SHORT)
-                        }) { Text("Copy") }
+                            AyxToast.show(ctx, Lang.t("Proxy host copied"), Toast.LENGTH_SHORT)
+                        }) { Text(Lang.t("Copy")) }
                     }
                     Text(
-                        "Note: This is inside original WhatsApp's own settings — not your phone settings. If you open original WhatsApp again without the proxy, double ticks can come back. Keep the proxy ON and original WhatsApp closed while you want single tick.",
+                        Lang.t("Note: This is inside original WhatsApp's own settings — not your phone settings. If you open original WhatsApp again without the proxy, double ticks can come back. Keep the proxy ON and original WhatsApp closed while you want single tick."),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -9864,7 +9863,7 @@ private fun SingleTickGuideDialog(onDismiss: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FilledTonalButton(onClick = onDismiss) { Text("Got it") }
+                    FilledTonalButton(onClick = onDismiss) { Text(Lang.t("Got it")) }
                 }
             }
         }
@@ -9900,8 +9899,7 @@ private fun AudienceGuideDialog(
                         contentAlignment = Alignment.Center,
                     ) { AyxIcon(icon, null, tint = color) }
                     Spacer(Modifier.width(12.dp))
-                    Text(
-                        title,
+                    Text(Lang.t(title),
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                     )
@@ -9923,7 +9921,7 @@ private fun AudienceGuideDialog(
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FilledTonalButton(onClick = onDismiss) { Text("Got it") }
+                    FilledTonalButton(onClick = onDismiss) { Text(Lang.t("Got it")) }
                 }
             }
         }
@@ -9936,7 +9934,7 @@ private fun FreezeLastSeenGuideDialog(onDismiss: () -> Unit) {
     AudienceGuideDialog(
         icon = Icons.Filled.CloudOff,
         color = Color(0xFFFF7EB6),
-        title = "Keep Freeze Last Seen ON",
+        title = Lang.t("Keep Freeze Last Seen ON"),
         lines = listOf(
             "Your last seen is now frozen \u2014 nobody can see when you were last online, and you never show as online.",
             "Keep this setting ON: your last seen stays frozen only while Freeze Last Seen is ON. If you turn it OFF, your real last seen will start showing again.",
@@ -10072,8 +10070,8 @@ private fun ContactPickerLayout(
                                 } },
                             )
                         } else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(subtitle, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(Lang.t(title), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(Lang.t(subtitle), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 },
@@ -10185,7 +10183,7 @@ private fun AudienceAdGateHost(
         when (val launch = AyxSync.audienceGateLaunch(ctx, feature)) {
             is AyxSync.AudienceGateLaunch.DirectSave -> onSaveReady()
             is AyxSync.AudienceGateLaunch.Unavailable -> {
-                gateError = "Ad verification could not start. Restart the app once and save again — your setting was not saved."
+                gateError = Lang.t("Ad verification could not start. Restart the app once and save again — your setting was not saved.")
                 gateCanRetryCheck = false; gatePhase = "error"
             }
             is AyxSync.AudienceGateLaunch.OpenBrowser -> {
@@ -10194,7 +10192,7 @@ private fun AudienceAdGateHost(
                 gateStepsCompleted = 0; gateCurrentStep = 1
                 gateTotalSteps = launch.totalSteps; gatePhase = "waiting"
                 if (!openGateBrowser(launch.watchUrl)) {
-                    gateError = "The browser did not open. Enable a browser app and try again — your setting was not saved."
+                    gateError = Lang.t("The browser did not open. Enable a browser app and try again — your setting was not saved.")
                     gateCanRetryCheck = false; gatePhase = "error"
                 }
             }
@@ -10242,14 +10240,14 @@ private fun AudienceAdGateHost(
                     gatePhase = "verified"; return@LaunchedEffect
                 }
                 if (verdict.expired) {
-                    gateError = "The ad session expired. Save again and complete the ads — your setting was not saved."
+                    gateError = Lang.t("The ad session expired. Save again and complete the ads — your setting was not saved.")
                     gateCanRetryCheck = false; gatePhase = "error"; return@LaunchedEffect
                 }
             }
             delay(1200L)
         }
         if (gatePhase == "waiting") {
-            gateError = "Ad verification is not complete yet. Finish the step in your browser and tap Retry check, or restart the ads."
+            gateError = Lang.t("Ad verification is not complete yet. Finish the step in your browser and tap Retry check, or restart the ads.")
             gateCanRetryCheck = true; gatePhase = "error"
         }
     }
@@ -10285,7 +10283,7 @@ private fun AudienceAdGateHost(
             notifyBody = gateNotifyBody,
             onOpenBrowser = {
                 if (gateWatchUrl.isNotEmpty() && !openGateBrowser(gateWatchUrl)) {
-                    gateError = "The browser did not open. Enable a browser app and try again — your setting was not saved."
+                    gateError = Lang.t("The browser did not open. Enable a browser app and try again — your setting was not saved.")
                     gateCanRetryCheck = false; gatePhase = "error"
                 }
             },
@@ -10304,9 +10302,9 @@ private fun PendingSettingSaveButton(onClick: () -> Unit) {
         shape = RoundedCornerShape(16.dp),
         colors = ButtonDefaults.buttonColors(containerColor = AYX_RED),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).height(48.dp),
-    ) { Text("Save", fontWeight = FontWeight.Bold) }
+    ) { Text(Lang.t("Save"), fontWeight = FontWeight.Bold) }
     Text(
-        "Not saved yet — tap Save to verify and apply this setting.",
+        Lang.t("Not saved yet — tap Save to verify and apply this setting."),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
@@ -10408,8 +10406,8 @@ private fun AudiencePickerDialog(
                 .navigationBarsPadding(),
         ) {
             ContactPickerLayout(
-                title = title, subtitle = if (all) allLabel else "${picked.size} selected", onBack = onDismiss,
-                searchOpen = searchOpen, query = query, searchHint = "Search chats",
+                title = title, subtitle = if (all) allLabel else Lang.f("%s selected", picked.size), onBack = onDismiss,
+                searchOpen = searchOpen, query = query, searchHint = Lang.t("Search chats"),
                 onSearch = { searchOpen = !searchOpen; if (!searchOpen) query = "" },
                 onQuery = { query = it },
                 onSelectAll = {
@@ -10426,7 +10424,7 @@ private fun AudiencePickerDialog(
                     }
                     item(key = "recent-header") {
                         Text(
-                            "Recent chats",
+                            Lang.t("Recent chats"),
                             style = MaterialTheme.typography.labelMedium,
                             color = accentColor,
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -10441,7 +10439,7 @@ private fun AudiencePickerDialog(
                                 ) { CircularProgressIndicator(color = accentColor) }
                             } else {
                                 Text(
-                                    "No chats found",
+                                    Lang.t("No chats found"),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -10464,7 +10462,7 @@ private fun AudiencePickerDialog(
                             Avatar(c.jid, label, dpCache, 44.dp)
                             Spacer(Modifier.width(14.dp))
                             Column(Modifier.weight(1f)) {
-                                Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(Lang.t(label), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     c.jid.substringBefore('@'),
                                     style = MaterialTheme.typography.bodySmall,
@@ -10487,7 +10485,7 @@ private fun AudiencePickerDialog(
             ExtendedFloatingActionButton(
                 onClick = { saveRequest++ },
                 icon = { AyxIcon(Icons.Filled.Check, "save") },
-                text = { Text("Save", fontWeight = FontWeight.Bold) },
+                text = { Text(Lang.t("Save"), fontWeight = FontWeight.Bold) },
                 containerColor = accentColor,
                 contentColor = Color.White,
                 shape = RoundedCornerShape(16.dp),
@@ -10500,7 +10498,7 @@ private fun AudiencePickerDialog(
         accentColor = accentColor, startRequest = saveRequest,
         onSaveReady = { doSave() },
         onCancelled = {
-            AyxToast.show(ctx, "Setting not saved — tap Save to try again", Toast.LENGTH_LONG)
+            AyxToast.show(ctx, Lang.t("Setting not saved — tap Save to try again"), Toast.LENGTH_LONG)
         },
         onActiveChange = { gateActive = it },
     )
@@ -10564,17 +10562,16 @@ private fun AudienceAdGateDialog(
                     Column(Modifier.weight(1f)) {
                         Text(
                             when (phase) {
-                                "waiting" -> "Step ${currentStep.coerceIn(1, totalSteps.coerceAtLeast(1))} of ${totalSteps.coerceAtLeast(1)}"
-                                "verified" -> "Setting unlocked"
-                                else -> "Verification incomplete"
+                                "waiting" -> Lang.f("Step %s of %s", currentStep.coerceIn(1, totalSteps.coerceAtLeast(1)), totalSteps.coerceAtLeast(1))
+                                "verified" -> Lang.t("Setting unlocked")
+                                else -> Lang.t("Verification incomplete")
                             },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        Text(
-                            title,
+                        Text(Lang.t(title),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -10584,7 +10581,7 @@ private fun AudienceAdGateDialog(
                     if (phase == "waiting") {
                         Surface(shape = RoundedCornerShape(12.dp), color = accentColor) {
                             Text(
-                                "$stepsCompleted/${totalSteps.coerceAtLeast(1)} done",
+                                Lang.f("%s/%s done", stepsCompleted, totalSteps.coerceAtLeast(1)),
                                 color = Color.White,
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
@@ -10603,16 +10600,16 @@ private fun AudienceAdGateDialog(
                             CircularProgressIndicator(color = accentColor)
                             Spacer(Modifier.height(16.dp))
                             Text(
-                                "Complete the ads in your browser",
+                                Lang.t("Complete the ads in your browser"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center,
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                "The browser is open — complete ${totalSteps.coerceAtLeast(1)} step(s) there. " +
-                                    "As soon as you finish, this screen confirms automatically and your setting is saved. " +
-                                    "If you close it midway, nothing will be saved.",
+                                Lang.f("The browser is open — complete %s step(s) there. ", totalSteps.coerceAtLeast(1)) +
+                                    Lang.t("As soon as you finish, this screen confirms automatically and your setting is saved. ") +
+                                    Lang.t("If you close it midway, nothing will be saved."),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -10636,7 +10633,7 @@ private fun AudienceAdGateDialog(
                                             )
                                         } else {
                                             Text(
-                                                "$n",
+                                                Lang.f("%s", n),
                                                 style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -10651,12 +10648,12 @@ private fun AudienceAdGateDialog(
                                 shape = RoundedCornerShape(16.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = accentColor),
                                 modifier = Modifier.fillMaxWidth().height(52.dp),
-                            ) { Text("Open browser again", fontWeight = FontWeight.Bold) }
+                            ) { Text(Lang.t("Open browser again"), fontWeight = FontWeight.Bold) }
                             Spacer(Modifier.height(10.dp))
                             OutlinedButton(
                                 onClick = onCancel,
                                 modifier = Modifier.fillMaxWidth().height(52.dp),
-                            ) { Text("Cancel") }
+                            ) { Text(Lang.t("Cancel")) }
                         }
                     }
                     "verified" -> {
@@ -10677,13 +10674,13 @@ private fun AudienceAdGateDialog(
                             }
                             Spacer(Modifier.height(16.dp))
                             Text(
-                                "Setting unlocked",
+                                Lang.t("Setting unlocked"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                             )
                             Spacer(Modifier.height(6.dp))
                             Text(
-                                notifyBody.ifBlank { "Server approved. Saving your setting…" },
+                                notifyBody.ifBlank { Lang.t("Server approved. Saving your setting…") },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -10691,7 +10688,7 @@ private fun AudienceAdGateDialog(
                             if (confirmCode.isNotEmpty()) {
                                 Spacer(Modifier.height(20.dp))
                                 Text(
-                                    "YOUR SECURE CODE",
+                                    Lang.t("YOUR SECURE CODE"),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -10703,7 +10700,7 @@ private fun AudienceAdGateDialog(
                                 )
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    "Same code is shown on the ad page in your browser — matching code means verification is complete.",
+                                    Lang.t("Same code is shown on the ad page in your browser — matching code means verification is complete."),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center,
@@ -10718,13 +10715,13 @@ private fun AudienceAdGateDialog(
                             verticalArrangement = Arrangement.Center,
                         ) {
                             Text(
-                                "Verification incomplete",
+                                Lang.t("Verification incomplete"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                             )
                             Spacer(Modifier.height(8.dp))
                             Text(
-                                error.ifBlank { "Ad verification could not be completed. Your setting has not been saved." },
+                                error.ifBlank { Lang.t("Ad verification could not be completed. Your setting has not been saved.") },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center,
@@ -10736,7 +10733,7 @@ private fun AudienceAdGateDialog(
                                     shape = RoundedCornerShape(16.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = accentColor),
                                     modifier = Modifier.fillMaxWidth().height(52.dp),
-                                ) { Text("Retry check", fontWeight = FontWeight.Bold) }
+                                ) { Text(Lang.t("Retry check"), fontWeight = FontWeight.Bold) }
                                 Spacer(Modifier.height(10.dp))
                             }
                             Button(
@@ -10744,12 +10741,12 @@ private fun AudienceAdGateDialog(
                                 shape = RoundedCornerShape(16.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = accentColor),
                                 modifier = Modifier.fillMaxWidth().height(52.dp),
-                            ) { Text("Restart ads", fontWeight = FontWeight.Bold) }
+                            ) { Text(Lang.t("Restart ads"), fontWeight = FontWeight.Bold) }
                             Spacer(Modifier.height(10.dp))
                             OutlinedButton(
                                 onClick = onCancel,
                                 modifier = Modifier.fillMaxWidth().height(52.dp),
-                            ) { Text("Cancel") }
+                            ) { Text(Lang.t("Cancel")) }
                         }
                     }
                 }
@@ -10793,11 +10790,11 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
     // decision needs no network (cooldown/OFF = direct save).
     LaunchedEffect(Unit) { launch(Dispatchers.IO) { runCatching { AyxSync.prefetchAudienceAdGate(ctx) } } }
 
-    SettingsGroup("Security") {
-        ActionRow(Icons.Filled.Lock, CAT_GENERAL, "Application protection", "App passcode, fingerprint and face unlock", openProtection)
+    SettingsGroup(Lang.t("Security")) {
+        ActionRow(Icons.Filled.Lock, CAT_GENERAL, Lang.t("Application protection"), Lang.t("App passcode, fingerprint and face unlock"), openProtection)
     }
-    SettingsGroup("Online & Privacy") {
-        SettingRow(Icons.Filled.Bolt, CAT_GENERAL, "Always online", "Keep showing online", settings.alwaysOnline || draftAlwaysOnline) {
+    SettingsGroup(Lang.t("Online & Privacy")) {
+        SettingRow(Icons.Filled.Bolt, CAT_GENERAL, Lang.t("Always online"), Lang.t("Keep showing online"), settings.alwaysOnline || draftAlwaysOnline) {
             if (it) draftAlwaysOnline = true
             else if (draftAlwaysOnline && !settings.alwaysOnline) draftAlwaysOnline = false
             else onToggle(JSONObject().put("alwaysOnline", false))
@@ -10807,21 +10804,21 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         // behaviour; selected = online sirf unhi ko dikhega.
         var showAlwaysOnlineFor by remember { mutableStateOf(false) }
         if (settings.alwaysOnline || draftAlwaysOnline)
-        ActionRow(Icons.Filled.Bolt, CAT_GENERAL, if (settings.alwaysOnlineAll) "Always online for everyone" else "Always online for ${settings.alwaysOnlineJids.size} selected", null) { showAlwaysOnlineFor = true }
+        ActionRow(Icons.Filled.Bolt, CAT_GENERAL, if (settings.alwaysOnlineAll) Lang.t("Always online for everyone") else Lang.f("Always online for %s selected", settings.alwaysOnlineJids.size), null) { showAlwaysOnlineFor = true }
         if (draftAlwaysOnline && !settings.alwaysOnline) PendingSettingSaveButton { saveGateFeature = "always_online"; saveGateRequest++ }
         if (showAlwaysOnlineFor) AudiencePickerDialog(
-            title = "Always online for",
-            settingName = "Always online",
+            title = Lang.t("Always online for"),
+            settingName = Lang.t("Always online"),
             accentColor = AYX_RED,
-            allLabel = "Everyone",
+            allLabel = Lang.t("Everyone"),
             guideKey = "always_online",
             feature = "always_online",
             guideIcon = Icons.Filled.Bolt,
             guideColor = CAT_GENERAL,
             guideLines = listOf(
-                "Select the people who will see you online.",
-                "If you don't select anyone, Everyone stays ON \u2014 everybody will see you online. People you don't select will not see you online.",
-                "Search and select \u2014 that's it. Keep Always online ON for this to work.",
+                Lang.t("Select the people who will see you online."),
+                Lang.t("If you don't select anyone, Everyone stays ON \u2014 everybody will see you online. People you don't select will not see you online."),
+                Lang.t("Search and select \u2014 that's it. Keep Always online ON for this to work."),
             ),
             initialAll = settings.alwaysOnlineAll,
             initialJids = settings.alwaysOnlineJids,
@@ -10832,7 +10829,7 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             },
         )
         var showFreezeGuide by remember { mutableStateOf(false) }
-        SettingRow(Icons.Filled.CloudOff, Color(0xFFFF7EB6), "Freeze last seen", "Your last seen stays frozen and you never show online — everyone's last seen still shows to you", settings.stayOffline || draftFreeze) {
+        SettingRow(Icons.Filled.CloudOff, Color(0xFFFF7EB6), Lang.t("Freeze last seen"), Lang.t("Your last seen stays frozen and you never show online — everyone's last seen still shows to you"), settings.stayOffline || draftFreeze) {
             if (it) { draftFreeze = true; showFreezeGuide = true }
             else if (draftFreeze && !settings.stayOffline) draftFreeze = false
             else onToggle(JSONObject().put("stayOffline", false))
@@ -10840,20 +10837,20 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         if (showFreezeGuide) FreezeLastSeenGuideDialog { showFreezeGuide = false }
         if (settings.stayOffline || draftFreeze) {
             var showFreezeFor by remember { mutableStateOf(false) }
-            ActionRow(Icons.Filled.CloudOff, Color(0xFFFF7EB6), if (settings.freezeAll) "Freeze for everyone" else "Freeze for ${settings.freezeJids.size} selected", null) { showFreezeFor = true }
+            ActionRow(Icons.Filled.CloudOff, Color(0xFFFF7EB6), if (settings.freezeAll) Lang.t("Freeze for everyone") else Lang.f("Freeze for %s selected", settings.freezeJids.size), null) { showFreezeFor = true }
             if (showFreezeFor) AudiencePickerDialog(
-                title = "Freeze for",
-                settingName = "Freeze last seen",
+                title = Lang.t("Freeze for"),
+                settingName = Lang.t("Freeze last seen"),
                 accentColor = AYX_RED,
-                allLabel = "Everyone",
+                allLabel = Lang.t("Everyone"),
                 guideKey = "freeze",
                 feature = "freeze",
                 guideIcon = Icons.Filled.CloudOff,
                 guideColor = Color(0xFFFF7EB6),
                 guideLines = listOf(
-                    "Select the people you want to freeze your last seen for \u2014 they will not see when you were last online, and you will never show as online to them.",
-                    "If you don't select anyone, Everyone stays ON \u2014 your last seen stays frozen for everybody. People you don't select will see your online and last seen as normal.",
-                    "Search and select \u2014 that's it. Keep Freeze Last Seen ON for this to work.",
+                    Lang.t("Select the people you want to freeze your last seen for \u2014 they will not see when you were last online, and you will never show as online to them."),
+                    Lang.t("If you don't select anyone, Everyone stays ON \u2014 your last seen stays frozen for everybody. People you don't select will see your online and last seen as normal."),
+                    Lang.t("Search and select \u2014 that's it. Keep Freeze Last Seen ON for this to work."),
                 ),
                 initialAll = settings.freezeAll,
                 initialJids = settings.freezeJids,
@@ -10865,27 +10862,27 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             )
         }
         if (draftFreeze && !settings.stayOffline) PendingSettingSaveButton { saveGateFeature = "freeze"; saveGateRequest++ }
-        SettingRow(Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), "Hide status view", "Don't show senders you saw their status", settings.hideStatusRead || draftHideStatus) {
+        SettingRow(Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), Lang.t("Hide status view"), Lang.t("Don't show senders you saw their status"), settings.hideStatusRead || draftHideStatus) {
             if (it) draftHideStatus = true
             else if (draftHideStatus && !settings.hideStatusRead) draftHideStatus = false
             else onToggle(JSONObject().put("hideStatusRead", false))
         }
         if (settings.hideStatusRead || draftHideStatus) {
             var showHideStatusFor by remember { mutableStateOf(false) }
-            ActionRow(Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), if (settings.hideStatusAll) "Hide status for everyone" else "Hide status for ${settings.hideStatusJids.size} selected", null) { showHideStatusFor = true }
+            ActionRow(Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), if (settings.hideStatusAll) Lang.t("Hide status for everyone") else Lang.f("Hide status for %s selected", settings.hideStatusJids.size), null) { showHideStatusFor = true }
             if (showHideStatusFor) AudiencePickerDialog(
-                title = "Hide status for",
-                settingName = "Hide status view",
+                title = Lang.t("Hide status for"),
+                settingName = Lang.t("Hide status view"),
                 accentColor = AYX_RED,
-                allLabel = "Everyone",
+                allLabel = Lang.t("Everyone"),
                 guideKey = "hide_status",
                 feature = "hide_status",
                 guideIcon = Icons.Filled.RemoveRedEye,
                 guideColor = Color(0xFF82AAFF),
                 guideLines = listOf(
-                    "Select the people who will not see that you viewed their status.",
-                    "If you don't select anyone, Everyone stays ON \u2014 nobody will see your status view. People you don't select will see your view as normal.",
-                    "Search and select \u2014 that's it. Keep Hide status view ON for this to work.",
+                    Lang.t("Select the people who will not see that you viewed their status."),
+                    Lang.t("If you don't select anyone, Everyone stays ON \u2014 nobody will see your status view. People you don't select will see your view as normal."),
+                    Lang.t("Search and select \u2014 that's it. Keep Hide status view ON for this to work."),
                 ),
                 initialAll = settings.hideStatusAll,
                 initialJids = settings.hideStatusJids,
@@ -10900,27 +10897,27 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         // Hide profile picture (DP) per-contact: WhatsApp privacy
         // 'profile' blacklist — selected logo ko DP nahi dikhti,
         // baki sabko normal. Everyone = kisi ko nahi.
-        SettingRow(Icons.Filled.Person, Color(0xFFFFB74D), "Hide profile picture", "Choose who cannot see your profile picture (DP) \u2014 everyone else sees it as normal", settings.hideDp || draftHideDp) {
+        SettingRow(Icons.Filled.Person, Color(0xFFFFB74D), Lang.t("Hide profile picture"), Lang.t("Choose who cannot see your profile picture (DP) \u2014 everyone else sees it as normal"), settings.hideDp || draftHideDp) {
             if (it) draftHideDp = true
             else if (draftHideDp && !settings.hideDp) draftHideDp = false
             else onToggle(JSONObject().put("hideDp", false))
         }
         if (settings.hideDp || draftHideDp) {
             var showHideDpFor by remember { mutableStateOf(false) }
-            ActionRow(Icons.Filled.Person, Color(0xFFFFB74D), if (settings.hideDpAll) "Hide DP from everyone" else "Hide DP from ${settings.hideDpJids.size} selected", null) { showHideDpFor = true }
+            ActionRow(Icons.Filled.Person, Color(0xFFFFB74D), if (settings.hideDpAll) Lang.t("Hide DP from everyone") else Lang.f("Hide DP from %s selected", settings.hideDpJids.size), null) { showHideDpFor = true }
             if (showHideDpFor) AudiencePickerDialog(
-                title = "Hide DP from",
-                settingName = "Hide profile picture",
+                title = Lang.t("Hide DP from"),
+                settingName = Lang.t("Hide profile picture"),
                 accentColor = AYX_RED,
-                allLabel = "Everyone",
+                allLabel = Lang.t("Everyone"),
                 guideKey = "hide_dp",
                 feature = "hide_dp",
                 guideIcon = Icons.Filled.Person,
                 guideColor = Color(0xFFFFB74D),
                 guideLines = listOf(
-                    "Select the people who will not see your profile picture (DP).",
-                    "If you don't select anyone, Everyone stays ON \u2014 nobody will see your DP. People you don't select will see your DP as normal.",
-                    "Search and select \u2014 that's it. Keep Hide profile picture ON for this to work.",
+                    Lang.t("Select the people who will not see your profile picture (DP)."),
+                    Lang.t("If you don't select anyone, Everyone stays ON \u2014 nobody will see your DP. People you don't select will see your DP as normal."),
+                    Lang.t("Search and select \u2014 that's it. Keep Hide profile picture ON for this to work."),
                 ),
                 initialAll = settings.hideDpAll,
                 initialJids = settings.hideDpJids,
@@ -10941,7 +10938,7 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         // Pending flag process-level hai (OneTickGuidePending) — purana
         // remember flag Settings recompose/dispose par kho jata tha aur
         // dialog kabhi show hi nahi hota tha.
-        SettingRow(Icons.Filled.Done, Color(0xFF4DD0C4), "Single tick mode", "Everyone sees only one tick — no delivered or read ticks, even after you reply. You stay online as normal", settings.oneTickMode || draftOneTick) {
+        SettingRow(Icons.Filled.Done, Color(0xFF4DD0C4), Lang.t("Single tick mode"), Lang.t("Everyone sees only one tick — no delivered or read ticks, even after you reply. You stay online as normal"), settings.oneTickMode || draftOneTick) {
             // Draft only on ON: ChatStyle/gateway change after Save +
             // verification (LaunchedEffect on settings.oneTickMode).
             if (it) { draftOneTick = true; OneTickGuidePending.pending = true }
@@ -10950,20 +10947,20 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         }
         if (settings.oneTickMode || draftOneTick) {
             var showOneTickFor by remember { mutableStateOf(false) }
-            ActionRow(Icons.Filled.Done, Color(0xFF4DD0C4), if (settings.oneTickAll) "Single tick for everyone" else "Single tick for ${settings.oneTickJids.size} selected", null) { showOneTickFor = true }
+            ActionRow(Icons.Filled.Done, Color(0xFF4DD0C4), if (settings.oneTickAll) Lang.t("Single tick for everyone") else Lang.f("Single tick for %s selected", settings.oneTickJids.size), null) { showOneTickFor = true }
             if (showOneTickFor) AudiencePickerDialog(
-                title = "Single tick for",
-                settingName = "Single tick",
+                title = Lang.t("Single tick for"),
+                settingName = Lang.t("Single tick"),
                 accentColor = AYX_RED,
-                allLabel = "Everyone",
+                allLabel = Lang.t("Everyone"),
                 guideKey = "single_tick",
                 feature = "single_tick",
                 guideIcon = Icons.Filled.Done,
                 guideColor = Color(0xFF4DD0C4),
                 guideLines = listOf(
-                    "Select the people who will see only 1 tick \u2014 delivered and read ticks will not show to them, even after you reply.",
-                    "If you don't select anyone, Everyone stays ON \u2014 everybody will see only 1 tick. People you don't select will see delivered and read ticks as normal.",
-                    "Search and select \u2014 that's it. Keep Single Tick Mode ON for this to work.",
+                    Lang.t("Select the people who will see only 1 tick \u2014 delivered and read ticks will not show to them, even after you reply."),
+                    Lang.t("If you don't select anyone, Everyone stays ON \u2014 everybody will see only 1 tick. People you don't select will see delivered and read ticks as normal."),
+                    Lang.t("Search and select \u2014 that's it. Keep Single Tick Mode ON for this to work."),
                 ),
                 initialAll = settings.oneTickAll,
                 initialJids = settings.oneTickJids,
@@ -10985,18 +10982,18 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         if (saveGateFeature.isNotEmpty()) AudienceAdGateHost(
             feature = saveGateFeature,
             title = when (saveGateFeature) {
-                "always_online" -> "Always online for"
-                "freeze" -> "Freeze for"
-                "hide_status" -> "Hide status for"
-                "hide_dp" -> "Hide DP from"
-                else -> "Single tick for"
+                "always_online" -> Lang.t("Always online for")
+                "freeze" -> Lang.t("Freeze for")
+                "hide_status" -> Lang.t("Hide status for")
+                "hide_dp" -> Lang.t("Hide DP from")
+                else -> Lang.t("Single tick for")
             },
             settingName = when (saveGateFeature) {
-                "always_online" -> "Always online"
-                "freeze" -> "Freeze last seen"
-                "hide_status" -> "Hide status view"
-                "hide_dp" -> "Hide profile picture"
-                else -> "Single tick"
+                "always_online" -> Lang.t("Always online")
+                "freeze" -> Lang.t("Freeze last seen")
+                "hide_status" -> Lang.t("Hide status view")
+                "hide_dp" -> Lang.t("Hide profile picture")
+                else -> Lang.t("Single tick")
             },
             accentColor = AYX_RED,
             startRequest = saveGateRequest,
@@ -11014,55 +11011,55 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             },
             onCancelled = {
                 saveGateFeature = ""
-                AyxToast.show(ctx, "Setting not saved — tap Save to try again", Toast.LENGTH_LONG)
+                AyxToast.show(ctx, Lang.t("Setting not saved — tap Save to try again"), Toast.LENGTH_LONG)
             },
         )
     }
-    SettingsGroup("Messages & Media") {
-        SettingRow(Icons.Filled.DoneAll, CAT_WALLPAPER, "Auto-read messages", "Mark incoming chats as read", settings.autoRead) { onToggle(JSONObject().put("autoRead", it)) }
-        SettingRow(Icons.AutoMirrored.Filled.ArrowForward, CAT_AI, "Forwarded tag", "Show the \"Forwarded\" label on forwarded messages", ChatStyle.showForwardTag.value) { ChatStyle.setShowForwardTag(it) }
+    SettingsGroup(Lang.t("Messages & Media")) {
+        SettingRow(Icons.Filled.DoneAll, CAT_WALLPAPER, Lang.t("Auto-read messages"), Lang.t("Mark incoming chats as read"), settings.autoRead) { onToggle(JSONObject().put("autoRead", it)) }
+        SettingRow(Icons.AutoMirrored.Filled.ArrowForward, CAT_AI, Lang.t("Forwarded tag"), Lang.t("Show the \"Forwarded\" label on forwarded messages"), ChatStyle.showForwardTag.value) { ChatStyle.setShowForwardTag(it) }
     }
-    SettingsGroup("Background & battery") {
-        SettingRow(Icons.Filled.CloudOff, CAT_AI, "Run in background", "Auto-restart the gateway after a reboot / app update. No notification is shown by this switch.", ChatStyle.runBackground.value) { ChatStyle.setRunBackground(it) }
+    SettingsGroup(Lang.t("Background & battery")) {
+        SettingRow(Icons.Filled.CloudOff, CAT_AI, Lang.t("Run in background"), Lang.t("Auto-restart the gateway after a reboot / app update. No notification is shown by this switch."), ChatStyle.runBackground.value) { ChatStyle.setRunBackground(it) }
         var keepAliveOn by remember { mutableStateOf(AyxKeepAlive.enabled(ctx)) }
-        SettingRow(Icons.Filled.Notifications, WARN_AMBER, "Keep connected (silent notification)", "Android freezes / kills background apps, which drops the connection. ON = a minimised, silent notification keeps it alive (the only reliable way). OFF = no notification, but the connection can drop in the background.", keepAliveOn) { keepAliveOn = it; AyxKeepAlive.setEnabled(ctx, it) }
+        SettingRow(Icons.Filled.Notifications, WARN_AMBER, Lang.t("Keep connected (silent notification)"), Lang.t("Android freezes / kills background apps, which drops the connection. ON = a minimised, silent notification keeps it alive (the only reliable way). OFF = no notification, but the connection can drop in the background."), keepAliveOn) { keepAliveOn = it; AyxKeepAlive.setEnabled(ctx, it) }
         var showDiag by remember { mutableStateOf(false) }
-        ActionRow(Icons.Filled.Info, CAT_GENERAL, "Connection diagnostics", "Why did Android stop the app? Battery state, process-exit history and gateway status (copyable)") { showDiag = true }
+        ActionRow(Icons.Filled.Info, CAT_GENERAL, Lang.t("Connection diagnostics"), Lang.t("Why did Android stop the app? Battery state, process-exit history and gateway status (copyable)")) { showDiag = true }
         if (showDiag) AyxDiagDialog { showDiag = false }
-        ActionRow(Icons.Filled.Bolt, WARN_AMBER, "Allow battery (no optimization)", "Keep the gateway alive in the background") {
+        ActionRow(Icons.Filled.Bolt, WARN_AMBER, Lang.t("Allow battery (no optimization)"), Lang.t("Keep the gateway alive in the background")) {
             runCatching {
                 val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + ctx.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 ctx.startActivity(i)
             }.onFailure { runCatching { ctx.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }
         }
-        ActionRow(Icons.Filled.Settings, CAT_GENERAL, "Allow app to open / autostart", "Open app settings to enable autostart & background") {
+        ActionRow(Icons.Filled.Settings, CAT_GENERAL, Lang.t("Allow app to open / autostart"), Lang.t("Open app settings to enable autostart & background")) {
             runCatching {
                 ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
         }
     }
-    SettingsGroup("Storage & data") {
-        StorageRow(Icons.Filled.PermMedia, CAT_AUTOREPLY, "Downloaded media", AppStorage.fmtSize(mediaSize), enabled = !busy) {
+    SettingsGroup(Lang.t("Storage & data")) {
+        StorageRow(Icons.Filled.PermMedia, CAT_AUTOREPLY, Lang.t("Downloaded media"), AppStorage.fmtSize(mediaSize), enabled = !busy) {
             busy = true
             scope.launch {
                 runCatching { GatewayClient.clearCache() }
                 AppStorage.clearCacheLocal(ctx); refreshTick++; busy = false
-                AyxToast.show(ctx, "Media cache cleared", Toast.LENGTH_SHORT)
+                AyxToast.show(ctx, Lang.t("Media cache cleared"), Toast.LENGTH_SHORT)
             }
         }
-        StorageRow(Icons.Filled.Storage, CAT_AI, "Cache", AppStorage.fmtSize(cacheSize), enabled = !busy) {
+        StorageRow(Icons.Filled.Storage, CAT_AI, Lang.t("Cache"), AppStorage.fmtSize(cacheSize), enabled = !busy) {
             AppStorage.clearCacheLocal(ctx); refreshTick++
-            AyxToast.show(ctx, "Cache cleared", Toast.LENGTH_SHORT)
+            AyxToast.show(ctx, Lang.t("Cache cleared"), Toast.LENGTH_SHORT)
         }
-        ActionRow(Icons.Filled.DeleteSweep, OK_GREEN, "Clear cache", "Free space — keeps chats, settings and your login") {
+        ActionRow(Icons.Filled.DeleteSweep, OK_GREEN, Lang.t("Clear cache"), Lang.t("Free space — keeps chats, settings and your login")) {
             busy = true
             scope.launch {
                 runCatching { GatewayClient.clearCache() }
                 AppStorage.clearCacheLocal(ctx); refreshTick++; busy = false
-                AyxToast.show(ctx, "Cache cleared", Toast.LENGTH_SHORT)
+                AyxToast.show(ctx, Lang.t("Cache cleared"), Toast.LENGTH_SHORT)
             }
         }
-        ActionRow(Icons.Filled.Delete, ERR_RED, "Clear app data", "Removes everything local — you'll need to link again") { confirmClearData = true }
+        ActionRow(Icons.Filled.Delete, ERR_RED, Lang.t("Clear app data"), Lang.t("Removes everything local — you'll need to link again")) { confirmClearData = true }
     }
 
     if (confirmClearData) {
@@ -11071,9 +11068,9 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             containerColor = dialogBg(),
             shape = uiShapeFor(24),
             icon = { AyxIcon(Icons.Filled.Delete, null, tint = ERR_RED) },
-            title = { Text("Clear app data?") },
+            title = { Text(Lang.t("Clear app data?")) },
             text = {
-                Text("This removes WhatsAyX local data — chats, statuses, cached media, names, wallpaper, settings and the login/session. Your account is not deleted, but you'll need to link this device again with QR or pairing code. The app will restart.",
+                Text(Lang.t("This removes WhatsAyX local data — chats, statuses, cached media, names, wallpaper, settings and the login/session. Your account is not deleted, but you'll need to link this device again with QR or pairing code. The app will restart."),
                     style = MaterialTheme.typography.bodyMedium)
             },
             confirmButton = {
@@ -11082,16 +11079,16 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
                     scope.launch {
                         runCatching { GatewayClient.clearData() }
                         AppStorage.clearDataLocal(ctx)
-                        AyxToast.show(ctx, "Data cleared — restarting", Toast.LENGTH_SHORT)
+                        AyxToast.show(ctx, Lang.t("Data cleared — restarting"), Toast.LENGTH_SHORT)
                         delay(700)
                         val i = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
                         i?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
                         if (i != null) ctx.startActivity(i)
                         Runtime.getRuntime().exit(0)
                     }
-                }) { Text("Clear Data", color = ERR_RED) }
+                }) { Text(Lang.t("Clear Data"), color = ERR_RED) }
             },
-            dismissButton = { TextButton(onClick = { confirmClearData = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { confirmClearData = false }) { Text(Lang.t("Cancel")) } }
         )
     }
 }
@@ -11102,7 +11099,7 @@ private fun StorageRow(icon: androidx.compose.ui.graphics.vector.ImageVector, ti
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconChip(icon, tint)
         Spacer(Modifier.width(14.dp))
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+        Text(Lang.t(title), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
         Text(size, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         IconButton(onClick = onClean, enabled = enabled) { AyxIcon(Icons.Filled.DeleteOutline, "clean", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
@@ -11147,8 +11144,8 @@ private fun ActionRow(icon: androidx.compose.ui.graphics.vector.ImageVector, tin
         IconChip(icon, tint)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (desc != null) Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(Lang.t(title), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (desc != null) Text(Lang.t(desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -11160,8 +11157,8 @@ private fun EmptyState(icon: androidx.compose.ui.graphics.vector.ImageVector, ti
         Box(Modifier.size(56.dp).clip(uiShapeFor(16)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)), contentAlignment = Alignment.Center) {
             AyxIcon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(26.dp))
         }
-        Text(title, style = MaterialTheme.typography.titleSmall)
-        Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        Text(Lang.t(title), style = MaterialTheme.typography.titleSmall)
+        Text(Lang.t(desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
     }
 }
 
@@ -11194,10 +11191,10 @@ private fun BroadcastScreen(ctx: Context) {
         if (uri == null) return@rememberLauncherForActivityResult
         try {
             val text = ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.readText().orEmpty()
-            if (text.isBlank()) errorMsg = "Could not read that file"
+            if (text.isBlank()) errorMsg = Lang.t("Could not read that file")
             else { jsonInput = text; errorMsg = null }
         } catch (e: Exception) {
-            errorMsg = "Could not read that file"
+            errorMsg = Lang.t("Could not read that file")
         }
     }
 
@@ -11230,14 +11227,14 @@ Rules:
         StyledSurface(shape = uiShapeFor(16), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)) {
             Column(Modifier.padding(14.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("AI Prompt", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+                    Text(Lang.t("AI Prompt"), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
                     TextButton(onClick = {
                         val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                         cm.setPrimaryClip(android.content.ClipData.newPlainText("Broadcast Prompt", aiPrompt))
-                        AyxToast.show(ctx, "Prompt copied!", android.widget.Toast.LENGTH_SHORT)
-                    }) { Text("Copy") }
+                        AyxToast.show(ctx, Lang.t("Prompt copied!"), android.widget.Toast.LENGTH_SHORT)
+                    }) { Text(Lang.t("Copy")) }
                 }
-                Text("Copy this prompt and send it to any AI. The AI will first ask for your numbers file, then ask what message to send — type the message yourself and the AI will build the JSON. Then paste or upload the JSON here.",
+                Text(Lang.t("Copy this prompt and send it to any AI. The AI will first ask for your numbers file, then ask what message to send — type the message yourself and the AI will build the JSON. Then paste or upload the JSON here."),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (showPrompt) {
                     Spacer(Modifier.height(8.dp))
@@ -11245,15 +11242,15 @@ Rules:
                         modifier = Modifier.background(MaterialTheme.colorScheme.surface.copy(alpha = 0.5f), uiShapeFor(8)).padding(8.dp))
                 }
                 TextButton(onClick = { showPrompt = !showPrompt }) {
-                    Text(if (showPrompt) "Hide prompt" else "Show prompt")
+                    Text(if (showPrompt) Lang.t("Hide prompt") else Lang.t("Show prompt"))
                 }
             }
         }
 
         // JSON input
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            Text("Paste JSON here:", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
-            TextButton(onClick = { filePicker.launch("*/*") }) { Text("Upload JSON file") }
+            Text(Lang.t("Paste JSON here:"), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+            TextButton(onClick = { filePicker.launch("*/*") }) { Text(Lang.t("Upload JSON file")) }
         }
         androidx.compose.foundation.layout.Box(
             Modifier.fillMaxWidth().height(180.dp)
@@ -11267,7 +11264,7 @@ Rules:
                 textStyle = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
             )
             if (jsonInput.isEmpty()) {
-                Text("[\n  {\"phone\": \"919876543210\", \"message\": \"Hello\"},\n  ...\n]",
+                Text(Lang.t("[\n  {\"phone\": \"919876543210\", \"message\": \"Hello\"},\n  ...\n]"),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                     modifier = Modifier.padding(12.dp))
             }
@@ -11275,17 +11272,17 @@ Rules:
 
         // v289: type the message here — it goes to every number (same message to all),
         // overriding any per-entry message in the JSON.
-        Text("Message (same for all numbers):", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+        Text(Lang.t("Message (same for all numbers):"), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
         OutlinedTextField(
             value = messageText,
             onValueChange = { messageText = it },
-            placeholder = { Text("Type the message to send to everyone…") },
+            placeholder = { Text(Lang.t("Type the message to send to everyone…")) },
             modifier = Modifier.fillMaxWidth(),
             maxLines = 4
         )
 
         // Timer selector
-        Text("Delay between messages:", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
+        Text(Lang.t("Delay between messages:"), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleSmall)
         val timers = listOf(10 to "10s", 30 to "30s", 60 to "1m", 120 to "2m", 300 to "5m", 600 to "10m", 1800 to "30m")
         androidx.compose.foundation.layout.FlowRow(
             modifier = Modifier.fillMaxWidth(),
@@ -11296,20 +11293,20 @@ Rules:
                 FilterChip(
                     selected = timerSecs == secs && !showCustom,
                     onClick = { timerSecs = secs; showCustom = false },
-                    label = { Text(label) }
+                    label = { Text(Lang.t(label)) }
                 )
             }
             FilterChip(
                 selected = showCustom,
                 onClick = { showCustom = true },
-                label = { Text("Custom") }
+                label = { Text(Lang.t("Custom")) }
             )
         }
         if (showCustom) {
             OutlinedTextField(
                 value = customTimer,
                 onValueChange = { customTimer = it.filter { c -> c.isDigit() } },
-                label = { Text("Seconds") },
+                label = { Text(Lang.t("Seconds")) },
                 singleLine = true,
                 keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number),
                 modifier = Modifier.fillMaxWidth()
@@ -11317,7 +11314,7 @@ Rules:
         }
 
         errorMsg?.let {
-            Text(it, color = ERR_RED, style = MaterialTheme.typography.bodySmall)
+            Text(Lang.t(it), color = ERR_RED, style = MaterialTheme.typography.bodySmall)
         }
 
         // Progress
@@ -11328,9 +11325,9 @@ Rules:
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = AYX_GREEN)
                         Spacer(Modifier.height(8.dp))
                     }
-                    Text("Sent: $sentCount / $totalCount", style = MaterialTheme.typography.bodyMedium)
+                    Text(Lang.f("Sent: %s / %s", sentCount, totalCount), style = MaterialTheme.typography.bodyMedium)
                     if (failedCount > 0) {
-                        Text("Failed: $failedCount", color = ERR_RED, style = MaterialTheme.typography.bodyMedium)
+                        Text(Lang.f("Failed: %s", failedCount), color = ERR_RED, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -11343,8 +11340,8 @@ Rules:
                 val items = buildBroadcastItems(jsonInput, messageText)
                 val effectiveTimer = if (showCustom) (customTimer.toIntOrNull() ?: 0) else timerSecs
                 when {
-                    items.isEmpty() -> errorMsg = "No valid entries found in JSON"
-                    effectiveTimer <= 0 -> errorMsg = "Please set a valid timer"
+                    items.isEmpty() -> errorMsg = Lang.t("No valid entries found in JSON")
+                    effectiveTimer <= 0 -> errorMsg = Lang.t("Please set a valid timer")
                     // v289: the send loop lives in a foreground service, so it
                     // keeps going after Back / app-close.
                     else -> BroadcastService.start(ctx, items, effectiveTimer)
@@ -11353,11 +11350,11 @@ Rules:
             enabled = !sending && jsonInput.isNotBlank(),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(if (sending) "Sending..." else "Start Broadcast")
+            Text(if (sending) Lang.t("Sending...") else Lang.t("Start Broadcast"))
         }
 
         Spacer(Modifier.height(8.dp))
-        Text("Broadcast messages are hidden from the chat list. Double-tap the WhatsAyX title to reveal them.",
+        Text(Lang.t("Broadcast messages are hidden from the chat list. Double-tap the WhatsAyX title to reveal them."),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -11369,12 +11366,12 @@ private fun AutoReplySection(settings: GatewayClient.Settings, onToggle: (JSONOb
     var match by remember { mutableStateOf("") }
     var reply by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf("contains") }
-    SettingsGroup("Automatic replies") {
-        SettingRow(Icons.Filled.QuestionAnswer, CAT_AUTOREPLY, "Auto-reply enabled", "Reply automatically to incoming messages", settings.autoReplyEnabled) { onToggle(JSONObject().put("autoReplyEnabled", it)) }
+    SettingsGroup(Lang.t("Automatic replies")) {
+        SettingRow(Icons.Filled.QuestionAnswer, CAT_AUTOREPLY, Lang.t("Auto-reply enabled"), Lang.t("Reply automatically to incoming messages"), settings.autoReplyEnabled) { onToggle(JSONObject().put("autoReplyEnabled", it)) }
     }
-    Text("RULES", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
+    Text(Lang.t("RULES"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
     if (settings.rules.isEmpty()) {
-        EmptyState(Icons.Filled.QuestionAnswer, "No auto-reply rules", "Create a keyword rule to automatically respond to messages.")
+        EmptyState(Icons.Filled.QuestionAnswer, Lang.t("No auto-reply rules"), Lang.t("Create a keyword rule to automatically respond to messages."))
     } else {
         settings.rules.forEachIndexed { i, r ->
             StyledSurface(shape = uiShapeFor(16), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
@@ -11396,16 +11393,16 @@ private fun AutoReplySection(settings: GatewayClient.Settings, onToggle: (JSONOb
     }
     StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("New rule", style = MaterialTheme.typography.titleSmall)
-            OutlinedTextField(match, { match = it }, label = { Text("If message contains…") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(reply, { reply = it }, label = { Text("Reply with…") }, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
+            Text(Lang.t("New rule"), style = MaterialTheme.typography.titleSmall)
+            OutlinedTextField(match, { match = it }, label = { Text(Lang.t("If message contains…")) }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(reply, { reply = it }, label = { Text(Lang.t("Reply with…")) }, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("contains", "exact", "starts").forEach { md ->
-                    FilterChip(selected = mode == md, onClick = { mode = md }, label = { Text(md) })
+                    FilterChip(selected = mode == md, onClick = { mode = md }, label = { Text(Lang.t(md)) })
                 }
             }
             Button(onClick = { if (match.isNotBlank() && reply.isNotBlank()) { onRules(settings.rules + GatewayClient.Rule(match.trim(), reply.trim(), mode)); match = ""; reply = "" } },
-                enabled = match.isNotBlank() && reply.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("Add rule") }
+                enabled = match.isNotBlank() && reply.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text(Lang.t("Add rule")) }
         }
     }
 }
@@ -11416,15 +11413,15 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
     var showExcludePicker by remember { mutableStateOf(false) }
     fun setExcludes(list: List<String>) { onToggle(JSONObject().put("aiExcludeJids", org.json.JSONArray(list.distinct()))) }
 
-    SettingsGroup("Provider") {
-        ActionRow(Icons.Filled.Settings, CAT_AI, "API configuration",
-            if (settings.customAi.active) "Custom · " + settings.customAi.models.joinToString() else "Default", onOpenApi)
+    SettingsGroup(Lang.t("Provider")) {
+        ActionRow(Icons.Filled.Settings, CAT_AI, Lang.t("API configuration"),
+            if (settings.customAi.active) Lang.t("Custom · ") + settings.customAi.models.joinToString() else Lang.t("Default"), onOpenApi)
     }
 
     // Human-like presence — AI Assistant me sabse upar, taaki dikhe.
     // Sirf AI Assistant me hai, General me nahi. Value wahi ek aiPresenceFlow.
-    SettingsGroup("Presence") {
-        SettingRow(Icons.Filled.Bolt, Color(0xFF4DD0C4), "Human-like presence", "For each AI reply: read it, come online + type, reply, then go back offline", settings.aiPresenceFlow) { onToggle(JSONObject().put("aiPresenceFlow", it)) }
+    SettingsGroup(Lang.t("Presence")) {
+        SettingRow(Icons.Filled.Bolt, Color(0xFF4DD0C4), Lang.t("Human-like presence"), Lang.t("For each AI reply: read it, come online + type, reply, then go back offline"), settings.aiPresenceFlow) { onToggle(JSONObject().put("aiPresenceFlow", it)) }
     }
 
     // MAIN box — the three reply types + group
@@ -11569,7 +11566,7 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
                     }
                     Spacer(Modifier.height(18.dp))
                     Text(
-                        "Warning: AI reply",
+                        Lang.t("Warning: AI reply"),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.3).sp,
@@ -11577,8 +11574,8 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
                     )
                     Spacer(Modifier.height(12.dp))
                     Text(
-                        "I noticed that when users use AI reply, WhatsApp shows them a warning. " +
-                            "My recommendation: don't use it.",
+                        Lang.t("I noticed that when users use AI reply, WhatsApp shows them a warning. ") +
+                            Lang.t("My recommendation: don't use it."),
                         style = MaterialTheme.typography.bodyMedium,
                         lineHeight = 21.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -11586,8 +11583,8 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
                     )
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "If you still choose to use it, don't keep it on for long. " +
-                            "You can safely use the other features — nothing will be shown to you about those.",
+                        Lang.t("If you still choose to use it, don't keep it on for long. ") +
+                            Lang.t("You can safely use the other features — nothing will be shown to you about those."),
                         style = MaterialTheme.typography.bodyMedium,
                         lineHeight = 21.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -11605,7 +11602,7 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
                             shape = uiShapeFor(16),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f)),
                             modifier = Modifier.weight(1f).height(52.dp),
-                        ) { Text("Cancel", fontWeight = FontWeight.SemiBold) }
+                        ) { Text(Lang.t("Cancel"), fontWeight = FontWeight.SemiBold) }
                         Button(
                             onClick = {
                                 showAiReplyWarning = false
@@ -11620,7 +11617,7 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
                             modifier = Modifier.weight(1.35f).height(52.dp),
                         ) {
                             Text(
-                                "I understand, turn it on",
+                                Lang.t("I understand, turn it on"),
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center,
@@ -11631,46 +11628,46 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
             }
         }
     }
-    SettingsGroup("Replies") {
-        SettingRow(Icons.Filled.AutoAwesome, CAT_AI, "AI reply (master)", "Master switch — OFF stops ALL AI replies (text, image, voice, groups). Keyword rules still work", settings.aiReplyEnabled) {
+    SettingsGroup(Lang.t("Replies")) {
+        SettingRow(Icons.Filled.AutoAwesome, CAT_AI, Lang.t("AI reply (master)"), Lang.t("Master switch — OFF stops ALL AI replies (text, image, voice, groups). Keyword rules still work"), settings.aiReplyEnabled) {
             if (it && !settings.aiReplyEnabled) showAiReplyWarning = true
             else onToggle(JSONObject().put("aiReplyEnabled", it))
         }
-        SettingRow(Icons.Filled.Image, Color(0xFFFFB26B), "Image reply", "AI looks at incoming images (vision) then swipe-replies", settings.aiReplyImage) { onToggle(JSONObject().put("aiReplyImage", it)) }
-        SettingRow(Icons.Filled.QuestionAnswer, Color(0xFFB69DF8), "Group AI reply", "Answer greetings/questions in groups (max 10/day); /ai works anytime", settings.groupAiEnabled) { onToggle(JSONObject().put("groupAiEnabled", it)) }
-        Text("Image replies come as a swipe-left quote on the exact message. Voice note reply is now in \"AI Voice\" settings.",
+        SettingRow(Icons.Filled.Image, Color(0xFFFFB26B), Lang.t("Image reply"), Lang.t("AI looks at incoming images (vision) then swipe-replies"), settings.aiReplyImage) { onToggle(JSONObject().put("aiReplyImage", it)) }
+        SettingRow(Icons.Filled.QuestionAnswer, Color(0xFFB69DF8), Lang.t("Group AI reply"), Lang.t("Answer greetings/questions in groups (max 10/day); /ai works anytime"), settings.groupAiEnabled) { onToggle(JSONObject().put("groupAiEnabled", it)) }
+        Text(Lang.t("Image replies come as a swipe-left quote on the exact message. Voice note reply is now in \"AI Voice\" settings."),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 2.dp, top = 2.dp, bottom = 6.dp))
     }
 
     // Image AI + AI Memory — each opens its own page
-    SettingsGroup("AI tools") {
-        ActionRow(Icons.Filled.Image, Color(0xFFFFB26B), "Image AI", "Vision provider, auto-fallback, OCR & API keys") { onOpenImageAi() }
-        ActionRow(Icons.Filled.Memory, CAT_AI, "AI Memory", "Har contact ki chat history, naam & language") { onOpenMemory() }
+    SettingsGroup(Lang.t("AI tools")) {
+        ActionRow(Icons.Filled.Image, Color(0xFFFFB26B), Lang.t("Image AI"), Lang.t("Vision provider, auto-fallback, OCR & API keys")) { onOpenImageAi() }
+        ActionRow(Icons.Filled.Memory, CAT_AI, Lang.t("AI Memory"), Lang.t("Har contact ki chat history, naam & language")) { onOpenMemory() }
     }
 
     // Chat Forward — send real conversation context to the AI (cf.kt)
     ChatForwardSettings(settings, onToggle)
 
     // Custom commands
-    SettingsGroup("Commands") {
-        SettingRow(Icons.Filled.Terminal, Color(0xFFB69DF8), "Enable /create, /prompt & /voice", "/create <text> → image · /prompt on an image → its prompt · /voice <text> → voice note", settings.aiCommandsEnabled) { onToggle(JSONObject().put("aiCommandsEnabled", it)) }
+    SettingsGroup(Lang.t("Commands")) {
+        SettingRow(Icons.Filled.Terminal, Color(0xFFB69DF8), Lang.t("Enable /create, /prompt & /voice"), Lang.t("/create <text> → image · /prompt on an image → its prompt · /voice <text> → voice note"), settings.aiCommandsEnabled) { onToggle(JSONObject().put("aiCommandsEnabled", it)) }
     }
 
     // Reply language — pick ONE language so the AI stops mixing Hindi/Bangla
-    SettingsGroup("Reply language") {
-        Text("Pick one language — the AI replies only in it (stops Hindi/Bangla mixing). \"Auto\" mirrors the sender's language.",
+    SettingsGroup(Lang.t("Reply language")) {
+        Text(Lang.t("Pick one language — the AI replies only in it (stops Hindi/Bangla mixing). \"Auto\" mirrors the sender's language."),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 4.dp))
         LanguageSelector(settings.aiLangMode) {
             onToggle(JSONObject().put("aiLangMode", it))
-            AyxToast.show(ctx, "Reply language: " + it, Toast.LENGTH_SHORT)
+            AyxToast.show(ctx, Lang.t("Reply language: ") + it, Toast.LENGTH_SHORT)
         }
         if (settings.aiLangMode == "custom") {
             var lang by remember(settings.aiReplyLang) { mutableStateOf(settings.aiReplyLang) }
             Spacer(Modifier.height(8.dp))
-            OutlinedTextField(lang, { lang = it }, placeholder = { Text("e.g. Reply only in Roman Bangla, English letters") },
+            OutlinedTextField(lang, { lang = it }, placeholder = { Text(Lang.t("e.g. Reply only in Roman Bangla, English letters")) },
                 shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                FilledTonalButton(onClick = { onToggle(JSONObject().put("aiReplyLang", lang.trim())); AyxToast.show(ctx, "Language saved", Toast.LENGTH_SHORT) }) { Text("Save") }
+                FilledTonalButton(onClick = { onToggle(JSONObject().put("aiReplyLang", lang.trim())); AyxToast.show(ctx, Lang.t("Language saved"), Toast.LENGTH_SHORT) }) { Text(Lang.t("Save")) }
             }
         }
         // v215: First-time AI language selector as WhatsApp Business-style message template (user order).
@@ -11685,7 +11682,7 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
             langPrefs.edit().putBoolean("done", true).apply()
             showLangWelcome = false
             showMoreLangs = false
-            AyxToast.show(langCtx, "AI will reply in $label", Toast.LENGTH_SHORT)
+            AyxToast.show(langCtx, Lang.f("AI will reply in %s", label), Toast.LENGTH_SHORT)
         }
         if (showLangWelcome && !showMoreLangs) {
             // v220: Heyo/WhatsApp Business template style — like official business API messages.
@@ -11700,20 +11697,20 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
                     // Body
                     Column(Modifier.padding(12.dp)) {
                         Text(
-                            "Welcome to AI Reply",
+                            Lang.t("Welcome to AI Reply"),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "Please select your preferred language for AI replies. You can change this anytime in settings.",
+                            Lang.t("Please select your preferred language for AI replies. You can change this anytime in settings."),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            "AyX Business",
+                            Lang.t("AyX Business"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -11728,8 +11725,7 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
                                 .padding(vertical = 10.dp),
                             horizontalArrangement = Arrangement.Center
                         ) {
-                            Text(
-                                label,
+                            Text(Lang.t(label),
                                 color = MaterialTheme.colorScheme.primary,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Normal
@@ -11744,7 +11740,7 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
                         horizontalArrangement = Arrangement.Center
                     ) {
                         Text(
-                            "More languages",
+                            Lang.t("More languages"),
                             color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.bodyMedium
                         )
@@ -11763,14 +11759,14 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
                 Column(Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(12.dp)) {
                         Text(
-                            "Select Language",
+                            Lang.t("Select Language"),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            "AyX Business",
+                            Lang.t("AyX Business"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -11794,7 +11790,7 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
                             .padding(vertical = 10.dp),
                         horizontalArrangement = Arrangement.Center
                     ) {
-                        Text("Back", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                        Text(Lang.t("Back"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
@@ -11804,9 +11800,9 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
     // v217: Template image setting deferred (compile issue) — TLS + DP fixes only
 
     // Exclude list — chats where NO auto-reply / AI reply is sent ("reply nothing to this person")
-    SettingsGroup("Don't reply to these chats") {
+    SettingsGroup(Lang.t("Don't reply to these chats")) {
         if (settings.aiExcludeJids.isEmpty()) {
-            Text("Add chats here to stop AI (and keyword auto-reply) from replying to them.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
+            Text(Lang.t("Add chats here to stop AI (and keyword auto-reply) from replying to them."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
         } else {
             settings.aiExcludeJids.forEach { jid ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -11817,22 +11813,22 @@ private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) 
                 }
             }
         }
-        ActionRow(Icons.Filled.Add, CAT_AI, "Add chat to exclude", "Pick chats AI must not reply to") { showExcludePicker = true }
+        ActionRow(Icons.Filled.Add, CAT_AI, Lang.t("Add chat to exclude"), Lang.t("Pick chats AI must not reply to")) { showExcludePicker = true }
     }
 
     if (showExcludePicker) {
         ForwardPicker(messages, dpCache, onDismiss = { showExcludePicker = false },
             onForward = { sel -> setExcludes(settings.aiExcludeJids + sel); showExcludePicker = false },
-            title = "Exclude chats", action = "Exclude")
+            title = Lang.t("Exclude chats"), action = "Exclude")
     }
 
     // AI Lyrics — multiple API configs with automatic failover (tried IN ORDER).
-    if (!settings.customAi.active) SettingsGroup("AI Lyrics") {
+    if (!settings.customAi.active) SettingsGroup(Lang.t("AI Lyrics")) {
         AiLyricsSettings(settings, onToggle)
     }
 
     // AI image edit (OpenRouter) — client-side key used by the status editor's AI Edit.
-    if (!settings.customAi.active) SettingsGroup("AI image edit") {
+    if (!settings.customAi.active) SettingsGroup(Lang.t("AI image edit")) {
         AiSettingsFields(ctx, dark = false, onSaved = {})
     }
 }
@@ -11854,24 +11850,24 @@ private fun AiApiSettings(settings: GatewayClient.Settings, onSaved: (GatewayCli
             // the gateway returns only a mask since v167. save() itself ignores
             // blanks and masks, so an untouched (masked) field can't corrupt it.
             AiKeyStore.save(ctx, key)
-            AyxToast.show(ctx, "AI settings saved", Toast.LENGTH_SHORT)
+            AyxToast.show(ctx, Lang.t("AI settings saved"), Toast.LENGTH_SHORT)
         }
         StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 // header row: title + subtitle left, Save button on the right
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Default provider", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        Text("Text, voice and lyrics translation", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(Lang.t("Default provider"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                        Text(Lang.t("Text, voice and lyrics translation"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Spacer(Modifier.width(12.dp))
                     Button(onClick = { saveApi() }, shape = uiShapeFor(14), modifier = Modifier.height(42.dp)) {
-                        Text("Save", fontWeight = FontWeight.SemiBold)
+                        Text(Lang.t("Save"), fontWeight = FontWeight.SemiBold)
                     }
                 }
-                LinkRow(Icons.Filled.Language, Color(0xFF4DD07A), "Get Groq key", "console.groq.com → tap to create key") { openUrl(ctx, "https://console.groq.com/keys") }
-                OutlinedTextField(url, { url = it }, label = { Text("API URL (text/voice)") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(key, { key = it }, label = { Text("API key") }, singleLine = true, shape = uiShapeFor(14),
+                LinkRow(Icons.Filled.Language, Color(0xFF4DD07A), Lang.t("Get Groq key"), Lang.t("console.groq.com → tap to create key")) { openUrl(ctx, "https://console.groq.com/keys") }
+                OutlinedTextField(url, { url = it }, label = { Text(Lang.t("API URL (text/voice)")) }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(key, { key = it }, label = { Text(Lang.t("API key")) }, singleLine = true, shape = uiShapeFor(14),
                     visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = { IconButton(onClick = { showKey = !showKey }) { AyxIcon(if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, "toggle key") } },
                     modifier = Modifier.fillMaxWidth())
@@ -11885,12 +11881,12 @@ private fun AiApiSettings(settings: GatewayClient.Settings, onSaved: (GatewayCli
                             onToggle(JSONObject().put("aiApiKey", "").put("aiApiKeyClear", true))
                             AiKeyStore.clear(ctx)
                             key = ""
-                            AyxToast.show(ctx, "API key removed", Toast.LENGTH_SHORT)
-                        }) { Text("Remove key", color = AYX_RED) }
+                            AyxToast.show(ctx, Lang.t("API key removed"), Toast.LENGTH_SHORT)
+                        }) { Text(Lang.t("Remove key"), color = AYX_RED) }
                     }
                 }
-                OutlinedTextField(model, { model = it }, label = { Text("Model (text)") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(sys, { sys = it }, label = { Text("System prompt (optional)") }, shape = uiShapeFor(14), minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(model, { model = it }, label = { Text(Lang.t("Model (text)")) }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(sys, { sys = it }, label = { Text(Lang.t("System prompt (optional)")) }, shape = uiShapeFor(14), minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
             }
         }
 
@@ -11971,24 +11967,24 @@ private fun DriveBackupSection() {
         return false
     }
 
-    SettingsGroup("Drive Backup") {
+    SettingsGroup(Lang.t("Drive Backup")) {
         ActionRow(
-            Icons.Filled.Person, CAT_AI, "Google account",
-            status.accountEmail?.let { "$it — backups go to this account's Drive" }
-                ?: "Add your Gmail once — no folders to manage"
+            Icons.Filled.Person, CAT_AI, Lang.t("Google account"),
+            status.accountEmail?.let { Lang.f("%s — backups go to this account's Drive", it) }
+                ?: Lang.t("Add your Gmail once — no folders to manage")
         ) {
             if (status.accountEmail == null) launchSignIn() else accountOpen = true
         }
 
         SettingRow(
-            Icons.Filled.Sync, CAT_AI, "Auto-sync backup",
-            "Quietly re-backup whenever a key or prompt changes",
+            Icons.Filled.Sync, CAT_AI, Lang.t("Auto-sync backup"),
+            Lang.t("Quietly re-backup whenever a key or prompt changes"),
             status.autoSync
         ) { DriveBackup.setAutoSync(ctx, it); refresh() }
 
         ActionRow(
-            Icons.Filled.CloudUpload, CAT_AI, "Backup now",
-            "Encrypted backup of API keys & prompts — never login data"
+            Icons.Filled.CloudUpload, CAT_AI, Lang.t("Backup now"),
+            Lang.t("Encrypted backup of API keys & prompts — never login data")
         ) {
             if (!busy && !needsSignIn()) {
                 busy = true
@@ -12002,8 +11998,8 @@ private fun DriveBackupSection() {
         }
 
         ActionRow(
-            Icons.Filled.CloudDownload, CAT_AI, "Restore from Drive",
-            "Read the backup from Drive and apply it here"
+            Icons.Filled.CloudDownload, CAT_AI, Lang.t("Restore from Drive"),
+            Lang.t("Read the backup from Drive and apply it here")
         ) {
             if (!busy && !needsSignIn()) {
                 busy = true
@@ -12021,14 +12017,14 @@ private fun DriveBackupSection() {
         // Never auto-syncs (unlike the settings backup above): a login copy
         // must never leave the phone without an explicit tap.
         ActionRow(
-            Icons.Filled.CloudUpload, CAT_AI, "Backup session",
-            "Encrypted copy of your WhatsApp login — restore it on a new phone without a QR scan"
+            Icons.Filled.CloudUpload, CAT_AI, Lang.t("Backup session"),
+            Lang.t("Encrypted copy of your WhatsApp login — restore it on a new phone without a QR scan")
         ) {
             if (!busy && !needsSignIn()) {
                 busy = true
                 scope.launch {
                     val result = runCatching { withContext(Dispatchers.IO) { SessionBackup.backupSession(ctx) } }
-                    sessionNote = result.getOrElse { it.message ?: "Session backup failed" }
+                    sessionNote = result.getOrElse { it.message ?: Lang.t("Session backup failed") }
                     busy = false
                     refresh()
                 }
@@ -12065,12 +12061,12 @@ private fun DriveBackupSection() {
             onDismissRequest = { accountOpen = false },
             containerColor = dialogBg(),
             shape = uiShapeFor(24),
-            title = { Text("Google account") },
+            title = { Text(Lang.t("Google account")) },
             text = {
                 Text(
-                    "Backups go to the “AyX Backup” folder in $email's Drive. " +
-                        "Switch to move future backups to another account. Signing out stops " +
-                        "Drive backup on this phone — backups already in Drive stay there."
+                    Lang.f("Backups go to the “AyX Backup” folder in %s's Drive. ", email) +
+                        Lang.t("Switch to move future backups to another account. Signing out stops ") +
+                        Lang.t("Drive backup on this phone — backups already in Drive stay there.")
                 )
             },
             confirmButton = {
@@ -12081,7 +12077,7 @@ private fun DriveBackupSection() {
                         note = "Signed out of Google on this phone."
                         refresh()
                     }
-                }) { Text("Sign out", color = AYX_RED) }
+                }) { Text(Lang.t("Sign out"), color = AYX_RED) }
             },
             dismissButton = {
                 Row {
@@ -12092,8 +12088,8 @@ private fun DriveBackupSection() {
                             refresh()
                             launchSignIn()
                         }
-                    }) { Text("Switch account") }
-                    TextButton(onClick = { accountOpen = false }) { Text("Cancel") }
+                    }) { Text(Lang.t("Switch account")) }
+                    TextButton(onClick = { accountOpen = false }) { Text(Lang.t("Cancel")) }
                 }
             },
         )
@@ -12108,11 +12104,11 @@ private fun DriveBackupSection() {
             onDismissRequest = { restorePeek = null },
             containerColor = dialogBg(),
             shape = uiShapeFor(24),
-            title = { Text("Restore settings?") },
+            title = { Text(Lang.t("Restore settings?")) },
             text = {
                 Text(
-                    "This will replace the current API keys & prompts with the backup from $whenText " +
-                        "(AyX v${peek.appVersion}, ${peek.fieldCount} settings). Your chats and login are not touched."
+                    Lang.f("This will replace the current API keys & prompts with the backup from %s ", whenText) +
+                        Lang.f("(AyX v%s, %s settings). Your chats and login are not touched.", peek.appVersion, peek.fieldCount)
                 )
             },
             confirmButton = {
@@ -12127,9 +12123,9 @@ private fun DriveBackupSection() {
                             refresh()
                         }
                     }
-                }) { Text("Restore") }
+                }) { Text(Lang.t("Restore")) }
             },
-            dismissButton = { TextButton(onClick = { restorePeek = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { restorePeek = null }) { Text(Lang.t("Cancel")) } },
         )
     }
 }
@@ -12160,25 +12156,25 @@ private fun AiLyricsSettings(settings: GatewayClient.Settings, onToggle: (JSONOb
         val arr = org.json.JSONArray()
         list.forEach { arr.put(lyricApiJson(it)) }
         onToggle(JSONObject().put("aiLyricsApis", arr))
-        AyxToast.show(ctx, "AI Lyrics APIs saved", Toast.LENGTH_SHORT)
+        AyxToast.show(ctx, Lang.t("AI Lyrics APIs saved"), Toast.LENGTH_SHORT)
     }
 
-    Text("Lyrics translate tries these IN ORDER — if the first fails, the next is tried automatically. Add Groq, OpenRouter and/or Agent Router keys.",
+    Text(Lang.t("Lyrics translate tries these IN ORDER — if the first fails, the next is tried automatically. Add Groq, OpenRouter and/or Agent Router keys."),
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(vertical = 4.dp))
     if (apis.isEmpty()) {
-        Text("No API added yet — translation will ask you to add one.",
+        Text(Lang.t("No API added yet — translation will ask you to add one."),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(vertical = 8.dp))
     } else {
         apis.forEachIndexed { i, api ->
             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("${i + 1}. ${api.name.ifBlank { "API" }}", style = MaterialTheme.typography.bodyLarge,
+                    Text(Lang.f("%s. %s", i + 1, api.name.ifBlank { Lang.t("API") }), style = MaterialTheme.typography.bodyLarge,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(api.url.ifBlank { "no URL set" }, style = MaterialTheme.typography.labelSmall,
+                    Text(api.url.ifBlank { Lang.t("no URL set") }, style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("model: ${api.model.ifBlank { "—" }} · key: ${if (api.key.isNotBlank()) "•••••• set" else "MISSING"}",
+                    Text(Lang.f("model: %s · key: %s", api.model.ifBlank { "—" }, if (api.key.isNotBlank()) "•••••• set" else Lang.t("MISSING")),
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 IconButton(onClick = { save(apis.filterIndexed { j, _ -> j != i }) }) { AyxIcon(Icons.Filled.Delete, "remove", tint = AYX_RED) }
@@ -12190,13 +12186,13 @@ private fun AiLyricsSettings(settings: GatewayClient.Settings, onToggle: (JSONOb
     // Quick-add with sensible defaults. Agent Router keeps an EMPTY url — the user fills in its endpoint.
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         AssistChip(onClick = { dlgPrefill = GatewayClient.LyricApi("Groq", Env.GROQ_CHAT_URL, "", "openai/gpt-oss-20b") },
-            label = { Text("+ Groq") })
+            label = { Text(Lang.t("+ Groq")) })
         AssistChip(onClick = { dlgPrefill = GatewayClient.LyricApi("OpenRouter", Env.OPENROUTER_CHAT_URL, "", "openai/gpt-oss-20b") },
-            label = { Text("+ OpenRouter") })
+            label = { Text(Lang.t("+ OpenRouter")) })
         AssistChip(onClick = { dlgPrefill = GatewayClient.LyricApi("Agent Router", "", "", "") },
-            label = { Text("+ Agent Router") })
+            label = { Text(Lang.t("+ Agent Router")) })
     }
-    TextButton(onClick = { dlgPrefill = GatewayClient.LyricApi("", "", "", "") }) { Text("+ Add custom API", color = Color.White) }
+    TextButton(onClick = { dlgPrefill = GatewayClient.LyricApi("", "", "", "") }) { Text(Lang.t("+ Add custom API"), color = Color.White) }
 
     dlgPrefill?.let { pre ->
         AiLyricApiDialog(pre, onDismiss = { dlgPrefill = null }, onSave = { entry -> save(apis + entry); dlgPrefill = null })
@@ -12218,9 +12214,9 @@ private fun AiLyricApiDialog(prefill: GatewayClient.LyricApi, onDismiss: () -> U
     var err by remember { mutableStateOf<String?>(null) }
     @Composable
     fun DarkField(label: String, value: String, onV: (String) -> Unit, pwd: Boolean = false) {
-        OutlinedTextField(value, onV, label = { Text(label, color = Color.White.copy(alpha = 0.6f)) }, singleLine = true,
+        OutlinedTextField(value, onV, label = { Text(Lang.t(label), color = Color.White.copy(alpha = 0.6f)) }, singleLine = true,
             visualTransformation = if (pwd && !showKey) PasswordVisualTransformation() else VisualTransformation.None,
-            trailingIcon = if (pwd) { { IconButton(onClick = { showKey = !showKey }) { Text(if (showKey) "Hide" else "Show", color = Color.White.copy(alpha = 0.7f)) } } } else null,
+            trailingIcon = if (pwd) { { IconButton(onClick = { showKey = !showKey }) { Text(if (showKey) Lang.t("Hide") else Lang.t("Show"), color = Color.White.copy(alpha = 0.7f)) } } } else null,
             colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White,
                 focusedBorderColor = Color.White.copy(alpha = 0.4f), unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
                 focusedLabelColor = Color.White.copy(alpha = 0.7f), unfocusedLabelColor = Color.White.copy(alpha = 0.5f)),
@@ -12229,21 +12225,21 @@ private fun AiLyricApiDialog(prefill: GatewayClient.LyricApi, onDismiss: () -> U
     Dialog(onDismissRequest = onDismiss) {
         Surface(shape = uiShapeFor(18), color = Color(0xFF161616)) {
             Column(Modifier.padding(18.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Add AI Lyrics API", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                if (prefill.name == "Agent Router") Text("Agent Router ka OpenAI-compatible chat-completions URL yahan paste karo (uske endpoint ka pata nahi — koi bhi .../chat/completions jaisa URL chalega).",
+                Text(Lang.t("Add AI Lyrics API"), color = Color.White, style = MaterialTheme.typography.titleMedium)
+                if (prefill.name == "Agent Router") Text(Lang.t("Agent Router ka OpenAI-compatible chat-completions URL yahan paste karo (uske endpoint ka pata nahi — koi bhi .../chat/completions jaisa URL chalega)."),
                     color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.bodySmall)
-                DarkField("Display name", name, { name = it })
-                DarkField("Base URL (chat completions)", url, { url = it })
-                DarkField("API key", key, { key = it }, pwd = true)
-                DarkField("Model", model, { model = it })
+                DarkField(Lang.t("Display name"), name, { name = it })
+                DarkField(Lang.t("Base URL (chat completions)"), url, { url = it })
+                DarkField(Lang.t("API key"), key, { key = it }, pwd = true)
+                DarkField(Lang.t("Model"), model, { model = it })
                 if (err != null) Text(err!!, color = Color(0xFFFF8A80), style = MaterialTheme.typography.bodySmall)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onDismiss) { Text("Cancel", color = Color.White.copy(alpha = 0.7f)) }
+                    TextButton(onClick = onDismiss) { Text(Lang.t("Cancel"), color = Color.White.copy(alpha = 0.7f)) }
                     Spacer(Modifier.size(8.dp))
                     Button(onClick = {
-                        if (url.isBlank() || key.isBlank()) { err = "URL and API key are required."; return@Button }
+                        if (url.isBlank() || key.isBlank()) { err = Lang.t("URL and API key are required."); return@Button }
                         onSave(GatewayClient.LyricApi(name.trim().ifBlank { "API" }, url.trim(), key.trim(), model.trim()))
-                    }) { Text("Save") }
+                    }) { Text(Lang.t("Save")) }
                 }
             }
         }
@@ -12285,72 +12281,72 @@ private fun ImageAiSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<String?>(null) }
     if (settings.customAi.active) {
-        Text("Image reading uses your custom provider and selected models.")
+        Text(Lang.t("Image reading uses your custom provider and selected models."))
         Button(enabled = !testing, onClick = {
             testing = true
             scope.launch { testResult = fmtVisionTest(GatewayClient.visionTest()); testing = false }
-        }) { Text(if (testing) "Testing…" else "Test Image AI") }
-        testResult?.let { Text(it) }
+        }) { Text(if (testing) Lang.t("Testing…") else Lang.t("Test Image AI")) }
+        testResult?.let { Text(Lang.t(it)) }
         return
     }
     fun saveVision() {
         onToggle(JSONObject()
             .put("aiVisionModel", vision.trim()).put("aiVisionApiUrl", visionUrl.trim()).put("aiVisionApiKey", visionKey.trim())
             .put("aiVisionModel2", vision2.trim()).put("aiVisionApiUrl2", vision2Url.trim()).put("aiVisionApiKey2", vision2Key.trim()))
-        AyxToast.show(ctx, "Image AI saved", Toast.LENGTH_SHORT)
+        AyxToast.show(ctx, Lang.t("Image AI saved"), Toast.LENGTH_SHORT)
     }
     StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Image AI", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                FilledTonalButton(onClick = { saveVision() }) { Text("Save") }
+                Text(Lang.t("Image AI"), style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                FilledTonalButton(onClick = { saveVision() }) { Text(Lang.t("Save")) }
             }
-            Text("Images now work without any API key (free). Add your Gemini/OpenRouter key below to use it first; otherwise the free one is used automatically.",
+            Text(Lang.t("Images now work without any API key (free). Add your Gemini/OpenRouter key below to use it first; otherwise the free one is used automatically."),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-            SettingRow(Icons.Filled.Image, Color(0xFF4DD07A), "Free image AI (no key)", "Understands images without an API key — default ON", settings.aiImageFree) { onToggle(JSONObject().put("aiImageFree", it)) }
+            SettingRow(Icons.Filled.Image, Color(0xFF4DD07A), Lang.t("Free image AI (no key)"), Lang.t("Understands images without an API key — default ON"), settings.aiImageFree) { onToggle(JSONObject().put("aiImageFree", it)) }
 
             // Self-test: tap to see if the AI can actually SEE an image (and the exact error if not)
             Button(onClick = {
                 testing = true
                 scope.launch { val r = GatewayClient.visionTest(); testResult = fmtVisionTest(r); testing = false }
             }, enabled = !testing, modifier = Modifier.fillMaxWidth()) {
-                Text(if (testing) "Testing… (thoda ruk)" else "Test Image AI")
+                Text(if (testing) Lang.t("Testing… (thoda ruk)") else Lang.t("Test Image AI"))
             }
-            Text("Tap Save first, then Test. This shows whether the AI can see the image (and what the error is).",
+            Text(Lang.t("Tap Save first, then Test. This shows whether the AI can see the image (and what the error is)."),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-            Text("PROVIDER 1", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-            LinkRow(Icons.Filled.Language, Color(0xFF4DD07A), "Get Gemini key", "aistudio.google.com → tap to create key") { openUrl(ctx, "https://aistudio.google.com/apikey") }
+            Text(Lang.t("PROVIDER 1"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            LinkRow(Icons.Filled.Language, Color(0xFF4DD07A), Lang.t("Get Gemini key"), Lang.t("aistudio.google.com → tap to create key")) { openUrl(ctx, "https://aistudio.google.com/apikey") }
             FilledTonalButton(onClick = {
                 visionUrl = Env.GEMINI_CHAT_URL
                 vision = "gemini-flash-latest, gemini-3-flash, gemini-2.5-flash, gemini-2.0-flash"
-                AyxToast.show(ctx, "Gemini filled — paste your key and Save", Toast.LENGTH_LONG)
-            }) { Text("Use Gemini (free)") }
-            OutlinedTextField(vision, { vision = it }, label = { Text("Vision model(s) — comma se multiple") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(visionUrl, { visionUrl = it }, label = { Text("Vision API URL") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(visionKey, { visionKey = it }, label = { Text("Vision API key") }, singleLine = true, shape = uiShapeFor(14),
+                AyxToast.show(ctx, Lang.t("Gemini filled — paste your key and Save"), Toast.LENGTH_LONG)
+            }) { Text(Lang.t("Use Gemini (free)")) }
+            OutlinedTextField(vision, { vision = it }, label = { Text(Lang.t("Vision model(s) — comma se multiple")) }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(visionUrl, { visionUrl = it }, label = { Text(Lang.t("Vision API URL")) }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(visionKey, { visionKey = it }, label = { Text(Lang.t("Vision API key")) }, singleLine = true, shape = uiShapeFor(14),
                 visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = { IconButton(onClick = { showKey = !showKey }) { AyxIcon(if (showKey) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, "toggle key") } },
                 modifier = Modifier.fillMaxWidth())
 
             HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-            Text("PROVIDER 2 — fallback (jab pehla down ho)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-            LinkRow(Icons.Filled.Language, Color(0xFFFFB26B), "Get OpenRouter key", "openrouter.ai → tap to create key") { openUrl(ctx, "https://openrouter.ai/keys") }
+            Text(Lang.t("PROVIDER 2 — fallback (jab pehla down ho)"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            LinkRow(Icons.Filled.Language, Color(0xFFFFB26B), Lang.t("Get OpenRouter key"), Lang.t("openrouter.ai → tap to create key")) { openUrl(ctx, "https://openrouter.ai/keys") }
             FilledTonalButton(onClick = {
                 vision2Url = Env.OPENROUTER_CHAT_URL
                 vision2 = "google/gemini-2.0-flash-exp:free, qwen/qwen2.5-vl-72b-instruct:free, meta-llama/llama-3.2-11b-vision-instruct:free"
-                AyxToast.show(ctx, "OpenRouter filled — paste your key and Save", Toast.LENGTH_LONG)
-            }) { Text("Use OpenRouter (free)") }
-            OutlinedTextField(vision2, { vision2 = it }, label = { Text("Fallback model(s) — comma se multiple") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(vision2Url, { vision2Url = it }, label = { Text("Fallback API URL") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(vision2Key, { vision2Key = it }, label = { Text("Fallback API key") }, singleLine = true, shape = uiShapeFor(14),
+                AyxToast.show(ctx, Lang.t("OpenRouter filled — paste your key and Save"), Toast.LENGTH_LONG)
+            }) { Text(Lang.t("Use OpenRouter (free)")) }
+            OutlinedTextField(vision2, { vision2 = it }, label = { Text(Lang.t("Fallback model(s) — comma se multiple")) }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(vision2Url, { vision2Url = it }, label = { Text(Lang.t("Fallback API URL")) }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(vision2Key, { vision2Key = it }, label = { Text(Lang.t("Fallback API key")) }, singleLine = true, shape = uiShapeFor(14),
                 visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth())
 
             HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-            SettingRow(Icons.Filled.TextFields, Color(0xFF80DEEA), "Read image text on phone", "Offline & unlimited. Screenshot/text image ka reply tab bhi jab vision API down ho.", settings.aiImageOcr) { onToggle(JSONObject().put("aiImageOcr", it)) }
+            SettingRow(Icons.Filled.TextFields, Color(0xFF80DEEA), Lang.t("Read image text on phone"), Lang.t("Offline & unlimited. Screenshot/text image ka reply tab bhi jab vision API down ho."), settings.aiImageOcr) { onToggle(JSONObject().put("aiImageOcr", it)) }
 
-            FilledTonalButton(onClick = { saveVision() }, modifier = Modifier.align(Alignment.End)) { Text("Save") }
+            FilledTonalButton(onClick = { saveVision() }, modifier = Modifier.align(Alignment.End)) { Text(Lang.t("Save")) }
         }
     }
 
@@ -12358,9 +12354,9 @@ private fun ImageAiSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         AlertDialog(tonalElevation = 0.dp, 
             onDismissRequest = { testResult = null },
             containerColor = dialogBg(),
-            title = { Text("Image AI test") },
+            title = { Text(Lang.t("Image AI test")) },
             text = { Text(testResult ?: "", style = MaterialTheme.typography.bodySmall) },
-            confirmButton = { TextButton(onClick = { testResult = null }) { Text("OK") } }
+            confirmButton = { TextButton(onClick = { testResult = null }) { Text(Lang.t("OK")) } }
         )
     }
 }
@@ -12369,63 +12365,63 @@ private fun ImageAiSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
 private fun WallpaperSettings(ctx: Context, version: Int, onPickWallpaper: () -> Unit, onRemoveWallpaper: () -> Unit) {
     // decode keyed on `version` so the preview refreshes instantly after set/remove (no leave & reopen)
     val wp = remember(version) { val f = File(ctx.filesDir, "wallpaper.jpg"); if (f.exists()) MediaTools.decodeDisplayBitmap(f, 1440)?.asImageBitmap() else null }
-    Text("PREVIEW", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
+    Text(Lang.t("PREVIEW"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
     Box(Modifier.fillMaxWidth().height(200.dp).clip(uiShapeFor(20)).background(if (wp == null) Color(0xFF0E1621) else Color.Black)) {
         if (wp != null) Image(wp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         Column(Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Surface(shape = uiShapeFor(14), color = Color(0xFF2C2C2E)) {
-                Text("Hey! 👋", color = Color.White, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                Text(Lang.t("Hey! 👋"), color = Color.White, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Surface(shape = uiShapeFor(14), color = IOS_BLUE) {
-                    Text("This is your wallpaper", color = Color.White, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                    Text(Lang.t("This is your wallpaper"), color = Color.White, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
                 }
             }
         }
     }
-    Button(onClick = onPickWallpaper, modifier = Modifier.fillMaxWidth()) { Text("Set wallpaper from gallery") }
-    OutlinedButton(onClick = onRemoveWallpaper, modifier = Modifier.fillMaxWidth()) { Text("Remove wallpaper") }
-    Text("Wallpaper shows behind all chats and applies immediately.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Button(onClick = onPickWallpaper, modifier = Modifier.fillMaxWidth()) { Text(Lang.t("Set wallpaper from gallery")) }
+    OutlinedButton(onClick = onRemoveWallpaper, modifier = Modifier.fillMaxWidth()) { Text(Lang.t("Remove wallpaper")) }
+    Text(Lang.t("Wallpaper shows behind all chats and applies immediately."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable
 private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> Unit, onOpenAppearance: () -> Unit = {}) {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
-    SettingsGroup("Wallpaper") {
+    SettingsGroup(Lang.t("Wallpaper")) {
         Row(Modifier.fillMaxWidth().clip(uiShapeFor(14)).clickable { onOpenWallpaper() }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             IconChip(Icons.Filled.Wallpaper, CAT_WALLPAPER)
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text("Chat Wallpaper", style = MaterialTheme.typography.bodyLarge)
-                Text("Set or remove chat background", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(Lang.t("Chat Wallpaper"), style = MaterialTheme.typography.bodyLarge)
+                Text(Lang.t("Set or remove chat background"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 
-    SettingsGroup("Glass Bubbles") {
+    SettingsGroup(Lang.t("Glass Bubbles")) {
         Row(Modifier.fillMaxWidth().clip(uiShapeFor(14)).clickable { onOpenGlassBubbles() }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             IconChip(Icons.Filled.AutoAwesome, Color(0xFF38BDF8))
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text("Glass Bubbles", style = MaterialTheme.typography.bodyLarge)
+                Text(Lang.t("Glass Bubbles"), style = MaterialTheme.typography.bodyLarge)
                 Text(GlassBubblesStore.shortSummary(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 
-    SettingsGroup("Bubble style") {
+    SettingsGroup(Lang.t("Bubble style")) {
         // live preview
         Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val inSpec = bubbleSpec(false, dark)
             val outSpec = bubbleSpec(true, dark)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
-                Surface(color = inSpec.first, shape = inSpec.third) { Text("Hey! 👋", color = inSpec.second, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) }
+                Surface(color = inSpec.first, shape = inSpec.third) { Text(Lang.t("Hey! 👋"), color = inSpec.second, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Surface(color = outSpec.first, shape = outSpec.third) { Text("Looks great 🎉", color = outSpec.second, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) }
+                Surface(color = outSpec.first, shape = outSpec.third) { Text(Lang.t("Looks great 🎉"), color = outSpec.second, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) }
             }
         }
         // v272: every style shows its REAL bubbles (shape + colors) in a
@@ -12449,12 +12445,12 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
                             Box {
                                 Column(Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                        Surface(color = recv.first, shape = recv.third) { Text("Hey", color = recv.second, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) }
+                                        Surface(color = recv.first, shape = recv.third) { Text(Lang.t("Hey"), color = recv.second, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) }
                                         Spacer(Modifier.weight(1f))
-                                        Surface(color = sent.first, shape = sent.third) { Text("Hi", color = sent.second, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) }
+                                        Surface(color = sent.first, shape = sent.third) { Text(Lang.t("Hi"), color = sent.second, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) }
                                     }
                                     Spacer(Modifier.height(6.dp))
-                                    Text(lbl, style = MaterialTheme.typography.labelLarge, fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal, color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                                    Text(Lang.t(lbl), style = MaterialTheme.typography.labelLarge, fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal, color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                                 }
                                 if (isSel) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(20.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
                                     AyxIcon(Icons.Filled.Done, "selected", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(12.dp))
@@ -12468,36 +12464,36 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
         }
     }
 
-    SettingsGroup("Bubble color") {
-        Text("Sent (right side)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp, start = 2.dp))
+    SettingsGroup(Lang.t("Bubble color")) {
+        Text(Lang.t("Sent (right side)"), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp, start = 2.dp))
         // v275: live bubble preview — the picked color as a real bubble
         // in the current style, right where you pick it.
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.End) {
             val spec = bubbleSpec(true, dark)
-            Surface(color = spec.first, shape = spec.third) { Text("Hi", color = spec.second, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) }
+            Surface(color = spec.first, shape = spec.third) { Text(Lang.t("Hi"), color = spec.second, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) }
         }
         BubbleColorRow(ChatStyle.sentColor.value) { ChatStyle.setSentColor(it) }
-        Text("Received (left side)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp, start = 2.dp))
+        Text(Lang.t("Received (left side)"), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp, start = 2.dp))
         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.Start) {
             val spec = bubbleSpec(false, dark)
-            Surface(color = spec.first, shape = spec.third) { Text("Hey", color = spec.second, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) }
+            Surface(color = spec.first, shape = spec.third) { Text(Lang.t("Hey"), color = spec.second, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) }
         }
         BubbleColorRow(ChatStyle.recvColor.value) { ChatStyle.setRecvColor(it) }
         Spacer(Modifier.height(4.dp))
     }
 
-    SettingsGroup("Navigation & header") {
+    SettingsGroup(Lang.t("Navigation & header")) {
         UiNavRow(
             icon = Icons.Filled.BlurOn,
             tint = Color(0xFF82AAFF),
-            title = "Navi button & header style",
-            desc = "Navigation pill style, separate Navi blur, scroll motion & floating header live in Appearance.",
+            title = Lang.t("Navi button & header style"),
+            desc = Lang.t("Navigation pill style, separate Navi blur, scroll motion & floating header live in Appearance."),
             value = if (AyxNaviSettings.naviStyle.value == "new") "New" else "Classic",
             onClick = onOpenAppearance,
         )
     }
 
-    SettingsGroup("Chat input box transparency") {
+    SettingsGroup(Lang.t("Chat input box transparency")) {
         val previewInputAlpha = ChatStyle.inputBarAlphaFloat()
         Box(
             Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(16.dp))
@@ -12507,7 +12503,7 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     Surface(shape = RoundedCornerShape(16.dp), color = IOS_BLUE.copy(alpha = 0.85f)) {
-                        Text("Type box preview ✨", color = Color.White, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                        Text(Lang.t("Type box preview ✨"), color = Color.White, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
                     }
                 }
                 Row(
@@ -12519,7 +12515,7 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
                 ) {
                     AyxIcon(Icons.Filled.Add, null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(10.dp))
-                    Text("Message (${ChatStyle.inputBarAlphaPct.value}%)", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    Text(Lang.f("Message (%s%)", ChatStyle.inputBarAlphaPct.value), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                     Box(Modifier.size(28.dp).clip(CircleShape).background(IOS_BLUE.copy(alpha = 0.85f)), contentAlignment = Alignment.Center) {
                         AyxIcon(Icons.AutoMirrored.Filled.Send, null, tint = Color.White, modifier = Modifier.size(15.dp))
                     }
@@ -12528,8 +12524,8 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
         }
         Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Type box opacity", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                Text("${ChatStyle.inputBarAlphaPct.value}%", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                Text(Lang.t("Type box opacity"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Text(Lang.f("%s%", ChatStyle.inputBarAlphaPct.value), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             }
             Slider(
                 value = ChatStyle.inputBarAlphaPct.value.toFloat(),
@@ -12542,7 +12538,7 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
                     FilterChip(
                         selected = ChatStyle.inputBarAlphaPct.value == pct,
                         onClick = { ChatStyle.setInputBarAlphaPct(pct) },
-                        label = { Text(if (pct == 100) "Solid" else "$pct%") },
+                        label = { Text(if (pct == 100) Lang.t("Solid") else "$pct%") },
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -12571,7 +12567,7 @@ private fun BubbleColorRow(selected: Int, onPick: (Int) -> Unit) {
                             .clickable { onPick(argb) },
                         contentAlignment = Alignment.Center
                     ) {
-                        if (argb == 0) Text("A", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        if (argb == 0) Text(Lang.t("A"), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         else if (isSel) AyxIcon(Icons.Filled.Done, "selected", tint = ChatStyle.textOn(argb), modifier = Modifier.size(18.dp))
                     }
                 }
@@ -12628,12 +12624,12 @@ private fun LookFeelScreen(onOpenFont: () -> Unit) {
             }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text("Look & feel", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                Text("Theme, palette, font, motion and performance", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(Lang.t("Look & feel"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                Text(Lang.t("Theme, palette, font, motion and performance"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
-        SettingsGroup("Theme") {
+        SettingsGroup(Lang.t("Theme")) {
             // 4 live-preview cards (Orion's Light / Dusk / Dark / OLED).
             Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("light" to "Light", "dusk" to "Dusk", "dark" to "Dark", "oled" to "OLED").forEach { (key, label) ->
@@ -12674,18 +12670,18 @@ private fun LookFeelScreen(onOpenFont: () -> Unit) {
                             }
                         }
                         Spacer(Modifier.height(8.dp))
-                        Text(label, style = MaterialTheme.typography.labelLarge,
+                        Text(Lang.t(label), style = MaterialTheme.typography.labelLarge,
                             fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
                             color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
-            SettingRow(Icons.Filled.AutoAwesome, Color(0xFFA855F7), "Follow system", "Match the phone's light / dark setting", mode == "system") {
+            SettingRow(Icons.Filled.AutoAwesome, Color(0xFFA855F7), Lang.t("Follow system"), Lang.t("Match the phone's light / dark setting"), mode == "system") {
                 if (it) ThemeStore.setMode("system") else ThemeStore.setMode(if (sysDark) "dark" else "light")
             }
         }
 
-        SettingsGroup("Palette") {
+        SettingsGroup(Lang.t("Palette")) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 AYX_PALETTES.forEach { p ->
                     val sel = palette.id == p.id
@@ -12747,23 +12743,23 @@ private fun LookFeelScreen(onOpenFont: () -> Unit) {
                     }
                 }
             }
-            Text("Picking a palette turns Material You off.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 6.dp))
+            Text(Lang.t("Picking a palette turns Material You off."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 6.dp))
         }
 
-        SettingsGroup("Color & type") {
-            SettingRow(Icons.Filled.AutoAwesome, Color(0xFFA855F7), "Material You", "Dynamic wallpaper colors (Android 12+)", LookFeelStore.materialYou.value) {
+        SettingsGroup(Lang.t("Color & type")) {
+            SettingRow(Icons.Filled.AutoAwesome, Color(0xFFA855F7), Lang.t("Material You"), Lang.t("Dynamic wallpaper colors (Android 12+)"), LookFeelStore.materialYou.value) {
                 if (it && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                    AyxToast.show(ctx, "Material You needs Android 12+", Toast.LENGTH_SHORT)
+                    AyxToast.show(ctx, Lang.t("Material You needs Android 12+"), Toast.LENGTH_SHORT)
                 } else LookFeelStore.setMaterialYou(it)
             }
         }
 
-        SettingsGroup("Performance") {
+        SettingsGroup(Lang.t("Performance")) {
             val perf = LookFeelStore.perfMode.value
             val resolved = LookFeelStore.resolvedPerf(ctx)
             Text(
-                if (perf == "auto") "Auto picks ${resolved.replaceFirstChar { it.uppercase() }} for this phone. Lite stops decorative motion, Boost keeps more images ready."
-                else "Lite stops decorative motion, Boost keeps more images ready. Image changes apply after a restart.",
+                if (perf == "auto") Lang.f("Auto picks %s for this phone. Lite stops decorative motion, Boost keeps more images ready.", resolved.replaceFirstChar { it.uppercase() })
+                else Lang.t("Lite stops decorative motion, Boost keeps more images ready. Image changes apply after a restart."),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(vertical = 4.dp),
             )
@@ -12773,20 +12769,20 @@ private fun LookFeelScreen(onOpenFont: () -> Unit) {
                         selected = perf == id,
                         onClick = { lookFeelHaptic(view); LookFeelStore.setPerfMode(id) },
                         shape = SegmentedButtonDefaults.itemShape(index = i, count = 4),
-                        label = { Text(label, maxLines = 1) },
+                        label = { Text(Lang.t(label), maxLines = 1) },
                     )
                 }
             }
         }
 
-        SettingsGroup("Motion & feel") {
-            SettingRow(Icons.Filled.TouchApp, Color(0xFF4DD0C4), "Haptic feedback", "Tactile taps on buttons and toggles", LookFeelStore.haptic.value) { LookFeelStore.setHaptic(it) }
+        SettingsGroup(Lang.t("Motion & feel")) {
+            SettingRow(Icons.Filled.TouchApp, Color(0xFF4DD0C4), Lang.t("Haptic feedback"), Lang.t("Tactile taps on buttons and toggles"), LookFeelStore.haptic.value) { LookFeelStore.setHaptic(it) }
             UiDivider()
-            SettingRow(Icons.Filled.Speed, Color(0xFF82AAFF), "Smooth motion", "Prefer high refresh rate scrolling", LookFeelStore.smoothMotion.value) { LookFeelStore.setSmoothMotion(it) }
+            SettingRow(Icons.Filled.Speed, Color(0xFF82AAFF), Lang.t("Smooth motion"), Lang.t("Prefer high refresh rate scrolling"), LookFeelStore.smoothMotion.value) { LookFeelStore.setSmoothMotion(it) }
             UiDivider()
-            SettingRow(Icons.Filled.MotionPhotosOff, Color(0xFFFF7EB6), "Disable animations", "Every transition snaps instantly", LookFeelStore.disableAnimations.value) { LookFeelStore.setDisableAnimations(it) }
+            SettingRow(Icons.Filled.MotionPhotosOff, Color(0xFFFF7EB6), Lang.t("Disable animations"), Lang.t("Every transition snaps instantly"), LookFeelStore.disableAnimations.value) { LookFeelStore.setDisableAnimations(it) }
             UiDivider()
-            SettingRow(Icons.Filled.Compress, Color(0xFFFFB26B), "Compact mode", "Smaller rows with denser spacing", LookFeelStore.compactMode.value) { LookFeelStore.setCompactMode(it) }
+            SettingRow(Icons.Filled.Compress, Color(0xFFFFB26B), Lang.t("Compact mode"), Lang.t("Smaller rows with denser spacing"), LookFeelStore.compactMode.value) { LookFeelStore.setCompactMode(it) }
         }
         Spacer(Modifier.height(16.dp))
     }
@@ -12817,7 +12813,7 @@ private fun StatusStyleGrid() {
                             Box(Modifier.size(10.dp).clip(CircleShape)
                                 .background(if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)))
                             Spacer(Modifier.width(10.dp))
-                            Text(lbl, style = MaterialTheme.typography.bodyLarge,
+                            Text(Lang.t(lbl), style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                         }
@@ -12855,7 +12851,7 @@ private fun VoiceNoteStyleGrid() {
                             Box(Modifier.size(10.dp).clip(CircleShape)
                                 .background(if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)))
                             Spacer(Modifier.width(10.dp))
-                            Text(lbl, style = MaterialTheme.typography.bodyLarge,
+                            Text(Lang.t(lbl), style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                         }
@@ -12874,12 +12870,12 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
     // v271 (user): the old Accent Color page is gone — palettes on the
     // Look & feel page are the only accent now. Theme + palette live on
     // the Look & feel page (Orion-style cards); this row opens it.
-    SettingsGroup("Look & feel") {
+    SettingsGroup(Lang.t("Look & feel")) {
         UiNavRow(
             icon = Icons.Filled.Palette,
             tint = Color(0xFFA855F7),
-            title = "Look & feel",
-            desc = "Theme, palette, font, motion and performance",
+            title = Lang.t("Look & feel"),
+            desc = Lang.t("Theme, palette, font, motion and performance"),
             value = "${LookFeelStore.currentPalette().name} · ${themeModeLabel(ThemeStore.mode.value)}",
             onClick = onOpenLookFeel,
         )
@@ -12887,7 +12883,7 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
     // Language (Raju order 2026-12-22): Russian, Indonesian, Polish
     // + backend data wali important bhashayein. WhatsAyX naam kabhi
     // translate nahi hota. Pehli baar device locale se khud set.
-    SettingsGroup(Lang.t("language")) {
+    SettingsGroup(Lang.t(Lang.t("language"))) {
         Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -12903,12 +12899,12 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             }
         }
     }
-    SettingsGroup(Lang.t("effects")) {
+    SettingsGroup(Lang.t(Lang.t("effects"))) {
         UiNavRow(
             icon = Icons.Filled.BlurOn,
             tint = Color(0xFF8B7CFF),
-            title = "Style Blur",
-            desc = "Customize header, rounded box and navigation blur",
+            title = Lang.t("Style Blur"),
+            desc = Lang.t("Customize header, rounded box and navigation blur"),
             value = "Nav ${ChatStyle.navigationBlurDp.value} · " +
                 "Box ${ChatStyle.roundedBoxBlurDp.value} · " +
                 "Header ${ChatStyle.headerBackgroundBlurDp.value}dp",
@@ -12918,8 +12914,8 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         UiNavRow(
             icon = Icons.Filled.BlurOn,
             tint = Color(0xFF8B7CFF),
-            title = "Blur & Animation",
-            desc = "Material blur, animation style and motion",
+            title = Lang.t("Blur & Animation"),
+            desc = Lang.t("Material blur, animation style and motion"),
             value = if (UiAnimationSettings.materialBlurEnabled.value) "Blur on" else "Blur off",
             onClick = onOpenBlurAnim,
         )
@@ -12928,12 +12924,12 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
     // Long press: ek hi setting home, status aur chat teeno ke iOS-style
     // long-press menu ko control karti hai (blur background, floating
     // preview, pop-in menu). OFF pe plain centered menu, bina blur.
-    SettingsGroup("Long press") {
+    SettingsGroup(Lang.t("Long press")) {
         UiToggleRow(
             icon = Icons.Filled.Gesture,
             tint = Color(0xFF82AAFF),
-            title = "iOS-style long press",
-            desc = "Home, status and chat: blurred background, item floats in place, pop-in menu",
+            title = Lang.t("iOS-style long press"),
+            desc = Lang.t("Home, status and chat: blurred background, item floats in place, pop-in menu"),
             checked = IosSelectionSettings.enabled.value,
             onChange = { IosSelectionSettings.setEnabled(it) },
         )
@@ -12945,12 +12941,12 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         // size. Normal = purana normal look.
         Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
             Text(
-                "Style",
+                Lang.t("Style"),
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                "Normal is the default look. Glass makes the navigation bar, header and buttons real liquid glass.",
+                Lang.t("Normal is the default look. Glass makes the navigation bar, header and buttons real liquid glass."),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
@@ -12959,19 +12955,19 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
                 FilterChip(
                     selected = !AyxNaviSettings.liquidGlass.value,
                     onClick = { AyxNaviSettings.setLiquidGlass(false) },
-                    label = { Text("Normal") },
+                    label = { Text(Lang.t("Normal")) },
                 )
                 // Android 12 se niche Glass allow hi nahi.
                 FilterChip(
                     selected = AyxNaviSettings.liquidGlass.value,
                     onClick = { AyxNaviSettings.setLiquidGlass(true) },
                     enabled = AyxNaviSettings.glassSupported(),
-                    label = { Text("Glass") },
+                    label = { Text(Lang.t("Glass")) },
                 )
             }
             if (!AyxNaviSettings.glassSupported()) {
                 Text(
-                    "Glass needs Android 12 or newer on this phone.",
+                    Lang.t("Glass needs Android 12 or newer on this phone."),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 6.dp),
@@ -12982,23 +12978,23 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
 
     // Motion blur: scroll pe directional blur, home/status/chat/settings
     // sab lists me. Default ON (user order), OFF pe bilkul band.
-    SettingsGroup("Motion blur") {
+    SettingsGroup(Lang.t("Motion blur")) {
         UiToggleRow(
             icon = Icons.Filled.BlurOn,
             tint = Color(0xFF82AAFF),
-            title = "Motion blur",
-            desc = "Directional blur while scrolling — home, status, chat and settings lists",
+            title = Lang.t("Motion blur"),
+            desc = Lang.t("Directional blur while scrolling — home, status, chat and settings lists"),
             checked = MotionBlurSettings.enabled.value,
             onChange = { MotionBlurSettings.setEnabled(it) },
         )
     }
 
-    SettingsGroup("Text") {
+    SettingsGroup(Lang.t("Text")) {
         UiNavRow(
             icon = Icons.Filled.Animation,
             tint = Color(0xFF82AAFF),
-            title = "Text Animation",
-            desc = "Typing, delete and cursor effects",
+            title = Lang.t("Text Animation"),
+            desc = Lang.t("Typing, delete and cursor effects"),
             value = if (TextAnimSettings.enabled.value) "On" else "Off",
             onClick = onOpenTextAnim,
         )
@@ -13006,8 +13002,8 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         UiNavRow(
             icon = Icons.Filled.MotionPhotosOn,
             tint = Color(0xFFE88BD0),
-            title = "Message Motion",
-            desc = "Entrance animation for chat messages",
+            title = Lang.t("Message Motion"),
+            desc = Lang.t("Entrance animation for chat messages"),
             value = if (MessageMotionSettings.enabled.value) "On" else "Off",
             onClick = onOpenMsgMotion,
         )
@@ -13015,34 +13011,34 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
 
     // v190 (H): App font + Emoji + Message translation moved here from
     // General — same rows, same stores/keys, only the location changed.
-    SettingsGroup("Font & Emoji") {
-        ActionRow(Icons.Filled.TextFields, CAT_GENERAL, "App font", "Current: ${FontStore.appFont}  ·  preview, pick or upload .ttf/.otf") { onOpenFont() }
-        ActionRow(Icons.Filled.EmojiEmotions, CAT_GENERAL, "Emoji", "Current: ${EmojiStore.selected}  ·  download & apply emoji style") { onOpenEmoji() }
+    SettingsGroup(Lang.t("Font & Emoji")) {
+        ActionRow(Icons.Filled.TextFields, CAT_GENERAL, Lang.t("App font"), Lang.f("Current: %s  ·  preview, pick or upload .ttf/.otf", FontStore.appFont)) { onOpenFont() }
+        ActionRow(Icons.Filled.EmojiEmotions, CAT_GENERAL, Lang.t("Emoji"), Lang.f("Current: %s  ·  download & apply emoji style", EmojiStore.selected)) { onOpenEmoji() }
     }
 
-    SettingsGroup("Message translation") {
-        Text("Double-tap any message in a chat to translate it. Pick how it works:",
+    SettingsGroup(Lang.t("Message translation")) {
+        Text(Lang.t("Double-tap any message in a chat to translate it. Pick how it works:"),
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 4.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("off" to "Off", "manual" to "Double-tap", "auto" to "Auto (all)").forEach { (k, lbl) ->
-                FilterChip(selected = TranslateStore.mode == k, onClick = { TranslateStore.chooseMode(k) }, label = { Text(lbl) })
+                FilterChip(selected = TranslateStore.mode == k, onClick = { TranslateStore.chooseMode(k) }, label = { Text(Lang.t(lbl)) })
             }
         }
         var tlang by remember { mutableStateOf(TranslateStore.lang) }
         Spacer(Modifier.height(8.dp))
-        OutlinedTextField(tlang, { tlang = it }, label = { Text("Translate to") }, singleLine = true,
-            placeholder = { Text("e.g. English, Hindi, Roman Hindi, Bangla") }, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
+        OutlinedTextField(tlang, { tlang = it }, label = { Text(Lang.t("Translate to")) }, singleLine = true,
+            placeholder = { Text(Lang.t("e.g. English, Hindi, Roman Hindi, Bangla")) }, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            FilledTonalButton(onClick = { TranslateStore.chooseLang(tlang.trim().ifBlank { "English" }); AyxToast.show(ctx, "Translate language saved", Toast.LENGTH_SHORT) }) { Text("Save") }
+            FilledTonalButton(onClick = { TranslateStore.chooseLang(tlang.trim().ifBlank { "English" }); AyxToast.show(ctx, Lang.t("Translate language saved"), Toast.LENGTH_SHORT) }) { Text(Lang.t("Save")) }
         }
     }
 
-    SettingsGroup("Icons") {
+    SettingsGroup(Lang.t("Icons")) {
         UiNavRow(
             icon = Icons.Filled.Category,
             tint = Color(0xFF82AAFF),
-            title = "Icon Style",
-            desc = "Icons across chats, composer and menus",
+            title = Lang.t("Icon Style"),
+            desc = Lang.t("Icons across chats, composer and menus"),
             value = IconPackRegistry.nameOf(IconStyleSettings.style.value),
             onClick = onOpenIconStyle,
         )
@@ -13051,29 +13047,29 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
     // v299: App Icon picker — the v298 picker lived in the orphaned
     // AyxAppearanceScreen (never called), so it never appeared in the app.
     // Now reachable here, right after the in-app icon style.
-    SettingsGroup("App Icon") {
+    SettingsGroup(Lang.t("App Icon")) {
         AppIconPicker()
     }
 
-    SettingsGroup("Status") {
+    SettingsGroup(Lang.t("Status")) {
         Text(
-            "Status style",
+            Lang.t("Status style"),
             style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.padding(top = 4.dp),
         )
         Text(
-            "Progress bar shown on top of the status viewer",
+            Lang.t("Progress bar shown on top of the status viewer"),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         StatusStyleGrid()
         Text(
-            "Voice note style",
+            Lang.t("Voice note style"),
             style = MaterialTheme.typography.bodyLarge,
             modifier = Modifier.padding(top = 14.dp),
         )
         Text(
-            "Progress line shown in voice message bubbles",
+            Lang.t("Progress line shown in voice message bubbles"),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -13081,12 +13077,12 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
     }
 
     // Settings → Appearance → Navi button (Style 1 = New default, Style 2 = Classic + Scroll motion; navigation blur strength lives on the Style Blur page)
-    SettingsGroup("Navi button") {
+    SettingsGroup(Lang.t("Navi button")) {
         UiToggleRow(
             icon = Icons.Filled.Group,
             tint = Color(0xFF4DD0C4),
-            title = "Group tab",
-            desc = "Navigation bar me alag Group tab — sirf group chats. OFF = show nahi hoga",
+            title = Lang.t("Group tab"),
+            desc = Lang.t("Navigation bar me alag Group tab — sirf group chats. OFF = show nahi hoga"),
             checked = AyxNaviSettings.showGroupTab.value,
             onChange = { AyxNaviSettings.setShowGroupTab(it) },
         )
@@ -13094,8 +13090,8 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         UiToggleRow(
             icon = Icons.Filled.Groups,
             tint = Color(0xFF82AAFF),
-            title = "Community tab",
-            desc = "Navigation bar me alag Community tab — sirf communities. OFF = show nahi hoga",
+            title = Lang.t("Community tab"),
+            desc = Lang.t("Navigation bar me alag Community tab — sirf communities. OFF = show nahi hoga"),
             checked = AyxNaviSettings.showCommunityTab.value,
             onChange = { AyxNaviSettings.setShowCommunityTab(it) },
         )
@@ -13104,20 +13100,20 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         UiToggleRow(
             icon = Icons.Filled.MotionPhotosOn,
             tint = Color(0xFFE88BD0),
-            title = "Scroll compact & motion blur",
-            desc = "Navi bar and header subtly shrink with motion blur while scrolling.",
+            title = Lang.t("Scroll compact & motion blur"),
+            desc = Lang.t("Navi bar and header subtly shrink with motion blur while scrolling."),
             checked = navMotion,
             onChange = { AyxNaviSettings.setScrollMotion(it) },
         )
     }
 
     // Header settings positioned directly below Navi button as ordered
-    SettingsGroup("Header") {
+    SettingsGroup(Lang.t("Header")) {
         UiToggleRow(
             icon = Icons.Filled.BlurOn,
             tint = Color(0xFF82AAFF),
-            title = "Floating glass header",
-            desc = "Profile picture, search pill and settings buttons float cleanly on top.",
+            title = Lang.t("Floating glass header"),
+            desc = Lang.t("Profile picture, search pill and settings buttons float cleanly on top."),
             checked = AyxHeaderSettings.floating.value,
             onChange = { AyxHeaderSettings.setFloating(it) },
         )
@@ -13125,8 +13121,8 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         UiToggleRow(
             icon = Icons.Filled.BlurOn,
             tint = Color(0xFF82AAFF),
-            title = "Rounded header pill",
-            desc = "Dark glass pill behind the avatar, title and menu in chats.",
+            title = Lang.t("Rounded header pill"),
+            desc = Lang.t("Dark glass pill behind the avatar, title and menu in chats."),
             checked = ChatStyle.headerPillEnabled.value,
             onChange = { ChatStyle.setHeaderPillEnabled(it) },
         )
@@ -13154,7 +13150,7 @@ private fun StyleBlurSettingsPage() {
         }
     }
 
-    SettingsGroup("Rounded Box Blur") {
+    SettingsGroup(Lang.t("Rounded Box Blur")) {
         StyleBlurRoundedPreview(roundedState)
         StyleBlurStrengthSlider(
             value = if (AyxNaviSettings.liquidGlass.value)
@@ -13165,7 +13161,7 @@ private fun StyleBlurSettingsPage() {
         )
     }
 
-    SettingsGroup("Header Background Blur") {
+    SettingsGroup(Lang.t("Header Background Blur")) {
         StyleBlurHeaderPreview(homeHeaderState, chat = false)
         Spacer(Modifier.height(10.dp))
         StyleBlurHeaderPreview(chatHeaderState, chat = true)
@@ -13180,10 +13176,10 @@ private fun StyleBlurSettingsPage() {
         )
     }
 
-    SettingsGroup("Defaults") {
+    SettingsGroup(Lang.t("Defaults")) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             FilledTonalButton(onClick = { ChatStyle.resetStyleBlur() }) {
-                Text("Reset blur settings to defaults")
+                Text(Lang.t("Reset blur settings to defaults"))
             }
         }
     }
@@ -13194,7 +13190,7 @@ private fun StyleBlurSettingsPage() {
 private fun StyleBlurStrengthSlider(value: Int, onSelect: (Int) -> Unit, maxDp: Int = 50) {
     val steps = ChatStyle.styleBlurSteps.filter { it <= maxDp }
     Text(
-        if (value <= 0) "Off" else "${value}dp",
+        if (value <= 0) Lang.t("Off") else Lang.f("%sdp", value),
         style = MaterialTheme.typography.titleMedium,
         fontWeight = FontWeight.Bold,
         modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
@@ -13214,8 +13210,8 @@ private fun StyleBlurStrengthSlider(value: Int, onSelect: (Int) -> Unit, maxDp: 
         modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
     )
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-        Text("Off", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-        Text("${maxDp}dp", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(Lang.t("Off"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+        Text(Lang.f("%sdp", maxDp), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -13236,14 +13232,14 @@ private fun StyleBlurSampleRows(count: Int = 6, topPadding: androidx.compose.ui.
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
-                        "Sample chat ${i + 1} · blur preview text",
+                        Lang.f("Sample chat %s · blur preview text", i + 1),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        "Message preview line ${i + 1} — sharp outside, frosted inside",
+                        Lang.f("Message preview line %s — sharp outside, frosted inside", i + 1),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -13251,7 +13247,7 @@ private fun StyleBlurSampleRows(count: Int = 6, topPadding: androidx.compose.ui.
                     )
                 }
                 Text(
-                    "9:0$i",
+                    Lang.f("9:0%s", i),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -13302,8 +13298,8 @@ private fun StyleBlurNavPreview(state: AyxChromeBackdropState) {
         ) {
             StyleBlurSampleRows(count = 2, topPadding = 12.dp)
         }
-        StyleBlurZoneLabel("Sharp here", Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 8.dp))
-        StyleBlurZoneLabel("Blur here", Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 8.dp))
+        StyleBlurZoneLabel(Lang.t("Sharp here"), Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 8.dp))
+        StyleBlurZoneLabel(Lang.t("Blur here"), Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 8.dp))
         Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp)) {
             CompositionLocalProvider(LocalAyxChromeBackdrop provides state) {
                 AyxFloatingNaviBar(
@@ -13349,8 +13345,8 @@ private fun StyleBlurRoundedPreview(state: AyxChromeBackdropState) {
             // par preview me kuch dikhta hi nahi tha.
             StyleBlurSampleRows(count = 4, topPadding = 10.dp)
         }
-        StyleBlurZoneLabel("Blur here", Modifier.align(Alignment.TopEnd).padding(end = 10.dp, top = 56.dp))
-        StyleBlurZoneLabel("Sharp here", Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 8.dp))
+        StyleBlurZoneLabel(Lang.t("Blur here"), Modifier.align(Alignment.TopEnd).padding(end = 10.dp, top = 56.dp))
+        StyleBlurZoneLabel(Lang.t("Sharp here"), Modifier.align(Alignment.BottomEnd).padding(end = 10.dp, bottom = 8.dp))
         CompositionLocalProvider(LocalAyxChromeBackdrop provides state) {
             Column(
                 Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp),
@@ -13361,7 +13357,7 @@ private fun StyleBlurRoundedPreview(state: AyxChromeBackdropState) {
                             .background(MaterialTheme.colorScheme.primary),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text("A", color = Color.White, fontWeight = FontWeight.Bold)
+                        Text(Lang.t("A"), color = Color.White, fontWeight = FontWeight.Bold)
                     }
                     Spacer(Modifier.width(8.dp))
                     AyxGlassPill(Modifier.weight(1f), headerGate = false, blurOverrideDp = ChatStyle.roundedBoxBlurDp.value) {
@@ -13389,18 +13385,18 @@ private fun StyleBlurRoundedPreview(state: AyxChromeBackdropState) {
                                 .background(Color(0xFF4DD0C4)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("R", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(Lang.t("R"), color = Color.White, fontWeight = FontWeight.Bold)
                         }
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
-                                "Raju",
+                                Lang.t("Raju"),
                                 fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.titleMedium,
                                 maxLines = 1,
                             )
                             Text(
-                                "online",
+                                Lang.t("online"),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -13450,8 +13446,8 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
             // shuru hota tha, blur strip khali bg par tha.
             StyleBlurSampleRows(count = 4, topPadding = 10.dp)
         }
-        StyleBlurZoneLabel("Blur here", Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 56.dp))
-        StyleBlurZoneLabel("Sharp here", Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 8.dp))
+        StyleBlurZoneLabel(Lang.t("Blur here"), Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 56.dp))
+        StyleBlurZoneLabel(Lang.t("Sharp here"), Modifier.align(Alignment.BottomStart).padding(start = 10.dp, bottom = 8.dp))
         CompositionLocalProvider(LocalAyxChromeBackdrop provides state) {
             if (chat) {
                 // ChatDetail header geometry verbatim (minus status inset).
@@ -13472,18 +13468,18 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
                                     .background(Color(0xFF4DD0C4)),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text("R", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text(Lang.t("R"), color = Color.White, fontWeight = FontWeight.Bold)
                             }
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(
-                                    "Raju",
+                                    Lang.t("Raju"),
                                     fontWeight = FontWeight.Bold,
                                     style = MaterialTheme.typography.titleMedium,
                                     maxLines = 1,
                                 )
                                 Text(
-                                    "online",
+                                    Lang.t("online"),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -13505,7 +13501,7 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
                                 .background(MaterialTheme.colorScheme.primary),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("A", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(Lang.t("A"), color = Color.White, fontWeight = FontWeight.Bold)
                         }
                     },
                     center = {
@@ -13527,7 +13523,7 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
 private fun AnimationStyleSettingsPage() {
     val animStyle by UiAnimationSettings.animationStyle
     var previewTick by remember { mutableStateOf(0) }
-    SettingsGroup("Preview") {
+    SettingsGroup(Lang.t("Preview")) {
         Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
             Box(
                 Modifier.fillMaxWidth().height(240.dp)
@@ -13555,11 +13551,11 @@ private fun AnimationStyleSettingsPage() {
                                     .background(if (first) AYX_GREEN else Color(0xFF82AAFF)),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(if (first) "A" else "B", color = Color.White, fontWeight = FontWeight.Bold)
+                                Text(if (first) Lang.t("A") else Lang.t("B"), color = Color.White, fontWeight = FontWeight.Bold)
                             }
                             Spacer(Modifier.width(12.dp))
                             Column {
-                                Text(if (first) "Chats" else "Settings", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                Text(if (first) Lang.t("Chats") else Lang.t("Settings"), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                                 Text(animStyle.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
@@ -13576,18 +13572,18 @@ private fun AnimationStyleSettingsPage() {
                                 .background(if (first) AYX_GREEN else Color(0xFF82AAFF)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text(if (first) "Page A" else "Page B", color = Color.White, fontWeight = FontWeight.Bold)
+                            Text(if (first) Lang.t("Page A") else Lang.t("Page B"), color = Color.White, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
             Spacer(Modifier.height(10.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = { previewTick++ }) { Text("Replay preview") }
+                TextButton(onClick = { previewTick++ }) { Text(Lang.t("Replay preview")) }
             }
         }
     }
-    SettingsGroup("Animation Style") {
+    SettingsGroup(Lang.t("Animation Style")) {
         AnimationStyle.entries.forEach { style ->
             Row(
                 Modifier.fillMaxWidth().clip(uiShapeFor(14))
@@ -13629,12 +13625,12 @@ private fun BlurAnimationSettingsPage(onOpenAnimStyle: () -> Unit = {}) {
     val motionBlur by UiAnimationSettings.motionBlurEnabled
     val scrollAnim by UiAnimationSettings.scrollAnimationEnabled
     var showElementsDialog by remember { mutableStateOf(false) }
-    SettingsGroup("Blur") {
+    SettingsGroup(Lang.t("Blur")) {
         UiToggleRow(
             icon = Icons.Filled.BlurOn,
             tint = Color(0xFF8B7CFF),
-            title = "Material Blur Effects",
-            desc = "Apply a background blur effect to navigation and menus",
+            title = Lang.t("Material Blur Effects"),
+            desc = Lang.t("Apply a background blur effect to navigation and menus"),
             checked = blurEnabled,
             onChange = { UiAnimationSettings.setMaterialBlur(it) },
         )
@@ -13642,18 +13638,18 @@ private fun BlurAnimationSettingsPage(onOpenAnimStyle: () -> Unit = {}) {
         UiNavRow(
             icon = Icons.Filled.Layers,
             tint = Color(0xFF6EC3E8),
-            title = "Elements to have blur effect",
-            desc = "Choose which UI elements use the blur effect",
+            title = Lang.t("Elements to have blur effect"),
+            desc = Lang.t("Choose which UI elements use the blur effect"),
             value = if (blurElements.isEmpty()) "None"
             else blurElements.sortedBy { it.ordinal }.joinToString(", ") { it.label },
             onClick = { showElementsDialog = true },
         )
     }
-    SettingsGroup("Animation") {
+    SettingsGroup(Lang.t("Animation")) {
         UiNavRow(
             icon = Icons.Filled.SwapHoriz,
             tint = Color(0xFF4DD0C4),
-            title = "Animation Style",
+            title = Lang.t("Animation Style"),
             desc = animStyle.subtitle,
             value = animStyle.label,
             onClick = onOpenAnimStyle,
@@ -13662,8 +13658,8 @@ private fun BlurAnimationSettingsPage(onOpenAnimStyle: () -> Unit = {}) {
         UiToggleRow(
             icon = Icons.Filled.MotionPhotosOn,
             tint = Color(0xFFE88BD0),
-            title = "Motion Blur in Animation",
-            desc = "Apply dynamic motion blur during zoom page transitions",
+            title = Lang.t("Motion Blur in Animation"),
+            desc = Lang.t("Apply dynamic motion blur during zoom page transitions"),
             checked = motionBlur,
             onChange = { UiAnimationSettings.setMotionBlur(it) },
         )
@@ -13671,8 +13667,8 @@ private fun BlurAnimationSettingsPage(onOpenAnimStyle: () -> Unit = {}) {
         UiToggleRow(
             icon = Icons.Filled.ViewCarousel,
             tint = Color(0xFF6EA8FF),
-            title = "Scroll Animation",
-            desc = "Fade-in animation for list items as you scroll",
+            title = Lang.t("Scroll Animation"),
+            desc = Lang.t("Fade-in animation for list items as you scroll"),
             checked = scrollAnim,
             onChange = { UiAnimationSettings.setScrollAnimation(it) },
         )
@@ -13685,7 +13681,7 @@ private fun BlurAnimationSettingsPage(onOpenAnimStyle: () -> Unit = {}) {
             containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
             titleContentColor = MaterialTheme.colorScheme.onSurface,
             textContentColor = MaterialTheme.colorScheme.onSurface,
-            title = { Text("Elements to have blur effect") },
+            title = { Text(Lang.t("Elements to have blur effect")) },
             text = {
                 Column {
                     BlurElement.entries.forEach { element ->
@@ -13719,10 +13715,10 @@ private fun BlurAnimationSettingsPage(onOpenAnimStyle: () -> Unit = {}) {
                         if (want != has) UiAnimationSettings.toggleBlurElement(element)
                     }
                     showElementsDialog = false
-                }) { Text("Done") }
+                }) { Text(Lang.t("Done")) }
             },
             dismissButton = {
-                TextButton(onClick = { showElementsDialog = false }) { Text("Cancel") }
+                TextButton(onClick = { showElementsDialog = false }) { Text(Lang.t("Cancel")) }
             },
         )
     }
@@ -13751,12 +13747,12 @@ private val ICON_STYLE_PREVIEW: List<Pair<androidx.compose.ui.graphics.vector.Im
 @Composable
 private fun IconStyleSettingsPage() {
     val cur by IconStyleSettings.style
-    SettingsGroup("Icon style") {
+    SettingsGroup(Lang.t("Icon style")) {
         Column(Modifier.padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             IconStyleCard(
                 styleId = IconStyleSettings.DEFAULT,
                 name = "Default",
-                desc = "The app's original Material icons",
+                desc = Lang.t("The app's original Material icons"),
                 selected = cur == IconStyleSettings.DEFAULT,
                 onClick = { IconStyleSettings.setStyle(IconStyleSettings.DEFAULT) },
             )
@@ -13764,7 +13760,7 @@ private fun IconStyleSettingsPage() {
                 IconStyleCard(
                     styleId = pack.id,
                     name = pack.displayName,
-                    desc = "${pack.description} · ${pack.glyphs.size} icons themed · pack by ${pack.author}",
+                    desc = Lang.f("%s · %s icons themed · pack by %s", pack.description, pack.glyphs.size, pack.author),
                     selected = cur == pack.id,
                     onClick = { IconStyleSettings.setStyle(pack.id) },
                 )
@@ -13772,7 +13768,7 @@ private fun IconStyleSettingsPage() {
         }
     }
     Text(
-        "Every pack covers a different set of icons. Icons a pack doesn't cover keep their original Material look in that style.",
+        Lang.t("Every pack covers a different set of icons. Icons a pack doesn't cover keep their original Material look in that style."),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(start = 6.dp, top = 2.dp),
@@ -13808,7 +13804,7 @@ private fun IconStyleCard(styleId: Int, name: String, desc: String, selected: Bo
                 }
             }
             Spacer(Modifier.height(4.dp))
-            Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(Lang.t(desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(12.dp))
             // Preview strip — this card always shows ITS OWN style: a pack
             // card renders the pack's actual glyphs for the slots it
@@ -13866,123 +13862,123 @@ private fun TextAnimationSettings() {
     val haptic by cfg.haptic
     var openSel by remember { mutableStateOf<String?>(null) }
 
-    SettingsGroup("Preview") {
+    SettingsGroup(Lang.t("Preview")) {
         Column(Modifier.padding(vertical = 8.dp)) {
             TextAnimPreview()
         }
     }
-    SettingsGroup("Text animation") {
+    SettingsGroup(Lang.t("Text animation")) {
         UiToggleRow(
             icon = Icons.Filled.Animation, tint = Color(0xFF82AAFF),
-            title = "Text animation",
-            desc = "Animate typing, deleting and the cursor in the message box",
+            title = Lang.t("Text animation"),
+            desc = Lang.t("Animate typing, deleting and the cursor in the message box"),
             checked = enabled, onChange = { cfg.setEnabled(it) },
         )
     }
-    SettingsGroup("Appearance") {
+    SettingsGroup(Lang.t("Appearance")) {
         UiNavRow(
             icon = Icons.Filled.Speed, tint = Color(0xFF4DD0C4),
-            title = "Speed", desc = "How fast new letters animate in",
+            title = Lang.t("Speed"), desc = Lang.t("How fast new letters animate in"),
             value = cfg.SPEED_LABELS[speed], onClick = { openSel = "speed" },
         )
         UiDivider()
         UiNavRow(
             icon = Icons.Filled.Timeline, tint = Color(0xFF82AAFF),
-            title = "Curve", desc = "Easing curve for letter animations",
+            title = Lang.t("Curve"), desc = Lang.t("Easing curve for letter animations"),
             value = cfg.CURVE_LABELS[curve], onClick = { openSel = "curve" },
         )
         UiDivider()
         UiToggleRow(
             icon = Icons.Filled.BlurOn, tint = Color(0xFF8B7CFF),
-            title = "From blur", desc = "Letters sharpen in from a blur",
+            title = Lang.t("From blur"), desc = Lang.t("Letters sharpen in from a blur"),
             checked = blur, onChange = { cfg.setBlur(it) },
         )
         UiDivider()
         UiToggleRow(
             icon = Icons.Filled.ArrowDownward, tint = Color(0xFF6EC3E8),
-            title = "Slide from above", desc = "Letters drop in from above",
+            title = Lang.t("Slide from above"), desc = Lang.t("Letters drop in from above"),
             checked = slide, onChange = { cfg.setSlide(it) },
         )
         UiDivider()
         UiToggleRow(
             icon = Icons.Filled.ZoomIn, tint = Color(0xFF4DD07A),
-            title = "Grow from a point", desc = "Letters scale up as they appear",
+            title = Lang.t("Grow from a point"), desc = Lang.t("Letters scale up as they appear"),
             checked = scaleA, onChange = { cfg.setScale(it) },
         )
         UiDivider()
         UiToggleRow(
             icon = Icons.Filled.RotateRight, tint = Color(0xFFFFB26B),
-            title = "Rotate in", desc = "Letters rotate into place",
+            title = Lang.t("Rotate in"), desc = Lang.t("Letters rotate into place"),
             checked = rotateA, onChange = { cfg.setRotate(it) },
         )
     }
-    SettingsGroup("Deletion") {
+    SettingsGroup(Lang.t("Deletion")) {
         UiToggleRow(
             icon = Icons.Filled.VisibilityOff, tint = Color(0xFFB69DF8),
-            title = "Fade out", desc = "Deleted letters fade away as ghosts",
+            title = Lang.t("Fade out"), desc = Lang.t("Deleted letters fade away as ghosts"),
             checked = delFade, onChange = { cfg.setDeleteFade(it) },
         )
         UiDivider()
         // v213: Scatter effect REMOVED per user order — too big/obtrusive, plain text only.
         UiToggleRow(
             icon = Icons.AutoMirrored.Filled.Send, tint = Color(0xFF4DD0C4),
-            title = "Burst into send button", desc = "On send, the text flies into the send button",
+            title = Lang.t("Burst into send button"), desc = Lang.t("On send, the text flies into the send button"),
             checked = sendBurst, onChange = { cfg.setSendBurst(it) },
         )
     }
-    SettingsGroup("Cursor") {
+    SettingsGroup(Lang.t("Cursor")) {
         UiToggleRow(
             icon = Icons.Filled.Gesture, tint = Color(0xFF82AAFF),
-            title = "Smooth cursor", desc = "The cursor glides instead of jumping",
+            title = Lang.t("Smooth cursor"), desc = Lang.t("The cursor glides instead of jumping"),
             checked = cursor, onChange = { cfg.setCursor(it) },
         )
         UiDivider()
         UiNavRow(
             icon = Icons.Filled.Speed, tint = Color(0xFF4DD0C4),
-            title = "Cursor speed", desc = "How fast the cursor glides",
+            title = Lang.t("Cursor speed"), desc = Lang.t("How fast the cursor glides"),
             value = cfg.PACE_LABELS[pace], onClick = { openSel = "pace" },
         )
         UiDivider()
         UiNavRow(
             icon = Icons.Filled.FormatShapes, tint = Color(0xFFFFB26B),
-            title = "Cursor shape", desc = "Shape of the typing cursor",
+            title = Lang.t("Cursor shape"), desc = Lang.t("Shape of the typing cursor"),
             value = cfg.SHAPE_LABELS[shape], onClick = { openSel = "shape" },
         )
         UiDivider()
         UiNavRow(
             icon = Icons.Filled.Palette, tint = Color(0xFFFF7EB6),
-            title = "Cursor color", desc = "Color of the typing cursor",
+            title = Lang.t("Cursor color"), desc = Lang.t("Color of the typing cursor"),
             value = cfg.COLOR_LABELS[ccolor], onClick = { openSel = "ccolor" },
         )
         UiDivider()
         UiToggleRow(
             icon = Icons.Filled.FlashOn, tint = Color(0xFFFFD54F),
-            title = "Soft blinking", desc = "Cursor gently fades in and out when idle",
+            title = Lang.t("Soft blinking"), desc = Lang.t("Cursor gently fades in and out when idle"),
             checked = blink, onChange = { cfg.setBlink(it) },
         )
         UiDivider()
         UiToggleRow(
             icon = Icons.Filled.WaterDrop, tint = Color(0xFF4DD0E1),
-            title = "Liquid cursor", desc = "Cursor stretches while it moves",
+            title = Lang.t("Liquid cursor"), desc = Lang.t("Cursor stretches while it moves"),
             checked = liquidCursor, onChange = { cfg.setLiquidCursor(it) },
         )
         UiDivider()
         UiToggleRow(
             icon = Icons.Filled.SelectAll, tint = Color(0xFF8B7CFF),
-            title = "Liquid selection", desc = "Animated highlight when selecting text",
+            title = Lang.t("Liquid selection"), desc = Lang.t("Animated highlight when selecting text"),
             checked = liquidSelection, onChange = { cfg.setLiquidSelection(it) },
         )
         UiDivider()
         UiToggleRow(
             icon = Icons.Filled.BlurLinear, tint = Color(0xFF6EC3E8),
-            title = "Cursor trail", desc = "Fading trail when the cursor jumps",
+            title = Lang.t("Cursor trail"), desc = Lang.t("Fading trail when the cursor jumps"),
             checked = trail, onChange = { cfg.setCursorTrail(it) },
         )
     }
-    SettingsGroup("Feedback") {
+    SettingsGroup(Lang.t("Feedback")) {
         UiToggleRow(
             icon = Icons.Filled.Vibration, tint = Color(0xFF4DD07A),
-            title = "Haptic feedback", desc = "Tiny vibration while typing",
+            title = Lang.t("Haptic feedback"), desc = Lang.t("Tiny vibration while typing"),
             checked = haptic, onChange = { cfg.setHaptic(it) },
         )
     }
@@ -14020,7 +14016,7 @@ private fun TextAnimationSettings() {
                                 selected = draft == i,
                                 onClick = { draft = i },
                             )
-                            Text(lbl, style = MaterialTheme.typography.bodyLarge)
+                            Text(Lang.t(lbl), style = MaterialTheme.typography.bodyLarge)
                         }
                     }
                 }
@@ -14029,10 +14025,10 @@ private fun TextAnimationSettings() {
                 TextButton(onClick = {
                     spec.apply(draft)
                     openSel = null
-                }) { Text("Done") }
+                }) { Text(Lang.t("Done")) }
             },
             dismissButton = {
-                TextButton(onClick = { openSel = null }) { Text("Cancel") }
+                TextButton(onClick = { openSel = null }) { Text(Lang.t("Cancel")) }
             },
         )
     }
@@ -14055,67 +14051,67 @@ private fun MessageMotionSettingsPage() {
     val scrollSpeed by cfg.scrollSpeed
     var openSel by remember { mutableStateOf<String?>(null) }
 
-    SettingsGroup("Preview") {
+    SettingsGroup(Lang.t("Preview")) {
         Column(Modifier.padding(vertical = 8.dp)) {
             MessageMotionPreview()
         }
     }
-    SettingsGroup("Message motion") {
+    SettingsGroup(Lang.t("Message motion")) {
         UiToggleRow(
             icon = Icons.Filled.MotionPhotosOn, tint = Color(0xFFE88BD0),
-            title = "Message motion",
-            desc = "Animate chat messages as they appear",
+            title = Lang.t("Message motion"),
+            desc = Lang.t("Animate chat messages as they appear"),
             checked = enabled, onChange = { cfg.setEnabled(it) },
         )
     }
-    SettingsGroup("Incoming") {
+    SettingsGroup(Lang.t("Incoming")) {
         UiNavRow(
             icon = Icons.Filled.Animation, tint = Color(0xFF82AAFF),
-            title = "Effect", desc = "How messages from others appear",
+            title = Lang.t("Effect"), desc = Lang.t("How messages from others appear"),
             value = cfg.STYLE_LABELS[inStyle], onClick = { openSel = "in_style" },
         )
         UiDivider()
         UiNavRow(
             icon = Icons.Filled.Speed, tint = Color(0xFF4DD0C4),
-            title = "Speed", desc = "Animation speed for incoming messages",
+            title = Lang.t("Speed"), desc = Lang.t("Animation speed for incoming messages"),
             value = cfg.SPEED_LABELS[inSpeed], onClick = { openSel = "in_speed" },
         )
     }
-    SettingsGroup("My messages") {
+    SettingsGroup(Lang.t("My messages")) {
         UiNavRow(
             icon = Icons.AutoMirrored.Filled.Send, tint = Color(0xFF4DD0C4),
-            title = "Effect", desc = "How your sent messages appear",
+            title = Lang.t("Effect"), desc = Lang.t("How your sent messages appear"),
             value = cfg.STYLE_LABELS[outStyle], onClick = { openSel = "out_style" },
         )
         UiDivider()
         UiNavRow(
             icon = Icons.Filled.Speed, tint = Color(0xFF6EA8FF),
-            title = "Speed", desc = "Animation speed for your messages",
+            title = Lang.t("Speed"), desc = Lang.t("Animation speed for your messages"),
             value = cfg.SPEED_LABELS[outSpeed], onClick = { openSel = "out_speed" },
         )
     }
-    SettingsGroup("Chat opening") {
+    SettingsGroup(Lang.t("Chat opening")) {
         UiToggleRow(
             icon = Icons.Filled.Layers, tint = Color(0xFF6EC3E8),
-            title = "Wave on open",
-            desc = "Messages appear one by one from bottom to top",
+            title = Lang.t("Wave on open"),
+            desc = Lang.t("Messages appear one by one from bottom to top"),
             checked = cascade, onChange = { cfg.setCascade(it) },
         )
     }
-    SettingsGroup("Scrolling") {
+    SettingsGroup(Lang.t("Scrolling")) {
         UiNavRow(
             icon = Icons.Filled.SwapHoriz, tint = Color(0xFF4DD0C4),
-            title = "Effect", desc = "How messages appear while scrolling",
+            title = Lang.t("Effect"), desc = Lang.t("How messages appear while scrolling"),
             value = cfg.STYLE_LABELS[scrollStyle], onClick = { openSel = "scroll_style" },
         )
         UiDivider()
         UiNavRow(
             icon = Icons.Filled.Speed, tint = Color(0xFFFFB26B),
-            title = "Speed", desc = "Animation speed while scrolling",
+            title = Lang.t("Speed"), desc = Lang.t("Animation speed while scrolling"),
             value = cfg.SPEED_LABELS[scrollSpeed], onClick = { openSel = "scroll_speed" },
         )
     }
-    Text("Voice messages keep their usual behavior.", style = MaterialTheme.typography.bodySmall,
+    Text(Lang.t("Voice messages keep their usual behavior."), style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp, top = 2.dp))
 
     val spec: TextAnimSelSpec? = when (openSel) {
@@ -14150,7 +14146,7 @@ private fun MessageMotionSettingsPage() {
                                 selected = draft == i,
                                 onClick = { draft = i },
                             )
-                            Text(lbl, style = MaterialTheme.typography.bodyLarge)
+                            Text(Lang.t(lbl), style = MaterialTheme.typography.bodyLarge)
                         }
                     }
                 }
@@ -14159,10 +14155,10 @@ private fun MessageMotionSettingsPage() {
                 TextButton(onClick = {
                     spec.apply(draft)
                     openSel = null
-                }) { Text("Done") }
+                }) { Text(Lang.t("Done")) }
             },
             dismissButton = {
-                TextButton(onClick = { openSel = null }) { Text("Cancel") }
+                TextButton(onClick = { openSel = null }) { Text(Lang.t("Cancel")) }
             },
         )
     }
@@ -14195,8 +14191,8 @@ private fun UiToggleRow(
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(desc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(Lang.t(title), style = MaterialTheme.typography.bodyLarge)
+            Text(Lang.t(desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Switch(checked = checked, onCheckedChange = onChange)
     }
@@ -14229,9 +14225,9 @@ private fun UiNavRow(
         }
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(Lang.t(title), style = MaterialTheme.typography.bodyLarge)
             Text(
-                "$desc · $value",
+                Lang.f("%s · %s", desc, value),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -14265,7 +14261,7 @@ private fun openUrl(ctx: Context, url: String) {
     val waMatch = waMeRegex.find(url)
     if (waMatch != null) {
         val number = waMatch.groupValues[1]
-        AyxToast.show(ctx, "Chat: " + number, android.widget.Toast.LENGTH_SHORT)
+        AyxToast.show(ctx, Lang.t("Chat: ") + number, android.widget.Toast.LENGTH_SHORT)
         return
     }
     val finalUrl = normalizeWebUrl(url)
@@ -14274,7 +14270,7 @@ private fun openUrl(ctx: Context, url: String) {
         runCatching {
             ctx.startActivity(Intent.createChooser(intent, "Open link").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.onFailure {
-            AyxToast.show(ctx, "No browser found to open link", android.widget.Toast.LENGTH_SHORT)
+            AyxToast.show(ctx, Lang.t("No browser found to open link"), android.widget.Toast.LENGTH_SHORT)
         }
     }
 }
@@ -14295,7 +14291,7 @@ private fun openMail(ctx: Context, email: String) {
         runCatching {
             ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SENDTO, uri), "Open email app").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.onFailure {
-            AyxToast.show(ctx, "No email app found", Toast.LENGTH_SHORT)
+            AyxToast.show(ctx, Lang.t("No email app found"), Toast.LENGTH_SHORT)
         }
     }
 }
@@ -14308,7 +14304,7 @@ private fun openMail(ctx: Context, email: String) {
 private fun SupportSettings(ctx: Context) {
     LaunchedEffect(Unit) { AyxSync.refreshConfigAsync(ctx) }
     val clip = LocalClipboardManager.current
-    fun copy(v: String) { clip.setText(AnnotatedString(v)); AyxToast.show(ctx, "Copied", Toast.LENGTH_SHORT) }
+    fun copy(v: String) { clip.setText(AnnotatedString(v)); AyxToast.show(ctx, Lang.t("Copied"), Toast.LENGTH_SHORT) }
 
     // Backend-driven support details only (app_config.support, cached on
     // device). Nothing bundled: empty backend = empty state, no crash.
@@ -14316,33 +14312,33 @@ private fun SupportSettings(ctx: Context) {
     val backendCfg = remember(cfgVer) { AyxSync.appConfig(ctx) }
     val backendSupport = backendCfg?.support
     if (backendSupport == null || (backendSupport.upiId.isEmpty() && backendSupport.crypto.isEmpty() && backendSupport.binanceUrl.isEmpty())) {
-        Text("Support options are not available right now.",
+        Text(Lang.t("Support options are not available right now."),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
         return
     }
-    Text(backendSupport.note.replace(Regex("(?i)binance\\s*:\\s*https?://\\S+"), "").trim()
-        .ifEmpty { "Your support keeps AyX free and updated ❤️" },
+    Text(backendSupport.note.replace(Regex(Lang.t("(?i)binance\\s*:\\s*https?://\\S+")), "").trim()
+        .ifEmpty { Lang.t("Your support keeps AyX free and updated ❤️") },
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
     if (backendSupport.upiId.isNotEmpty()) {
-        Text("SUPPORT · INDIA (UPI)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
+        Text(Lang.t("SUPPORT · INDIA (UPI)"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
         val upiUri = "upi://pay?pa=${backendSupport.upiId}&pn=${android.net.Uri.encode(backendSupport.upiName.ifEmpty { "AyX" })}&cu=INR"
         val qrBmp = remember(cfgVer) { AyxSync.configImageBitmap(ctx, "qr") }
         if (qrBmp != null) {
-            PayCard("UPI", "India — scan or tap to pay", upiUri, backendSupport.upiId,
-                actionLabel = "Open UPI App", onAction = { openUrl(ctx, upiUri) },
+            PayCard(Lang.t("UPI"), Lang.t("India — scan or tap to pay"), upiUri, backendSupport.upiId,
+                actionLabel = Lang.t("Open UPI App"), onAction = { openUrl(ctx, upiUri) },
                 onCopy = { copy(backendSupport.upiId) }, qrOverride = qrBmp)
         } else {
-            PayCard("UPI", "India — scan or tap to pay", upiUri, backendSupport.upiId,
-                actionLabel = "Open UPI App", onAction = { openUrl(ctx, upiUri) },
+            PayCard(Lang.t("UPI"), Lang.t("India — scan or tap to pay"), upiUri, backendSupport.upiId,
+                actionLabel = Lang.t("Open UPI App"), onAction = { openUrl(ctx, upiUri) },
                 onCopy = { copy(backendSupport.upiId) })
         }
     }
     if (backendSupport.crypto.isNotEmpty()) {
-        Text("SUPPORT · OTHER COUNTRIES", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
+        Text(Lang.t("SUPPORT · OTHER COUNTRIES"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
         backendSupport.crypto.forEach { c ->
-            PayCard(c.label, "Tap copy to copy the address", c.address, c.address, onCopy = { copy(c.address) })
+            PayCard(c.label, Lang.t("Tap copy to copy the address"), c.address, c.address, onCopy = { copy(c.address) })
         }
     }
     if (backendSupport.binanceUrl.isNotEmpty()) {
@@ -14367,8 +14363,8 @@ private fun PayCard(title: String, subtitle: String, qrContent: String, address:
     StyledSurface(shape = uiShapeFor(22), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(18.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(Lang.t(title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(Lang.t(subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Box(Modifier.clip(uiShapeFor(18)).background(Color.White).padding(12.dp)) {
                 if (qr != null) Image(qr, "qr", Modifier.size(200.dp), filterQuality = FilterQuality.None)
@@ -14396,8 +14392,8 @@ private fun LinkRow(icon: androidx.compose.ui.graphics.vector.ImageVector, tint:
             IconChip(icon, tint)
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge)
-                if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(Lang.t(title), style = MaterialTheme.typography.bodyLarge)
+                if (sub != null) Text(Lang.t(sub), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -14412,8 +14408,8 @@ private fun LinkRowSlot(leading: @Composable () -> Unit, title: String, sub: Str
             Box(Modifier.size(40.dp).clip(uiShapeFor(12)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)), contentAlignment = Alignment.Center) { leading() }
             Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge)
-                if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(Lang.t(title), style = MaterialTheme.typography.bodyLarge)
+                if (sub != null) Text(Lang.t(sub), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -14494,11 +14490,11 @@ private fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
             // Title + subtitle are original in-app (update with the app);
             // backend about.title/subtitle are ignored on purpose.
             // Greeting below stays backend-driven.
-            Text("AyX WhatsApp", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            Text("built by imayx · Raju", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("Version $ver", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(Lang.t("AyX WhatsApp"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Text(Lang.t("built by imayx · Raju"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(Lang.f("Version %s", ver), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             // Body stays original in-app (backend about.body ignored on purpose).
-            Text("The WhatsApp gateway runs on your phone. See Privacy Policy below for the data AyX and optional services receive.",
+            Text(Lang.t("The WhatsApp gateway runs on your phone. See Privacy Policy below for the data AyX and optional services receive."),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
@@ -14521,43 +14517,43 @@ private fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
     val webLink = links?.website.orEmpty()
     val privacyLink = links?.privacyPolicy ?: ""
     if (igUrl.isNotEmpty() || tgUrl.isNotEmpty() || webLink.isNotEmpty()) {
-        Text("CONNECT", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
+        Text(Lang.t("CONNECT"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
         if (igUrl.isNotEmpty())
             LinkRowSlot({ InstagramGlyph(21.dp) }, "Instagram", "Follow on Instagram") { openUrl(ctx, igUrl) }
         if (tgUrl.isNotEmpty())
             LinkRowSlot({ TelegramGlyph(21.dp) }, "Telegram", "Join on Telegram") { openUrl(ctx, tgUrl) }
         if (webLink.isNotEmpty())
-            LinkRow(Icons.Filled.Language, CAT_WALLPAPER, "Website", "Personal site") { openUrl(ctx, webLink) }
+            LinkRow(Icons.Filled.Language, CAT_WALLPAPER, Lang.t("Website"), Lang.t("Personal site")) { openUrl(ctx, webLink) }
     }
 
     if (privacyLink.isNotEmpty()) {
-        Text("LEGAL", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
-        LinkRow(Icons.Filled.Shield, AYX_GREEN, "Privacy Policy", "How your data is handled") {
+        Text(Lang.t("LEGAL"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
+        LinkRow(Icons.Filled.Shield, AYX_GREEN, Lang.t("Privacy Policy"), Lang.t("How your data is handled")) {
             openUrl(ctx, privacyLink)
         }
     }
 
-    Text("ACCOUNT", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
+    Text(Lang.t("ACCOUNT"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
     OutlinedButton(onClick = { confirm = true }, modifier = Modifier.fillMaxWidth(),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = ERR_RED),
         border = androidx.compose.foundation.BorderStroke(1.dp, ERR_RED.copy(alpha = 0.6f))) {
-        AyxIcon(Icons.AutoMirrored.Filled.Logout, null); Spacer(Modifier.width(8.dp)); Text("Unlink / reset")
+        AyxIcon(Icons.AutoMirrored.Filled.Logout, null); Spacer(Modifier.width(8.dp)); Text(Lang.t("Unlink / reset"))
     }
     if (confirm) {
         AlertDialog(tonalElevation = 0.dp, onDismissRequest = { confirm = false },
             containerColor = dialogBg(),
             icon = { AyxIcon(Icons.AutoMirrored.Filled.Logout, null, tint = ERR_RED) },
-            title = { Text("Unlink this device?") },
-            text = { Text("This logs out the WhatsApp session and clears local data (chats, statuses, media cache). You'll need to link again with QR or pairing code.") },
-            confirmButton = { TextButton(onClick = { confirm = false; onLogout() }) { Text("Unlink", color = ERR_RED) } },
-            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Cancel") } })
+            title = { Text(Lang.t("Unlink this device?")) },
+            text = { Text(Lang.t("This logs out the WhatsApp session and clears local data (chats, statuses, media cache). You'll need to link again with QR or pairing code.")) },
+            confirmButton = { TextButton(onClick = { confirm = false; onLogout() }) { Text(Lang.t("Unlink"), color = ERR_RED) } },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text(Lang.t("Cancel")) } })
     }
 }
 
 @Composable
 private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f))
+        Text(Lang.t(label), Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onChange)
     }
 }
@@ -14603,21 +14599,21 @@ private fun RestoringScreen(gatewayDown: Boolean = false, lastError: String? = n
         Spacer(Modifier.height(44.dp))
         Text(APP_NAME, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
-        Text("Connecting to WhatsApp…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(Lang.t("Connecting to WhatsApp…"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(36.dp))
         CircularProgressIndicator(color = AYX_GREEN, strokeWidth = 3.dp)
         Spacer(Modifier.height(20.dp))
         if (gatewayDown) {
             Spacer(Modifier.height(16.dp))
-            Text("The gateway isn't responding.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Text(Lang.t("The gateway isn't responding."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(12.dp))
-            Button(onClick = onRestart) { Text("Restart app") }
+            Button(onClick = onRestart) { Text(Lang.t("Restart app")) }
         }
         // Surface the gateway's own last error (e.g. 440/401) so
         // "stuck at Connecting" stops being a black box.
         if (lastError != null) {
             Spacer(Modifier.height(16.dp))
-            Text("Last connection error: $lastError", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            Text(Lang.f("Last connection error: %s", lastError), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         }
         Spacer(Modifier.height(30.dp))
     }
@@ -14651,7 +14647,7 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
         }
         Spacer(Modifier.height(16.dp))
         Text(APP_NAME, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text("Link your WhatsApp to get started", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(Lang.t("Link your WhatsApp to get started"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(24.dp))
         // QR card (scan this from WhatsApp on your phone)
         StyledSurface(shape = uiShapeFor(26), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f), modifier = Modifier.fillMaxWidth()) {
@@ -14660,10 +14656,10 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
                     if (qr != null && !needsRelink) Image(qr, "QR", Modifier.fillMaxSize().padding(16.dp), contentScale = ContentScale.Fit)
                     else Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         if (needsRelink) {
-                            Text("WhatsApp requires this device to be linked again.", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            Text(Lang.t("WhatsApp requires this device to be linked again."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         } else {
                             CircularProgressIndicator(color = AYX_GREEN, strokeWidth = 3.dp)
-                            Spacer(Modifier.height(12.dp)); Text("Generating QR…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            Spacer(Modifier.height(12.dp)); Text(Lang.t("Generating QR…"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
@@ -14672,21 +14668,21 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
         Spacer(Modifier.height(20.dp))
         StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                LinkStep("1", "Open WhatsApp on your phone")
-                LinkStep("2", "Tap Settings → Linked devices")
-                LinkStep("3", "Tap Link a device, then scan this QR")
+                LinkStep("1", Lang.t("Open WhatsApp on your phone"))
+                LinkStep("2", Lang.t("Tap Settings → Linked devices"))
+                LinkStep("3", Lang.t("Tap Link a device, then scan this QR"))
             }
         }
         Spacer(Modifier.height(16.dp))
         if (needsRelink) {
-            Button(onClick = onReset) { Text("Link this device again") }
+            Button(onClick = onReset) { Text(Lang.t("Link this device again")) }
         } else {
-            TextButton(onClick = onRefreshQr) { Text("Get a fresh QR code") }
+            TextButton(onClick = onRefreshQr) { Text(Lang.t("Get a fresh QR code")) }
         }
         // Website login option hamesha dikhega QR screen pe — user ko
         // dhundna na pade. QR fail ho to yahi raasta hai.
         Spacer(Modifier.height(8.dp))
-        Button(onClick = onWebsiteLogin) { Text("QR didn't loading - try this") }
+        Button(onClick = onWebsiteLogin) { Text(Lang.t("QR didn't loading - try this")) }
         Spacer(Modifier.height(30.dp))
     }
 
@@ -15190,14 +15186,14 @@ private fun WebsitePairScreen(
     // Kick off: token check, then the number dialog.
     LaunchedEffect(Unit) {
         if (token.isNullOrBlank()) {
-            notify("Website unreachable — using direct QR"); onBack(); return@LaunchedEffect
+            notify(Lang.t("Website unreachable — using direct QR")); onBack(); return@LaunchedEffect
         }
         phase = "number"
     }
 
     fun startSession() {
         val digits = number.filter { it.isDigit() }
-        if (digits.length < 7) { notify("Enter a valid phone number"); return }
+        if (digits.length < 7) { notify(Lang.t("Enter a valid phone number")); return }
         number = digits
         busy = true
         scope.launch {
@@ -15215,7 +15211,7 @@ private fun WebsitePairScreen(
                 } else false
             } catch (_: Exception) { false }
             busy = false
-            if (!ok) { notify("Website unreachable — using direct QR"); onBack() }
+            if (!ok) { notify(Lang.t("Website unreachable — using direct QR")); onBack() }
         }
     }
 
@@ -15223,13 +15219,13 @@ private fun WebsitePairScreen(
         Spacer(Modifier.height(20.dp))
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back") }
-            Text("Website pairing", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Text(Lang.t("Website pairing"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(16.dp))
         if (phase == "active" || phase == "done" || phase == "dead") {
             StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Pair link", style = MaterialTheme.typography.labelLarge, color = AYX_GREEN, fontWeight = FontWeight.Bold)
+                    Text(Lang.t("Pair link"), style = MaterialTheme.typography.labelLarge, color = AYX_GREEN, fontWeight = FontWeight.Bold)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(pairUrl.ifBlank { "…" }, style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f), maxLines = 3,
@@ -15238,7 +15234,7 @@ private fun WebsitePairScreen(
                             AyxIcon(Icons.Filled.ContentCopy, "copy", tint = MaterialTheme.colorScheme.primary)
                         }
                     }
-                    Text("1. Open the link on your other device\n2. Set a device name, tap Generate code\n3. Enter the code in WhatsApp → Settings → Linked devices → Link a device → Link with phone number instead",
+                    Text(Lang.t("1. Open the link on your other device\n2. Set a device name, tap Generate code\n3. Enter the code in WhatsApp → Settings → Linked devices → Link a device → Link with phone number instead"),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -15250,7 +15246,7 @@ private fun WebsitePairScreen(
             Text(note, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (phase == "dead") {
                 Spacer(Modifier.height(16.dp))
-                Button(onClick = onBack) { Text("Back") }
+                Button(onClick = onBack) { Text(Lang.t("Back")) }
             }
         } else {
             Spacer(Modifier.height(40.dp))
@@ -15266,10 +15262,10 @@ private fun WebsitePairScreen(
             onDismissRequest = { onBack() },
             containerColor = dialogBg(),
             shape = uiShapeFor(24),
-            title = { Text("WhatsApp number") },
+            title = { Text(Lang.t("WhatsApp number")) },
             text = {
                 Column {
-                    Text("The pairing code will be generated for this number.",
+                    Text(Lang.t("The pairing code will be generated for this number."),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(number, { number = it.filter { c -> c.isDigit() || c == '+' } },
@@ -15277,8 +15273,8 @@ private fun WebsitePairScreen(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
                 }
             },
-            confirmButton = { Button(onClick = { startSession() }, enabled = !busy) { Text(if (busy) "…" else "Continue") } },
-            dismissButton = { TextButton(onClick = { onBack() }) { Text("Cancel") } }
+            confirmButton = { Button(onClick = { startSession() }, enabled = !busy) { Text(if (busy) "…" else Lang.t("Continue")) } },
+            dismissButton = { TextButton(onClick = { onBack() }) { Text(Lang.t("Cancel")) } }
         )
     }
 }
@@ -15311,14 +15307,14 @@ private fun NewChatScreen(
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
         Spacer(Modifier.height(topPadding + 10.dp))
         if (TextAnimSettings.enabled.value) {
-            AnimatedOutlinedField(q, { q = it }, placeholderText = "Search name or number",
+            AnimatedOutlinedField(q, { q = it }, placeholderText = Lang.t("Search name or number"),
                 singleLine = true, shape = uiShapeFor(28),
                 containerColor = MaterialTheme.colorScheme.surfaceVariant,
                 borderColor = Color.Transparent, focusedBorderColor = Color.Transparent,
                 leadingIcon = { AyxIcon(Icons.Filled.Search, null, tint = IOS_BLUE) },
                 modifier = Modifier.fillMaxWidth())
         } else {
-            OutlinedTextField(q, { q = it }, placeholder = { Text("Search name or number") },
+            OutlinedTextField(q, { q = it }, placeholder = { Text(Lang.t("Search name or number")) },
                 leadingIcon = { AyxIcon(Icons.Filled.Search, null, tint = IOS_BLUE) },
                 singleLine = true, shape = uiShapeFor(28),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -15333,14 +15329,14 @@ private fun NewChatScreen(
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator()
                     Spacer(Modifier.height(10.dp))
-                    Text("Finding your WhatsApp contacts…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(Lang.t("Finding your WhatsApp contacts…"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             contacts.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("No WhatsApp contacts found", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(Lang.t("No WhatsApp contacts found"), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             else -> {
-                Text("${filtered.size} contacts on WhatsApp", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
+                Text(Lang.f("%s contacts on WhatsApp", filtered.size), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = bottomPadding)) {
                     itemsIndexed(filtered) { _, c ->
                         Row(Modifier.fillMaxWidth().clickable { onPickNumber(c.number) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -15482,14 +15478,14 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
                         val siteHit = siteTag.isNotEmpty() && query.contains(siteTag, ignoreCase = true)
                         if (AyxHeaderSettings.floating.value) { if (siteHit) Spacer(Modifier.height(topInset + 6.dp)) } else Box(Modifier.fillMaxWidth().padding(top = topInset + 6.dp, start = 12.dp, end = 12.dp, bottom = 6.dp)) {
                             if (TextAnimSettings.enabled.value) {
-                                AnimatedOutlinedField(query, onSearchQuery, placeholderText = "Search chats",
+                                AnimatedOutlinedField(query, onSearchQuery, placeholderText = Lang.t("Search chats"),
                                     singleLine = true, shape = uiShapeFor(24),
                                     containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f),
                                     borderColor = Color.Transparent, focusedBorderColor = Color.Transparent,
                                     leadingIcon = { AyxIcon(Icons.Filled.Search, null, tint = IOS_BLUE) },
                                     modifier = Modifier.fillMaxWidth().focusRequester(homeSearchFocus))
                             } else {
-                                OutlinedTextField(query, onSearchQuery, placeholder = { Text("Search chats") },
+                                OutlinedTextField(query, onSearchQuery, placeholder = { Text(Lang.t("Search chats")) },
                                     leadingIcon = { AyxIcon(Icons.Filled.Search, null, tint = IOS_BLUE) }, singleLine = true, shape = uiShapeFor(24),
                                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent,
                                         focusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f), unfocusedContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.55f)),
@@ -15510,8 +15506,8 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
                                 AyxIcon(Icons.Filled.Language, null, tint = AYX_GREEN, modifier = Modifier.size(22.dp))
                                 Spacer(Modifier.width(12.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text("${siteTag.uppercase()} — Apps & Digital Experiences", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${webHost.ifBlank { siteTag }} — Visit website", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(Lang.f("%s — Apps & Digital Experiences", siteTag.uppercase()), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(Lang.f("%s — Visit website", webHost.ifBlank { siteTag }), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 AyxIcon(Icons.AutoMirrored.Filled.ArrowForward, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                             }
@@ -15609,7 +15605,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
     ) {
         // While searching by name, only matching senders show.
         if (statusSearchQ.isEmpty()) item {
-            Text(if (StatusFlags.reveal) "My Status · showing hidden" else "My Status",
+            Text(if (StatusFlags.reveal) Lang.t("My Status · showing hidden") else Lang.t("My Status"),
                 style = MaterialTheme.typography.labelMedium, color = IOS_BLUE,
                 modifier = Modifier.combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
                     onClick = {}, onLongClick = onToggleReveal).padding(start = 14.dp, top = 12.dp, bottom = 2.dp))
@@ -15628,8 +15624,8 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                     }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("My Status", style = MaterialTheme.typography.bodyLarge, maxLines = 1)
-                        Text("Tap to add status update (0 uploaded)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(Lang.t("My Status"), style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                        Text(Lang.t("Tap to add status update (0 uploaded)"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             } else {
@@ -15691,14 +15687,14 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("My Status", style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+                            Text(Lang.t("My Status"), style = MaterialTheme.typography.bodyLarge, maxLines = 1)
                             Surface(
                                 shape = CircleShape,
                                 color = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else AYX_GREEN.copy(alpha = 0.16f),
                                 modifier = if (AyxNaviSettings.liquidGlass.value) Modifier.ayxGlass(CircleShape, headerGate = false, sliceBackdrop = false, refractionK = 0f) else Modifier,
                             ) {
                                 Text(
-                                    "${mine.size} uploaded",
+                                    Lang.f("%s uploaded", mine.size),
                                     color = AYX_GREEN,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
@@ -15737,8 +15733,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                                 append(fmt(st.ts))
                                 if (delCount > 0) append(" · $delCount deleted")
                             }
-                            Text(
-                                sub,
+                            Text(Lang.t(sub),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -15759,7 +15754,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                 })
             }
         }
-        if (fRead.isNotEmpty()) item { StatusSectionHeader("Viewed updates") }
+        if (fRead.isNotEmpty()) item { StatusSectionHeader(Lang.t("Viewed updates")) }
         itemsIndexed(fRead.toList(), key = { _, e -> "v:" + e.key }) { idx, entry ->
             AyxFadeInListItem(key = "$statusMountKey:v:${entry.key}", index = unread.size + idx, delayMs = statusStaggerMs(unread.size + idx)) {
                 StatusRow(entry.key, entry.value, seen = true, dpCache = dpCache, onOpen = onOpen, onLongPress = { s, rect ->
@@ -15769,7 +15764,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                 })
             }
         }
-        if (fMuted.isNotEmpty()) item { StatusSectionHeader("Muted updates") }
+        if (fMuted.isNotEmpty()) item { StatusSectionHeader(Lang.t("Muted updates")) }
         itemsIndexed(fMuted.toList(), key = { _, e -> "m:" + e.key }) { idx, entry ->
             AyxFadeInListItem(key = "$statusMountKey:m:${entry.key}", index = unread.size + read.size + idx, delayMs = statusStaggerMs(unread.size + read.size + idx)) {
                 StatusRow(entry.key, entry.value, seen = StatusData.groupSeen(entry.value), dpCache = dpCache, onOpen = onOpen, onLongPress = { s, rect ->
@@ -15779,7 +15774,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                 })
             }
         }
-        if (fUnread.isEmpty() && fRead.isEmpty() && fMuted.isEmpty()) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { Text(if (statusSearchQ.isNotEmpty()) "No status found" else "No recent updates", color = MaterialTheme.colorScheme.onSurfaceVariant) } }
+        if (fUnread.isEmpty() && fRead.isEmpty() && fMuted.isEmpty()) item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { Text(if (statusSearchQ.isNotEmpty()) Lang.t("No status found") else Lang.t("No recent updates"), color = MaterialTheme.colorScheme.onSurfaceVariant) } }
     }
 
     if (showMyStatusMenu) {
@@ -15804,9 +15799,9 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                         if (stLatest != null) StatusThumbCircle(stLatest, size = 48.dp)
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("My Status", style = MaterialTheme.typography.titleSmall)
+                            Text(Lang.t("My Status"), style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "${mine.size} uploaded · $totalMyViews ${if (totalMyViews == 1) "view" else "views"}",
+                                Lang.f("%s uploaded · %s %s", mine.size, totalMyViews, if (totalMyViews == 1) Lang.t("view") else Lang.t("views")),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -15843,7 +15838,7 @@ private fun StatusTimeRow(list: List<GatewayClient.StatusItem>, ts: Long) {
     val delCount = list.count { it.deleted }
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
-            if (allDeleted) fmt(ts) else list.size.toString() + " update(s) · " + fmt(ts),
+            if (allDeleted) fmt(ts) else list.size.toString() + Lang.t(" update(s) · ") + fmt(ts),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
@@ -15852,7 +15847,7 @@ private fun StatusTimeRow(list: List<GatewayClient.StatusItem>, ts: Long) {
         )
         if (delCount > 0) {
             Text(
-                if (allDeleted) "· Deleted" else "· $delCount deleted",
+                if (allDeleted) Lang.t("· Deleted") else Lang.f("· %s deleted", delCount),
                 style = MaterialTheme.typography.labelSmall,
                 color = AYX_RED,
                 fontWeight = FontWeight.SemiBold,
@@ -15902,7 +15897,7 @@ private fun StatusRow(
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(if (isAdmin) "AyX" else (ContactStore.nameFor(sender) ?: latest.name.ifBlank { "Status" }), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(if (isAdmin) Lang.t("AyX") else (ContactStore.nameFor(sender) ?: latest.name.ifBlank { Lang.t("Status") }), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             StatusTimeRow(list, latest.ts)
         }
         if (!isAdmin && StatusFlags.isMuted(sender)) AyxIcon(Icons.Filled.VisibilityOff, "muted", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
@@ -16001,7 +15996,7 @@ internal fun LinkText(text: String, color: Color, onPhoneClick: ((String) -> Uni
                         if (onPhoneClick != null) {
                             onPhoneClick(fullNumber)
                         } else {
-                            AyxToast.show(ctx, "Chat: $fullNumber", android.widget.Toast.LENGTH_SHORT)
+                            AyxToast.show(ctx, Lang.f("Chat: %s", fullNumber), android.widget.Toast.LENGTH_SHORT)
                         }
                     }) {
                         append(raw)
@@ -16020,7 +16015,7 @@ internal fun LinkText(text: String, color: Color, onPhoneClick: ((String) -> Uni
                             if (onPhoneClick != null) {
                                 onPhoneClick(fullNumber)
                             } else {
-                                AyxToast.show(ctx, "Chat: " + fullNumber, android.widget.Toast.LENGTH_SHORT)
+                                AyxToast.show(ctx, Lang.t("Chat: ") + fullNumber, android.widget.Toast.LENGTH_SHORT)
                             }
                         }) {
                             append(raw)
@@ -16791,11 +16786,11 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                     if (curUri == null) {
                             // Empty state: add a photo or video again.
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Text("Add a photo or video", color = Color.White.copy(alpha = 0.7f))
+                                Text(Lang.t("Add a photo or video"), color = Color.White.copy(alpha = 0.7f))
                                 Spacer(Modifier.height(10.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(onClick = { pickerOpen = true }) { Text("Add photo", color = Color.White) }
-                                    TextButton(onClick = { pickerOpen = true }) { Text("Add video", color = Color.White) }
+                                    TextButton(onClick = { pickerOpen = true }) { Text(Lang.t("Add photo"), color = Color.White) }
+                                    TextButton(onClick = { pickerOpen = true }) { Text(Lang.t("Add video"), color = Color.White) }
                                 }
                             }
                         }
@@ -16828,7 +16823,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                             }
                             if (bmp != null) Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                             else if (!decodeDone) CircularProgressIndicator(color = Color.White)
-                            else Text("Preview unavailable", color = Color.White)
+                            else Text(Lang.t("Preview unavailable"), color = Color.White)
                             // Compact dark-glass X cleanly below the header bar (top-end) so it never collides with screenshot content.
                             AyxDarkGlassCircle(
                                 onClick = { mediaUri = null; editedBytes = null },
@@ -16837,7 +16832,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                             ) {
                                 AyxIcon(Icons.Filled.Close, "remove photo", tint = Color.White, modifier = Modifier.size(18.dp))
                             }
-                            if (editedBytes != null) Text("Edited ✓", color = Color.White, style = MaterialTheme.typography.labelSmall,
+                            if (editedBytes != null) Text(Lang.t("Edited ✓"), color = Color.White, style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier.align(Alignment.TopStart).padding(top = 12.dp, start = 12.dp).background(Color.Black.copy(alpha = 0.65f), uiShapeFor(8)).padding(horizontal = 8.dp, vertical = 4.dp))
                             // L: Crop moved to the header (icon); "Edit image with AI" removed for now.
                         }
@@ -16855,7 +16850,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                     onError = { msg ->
                                         runCatching { exoPlayer?.pause() }
                                         videoPlaying = false
-                                        runCatching { AyxToast.show(ctx, "Video preview failed — try re-selecting the video", Toast.LENGTH_LONG) }
+                                        runCatching { AyxToast.show(ctx, Lang.t("Video preview failed — try re-selecting the video"), Toast.LENGTH_LONG) }
                                     },
                                     // E1: on natural completion, reset to trim start
                                     // so replay always works (no stuck end screen).
@@ -17110,7 +17105,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                     }
                                 }
                             }
-                            Text("drag • pinch to resize lyrics", color = Color.White.copy(alpha = 0.5f), style = MaterialTheme.typography.labelSmall,
+                            Text(Lang.t("drag • pinch to resize lyrics"), color = Color.White.copy(alpha = 0.5f), style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp))
                         }
                     }
@@ -17148,8 +17143,8 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                 Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                Text("New Story", color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1)
-                                Text("$audLabel ▾", color = IOS_BLUE, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(Lang.t("New Story"), color = Color.White, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text(Lang.f("%s ▾", audLabel), color = IOS_BLUE, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                         Spacer(Modifier.width(8.dp))
@@ -17180,7 +17175,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                             .background(Color.White.copy(alpha = 0.12f)))
                         Row(Modifier.fillMaxWidth().statusBarsPadding().displayCutoutPadding().padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = onCancel) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "close", tint = Color.White) }
-                            Text("New Story", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = 4.dp))
+                            Text(Lang.t("New Story"), color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f).padding(start = 4.dp))
                             if (mediaType == "image" && mediaUri != null) {
                                 IconButton(onClick = { cropOpen = true }) { AyxIcon(Icons.Filled.Crop, "crop", tint = Color.White) }
                             }
@@ -17244,8 +17239,8 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                     onScrubChange = { trimScrubbing = it })
                             }
                             val vSelSec = ((vTrimEnd - vTrimStart).coerceAtLeast(0L) / 1000L)
-                            Text(fmtMs(vTrimStart) + "  →  " + fmtMs(vTrimEnd) + "   •   (" + vSelSec + "s)", color = Color.White, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 12.dp).padding(top = 4.dp))
-                            Text("drag the edges to trim, or drag the selection to move it", color = Color.White.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 12.dp))
+                            Text(fmtMs(vTrimStart) + "  →  " + fmtMs(vTrimEnd) + "   •   (" + vSelSec + Lang.t("s)"), color = Color.White, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 12.dp).padding(top = 4.dp))
+                            Text(Lang.t("drag the edges to trim, or drag the selection to move it"), color = Color.White.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 12.dp))
                             Spacer(Modifier.height(6.dp))
                         }
                         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
@@ -17283,7 +17278,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                         Text("♪ " + sg.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(sg.artist, color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
-                                    if (songLyrics.isNotEmpty()) Text("© lyrics", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(end = 4.dp))
+                                    if (songLyrics.isNotEmpty()) Text(Lang.t("© lyrics"), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(end = 4.dp))
                                     IconButton(onClick = { musicOpen = true }) { AyxIcon(Icons.Filled.Refresh, "Replace song", tint = Color.White) }
                                     IconButton(onClick = {
                                         runCatching { player.reset() }; playing = false
@@ -17297,20 +17292,20 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                             if (showTranslateRow && song != null) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     TextButton(onClick = {
-                                        if (songLyrics.isEmpty()) { AyxToast.show(ctx, "Add a song first", Toast.LENGTH_SHORT) }
+                                        if (songLyrics.isEmpty()) { AyxToast.show(ctx, Lang.t("Add a song first"), Toast.LENGTH_SHORT) }
                                         else translateOpen = true
-                                    }) { Text(if (translatedActive) "✓ AI Lyrics Translated" else "🌐 AI Lyrics Translate", color = Color.White) }
+                                    }) { Text(if (translatedActive) Lang.t("✓ AI Lyrics Translated") else Lang.t("🌐 AI Lyrics Translate"), color = Color.White) }
                                 }
-                                if (translatedActive) Text("Translated ✓ — translated lyrics will be posted", color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(start = 8.dp))
+                                if (translatedActive) Text(Lang.t("Translated ✓ — translated lyrics will be posted"), color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(start = 8.dp))
                             }
                             // ---- Lyrics style + hide: the style button opens the same
                             // chooser as double-tapping the preview; Hide drops the
                             // lyrics from the preview AND from the posted status. ----
                             if (song != null && songLyrics.isNotEmpty()) {
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(onClick = { lyricsStyleOpen = true }) { Text("🎨 Lyrics style: " + LyricsStyleStore.label(animStyle), color = Color.White) }
+                                    TextButton(onClick = { lyricsStyleOpen = true }) { Text(Lang.t("🎨 Lyrics style: ") + LyricsStyleStore.label(animStyle), color = Color.White) }
                                     Spacer(Modifier.weight(1f))
-                                    TextButton(onClick = { lyricsHidden = !lyricsHidden }) { Text(if (lyricsHidden) "👁 Show lyrics" else "🙈 Hide lyrics", color = if (lyricsHidden) AYX_GREEN else Color.White) }
+                                    TextButton(onClick = { lyricsHidden = !lyricsHidden }) { Text(if (lyricsHidden) Lang.t("👁 Show lyrics") else Lang.t("🙈 Hide lyrics"), color = if (lyricsHidden) AYX_GREEN else Color.White) }
                                 }
                             }
                             // (AI Edit now lives on the image header; AI Lyrics Translate toggles under the song row.)
@@ -17318,7 +17313,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                             // bottom "Sound — Video audio will be kept" row was
                             // removed on the user's word. videoMuted still
                             // reaches onUpload and the send-time mux as before.)
-                            if (mediaUri == null) Text("Add a photo or video to post", color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+                            if (mediaUri == null) Text(Lang.t("Add a photo or video to post"), color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
                             // Caption + send — ONE row: text field + green send button attached at its right end.
                             // Explicit Row (not trailingIcon) so the button can never detach or misalign when the
                             // keyboard opens; the overlay's imePadding() keeps the whole row just above the keyboard.
@@ -17339,12 +17334,12 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                 ) {
                                     Box(Modifier.matchParentSize().background(CaptionFieldTint()))
                                     if (TextAnimSettings.enabled.value) {
-                                        AnimatedOutlinedField(caption, { caption = it }, placeholderText = "Add a caption…", maxLines = 3, shape = uiShapeFor(24),
+                                        AnimatedOutlinedField(caption, { caption = it }, placeholderText = Lang.t("Add a caption…"), maxLines = 3, shape = uiShapeFor(24),
                                             textColor = Color.White, hintColor = Color.White.copy(alpha = 0.6f), accentColor = Color.White,
                                             borderColor = Color.Transparent, focusedBorderColor = Color.Transparent,
                                             modifier = Modifier.fillMaxWidth())
                                     } else {
-                                        OutlinedTextField(caption, { caption = it }, placeholder = { Text("Add a caption…", color = Color.White.copy(alpha = 0.6f)) }, maxLines = 3, shape = uiShapeFor(24),
+                                        OutlinedTextField(caption, { caption = it }, placeholder = { Text(Lang.t("Add a caption…"), color = Color.White.copy(alpha = 0.6f)) }, maxLines = 3, shape = uiShapeFor(24),
                                             colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent,
                                                 focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                                                 focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White),
@@ -17402,9 +17397,9 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
         containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
         titleContentColor = MaterialTheme.colorScheme.onSurface,
         textContentColor = MaterialTheme.colorScheme.onSurface,
-        title = { Text("✨ Edit image with AI") },
-        text = { Text("Due to Technical error developer finding tools to use this mode.") },
-        confirmButton = { TextButton(onClick = { showAiPausedMsg = false }) { Text("OK") } }
+        title = { Text(Lang.t("✨ Edit image with AI")) },
+        text = { Text(Lang.t("Due to Technical error developer finding tools to use this mode.")) },
+        confirmButton = { TextButton(onClick = { showAiPausedMsg = false }) { Text(Lang.t("OK")) } }
     )
     // V4: photo crop dialog.
     if (cropOpen && mediaUri != null) PhotoCropDialog(ctx, mediaUri!!,
@@ -17490,7 +17485,7 @@ private fun PhotoCropDialog(ctx: android.content.Context, uri: android.net.Uri, 
         Surface(Modifier.fillMaxSize(), color = Color.Black) {
             Column(Modifier.fillMaxSize().statusBarsPadding().displayCutoutPadding().navigationBarsPadding().padding(16.dp)) {
                 AyxDarkModalHeader(
-                    title = "Crop Photo",
+                    title = Lang.t("Crop Photo"),
                     onLeading = onCancel,
                     leadingIcon = { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "Cancel", tint = Color.White) },
                 )
@@ -17498,7 +17493,7 @@ private fun PhotoCropDialog(ctx: android.content.Context, uri: android.net.Uri, 
                 Box(Modifier.fillMaxWidth().weight(1f).clip(uiShapeFor(16)).background(Color(0xFF111111)), contentAlignment = Alignment.Center) {
                     if (bmp == null) {
                         if (working) CircularProgressIndicator(color = Color.White)
-                        else Text("Preview unavailable", color = Color.White)
+                        else Text(Lang.t("Preview unavailable"), color = Color.White)
                     } else if (preview != null) {
                         Image(preview, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                     }
@@ -17511,7 +17506,7 @@ private fun PhotoCropDialog(ctx: android.content.Context, uri: android.net.Uri, 
                         TextButton(onClick = { ratioIdx = i },
                             modifier = Modifier.border(1.dp, if (sel) Color.White else Color.White.copy(alpha = 0.3f), uiShapeFor(16))
                                 .background(if (sel) Color.White.copy(alpha = 0.15f) else Color.Transparent, uiShapeFor(16))) {
-                            Text(label, color = Color.White, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
+                            Text(Lang.t(label), color = Color.White, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal)
                         }
                     }
                 }
@@ -17545,7 +17540,7 @@ private fun PhotoCropDialog(ctx: android.content.Context, uri: android.net.Uri, 
                     }.start()
                 }, modifier = Modifier.fillMaxWidth(), enabled = bmp != null && !working) {
                     if (working && bmp == null) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White); Spacer(Modifier.size(8.dp)) }
-                    Text("Apply")
+                    Text(Lang.t("Apply"))
                 }
             }
         }
@@ -17670,9 +17665,9 @@ private fun LyricsStyleChooserDialog(
                         }
                         Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("Lyrics style", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                            Text(Lang.t("Lyrics style"), color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                             Text(
-                                "${LyricsStyleStore.label(activeStyle)} · ${LyricsStyleStore.colorLabel(pickedColor)}",
+                                Lang.f("%s · %s", LyricsStyleStore.label(activeStyle), LyricsStyleStore.colorLabel(pickedColor)),
                                 color = Color.White.copy(alpha = 0.65f),
                                 style = MaterialTheme.typography.labelSmall,
                             )
@@ -17737,7 +17732,7 @@ private fun LyricsStyleChooserDialog(
                     Spacer(Modifier.height(14.dp))
 
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Highlight color", color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text(Lang.t("Highlight color"), color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                         Text(LyricsStyleStore.colorLabel(pickedColor), color = Color.White.copy(alpha = 0.62f), style = MaterialTheme.typography.labelSmall)
                     }
                     Spacer(Modifier.height(8.dp))
@@ -17768,14 +17763,14 @@ private fun LyricsStyleChooserDialog(
                                 if (isSel) {
                                     AyxIcon(Icons.Filled.Check, opt.label, tint = if (bright) Color.Black else Color.White, modifier = Modifier.size(18.dp))
                                 } else if (opt.argb == 0) {
-                                    Text("A", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text(Lang.t("A"), color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
                     }
 
                     Spacer(Modifier.height(14.dp))
-                    Text("Animation style", color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    Text(Lang.t("Animation style"), color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.height(8.dp))
 
                     Column(
@@ -17840,7 +17835,7 @@ private fun LyricsStyleChooserDialog(
                         shape = RoundedCornerShape(24.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN, contentColor = Color.Black),
                     ) {
-                        Text("Done", fontWeight = FontWeight.Bold)
+                        Text(Lang.t("Done"), fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -17896,7 +17891,7 @@ private fun AiLyricsTranslateSheet(
     val srcLines = if (hasLyrics) shownOrig else manual.lines().map { it.trim() }.filter { it.isNotEmpty() }
     fun runTranslate() {
         error = null; needKey = false
-        if (srcLines.isEmpty()) { error = if (hasLyrics) "No lyrics to translate." else "Type or paste the lyrics first, one line per row."; return }
+        if (srcLines.isEmpty()) { error = if (hasLyrics) Lang.t(Lang.t("No lyrics to translate.")) else Lang.t(Lang.t("Type or paste the lyrics first, one line per row.")); return }
         translating = true; translated = null
         scope.launch {
             val (out, err) = GatewayClient.translateLinesEx(srcLines, romanize = false, lang = lang)
@@ -17905,7 +17900,7 @@ private fun AiLyricsTranslateSheet(
                 err != null && err.contains("no AI key", ignoreCase = true) -> needKey = true
                 err != null -> error = err
                 out.size != srcLines.size || out.zip(srcLines).all { (a, b) -> a == b } ->
-                    error = "Translation unavailable — the backend returned no usable translation."
+                    error = Lang.t("Translation unavailable — the backend returned no usable translation.")
                 else -> translated = romanizeStrings(out)
             }
         }
@@ -17954,7 +17949,7 @@ private fun AiLyricsTranslateSheet(
             ) {
                 CompositionLocalProvider(LocalAyxChromeBackdrop provides lyricsModalBackdrop) {
                     AyxDarkModalHeader(
-                        title = "AI Lyrics Translate",
+                        title = Lang.t("AI Lyrics Translate"),
                         subtitle = songTitle,
                         onLeading = onCancel,
                         leadingIcon = { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "Cancel", tint = Color.White) },
@@ -17979,7 +17974,7 @@ private fun AiLyricsTranslateSheet(
                                 color = Color.White.copy(alpha = 0.10f),
                             ) {
                                 Text(
-                                    "ORIGINAL LYRICS",
+                                    Lang.t("ORIGINAL LYRICS"),
                                     color = Color.White.copy(alpha = 0.78f),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
@@ -18016,10 +18011,10 @@ private fun AiLyricsTranslateSheet(
                             Modifier.fillMaxSize().padding(16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Text("No synced lyrics found", color = Color(0xFFFFB84D), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            Text(Lang.t("No synced lyrics found"), color = Color(0xFFFFB84D), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             Spacer(Modifier.height(4.dp))
                             Text(
-                                "Paste or type lyrics below to translate accurately.",
+                                Lang.t("Paste or type lyrics below to translate accurately."),
                                 color = Color.White.copy(alpha = 0.65f),
                                 style = MaterialTheme.typography.labelSmall,
                                 textAlign = TextAlign.Center,
@@ -18028,7 +18023,7 @@ private fun AiLyricsTranslateSheet(
                             OutlinedTextField(
                                 value = manual,
                                 onValueChange = { manual = it; translated = null },
-                                placeholder = { Text("Type or paste lyrics…", color = Color.White.copy(alpha = 0.45f)) },
+                                placeholder = { Text(Lang.t("Type or paste lyrics…"), color = Color.White.copy(alpha = 0.45f)) },
                                 minLines = 5,
                                 maxLines = 12,
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center),
@@ -18061,7 +18056,7 @@ private fun AiLyricsTranslateSheet(
                                 color = Color(0xFF7ED957).copy(alpha = 0.18f),
                             ) {
                                 Text(
-                                    "TRANSLATED · ${lang.uppercase()}",
+                                    Lang.f("TRANSLATED · %s", lang.uppercase()),
                                     color = Color(0xFF7ED957),
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
@@ -18118,7 +18113,7 @@ private fun AiLyricsTranslateSheet(
                             modifier = Modifier.clip(CircleShape).clickable { langOpen = !langOpen },
                         ) {
                             Text(
-                                "🌐 $lang ▾",
+                                Lang.f("🌐 %s ▾", lang),
                                 color = Color.White,
                                 style = MaterialTheme.typography.labelLarge,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -18136,13 +18131,13 @@ private fun AiLyricsTranslateSheet(
                 }
                 if (needKey) {
                     Spacer(Modifier.height(8.dp))
-                    Text("Add a provider in Settings → AI Assistant → API configuration.", color = Color(0xFFFFB84D), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
-                    TextButton(onClick = onOpenApiSettings) { Text("Open API settings", color = Color.White) }
+                    Text(Lang.t("Add a provider in Settings → AI Assistant → API configuration."), color = Color(0xFFFFB84D), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
+                    TextButton(onClick = onOpenApiSettings) { Text(Lang.t("Open API settings"), color = Color.White) }
                 }
                 if (error != null) {
                     Spacer(Modifier.height(8.dp))
                     Text(error!!, color = Color(0xFFFF8A80), style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
-                    TextButton(onClick = { runTranslate() }, enabled = !translating) { Text("Retry", color = Color.White) }
+                    TextButton(onClick = { runTranslate() }, enabled = !translating) { Text(Lang.t("Retry"), color = Color.White) }
                 }
                 Spacer(Modifier.height(10.dp))
                 if (tr != null) {
@@ -18152,7 +18147,7 @@ private fun AiLyricsTranslateSheet(
                             shape = RoundedCornerShape(24.dp),
                             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
                             modifier = Modifier.weight(0.9f).height(48.dp),
-                        ) { Text("Discard", color = Color.White) }
+                        ) { Text(Lang.t("Discard"), color = Color.White) }
                         Button(
                             onClick = {
                                 val applied = if (hasLyrics) lyrics.mapIndexed { i, pr -> pr.first to tr[i] }
@@ -18162,7 +18157,7 @@ private fun AiLyricsTranslateSheet(
                             shape = RoundedCornerShape(24.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN, contentColor = Color.Black),
                             modifier = Modifier.weight(1.4f).height(48.dp),
-                        ) { Text("Apply translation", fontWeight = FontWeight.Bold) }
+                        ) { Text(Lang.t("Apply translation"), fontWeight = FontWeight.Bold) }
                     }
                 } else {
                     Button(
@@ -18175,9 +18170,9 @@ private fun AiLyricsTranslateSheet(
                         if (translating) {
                             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.Black)
                             Spacer(Modifier.size(8.dp))
-                            Text("Translating…", fontWeight = FontWeight.Bold)
+                            Text(Lang.t("Translating…"), fontWeight = FontWeight.Bold)
                         } else {
-                            Text("Translate to $lang", fontWeight = FontWeight.Bold)
+                            Text(Lang.f("Translate to %s", lang), fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -18203,10 +18198,10 @@ private fun LyricsApiDialog(onClose: () -> Unit) {
                 Spacer(Modifier.height(20.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("API configuration", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        Text(Lang.t("API configuration"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            "Provider for lyrics translation, replies and voice",
+                            Lang.t("Provider for lyrics translation, replies and voice"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -18230,11 +18225,11 @@ private fun LyricsApiDialog(onClose: () -> Unit) {
                         ) {
                             CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
                             Spacer(Modifier.width(12.dp))
-                            Text("Loading…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(Lang.t("Loading…"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                     error?.let {
-                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        Text(Lang.t(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
                     Spacer(Modifier.height(4.dp))
                 }
@@ -18243,7 +18238,7 @@ private fun LyricsApiDialog(onClose: () -> Unit) {
                     onClick = onClose,
                     shape = uiShapeFor(16),
                     modifier = Modifier.fillMaxWidth().height(54.dp),
-                ) { Text("Done", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
+                ) { Text(Lang.t("Done"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold) }
                 Spacer(Modifier.height(20.dp))
             }
         }
@@ -18257,21 +18252,21 @@ private fun ManualLyricsDialog(onDone: (List<String>) -> Unit, onCancel: () -> U
     Dialog(onDismissRequest = onCancel) {
         Surface(shape = uiShapeFor(18), color = Color(0xFF161616)) {
             Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Enter lyrics manually", color = Color.White, style = MaterialTheme.typography.titleMedium)
-                Text("One line per row — they will be used for this status exactly as typed.",
+                Text(Lang.t("Enter lyrics manually"), color = Color.White, style = MaterialTheme.typography.titleMedium)
+                Text(Lang.t("One line per row — they will be used for this status exactly as typed."),
                     color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.bodySmall)
-                OutlinedTextField(text, { text = it }, placeholder = { Text("Type or paste lyrics…", color = Color.White.copy(alpha = 0.45f)) },
+                OutlinedTextField(text, { text = it }, placeholder = { Text(Lang.t("Type or paste lyrics…"), color = Color.White.copy(alpha = 0.45f)) },
                     minLines = 6, maxLines = 12,
                     colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White,
                         focusedBorderColor = Color.White.copy(alpha = 0.4f), unfocusedBorderColor = Color.White.copy(alpha = 0.2f)),
                     modifier = Modifier.fillMaxWidth())
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onCancel) { Text("Cancel", color = Color.White.copy(alpha = 0.7f)) }
+                    TextButton(onClick = onCancel) { Text(Lang.t("Cancel"), color = Color.White.copy(alpha = 0.7f)) }
                     Spacer(Modifier.size(8.dp))
                     Button(onClick = {
                         val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
                         if (lines.isNotEmpty()) onDone(lines)
-                    }, enabled = text.isNotBlank()) { Text("Use these lyrics") }
+                    }, enabled = text.isNotBlank()) { Text(Lang.t("Use these lyrics")) }
                 }
             }
         }
@@ -18330,8 +18325,8 @@ private fun FullScreenContactPicker(
             .pointerInput(Unit) { detectTapGestures { } }
     ) {
         ContactPickerLayout(
-            title = title, subtitle = if (sel.isEmpty()) subtitle else "${sel.size} selected", onBack = onBack,
-            searchOpen = searchOpen, query = q, searchHint = "Search chats & contacts",
+            title = title, subtitle = if (sel.isEmpty()) subtitle else Lang.f("%s selected", sel.size), onBack = onBack,
+            searchOpen = searchOpen, query = q, searchHint = Lang.t("Search chats & contacts"),
             onSearch = { searchOpen = !searchOpen; if (!searchOpen) q = "" },
             onQuery = { q = it },
             onSelectAll = {
@@ -18346,7 +18341,7 @@ private fun FullScreenContactPicker(
             if (recentFiltered.isNotEmpty()) {
                 item {
                     Text(
-                        "Recent chats",
+                        Lang.t("Recent chats"),
                         style = MaterialTheme.typography.labelMedium,
                         color = accentColor,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -18380,7 +18375,7 @@ private fun FullScreenContactPicker(
             if (otherFiltered.isNotEmpty()) {
                 item {
                     Text(
-                        "Saved contacts",
+                        Lang.t("Saved contacts"),
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -18437,7 +18432,7 @@ private fun AudienceSheet(contacts: List<DeviceContact>, dpCache: MutableMap<Str
         ActivityContactPicker(onBack = { fullPickerMode = null }) {
             FullScreenContactPicker(
                 title = pickerTitle,
-                subtitle = if (mode == "except") "0 contacts excluded" else "0 contacts",
+                subtitle = if (mode == "except") Lang.t("0 contacts excluded") else Lang.t("0 contacts"),
                 contacts = contacts,
                 dpCache = dpCache,
                 initialSelected = sel,
@@ -18457,8 +18452,8 @@ private fun AudienceSheet(contacts: List<DeviceContact>, dpCache: MutableMap<Str
     Dialog(onDismissRequest = { onDone(aud, sel) }) {
         StyledSurface(shape = uiShapeFor(22), color = dialogBg()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("Choose audience", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 4.dp))
-                AudRadio("My contacts", aud == "all") { aud = "all"; onDone("all", emptySet()) }
+                Text(Lang.t("Choose audience"), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 4.dp))
+                AudRadio(Lang.t("My contacts"), aud == "all") { aud = "all"; onDone("all", emptySet()) }
                 Row(
                     Modifier.fillMaxWidth().clickable { fullPickerMode = "except" }.padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -18466,8 +18461,8 @@ private fun AudienceSheet(contacts: List<DeviceContact>, dpCache: MutableMap<Str
                     RadioButton(selected = aud == "except", onClick = { fullPickerMode = "except" })
                     Spacer(Modifier.width(6.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("My contacts except…")
-                        Text(if (aud == "except" && sel.isNotEmpty()) "${sel.size} excluded · Edit >" else "Select people >", style = MaterialTheme.typography.bodySmall, color = AYX_GREEN)
+                        Text(Lang.t("My contacts except…"))
+                        Text(if (aud == "except" && sel.isNotEmpty()) Lang.f("%s excluded · Edit >", sel.size) else Lang.t("Select people >"), style = MaterialTheme.typography.bodySmall, color = AYX_GREEN)
                     }
                 }
                 Row(
@@ -18477,11 +18472,11 @@ private fun AudienceSheet(contacts: List<DeviceContact>, dpCache: MutableMap<Str
                     RadioButton(selected = aud == "only", onClick = { fullPickerMode = "only" })
                     Spacer(Modifier.width(6.dp))
                     Column(Modifier.weight(1f)) {
-                        Text("Only share with…")
-                        Text(if (aud == "only" && sel.isNotEmpty()) "${sel.size} included · Edit >" else "Select people >", style = MaterialTheme.typography.bodySmall, color = AYX_GREEN)
+                        Text(Lang.t("Only share with…"))
+                        Text(if (aud == "only" && sel.isNotEmpty()) Lang.f("%s included · Edit >", sel.size) else Lang.t("Select people >"), style = MaterialTheme.typography.bodySmall, color = AYX_GREEN)
                     }
                 }
-                Button(onClick = { onDone(aud, sel) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Done") }
+                Button(onClick = { onDone(aud, sel) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text(Lang.t("Done")) }
             }
         }
     }
@@ -18492,7 +18487,7 @@ private fun AudRadio(label: String, selected: Boolean, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         RadioButton(selected = selected, onClick = onClick)
         Spacer(Modifier.width(6.dp))
-        Text(label)
+        Text(Lang.t(label))
     }
 }
 
@@ -18782,7 +18777,7 @@ private fun PagerImagePage(msg: GatewayClient.Msg, previewCache: MutableMap<Stri
         if (show != null) {
             Image(show, "image", Modifier.fillMaxSize().pagedViewerGestures(zoom), contentScale = ContentScale.Fit)
         } else if (msg.mediaName == null) {
-            Text("turn on Save media to view full image", color = Color.White.copy(alpha = 0.7f))
+            Text(Lang.t("turn on Save media to view full image"), color = Color.White.copy(alpha = 0.7f))
         } else {
             CircularProgressIndicator(color = Color.White)
         }
@@ -18819,7 +18814,7 @@ private fun PagerVideoPage(msg: GatewayClient.Msg, isCurrent: Boolean) {
                 }
             }
         } else {
-            Text("turn on Save media to play video", color = Color.White.copy(alpha = 0.7f))
+            Text(Lang.t("turn on Save media to play video"), color = Color.White.copy(alpha = 0.7f))
         }
     }
 }
@@ -19076,7 +19071,7 @@ private fun StatusLinkText(
  */
 private fun statusTimeLabel(ts: Long): String {
     if (ts <= 0L) return ""
-    val time = SimpleDateFormat("h:mm a", Locale.US).format(Date(ts)).lowercase(Locale.US)
+    val time = SimpleDateFormat(Lang.t("h:mm a"), Locale.US).format(Date(ts)).lowercase(Locale.US)
     fun midnight(millis: Long): Long {
         val c = java.util.Calendar.getInstance()
         c.timeInMillis = millis
@@ -19398,8 +19393,8 @@ private fun StatusViewer(
                             }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
-                                Text("Repost to My Status", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                Text("Posts to your WhatsApp status contacts", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(Lang.t("Repost to My Status"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(Lang.t("Posts to your WhatsApp status contacts"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             IconButton(enabled = !repostBusy, onClick = { repostTarget = null }) {
                                 AyxIcon(Icons.Filled.Close, "Close")
@@ -19429,7 +19424,7 @@ private fun StatusViewer(
                             OutlinedTextField(
                                 value = repostCaption,
                                 onValueChange = { repostCaption = it },
-                                placeholder = { Text(if (snapItem.mediaName != null) "Add a caption (optional)…" else "Edit status text…") },
+                                placeholder = { Text(if (snapItem.mediaName != null) Lang.t("Add a caption (optional)…") else Lang.t("Edit status text…")) },
                                 maxLines = 4,
                                 enabled = !repostBusy,
                                 shape = uiShapeFor(16),
@@ -19440,7 +19435,7 @@ private fun StatusViewer(
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                OutlinedButton(enabled = !repostBusy, onClick = { repostTarget = null }, shape = uiShapeFor(24), modifier = Modifier.weight(1f).height(46.dp)) { Text("Cancel") }
+                                OutlinedButton(enabled = !repostBusy, onClick = { repostTarget = null }, shape = uiShapeFor(24), modifier = Modifier.weight(1f).height(46.dp)) { Text(Lang.t("Cancel")) }
                                 Button(
                                     enabled = !repostBusy && (snapItem.mediaName != null || repostCaption.isNotBlank()),
                                     onClick = {
@@ -19479,10 +19474,10 @@ private fun StatusViewer(
                                             repostBusy = false
                                             repostTarget = null
                                             if (res.first) {
-                                                AyxToast.show(ctx, "✅ Reposted to your status", Toast.LENGTH_SHORT)
+                                                AyxToast.show(ctx, Lang.t("✅ Reposted to your status"), Toast.LENGTH_SHORT)
                                                 onRefreshStatuses()
                                             } else {
-                                                AyxToast.show(ctx, "❌ " + res.second.ifBlank { "Repost failed" }, Toast.LENGTH_SHORT)
+                                                AyxToast.show(ctx, "❌ " + res.second.ifBlank { Lang.t("Repost failed") }, Toast.LENGTH_SHORT)
                                             }
                                         }
                                     },
@@ -19494,7 +19489,7 @@ private fun StatusViewer(
                                         CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
                                         Spacer(Modifier.width(8.dp))
                                     }
-                                    Text(if (repostBusy) "Posting…" else "Repost", fontWeight = FontWeight.Bold)
+                                    Text(if (repostBusy) Lang.t("Posting…") else Lang.t("Repost"), fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -19520,20 +19515,20 @@ private fun StatusViewer(
                                 }
                             }
                             Column {
-                                Text("Delete status?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                Text("This deletes it from WhatsApp and WhatsAyX.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(Lang.t("Delete status?"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(Lang.t("This deletes it from WhatsApp and WhatsAyX."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedButton(onClick = { confirmDelete = null }, shape = uiShapeFor(24), modifier = Modifier.weight(1f).height(44.dp)) {
-                                Text("Cancel")
+                                Text(Lang.t("Cancel"))
                             }
                             Button(
                                 onClick = { confirmDelete = null; onDeleteStatus(id); onClose() },
                                 shape = uiShapeFor(24),
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3B30), contentColor = Color.White),
                                 modifier = Modifier.weight(1f).height(44.dp),
-                            ) { Text("Delete", fontWeight = FontWeight.Bold) }
+                            ) { Text(Lang.t("Delete"), fontWeight = FontWeight.Bold) }
                         }
                     }
                 }
@@ -19916,7 +19911,7 @@ private fun StatusUserPage(
                                     Box(Modifier.align(Alignment.Center).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
                                         .clickable { reloadKey++ }.padding(horizontal = 18.dp, vertical = 12.dp), contentAlignment = Alignment.Center) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            AyxIcon(Icons.Filled.Download, null, tint = Color.White); Spacer(Modifier.width(8.dp)); Text("Tap to load", color = Color.White)
+                                            AyxIcon(Icons.Filled.Download, null, tint = Color.White); Spacer(Modifier.width(8.dp)); Text(Lang.t("Tap to load"), color = Color.White)
                                         }
                                     }
                                 }
@@ -19934,7 +19929,7 @@ private fun StatusUserPage(
                                 Box(Modifier.fillMaxSize().clickable { reloadKey++ }, contentAlignment = Alignment.Center) {
                                     if (!held) Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                         AyxIcon(Icons.Filled.Download, null, tint = Color.White, modifier = Modifier.size(44.dp))
-                                        Spacer(Modifier.height(8.dp)); Text("Tap to download", color = Color.White)
+                                        Spacer(Modifier.height(8.dp)); Text(Lang.t("Tap to download"), color = Color.White)
                                     }
                                 }
                             } else {
@@ -19992,13 +19987,13 @@ private fun StatusUserPage(
                         border = androidx.compose.foundation.BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
                     ) {
                         Column(Modifier.padding(horizontal = 22.dp, vertical = 16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("Video couldn't load", color = Color.White, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(Lang.t("Video couldn't load"), color = Color.White, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                 TextButton(onClick = { videoReady = false; firstFrameReady = false; videoError = false; reloadKey++ }) {
-                                    Text("Retry", color = Color(0xFF25D366), fontWeight = FontWeight.Bold)
+                                    Text(Lang.t("Retry"), color = Color(0xFF25D366), fontWeight = FontWeight.Bold)
                                 }
                                 TextButton(enabled = !editing, onClick = { navigateItem(true) }) {
-                                    Text("Next", color = Color.White.copy(alpha = 0.85f))
+                                    Text(Lang.t("Next"), color = Color.White.copy(alpha = 0.85f))
                                 }
                             }
                         }
@@ -20087,7 +20082,7 @@ private fun StatusUserPage(
                                                 color = Color(0xFFE53935).copy(alpha = 0.24f),
                                                 border = BorderStroke(0.75.dp, Color(0xFFFF6B6B).copy(alpha = 0.72f)),
                                             ) {
-                                                Text("Deleted", color = Color(0xFFFF8A80), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp))
+                                                Text(Lang.t("Deleted"), color = Color(0xFFFF8A80), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp))
                                             }
                                         }
                                     }
@@ -20125,7 +20120,7 @@ private fun StatusUserPage(
                                                 color = Color(0xFFE53935).copy(alpha = 0.24f),
                                                 border = BorderStroke(0.75.dp, Color(0xFFFF6B6B).copy(alpha = 0.72f)),
                                             ) {
-                                                Text("Deleted", color = Color(0xFFFF8A80), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp))
+                                                Text(Lang.t("Deleted"), color = Color(0xFFFF8A80), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp))
                                             }
                                         }
                                     }
@@ -20144,21 +20139,21 @@ private fun StatusUserPage(
                         }
                         DropdownMenu(expanded = viewerMenu, onDismissRequest = { viewerMenu = false }, shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
                             if (myMine) {
-                                if (st.id != null && !st.deleted) DropdownMenuItem(text = { Text("Forward status to anyone") }, onClick = { viewerMenu = false; onForwardStatus(st.id!!) })
-                                if (st.mediaName != null) DropdownMenuItem(text = { Text("Save") }, onClick = { viewerMenu = false; onDownload(st) })
-                                if (st.id != null && !st.deleted) DropdownMenuItem(text = { Text("Delete") }, onClick = { viewerMenu = false; onRequestDelete(st.id!!) })
+                                if (st.id != null && !st.deleted) DropdownMenuItem(text = { Text(Lang.t("Forward status to anyone")) }, onClick = { viewerMenu = false; onForwardStatus(st.id!!) })
+                                if (st.mediaName != null) DropdownMenuItem(text = { Text(Lang.t("Save")) }, onClick = { viewerMenu = false; onDownload(st) })
+                                if (st.id != null && !st.deleted) DropdownMenuItem(text = { Text(Lang.t("Delete")) }, onClick = { viewerMenu = false; onRequestDelete(st.id!!) })
                             } else {
-                                if (st.mediaName != null) DropdownMenuItem(text = { Text("Download") }, onClick = { viewerMenu = false; onDownload(st) })
+                                if (st.mediaName != null) DropdownMenuItem(text = { Text(Lang.t("Download")) }, onClick = { viewerMenu = false; onDownload(st) })
                                 if (isAdminStatus) {
-                                    DropdownMenuItem(text = { Text("Chat with AyX") }, onClick = { viewerMenu = false; onOpenAyxChat() })
-                                    DropdownMenuItem(text = { Text("Announcements") }, onClick = { viewerMenu = false; onOpenAyxUpdates() })
+                                    DropdownMenuItem(text = { Text(Lang.t("Chat with AyX")) }, onClick = { viewerMenu = false; onOpenAyxChat() })
+                                    DropdownMenuItem(text = { Text(Lang.t("Announcements")) }, onClick = { viewerMenu = false; onOpenAyxUpdates() })
                                 }
                                 if (!isAdminStatus) DropdownMenuItem(
-                                    text = { Text(if (StatusFlags.isMuted(sender)) "Unmute status" else "Mute status") },
+                                    text = { Text(if (StatusFlags.isMuted(sender)) Lang.t("Unmute status") else Lang.t("Mute status")) },
                                     onClick = {
                                         viewerMenu = false
                                         StatusFlags.toggleMuted(sender)
-                                        AyxToast.show(vctx, if (StatusFlags.isMuted(sender)) "Status muted" else "Status unmuted", Toast.LENGTH_SHORT)
+                                        AyxToast.show(vctx, if (StatusFlags.isMuted(sender)) Lang.t("Status muted") else Lang.t("Status unmuted"), Toast.LENGTH_SHORT)
                                     }
                                 )
                             }
@@ -20200,7 +20195,7 @@ private fun StatusUserPage(
                                 }
                                 Spacer(Modifier.height(6.dp))
                                 Text(
-                                    "less",
+                                    Lang.t("less"),
                                     color = Color(0xFF25D366),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
@@ -20223,7 +20218,7 @@ private fun StatusUserPage(
                                 if (captionOverflow) {
                                     Spacer(Modifier.width(8.dp))
                                     Text(
-                                        "more",
+                                        Lang.t("more"),
                                         color = Color(0xFF25D366),
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.Bold,
@@ -20243,13 +20238,13 @@ private fun StatusUserPage(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         AyxIcon(Icons.Filled.KeyboardArrowUp, null, tint = Color.White)
-                        Text(if (st.viewCount > 0) "Viewed by ${st.viewCount}" else "Viewed by", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                        Text(if (st.viewCount > 0) Lang.f("Viewed by %s", st.viewCount) else Lang.t("Viewed by"), color = Color.White, style = MaterialTheme.typography.labelMedium)
                     }
                 } else if (!isAdminStatus) {
                     val isLiked = st.id?.let { likedState[it] } ?: st.likedByMe
                     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (TextAnimSettings.enabled.value) {
-                            AnimatedOutlinedField(replyText, { if (!replySending && !adminSending) replyText = it }, placeholderText = "Reply to status…", singleLine = true, shape = uiShapeFor(26),
+                            AnimatedOutlinedField(replyText, { if (!replySending && !adminSending) replyText = it }, placeholderText = Lang.t("Reply to status…"), singleLine = true, shape = uiShapeFor(26),
                                 textColor = Color.White, hintColor = Color.White.copy(alpha = 0.6f), accentColor = Color.White,
                                 borderColor = Color.White.copy(alpha = 0.25f),
                                 focusedBorderColor = Color.White.copy(alpha = 0.4f),
@@ -20257,7 +20252,7 @@ private fun StatusUserPage(
                                 onFocusChanged = { replyFocused = it.isFocused },
                                 modifier = Modifier.weight(1f))
                         } else {
-                            OutlinedTextField(replyText, { if (!replySending && !adminSending) replyText = it }, placeholder = { Text("Reply to status…", color = Color.White.copy(alpha = 0.6f)) }, singleLine = true, shape = uiShapeFor(26),
+                            OutlinedTextField(replyText, { if (!replySending && !adminSending) replyText = it }, placeholder = { Text(Lang.t("Reply to status…"), color = Color.White.copy(alpha = 0.6f)) }, singleLine = true, shape = uiShapeFor(26),
                                 colors = OutlinedTextFieldDefaults.colors(
                                     focusedBorderColor = Color.White.copy(alpha = 0.4f),
                                     unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
@@ -20344,7 +20339,7 @@ private fun StatusUserPage(
                         ) {
                             Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 AyxIcon(if (isVid) Icons.Filled.Videocam else Icons.Filled.Image, null, tint = Color(0xFF25D366), modifier = Modifier.size(16.dp))
-                                Text(if (isVid) "Video ready to send" else "Image ready to send", color = Color.White, style = MaterialTheme.typography.labelMedium)
+                                Text(if (isVid) Lang.t("Video ready to send") else Lang.t("Image ready to send"), color = Color.White, style = MaterialTheme.typography.labelMedium)
                                 AyxIcon(Icons.Filled.Close, "Remove", tint = Color.White.copy(alpha = 0.75f), modifier = Modifier.size(16.dp).clickable { adminMediaUri = null })
                             }
                         }
@@ -20397,14 +20392,14 @@ private fun StatusUserPage(
                             }
                         }
                         if (TextAnimSettings.enabled.value) {
-                            AnimatedOutlinedField(replyText, { if (!replySending && !adminSending) replyText = it }, placeholderText = "Reply to AyX…", singleLine = true, shape = uiShapeFor(26),
+                            AnimatedOutlinedField(replyText, { if (!replySending && !adminSending) replyText = it }, placeholderText = Lang.t("Reply to AyX…"), singleLine = true, shape = uiShapeFor(26),
                                 textColor = Color.White, hintColor = Color.White.copy(alpha = 0.6f), accentColor = Color.White,
                                 borderColor = Color.White.copy(alpha = 0.25f), focusedBorderColor = Color.White.copy(alpha = 0.4f),
                                 containerColor = Color.Black.copy(alpha = 0.4f),
                                 onFocusChanged = { replyFocused = it.isFocused },
                                 modifier = Modifier.weight(1f))
                         } else {
-                            OutlinedTextField(replyText, { if (!replySending && !adminSending) replyText = it }, placeholder = { Text("Reply to AyX…", color = Color.White.copy(alpha = 0.6f)) }, singleLine = true, shape = uiShapeFor(26),
+                            OutlinedTextField(replyText, { if (!replySending && !adminSending) replyText = it }, placeholder = { Text(Lang.t("Reply to AyX…"), color = Color.White.copy(alpha = 0.6f)) }, singleLine = true, shape = uiShapeFor(26),
                                 colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color.White.copy(alpha = 0.4f), unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
                                     focusedContainerColor = Color.Black.copy(alpha = 0.4f), unfocusedContainerColor = Color.Black.copy(alpha = 0.4f),
                                     focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White),
@@ -20425,7 +20420,7 @@ private fun StatusUserPage(
                                         if (res.first) {
                                             replyAccepted = true
                                             adminMediaUri = null
-                                            AyxToast.show(ctx, "✅ Reply sent · Tap AyX to open chat", Toast.LENGTH_SHORT)
+                                            AyxToast.show(ctx, Lang.t("✅ Reply sent · Tap AyX to open chat"), Toast.LENGTH_SHORT)
                                         } else {
                                             AyxToast.show(ctx, res.second, Toast.LENGTH_SHORT)
                                         }
@@ -20505,7 +20500,7 @@ private fun ProfileScreen(
                 ) {
                     Text(
                         // Thought bubble = NOTE (pehle galti se naam dikhta tha).
-                        text = savedNote.ifBlank { "Add a note" },
+                        text = savedNote.ifBlank { Lang.t("Add a note") },
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = if (savedNote.isNotBlank()) FontWeight.Medium else FontWeight.Normal,
                         color = if (savedNote.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
@@ -20568,12 +20563,12 @@ private fun ProfileScreen(
         if (hasDp == true) TextButton(onClick = { showRemoveDpDlg = true }, enabled = !dpUploading) {
             AyxIcon(Icons.Filled.Delete, null, tint = AYX_RED, modifier = Modifier.size(16.dp))
             Spacer(Modifier.width(6.dp))
-            Text("Remove DP", color = AYX_RED)
+            Text(Lang.t("Remove DP"), color = AYX_RED)
         }
         // Naam par tap = name change (header name wala order).
         TextButton(onClick = { name = savedName; showNameDlg = true }) {
             Text(
-                savedName.ifBlank { "Your name" },
+                savedName.ifBlank { Lang.t("Your name") },
                 style = MaterialTheme.typography.titleMedium,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.weight(1f, fill = false),
@@ -20600,14 +20595,14 @@ private fun ProfileScreen(
                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
             ) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Your name", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    OutlinedTextField(name, { name = it }, placeholder = { Text("Your name") }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth(),
+                    Text(Lang.t("Your name"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    OutlinedTextField(name, { name = it }, placeholder = { Text(Lang.t("Your name")) }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth(),
                         colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = AYX_GREEN, unfocusedBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)))
-                    Text("Shows on your WhatsApp profile.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(Lang.t("Shows on your WhatsApp profile."), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { showNameDlg = false }) { Text("Cancel") }
+                        TextButton(onClick = { showNameDlg = false }) { Text(Lang.t("Cancel")) }
                         Button(onClick = { if (name.isNotBlank()) { showNameDlg = false; onSaveName(name.trim()) } }, enabled = name.trim().isNotBlank() && name.trim() != savedName.trim(), shape = uiShapeFor(20),
-                            colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN, contentColor = Color.White)) { Text("Save", fontWeight = FontWeight.Bold) }
+                            colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN, contentColor = Color.White)) { Text(Lang.t("Save"), fontWeight = FontWeight.Bold) }
                     }
                 }
             }
@@ -20622,12 +20617,12 @@ private fun ProfileScreen(
                 border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
             ) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("Remove DP?", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("Your profile photo will be removed from WhatsApp.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(Lang.t("Remove DP?"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(Lang.t("Your profile photo will be removed from WhatsApp."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { showRemoveDpDlg = false }) { Text("Cancel") }
+                        TextButton(onClick = { showRemoveDpDlg = false }) { Text(Lang.t("Cancel")) }
                         Button(onClick = { showRemoveDpDlg = false; onRemovePhoto() }, shape = uiShapeFor(20),
-                            colors = ButtonDefaults.buttonColors(containerColor = AYX_RED, contentColor = Color.White)) { Text("Remove", fontWeight = FontWeight.Bold) }
+                            colors = ButtonDefaults.buttonColors(containerColor = AYX_RED, contentColor = Color.White)) { Text(Lang.t("Remove"), fontWeight = FontWeight.Bold) }
                     }
                 }
             }
@@ -20651,15 +20646,15 @@ private fun ProfileScreen(
                             }
                         }
                         Column(Modifier.weight(1f)) {
-                            Text("Your Note", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text("Syncs to your WhatsApp About", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(Lang.t("Your Note"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(Lang.t("Syncs to your WhatsApp About"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        Text("${noteDraft.length}/139", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(Lang.f("%s/139", noteDraft.length), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     OutlinedTextField(
                         value = noteDraft,
                         onValueChange = { if (it.length <= 139) noteDraft = it },
-                        placeholder = { Text("Share a quick note…") },
+                        placeholder = { Text(Lang.t("Share a quick note…")) },
                         maxLines = 3,
                         shape = uiShapeFor(16),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -20671,16 +20666,16 @@ private fun ProfileScreen(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (savedNote.isNotBlank()) {
                             TextButton(onClick = { showNoteDlg = false; onSaveNote("") }) {
-                                Text("Clear", color = AYX_RED)
+                                Text(Lang.t("Clear"), color = AYX_RED)
                             }
                         }
                         Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { showNoteDlg = false }) { Text("Cancel") }
+                        TextButton(onClick = { showNoteDlg = false }) { Text(Lang.t("Cancel")) }
                         Button(
                             onClick = { showNoteDlg = false; onSaveNote(noteDraft.trim()) },
                             shape = uiShapeFor(20),
                             colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN, contentColor = Color.White),
-                        ) { Text("Save", fontWeight = FontWeight.Bold) }
+                        ) { Text(Lang.t("Save"), fontWeight = FontWeight.Bold) }
                     }
                 }
             }
@@ -21014,7 +21009,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                 } else {
                     AyxToast.show(
                         ctx,
-                        if (ytLoggedIn) "Couldn't play this track on YT Music" else "Couldn't play track — sign in & retry",
+                        if (ytLoggedIn) Lang.t("Couldn't play this track on YT Music") else Lang.t("Couldn't play track — sign in & retry"),
                         Toast.LENGTH_LONG,
                     )
                 }
@@ -21023,7 +21018,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                 if (resolvingKey == key) resolvingKey = null
                 if (myReq != previewReqId) return@launch
                 if (r != null) { resolvedSongs[key] = r; playPreview(r.url, key) }
-                else AyxToast.show(ctx, "Couldn't find audio for this song", Toast.LENGTH_LONG)
+                else AyxToast.show(ctx, Lang.t("Couldn't find audio for this song"), Toast.LENGTH_LONG)
             }
         }
     }
@@ -21046,7 +21041,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
             if (resolvingKey == key) resolvingKey = null
             if (myReq != selectReqId) return@launch
             if (r != null) { resolvedSongs[key] = r; runCatching { player.stop() }; previewUrl = null; previewKey = null; onSelect(r) }
-            else if (isYtm) AyxToast.show(ctx, if (ytLoggedIn) "Couldn't load YT Music audio" else "Couldn't load YT Music audio — sign in & retry", Toast.LENGTH_LONG)
+            else if (isYtm) AyxToast.show(ctx, if (ytLoggedIn) Lang.t("Couldn't load YT Music audio") else Lang.t("Couldn't load YT Music audio — sign in & retry"), Toast.LENGTH_LONG)
             else { runCatching { player.stop() }; previewUrl = null; previewKey = null; onSelect(sg) }
         }
     }
@@ -21064,7 +21059,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
             val r = MusicProviders.resolveFullAudio(ctx, sg)
             resolvingKey = null
             if (r != null) { resolvedSongs[key] = r; runCatching { player.stop() }; onSelect(r) }
-            else AyxToast.show(ctx, "Couldn't find audio for this song", Toast.LENGTH_LONG)
+            else AyxToast.show(ctx, Lang.t("Couldn't find audio for this song"), Toast.LENGTH_LONG)
         }
     }
     // v257: shared cover tile (picker rows + Saved page). The cover
@@ -21123,7 +21118,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
             }
             if (showLyrics) {
                 when (lyricsAvail[sg.title + "|" + sg.artist]) {
-                    true -> Text("© lyrics", color = IOS_BLUE, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(end = 4.dp))
+                    true -> Text(Lang.t("© lyrics"), color = IOS_BLUE, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(end = 4.dp))
                     null -> CircularProgressIndicator(Modifier.size(12.dp), strokeWidth = 1.5.dp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     else -> {}
                 }
@@ -21131,7 +21126,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
             IconButton(onClick = { toggleFav(sg) }) {
                 AyxIcon(if (isFav(sg)) Icons.Filled.Star else Icons.Filled.StarBorder, "favourite", tint = if (isFav(sg)) IOS_BLUE else MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Text("Use", color = IOS_BLUE, modifier = Modifier.padding(horizontal = 6.dp))
+            Text(Lang.t("Use"), color = IOS_BLUE, modifier = Modifier.padding(horizontal = 6.dp))
         }
     }
     // v192: Saved songs — its OWN screen (separate Dialog), not another
@@ -21148,14 +21143,14 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                     Column(Modifier.fillMaxSize().navigationBarsPadding().padding(horizontal = 14.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text("Saved songs", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                                Text("tap a song to use it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(Lang.t("Saved songs"), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                Text(Lang.t("tap a song to use it"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             IconButton(onClick = { showSaved = false }) { AyxIcon(Icons.Filled.Close, "close") }
                         }
                         Spacer(Modifier.height(8.dp))
                         if (favourites.isEmpty()) {
-                            Text("No saved songs yet — tap ★ on any song to save it.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
+                            Text(Lang.t("No saved songs yet — tap ★ on any song to save it."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
                         } else {
                             LazyColumn(Modifier.fillMaxSize()) {
                                 items(favourites) { fav ->
@@ -21170,7 +21165,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                         IconButton(onClick = { toggleFav(sg) }) {
                                             AyxIcon(Icons.Filled.Star, "remove from saved", tint = IOS_BLUE)
                                         }
-                                        Text("Use", color = IOS_BLUE, modifier = Modifier.padding(horizontal = 6.dp))
+                                        Text(Lang.t("Use"), color = IOS_BLUE, modifier = Modifier.padding(horizontal = 6.dp))
                                     }
                                 }
                             }
@@ -21238,8 +21233,8 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                         }
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text("Add music", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                                Text("tap cover to preview, tap song to use", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(Lang.t("Add music"), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                Text(Lang.t("tap cover to preview, tap song to use"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             IconButton(onClick = { runCatching { player.stop() }; onClose() }) { AyxIcon(Icons.Filled.Close, "close") }
                         }
@@ -21292,11 +21287,11 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                             IconButton(onClick = { showSaved = true }) { AyxIcon(Icons.Filled.Bookmark, "Saved songs", tint = MaterialTheme.colorScheme.primary) }
                         }
                         Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(q, { q = it }, placeholder = { Text("Search songs…") }, leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, singleLine = true, shape = uiShapeFor(16), modifier = Modifier.fillMaxWidth().focusRequester(searchFocus))
+                        OutlinedTextField(q, { q = it }, placeholder = { Text(Lang.t("Search songs…")) }, leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, singleLine = true, shape = uiShapeFor(16), modifier = Modifier.fillMaxWidth().focusRequester(searchFocus))
                         if (provider == MusicProviders.YTMUSIC) {
                             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
-                                    if (ytLoggedIn) "Your YT Music • tap to select" else "YouTube Music • sign in for Liked & Playlists",
+                                    if (ytLoggedIn) Lang.t("Your YT Music • tap to select") else Lang.t("YouTube Music • sign in for Liked & Playlists"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -21309,7 +21304,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                     modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { ytLoginOpen = true }
                                 ) {
                                     Text(
-                                        if (ytLoggedIn) ytAccountText.ifBlank { "Signed in" } else "Sign in",
+                                        if (ytLoggedIn) ytAccountText.ifBlank { Lang.t("Signed in") } else Lang.t("Sign in"),
                                         color = if (ytLoggedIn) AYX_GREEN else IOS_BLUE,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
@@ -21362,8 +21357,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                                     tint = if (active) AYX_GREEN else MaterialTheme.colorScheme.onSurfaceVariant,
                                                     modifier = Modifier.size(15.dp),
                                                 )
-                                                Text(
-                                                    title,
+                                                Text(Lang.t(title),
                                                     style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                                                     color = if (active) AYX_GREEN else MaterialTheme.colorScheme.onSurface,
@@ -21390,13 +21384,13 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                         // rate limit) looked like a dead, empty tab.
                         if (!loading && results.isEmpty() && error.isNotBlank()) {
                             Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("No songs (" + error.take(120) + ")", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
+                                Text(Lang.t("No songs (") + error.take(120) + ")", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.weight(1f))
                                 if (provider == MusicProviders.YTMUSIC && !ytLoggedIn) {
-                                    TextButton(onClick = { ytLoginOpen = true }) { Text("Sign in") }
+                                    TextButton(onClick = { ytLoginOpen = true }) { Text(Lang.t("Sign in")) }
                                 }
                             }
                         } else if (!loading && results.isEmpty() && q.trim().length >= 2) {
-                            Text("No results", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp))
+                            Text(Lang.t("No results"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp))
                         }
                     }
                     Spacer(Modifier.height(6.dp))
@@ -21414,12 +21408,12 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                 if (provider == MusicProviders.YTMUSIC) {
                                     if (ytFolder == "default") {
                                         if (ytDefaultSongs.isNotEmpty()) {
-                                            item { Text("Trending on YT Music", style = MaterialTheme.typography.labelMedium, color = AYX_GREEN, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
+                                            item { Text(Lang.t("Trending on YT Music"), style = MaterialTheme.typography.labelMedium, color = AYX_GREEN, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
                                             items(ytDefaultSongs) { sg ->
                                                 SongRow(sg, showLyrics = false, onTap = { selectSong(sg) })
                                             }
                                         } else if (!ytDefaultLoading) {
-                                            item { Text("Popular", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
+                                            item { Text(Lang.t("Popular"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
                                             items(popularOrder) { entry ->
                                                 val sg = GatewayClient.Song(entry.first, entry.second, null, "", 0)
                                                 SongRow(sg, showLyrics = false, onTap = { selectCatalogSong(sg) })
@@ -21439,9 +21433,9 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                                 ) {
                                                     AyxIcon(Icons.Filled.MusicNote, null, tint = AYX_GREEN, modifier = Modifier.size(30.dp))
-                                                    Text("Connect YouTube Music", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                                    Text(Lang.t("Connect YouTube Music"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                                     Text(
-                                                        "Sign in with Google to open your Liked songs, saved Playlists & songs you listen to — or search any track above.",
+                                                        Lang.t("Sign in with Google to open your Liked songs, saved Playlists & songs you listen to — or search any track above."),
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         textAlign = TextAlign.Center,
@@ -21451,7 +21445,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                                         onClick = { ytLoginOpen = true },
                                                         shape = uiShapeFor(14),
                                                         colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN, contentColor = Color.Black),
-                                                    ) { Text("Sign in with Google", fontWeight = FontWeight.SemiBold) }
+                                                    ) { Text(Lang.t("Sign in with Google"), fontWeight = FontWeight.SemiBold) }
                                                 }
                                             }
                                         }
@@ -21475,7 +21469,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                                                         ) {
                                                             AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", modifier = Modifier.size(16.dp))
-                                                            Text("Playlists", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                                            Text(Lang.t("Playlists"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                                                         }
                                                     }
                                                     Text(
@@ -21495,7 +21489,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                             } else if (!ytLibLoading) {
                                                 item {
                                                     Text(
-                                                        ytLibError.ifBlank { "No songs found in this playlist" },
+                                                        ytLibError.ifBlank { Lang.t("No songs found in this playlist") },
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         modifier = Modifier.padding(vertical = 14.dp, horizontal = 4.dp),
@@ -21504,7 +21498,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                             }
                                         } else {
                                             if (ytPlaylists.isNotEmpty()) {
-                                                item { Text("Your Playlists", style = MaterialTheme.typography.labelMedium, color = AYX_GREEN, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp, start = 2.dp)) }
+                                                item { Text(Lang.t("Your Playlists"), style = MaterialTheme.typography.labelMedium, color = AYX_GREEN, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp, start = 2.dp)) }
                                                 items(ytPlaylists) { pl ->
                                                     val plImgUrl = pl.image
                                                     val plBmp = plImgUrl?.let { coverCache[it] }
@@ -21536,7 +21530,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                                             Column(Modifier.weight(1f)) {
                                                                 Text(pl.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                                                 Text(
-                                                                    pl.subtitle.ifBlank { "YouTube Music Playlist" },
+                                                                    pl.subtitle.ifBlank { Lang.t("YouTube Music Playlist") },
                                                                     style = MaterialTheme.typography.bodySmall,
                                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                                     maxLines = 1,
@@ -21551,12 +21545,12 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                                 item {
                                                     Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                                                         Text(
-                                                            ytLibError.ifBlank { "No playlists found on your account" },
+                                                            ytLibError.ifBlank { Lang.t("No playlists found on your account") },
                                                             style = MaterialTheme.typography.bodySmall,
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                             modifier = Modifier.weight(1f),
                                                         )
-                                                        TextButton(onClick = { ytRefreshSeq++ }) { Text("Retry") }
+                                                        TextButton(onClick = { ytRefreshSeq++ }) { Text(Lang.t("Retry")) }
                                                     }
                                                 }
                                             }
@@ -21573,24 +21567,24 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                             item {
                                                 Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                                                     Text(
-                                                        ytLibError.ifBlank { if (ytFolder == "recent") "No recent listens found" else "No liked songs found" },
+                                                        ytLibError.ifBlank { if (ytFolder == "recent") Lang.t("No recent listens found") else Lang.t("No liked songs found") },
                                                         style = MaterialTheme.typography.bodySmall,
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                         modifier = Modifier.weight(1f),
                                                     )
-                                                    TextButton(onClick = { ytRefreshSeq++ }) { Text("Retry") }
+                                                    TextButton(onClick = { ytRefreshSeq++ }) { Text(Lang.t("Retry")) }
                                                 }
                                             }
                                         }
                                     }
                                 } else {
                                     if (trending.isNotEmpty()) {
-                                        item { Text("Trending", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
+                                        item { Text(Lang.t("Trending"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
                                         items(trending) { sg ->
                                             SongRow(sg, showLyrics = false, onTap = { runCatching { player.stop() }; onSelect(sg) })
                                         }
                                     }
-                                    item { Text("Popular", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
+                                    item { Text(Lang.t("Popular"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
                                     items(popularOrder) { entry ->
                                         val sg = GatewayClient.Song(entry.first, entry.second, null, "", 0)
                                         SongRow(sg, showLyrics = false, onTap = { selectCatalogSong(sg) })
@@ -21897,7 +21891,7 @@ private fun AudioTrimmer(
                             Row(Modifier.padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                                 CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
                                 Spacer(Modifier.width(12.dp))
-                                Text("Loading synced lyrics…", color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.bodyMedium)
+                                Text(Lang.t("Loading synced lyrics…"), color = Color.White.copy(alpha = 0.9f), style = MaterialTheme.typography.bodyMedium)
                             }
                         }
                     } else if (karaokeLyrics.isEmpty()) {
@@ -21913,10 +21907,10 @@ private fun AudioTrimmer(
                             ) {
                                 AyxIcon(Icons.Filled.MusicNote, null, tint = Color.White.copy(alpha = 0.72f), modifier = Modifier.size(30.dp))
                                 Spacer(Modifier.height(8.dp))
-                                Text("Lyrics not found", color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+                                Text(Lang.t("Lyrics not found"), color = Color.White, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                                 Spacer(Modifier.height(4.dp))
                                 Text(
-                                    "You can still trim the audio or add custom lyrics manually.",
+                                    Lang.t("You can still trim the audio or add custom lyrics manually."),
                                     color = Color.White.copy(alpha = 0.65f),
                                     style = MaterialTheme.typography.labelSmall,
                                     textAlign = TextAlign.Center,
@@ -21926,8 +21920,8 @@ private fun AudioTrimmer(
                                     OutlinedButton(
                                         onClick = { lyricsAttempt++ },
                                         border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
-                                    ) { Text("Retry", color = Color.White) }
-                                    FilledTonalButton(onClick = { manualOpen = true }) { Text("Enter lyrics") }
+                                    ) { Text(Lang.t("Retry"), color = Color.White) }
+                                    FilledTonalButton(onClick = { manualOpen = true }) { Text(Lang.t("Enter lyrics")) }
                                 }
                             }
                         }
@@ -21945,14 +21939,14 @@ private fun AudioTrimmer(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    "SYNCED LYRICS",
+                                    Lang.t("SYNCED LYRICS"),
                                     color = Color.White.copy(alpha = 0.56f),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     letterSpacing = 1.1.sp,
                                 )
                                 Text(
-                                    "Edit",
+                                    Lang.t("Edit"),
                                     color = IOS_BLUE,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
@@ -22030,7 +22024,7 @@ private fun AudioTrimmer(
                                     color = Color.White.copy(alpha = 0.09f),
                                 ) {
                                     Text(
-                                        "${fmtMs(startMs)} → ${fmtMs(endMs)}",
+                                        Lang.f("%s → %s", fmtMs(startMs), fmtMs(endMs)),
                                         color = Color.White,
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.SemiBold,
@@ -22039,7 +22033,7 @@ private fun AudioTrimmer(
                                 }
                             }
                             Text(
-                                "${fmtMs(posMs)} / ${fmtMs(durationMs)}",
+                                Lang.f("%s / %s", fmtMs(posMs), fmtMs(durationMs)),
                                 color = Color.White.copy(alpha = 0.80f),
                                 style = MaterialTheme.typography.labelMedium,
                             )
@@ -22066,7 +22060,7 @@ private fun AudioTrimmer(
                             val maxLen = minOf(60000L, durationMs)
                             Spacer(Modifier.height(8.dp))
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("Length", color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.labelMedium)
+                                Text(Lang.t("Length"), color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.labelMedium)
                                 Slider(
                                     value = clampedLen.toFloat().coerceIn(5000f, maxLen.toFloat()),
                                     onValueChange = { nl ->
@@ -22096,7 +22090,7 @@ private fun AudioTrimmer(
                             }
                         }
                         Text(
-                            "Drag edges to trim • Swipe track to move clip",
+                            Lang.t("Drag edges to trim • Swipe track to move clip"),
                             color = Color.White.copy(alpha = 0.50f),
                             style = MaterialTheme.typography.labelSmall,
                             modifier = Modifier.padding(top = 4.dp).align(Alignment.CenterHorizontally),
@@ -22188,7 +22182,7 @@ private fun VideoFilmstripTrimmer(
             val fs = frames.value
             if (fs.isEmpty()) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Loading frames…", color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall)
+                    Text(Lang.t("Loading frames…"), color = Color.White.copy(alpha = 0.6f), style = MaterialTheme.typography.labelSmall)
                 }
             } else {
                 fs.forEach { img -> Image(img, null, Modifier.weight(1f).fillMaxSize(), contentScale = ContentScale.Crop) }

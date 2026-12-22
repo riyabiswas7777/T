@@ -121,8 +121,8 @@ object GlassBubblesStore {
     val PRESETS = listOf(
         Preset(
             id = "ios_liquid",
-            title = "Liquid Glass (iOS)",
-            subtitle = "Crisp edges & soft prism",
+            title = Lang.t("Liquid Glass (iOS)"),
+            subtitle = Lang.t("Crisp edges & soft prism"),
             glassMode = 2, opacity = 24, opacityOut = null,
             refraction = 2, liquidBlur = 2, iosBevel = 1, iosDispersion = 1, iosClarity = 2,
             vibrancy = 2, border = true, borderStyle = 0, liveGlare = true,
@@ -130,8 +130,8 @@ object GlassBubblesStore {
         ),
         Preset(
             id = "ios_crystal",
-            title = "Crystal (iOS)",
-            subtitle = "Deep bevel & bright prism",
+            title = Lang.t("Crystal (iOS)"),
+            subtitle = Lang.t("Deep bevel & bright prism"),
             glassMode = 2, opacity = 16, opacityOut = null,
             refraction = 2, liquidBlur = 1, iosBevel = 2, iosDispersion = 2, iosClarity = 3,
             vibrancy = 2, border = true, borderStyle = 0, liveGlare = true,
@@ -139,8 +139,8 @@ object GlassBubblesStore {
         ),
         Preset(
             id = "tg_liquid",
-            title = "Liquid Glass (TG)",
-            subtitle = "Like Telegram input bar",
+            title = Lang.t("Liquid Glass (TG)"),
+            subtitle = Lang.t("Like Telegram input bar"),
             glassMode = 1, opacity = 28, opacityOut = null,
             refraction = 1, liquidBlur = 1, vibrancy = 2,
             border = true, borderStyle = 0, liveGlare = true,
@@ -148,8 +148,8 @@ object GlassBubblesStore {
         ),
         Preset(
             id = "clear_lens",
-            title = "Clear Lens",
-            subtitle = "No blur, strong lens",
+            title = Lang.t("Clear Lens"),
+            subtitle = Lang.t("No blur, strong lens"),
             glassMode = 2, opacity = 20, opacityOut = null,
             refraction = 2, liquidBlur = 0, iosBevel = 1, iosDispersion = 1, iosClarity = 3,
             vibrancy = 2, border = true, borderStyle = 0, liveGlare = true,
@@ -157,24 +157,24 @@ object GlassBubblesStore {
         ),
         Preset(
             id = "frosted",
-            title = "Frosted Glass",
-            subtitle = "Strong blur & tint",
+            title = Lang.t("Frosted Glass"),
+            subtitle = Lang.t("Strong blur & tint"),
             glassMode = 0, opacity = 52, opacityOut = null,
             blur = 3, vibrancy = 1, border = true, borderStyle = 0, liveGlare = true,
             borderWidth = 1f, borderOpacity = null, borderMode = 0,
         ),
         Preset(
             id = "light_mist",
-            title = "Light Mist",
-            subtitle = "Subtle blur & mist",
+            title = Lang.t("Light Mist"),
+            subtitle = Lang.t("Subtle blur & mist"),
             glassMode = 0, opacity = 20, opacityOut = null,
             blur = 0, vibrancy = 1, border = true, borderStyle = 0, liveGlare = true,
             borderWidth = 0.75f, borderOpacity = null, borderMode = 0,
         ),
         Preset(
             id = "classic",
-            title = "Classic",
-            subtitle = "Even border, classic colors",
+            title = Lang.t("Classic"),
+            subtitle = Lang.t("Even border, classic colors"),
             glassMode = 0, opacity = 35, opacityOut = null,
             blur = 1, vibrancy = 0, border = true, borderStyle = 1, liveGlare = false,
             borderWidth = 1f, borderOpacity = null, borderMode = 0,
@@ -616,7 +616,7 @@ fun GlassBubblesSettingsPage() {
 
     // Live Preview Card
     Text(
-        "LIVE PREVIEW",
+        Lang.t("LIVE PREVIEW"),
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.primary,
         modifier = Modifier.padding(start = 6.dp),
@@ -654,7 +654,7 @@ fun GlassBubblesSettingsPage() {
                     Modifier.clip(inShape).background(recvBase)
                 }
                 Box(mod.padding(horizontal = 14.dp, vertical = 9.dp)) {
-                    Text("Hey! Glass bubbles look smooth ✨", color = recvText, style = MaterialTheme.typography.bodyMedium)
+                    Text(Lang.t("Hey! Glass bubbles look smooth ✨"), color = recvText, style = MaterialTheme.typography.bodyMedium)
                 }
             }
 
@@ -670,7 +670,7 @@ fun GlassBubblesSettingsPage() {
                     Modifier.clip(outShape).background(outBase)
                 }
                 Box(mod.padding(horizontal = 14.dp, vertical = 9.dp)) {
-                    Text("Zero scroll lag & crisp edges 🚀", color = outText, style = MaterialTheme.typography.bodyMedium)
+                    Text(Lang.t("Zero scroll lag & crisp edges 🚀"), color = outText, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
@@ -687,7 +687,7 @@ fun GlassBubblesSettingsPage() {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 AyxIcon(Icons.Filled.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
                 Text(
-                    "Active changes (${GlassBubblesStore.activePresetName.value})",
+                    Lang.f("Active changes (%s)", GlassBubblesStore.activePresetName.value),
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
@@ -695,7 +695,7 @@ fun GlassBubblesSettingsPage() {
             }
             if (changed.isEmpty()) {
                 Text(
-                    "Default configuration active — Incoming: On, Outgoing: Off, Liquid Glass (iOS), Tint: 55%, Glare border.",
+                    Lang.t("Default configuration active — Incoming: On, Outgoing: Off, Liquid Glass (iOS), Tint: 55%, Glare border."),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -723,27 +723,27 @@ fun GlassBubblesSettingsPage() {
     }
 
     // Apply To
-    SettingsGroup("Apply glass effect to") {
-        GlassSwitchRow("Incoming bubbles", "Apply glass style to received messages", GlassBubblesStore.incoming.value) {
+    SettingsGroup(Lang.t("Apply glass effect to")) {
+        GlassSwitchRow(Lang.t("Incoming bubbles"), Lang.t("Apply glass style to received messages"), GlassBubblesStore.incoming.value) {
             GlassBubblesStore.setIncoming(it)
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-        GlassSwitchRow("Outgoing bubbles", "Apply glass style to your sent messages", GlassBubblesStore.outgoing.value) {
+        GlassSwitchRow(Lang.t("Outgoing bubbles"), Lang.t("Apply glass style to your sent messages"), GlassBubblesStore.outgoing.value) {
             GlassBubblesStore.setOutgoing(it)
         }
     }
 
     // Glass Style & Opacity
-    SettingsGroup("Glass style") {
+    SettingsGroup(Lang.t("Glass style")) {
         GlassSelectorRow(
-            title = "Glass mode",
+            title = Lang.t("Glass mode"),
             options = GlassBubblesStore.GLASS_MODES,
             selected = mode,
             onSelect = { GlassBubblesStore.setGlassMode(it) },
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         GlassSliderRow(
-            title = "Tint opacity",
+            title = Lang.t("Tint opacity"),
             valueText = "${GlassBubblesStore.opacity.intValue}%",
             value = GlassBubblesStore.opacity.intValue.toFloat(),
             range = 1f..100f,
@@ -751,13 +751,13 @@ fun GlassBubblesSettingsPage() {
         )
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         GlassSwitchRow(
-            title = "Outgoing opacity: Auto",
-            subtitle = "Match incoming opacity automatically",
+            title = Lang.t("Outgoing opacity: Auto"),
+            subtitle = Lang.t("Match incoming opacity automatically"),
             checked = GlassBubblesStore.opacityOutAuto.value,
         ) { GlassBubblesStore.setOpacityOutAuto(it) }
         AnimatedVisibility(visible = !GlassBubblesStore.opacityOutAuto.value) {
             GlassSliderRow(
-                title = "Outgoing opacity",
+                title = Lang.t("Outgoing opacity"),
                 valueText = "${GlassBubblesStore.opacityOut.intValue}%",
                 value = GlassBubblesStore.opacityOut.intValue.toFloat(),
                 range = 1f..100f,
@@ -769,80 +769,80 @@ fun GlassBubblesSettingsPage() {
     // Mode-specific tuning
     SettingsGroup(
         when (mode) {
-            2 -> "Liquid Glass (iOS) tuning"
-            1 -> "Liquid Glass (TG) tuning"
-            else -> "Blur tuning"
+            2 -> Lang.t("Liquid Glass (iOS) tuning")
+            1 -> Lang.t("Liquid Glass (TG) tuning")
+            else -> Lang.t("Blur tuning")
         }
     ) {
         when (mode) {
             2 -> {
-                GlassSelectorRow("Lens strength", GlassBubblesStore.IOS_REFRACTION_LEVELS, GlassBubblesStore.refraction.intValue) {
+                GlassSelectorRow(Lang.t("Lens strength"), GlassBubblesStore.IOS_REFRACTION_LEVELS, GlassBubblesStore.refraction.intValue) {
                     GlassBubblesStore.setRefraction(it)
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                GlassSelectorRow("Center frost", GlassBubblesStore.IOS_BLUR_LABELS, GlassBubblesStore.liquidBlur.intValue) {
+                GlassSelectorRow(Lang.t("Center frost"), GlassBubblesStore.IOS_BLUR_LABELS, GlassBubblesStore.liquidBlur.intValue) {
                     GlassBubblesStore.setLiquidBlur(it)
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                GlassSelectorRow("Bevel width", GlassBubblesStore.IOS_BEVEL_LABELS, GlassBubblesStore.iosBevel.intValue) {
+                GlassSelectorRow(Lang.t("Bevel width"), GlassBubblesStore.IOS_BEVEL_LABELS, GlassBubblesStore.iosBevel.intValue) {
                     GlassBubblesStore.setIosBevel(it)
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                GlassSelectorRow("Prism dispersion", GlassBubblesStore.IOS_DISPERSION_LABELS, GlassBubblesStore.iosDispersion.intValue) {
+                GlassSelectorRow(Lang.t("Prism dispersion"), GlassBubblesStore.IOS_DISPERSION_LABELS, GlassBubblesStore.iosDispersion.intValue) {
                     GlassBubblesStore.setIosDispersion(it)
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                GlassSelectorRow("Edge clarity", GlassBubblesStore.IOS_CLARITY_LABELS, GlassBubblesStore.iosClarity.intValue) {
+                GlassSelectorRow(Lang.t("Edge clarity"), GlassBubblesStore.IOS_CLARITY_LABELS, GlassBubblesStore.iosClarity.intValue) {
                     GlassBubblesStore.setIosClarity(it)
                 }
             }
             1 -> {
-                GlassSelectorRow("Glass refraction", GlassBubblesStore.REFRACTION_LEVELS, GlassBubblesStore.refraction.intValue) {
+                GlassSelectorRow(Lang.t("Glass refraction"), GlassBubblesStore.REFRACTION_LEVELS, GlassBubblesStore.refraction.intValue) {
                     GlassBubblesStore.setRefraction(it)
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                GlassSelectorRow("Glass softness", GlassBubblesStore.LIQUID_BLUR_LABELS, GlassBubblesStore.liquidBlur.intValue) {
+                GlassSelectorRow(Lang.t("Glass softness"), GlassBubblesStore.LIQUID_BLUR_LABELS, GlassBubblesStore.liquidBlur.intValue) {
                     GlassBubblesStore.setLiquidBlur(it)
                 }
             }
             else -> {
-                GlassSelectorRow("Wallpaper blur", GlassBubblesStore.BLUR_LABELS, GlassBubblesStore.blur.intValue) {
+                GlassSelectorRow(Lang.t("Wallpaper blur"), GlassBubblesStore.BLUR_LABELS, GlassBubblesStore.blur.intValue) {
                     GlassBubblesStore.setBlur(it)
                 }
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-        GlassSelectorRow("Glass vibrancy", GlassBubblesStore.VIBRANCY_LABELS, GlassBubblesStore.vibrancy.intValue) {
+        GlassSelectorRow(Lang.t("Glass vibrancy"), GlassBubblesStore.VIBRANCY_LABELS, GlassBubblesStore.vibrancy.intValue) {
             GlassBubblesStore.setVibrancy(it)
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
         GlassSwitchRow(
-            title = "Unlimited live wallpaper sync",
-            subtitle = "Removes video delay, slightly higher GPU load",
+            title = Lang.t("Unlimited live wallpaper sync"),
+            subtitle = Lang.t("Removes video delay, slightly higher GPU load"),
             checked = GlassBubblesStore.liveSync.value,
         ) { GlassBubblesStore.setLiveSync(it) }
     }
 
     // Border & Glare
-    SettingsGroup("Border & glare") {
-        GlassSwitchRow("Thin border", "Highlight edge around glass bubbles", GlassBubblesStore.border.value) {
+    SettingsGroup(Lang.t("Border & glare")) {
+        GlassSwitchRow(Lang.t("Thin border"), Lang.t("Highlight edge around glass bubbles"), GlassBubblesStore.border.value) {
             GlassBubblesStore.setBorder(it)
         }
         AnimatedVisibility(visible = GlassBubblesStore.border.value) {
             Column {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                GlassSelectorRow("Border style", GlassBubblesStore.BORDER_STYLES, GlassBubblesStore.borderStyle.intValue) {
+                GlassSelectorRow(Lang.t("Border style"), GlassBubblesStore.BORDER_STYLES, GlassBubblesStore.borderStyle.intValue) {
                     GlassBubblesStore.setBorderStyle(it)
                 }
                 if (GlassBubblesStore.borderStyle.intValue == 0) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                    GlassSwitchRow("Live glare", "Reacts smoothly to scroll without lag", GlassBubblesStore.liveGlare.value) {
+                    GlassSwitchRow(Lang.t("Live glare"), Lang.t("Reacts smoothly to scroll without lag"), GlassBubblesStore.liveGlare.value) {
                         GlassBubblesStore.setLiveGlare(it)
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                 GlassSliderRow(
-                    title = "Border width",
+                    title = Lang.t("Border width"),
                     valueText = "${String.format("%.2f", GlassBubblesStore.borderWidth.value).trimEnd('0').trimEnd('.')} dp",
                     value = GlassBubblesStore.borderWidth.value,
                     range = 0.25f..6f,
@@ -850,13 +850,13 @@ fun GlassBubblesSettingsPage() {
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                 GlassSwitchRow(
-                    title = "Border opacity: Auto",
-                    subtitle = "Automatically adapts to light/dark theme",
+                    title = Lang.t("Border opacity: Auto"),
+                    subtitle = Lang.t("Automatically adapts to light/dark theme"),
                     checked = GlassBubblesStore.borderOpacityAuto.value,
                 ) { GlassBubblesStore.setBorderOpacityAuto(it) }
                 AnimatedVisibility(visible = !GlassBubblesStore.borderOpacityAuto.value) {
                     GlassSliderRow(
-                        title = "Border opacity",
+                        title = Lang.t("Border opacity"),
                         valueText = "${GlassBubblesStore.borderOpacity.intValue}%",
                         value = GlassBubblesStore.borderOpacity.intValue.toFloat(),
                         range = 0f..100f,
@@ -864,7 +864,7 @@ fun GlassBubblesSettingsPage() {
                     )
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-                GlassSelectorRow("Border color", GlassBubblesStore.BORDER_MODES, GlassBubblesStore.borderMode.intValue) {
+                GlassSelectorRow(Lang.t("Border color"), GlassBubblesStore.BORDER_MODES, GlassBubblesStore.borderMode.intValue) {
                     GlassBubblesStore.setBorderMode(it)
                 }
                 if (GlassBubblesStore.borderMode.intValue == 3) {
@@ -900,7 +900,7 @@ fun GlassBubblesSettingsPage() {
     }
 
     // Presets
-    SettingsGroup("Presets") {
+    SettingsGroup(Lang.t("Presets")) {
         GlassBubblesStore.PRESETS.forEachIndexed { idx, preset ->
             val selected = GlassBubblesStore.activePresetName.value == preset.title
             if (idx > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
@@ -932,7 +932,7 @@ fun GlassBubblesSettingsPage() {
     ) {
         AyxIcon(Icons.Filled.Refresh, null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
-        Text("Reset Glass Bubbles to defaults")
+        Text(Lang.t("Reset Glass Bubbles to defaults"))
     }
 }
 
@@ -946,9 +946,9 @@ private fun GlassSwitchRow(title: String, subtitle: String? = null, checked: Boo
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(Lang.t(title), style = MaterialTheme.typography.bodyLarge)
             if (subtitle != null) {
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(Lang.t(subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
         Spacer(Modifier.width(12.dp))
@@ -959,7 +959,7 @@ private fun GlassSwitchRow(title: String, subtitle: String? = null, checked: Boo
 @Composable
 private fun GlassSelectorRow(title: String, options: List<String>, selected: Int, onSelect: (Int) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, style = MaterialTheme.typography.bodyLarge)
+        Text(Lang.t(title), style = MaterialTheme.typography.bodyLarge)
         Row(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -972,8 +972,7 @@ private fun GlassSelectorRow(title: String, options: List<String>, selected: Int
                     border = BorderStroke(1.dp, if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)),
                     modifier = Modifier.clickable { onSelect(idx) },
                 ) {
-                    Text(
-                        label,
+                    Text(Lang.t(label),
                         style = MaterialTheme.typography.labelMedium,
                         color = if (isSel) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -990,7 +989,7 @@ private fun GlassSelectorRow(title: String, options: List<String>, selected: Int
 private fun GlassSliderRow(title: String, valueText: String, value: Float, range: ClosedFloatingPointRange<Float>, onValueChange: (Float) -> Unit) {
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+            Text(Lang.t(title), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
             Text(valueText, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
         }
         Slider(value = value, onValueChange = onValueChange, valueRange = range)

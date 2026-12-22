@@ -96,13 +96,13 @@ fun AyxAppearanceScreen(onBack: () -> Unit) {
             // v298: App Icon picker — 3-column grid above the theme cards.
             item {
                 Text(
-                    "App Icon",
+                    Lang.t("App Icon"),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = activeTheme.colors.onSurface,
                 )
                 Text(
-                    "Shown on your home screen",
+                    Lang.t("Shown on your home screen"),
                     style = MaterialTheme.typography.bodySmall,
                     color = activeTheme.colors.textSecondary,
                 )
@@ -185,7 +185,7 @@ fun AyxAppearanceScreen(onBack: () -> Unit) {
             item {
                 Spacer(Modifier.height(4.dp))
                 AyxButton(
-                    text = "Restore Default Appearance",
+                    text = Lang.t("Restore Default Appearance"),
                     onClick = {
                         previewId = "neumorphism"
                         ThemeStore.appearanceStyle = ("neumorphism")
@@ -205,7 +205,7 @@ fun AyxAppearanceScreen(onBack: () -> Unit) {
                 },
                 center = {
                     Text(
-                        "Appearance",
+                        Lang.t("Appearance"),
                         fontWeight = FontWeight.Bold,
                         color = activeTheme.colors.onSurface,
                         maxLines = 1,
@@ -417,7 +417,7 @@ fun AppIconPicker() {
     var currentIconId by remember { mutableStateOf(AppIconManager.getCurrentIcon(ctx).id) }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            "Shown on your home screen",
+            Lang.t("Shown on your home screen"),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

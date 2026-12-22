@@ -522,7 +522,7 @@ fun AnimatedComposerField(
     onFocusChanged: (FocusState) -> Unit = {},
     bus: TextAnimBus? = null,
     previewMode: Boolean = false,
-    placeholderText: String = "Message",
+    placeholderText: String = Lang.t("Message"),
     textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
     textColor: Color = Color.Unspecified,
     hintColor: Color = Color.Unspecified,

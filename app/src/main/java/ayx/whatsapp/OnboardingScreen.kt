@@ -232,7 +232,7 @@ fun OnboardingGate(onDone: () -> Unit) {
                 Spacer(Modifier.weight(1f))
                 if (pager.currentPage < last) {
                     Text(
-                        "Skip",
+                        Lang.t("Skip"),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.onSurfaceVariant,
@@ -449,7 +449,7 @@ fun OnboardingGate(onDone: () -> Unit) {
                         label = "onboardButtonLabel",
                     ) { hasNext ->
                         Text(
-                            if (hasNext) "Next" else "Start Messaging",
+                            if (hasNext) Lang.t("Next") else Lang.t("Start Messaging"),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = Color.White,

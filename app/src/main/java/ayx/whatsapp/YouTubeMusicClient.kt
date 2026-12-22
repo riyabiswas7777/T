@@ -224,7 +224,7 @@ object YouTubeMusicClient {
         return when {
             authAccountName.isNotBlank() -> authAccountName
             authAccountEmail.isNotBlank() -> authAccountEmail
-            isLoggedIn(ctx) -> "Signed in"
+            isLoggedIn(ctx) -> Lang.t("Signed in")
             else -> ""
         }
     }
@@ -578,8 +578,8 @@ object YouTubeMusicClient {
                     likedFetchedAt = System.currentTimeMillis()
                     emptyList<GatewayClient.Song>() to ""
                 } else {
-                    val err = res.exceptionOrNull()?.message ?: "Could not load Liked songs"
-                    Log.w("YTM", "liked failed: $err")
+                    val err = res.exceptionOrNull()?.message ?: Lang.t("Could not load Liked songs")
+                    Log.w(Lang.t("YTM"), Lang.f("liked failed: %s", err))
                     cachedLikedSongs to if (cachedLikedSongs.isEmpty()) err else ""
                 }
             }
@@ -696,8 +696,8 @@ object YouTubeMusicClient {
             if (tracks.isNotEmpty()) playlistTracksCache[normId] = tracks
             tracks to ""
         } else {
-            val err = res.exceptionOrNull()?.message ?: "Could not load playlist"
-            Log.w("YTM", "playlist $normId failed: $err")
+            val err = res.exceptionOrNull()?.message ?: Lang.t("Could not load playlist")
+            Log.w(Lang.t("YTM"), Lang.f("playlist %s failed: %s", normId, err))
             (playlistTracksCache[normId] ?: emptyList()) to err
         }
     }

@@ -155,18 +155,18 @@ fun StatusViewersSheet(statusIds: List<String>, dpCache: MutableMap<String, Imag
             ) {
                 Column(Modifier.fillMaxSize().navigationBarsPadding()) {
                     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 14.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Viewed by" + " " + viewers.size, color = Color.White, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                        Text(Lang.t("Viewed by") + " " + viewers.size, color = Color.White, fontWeight = FontWeight.Medium, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                         Box {
                             IconButton(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "more", tint = Color.White) }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
-                                DropdownMenuItem(text = { Text("Refresh") }, onClick = { menu = false; reload++ })
+                                DropdownMenuItem(text = { Text(Lang.t("Refresh")) }, onClick = { menu = false; reload++ })
                             }
                         }
                     }
                     if (loading) {
                         Box(Modifier.fillMaxWidth().padding(36.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = Color.White) }
                     } else if (viewers.isEmpty()) {
-                        Text("No views yet", color = Color.White.copy(alpha = 0.6f), modifier = Modifier.padding(24.dp))
+                        Text(Lang.t("No views yet"), color = Color.White.copy(alpha = 0.6f), modifier = Modifier.padding(24.dp))
                     } else {
                         LazyColumn(Modifier.fillMaxSize()) {
                             items(viewers, key = { it.jid }) { v ->
@@ -271,7 +271,7 @@ fun StatusThumbCircle(
             }
             else -> {
                 Text(
-                    st.text.trim().ifBlank { "Aa" },
+                    st.text.trim().ifBlank { Lang.t("Aa") },
                     color = Color.White,
                     fontSize = 10.sp,
                     lineHeight = 12.sp,
@@ -447,7 +447,7 @@ fun MyStatusSheet(
                                                                 color = accentGreen.copy(alpha = 0.16f),
                                                             ) {
                                                                 Text(
-                                                                    "${up.progress}%",
+                                                                    Lang.f("%s%", up.progress),
                                                                     color = accentGreen,
                                                                     style = MaterialTheme.typography.labelSmall,
                                                                     fontWeight = FontWeight.Bold,
@@ -521,9 +521,9 @@ fun MyStatusSheet(
                                             AyxIcon(Icons.Filled.CloudUpload, null, tint = accentGreen, modifier = Modifier.size(30.dp))
                                         }
                                     }
-                                    Text("No status updates yet", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(Lang.t("No status updates yet"), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                     Text(
-                                        "Your uploaded photo, video, voice, and text statuses will appear here with view counts.",
+                                        Lang.t("Your uploaded photo, video, voice, and text statuses will appear here with view counts."),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         style = MaterialTheme.typography.bodySmall,
                                     )
@@ -532,7 +532,7 @@ fun MyStatusSheet(
                                         colors = ButtonDefaults.buttonColors(containerColor = accentGreen, contentColor = Color.White),
                                         shape = uiShapeFor(24),
                                     ) {
-                                        Text("Upload status", fontWeight = FontWeight.Bold)
+                                        Text(Lang.t("Upload status"), fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -540,7 +540,7 @@ fun MyStatusSheet(
                     } else if (sorted.isNotEmpty()) {
                         item(key = "status_summary_label") {
                             Text(
-                                "MY UPDATES",
+                                Lang.t("MY UPDATES"),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 fontWeight = FontWeight.SemiBold,
@@ -590,9 +590,9 @@ fun MyStatusSheet(
                                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                     Text(
                                                         when {
-                                                            st.deleted -> "Deleted"
-                                                            st.viewCount == 1 -> "1 view"
-                                                            else -> "${st.viewCount} views"
+                                                            st.deleted -> Lang.t("Deleted")
+                                                            st.viewCount == 1 -> Lang.t("1 view")
+                                                            else -> Lang.f("%s views", st.viewCount)
                                                         },
                                                         color = if (st.deleted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                                                         style = MaterialTheme.typography.titleMedium,
@@ -613,8 +613,7 @@ fun MyStatusSheet(
                                                 }
                                                 val timeStr = viewTime(st.ts).ifBlank { "Just now" }
                                                 val sub = if (st.text.isNotBlank()) "$timeStr · ${st.text}" else timeStr
-                                                Text(
-                                                    sub,
+                                                Text(Lang.t(sub),
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     style = MaterialTheme.typography.bodySmall,
                                                     maxLines = 1,
@@ -658,7 +657,7 @@ fun MyStatusSheet(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 Text(
-                                    "My status",
+                                    Lang.t("My status"),
                                     color = MaterialTheme.colorScheme.onSurface,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.Bold,
@@ -695,7 +694,7 @@ fun MyStatusSheet(
                                 AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = MaterialTheme.colorScheme.onSurface)
                             }
                             Column(Modifier.weight(1f)) {
-                                Text("My status", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(Lang.t("My status"), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text(subtitleText, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                             }
                             IconButton(onClick = { onClose(); onAddStatus() }) {
@@ -739,16 +738,16 @@ fun MyStatusSheet(
                             Column(Modifier.weight(1f)) {
                                 Text(
                                     when {
-                                        st.deleted -> "Deleted"
-                                        st.viewCount == 1 -> "1 view"
-                                        else -> "${st.viewCount} views"
+                                        st.deleted -> Lang.t("Deleted")
+                                        st.viewCount == 1 -> Lang.t("1 view")
+                                        else -> Lang.f("%s views", st.viewCount)
                                     },
                                     style = MaterialTheme.typography.titleSmall,
                                     color = if (st.deleted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                 )
                                 val sub = if (st.text.isNotBlank()) "$timeStr · ${st.text}" else timeStr
-                                Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(Lang.t(sub), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -763,16 +762,16 @@ fun MyStatusSheet(
                 onDismissRequest = { confirmDeleteId = null },
                 containerColor = dialogBg(),
                 shape = uiShapeFor(24),
-                title = { Text("Delete status?") },
-                text = { Text("This status will be deleted from WhatsApp and WhatsAyX.", color = MaterialTheme.colorScheme.onSurfaceVariant) },
+                title = { Text(Lang.t("Delete status?")) },
+                text = { Text(Lang.t("This status will be deleted from WhatsApp and WhatsAyX."), color = MaterialTheme.colorScheme.onSurfaceVariant) },
                 confirmButton = {
                     TextButton(onClick = { confirmDeleteId = null; onDeleteStatus(did) }) {
-                        Text("Delete", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                        Text(Lang.t("Delete"), color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { confirmDeleteId = null }) {
-                        Text("Cancel")
+                        Text(Lang.t("Cancel"))
                     }
                 },
             )

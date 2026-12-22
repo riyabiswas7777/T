@@ -719,7 +719,7 @@ fun IosQuickReactionCapsule(
                     Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Reactions", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = txtColor.copy(alpha = 0.65f), modifier = Modifier.weight(1f))
+                    Text(Lang.t("Reactions"), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = txtColor.copy(alpha = 0.65f), modifier = Modifier.weight(1f))
                     Box(
                         Modifier.size(26.dp).clip(CircleShape).background(txtColor.copy(alpha = 0.10f)).clickable { expanded = false },
                         contentAlignment = Alignment.Center,
@@ -786,7 +786,7 @@ fun TelegramPinnedBar(
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        "Pinned Message",
+                        Lang.t("Pinned Message"),
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = onBar,
@@ -795,7 +795,7 @@ fun TelegramPinnedBar(
                     if (pinned.size > 1) {
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            "#${idx + 1} · ${pinned.size}",
+                            Lang.f("#%s · %s", idx + 1, pinned.size),
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = onBar.copy(alpha = 0.58f),
@@ -899,7 +899,7 @@ fun TelegramPinnedMessagesSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "${pinned.size} Pinned ${if (pinned.size == 1) "Message" else "Messages"}",
+                            Lang.f("%s Pinned %s", pinned.size, if (pinned.size == 1) Lang.t("Message") else Lang.t("Messages")),
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
                             color = txtColor,
@@ -907,7 +907,7 @@ fun TelegramPinnedMessagesSheet(
                         )
                         if (pinned.size > 1) {
                             TextButton(onClick = { onUnpinAll(); onDismiss() }) {
-                                Text("Unpin all", color = IOS_DESTRUCTIVE_RED, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                                Text(Lang.t("Unpin all"), color = IOS_DESTRUCTIVE_RED, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                             }
                         }
                         IconButton(onClick = onDismiss) {
@@ -917,7 +917,7 @@ fun TelegramPinnedMessagesSheet(
                     HorizontalDivider(thickness = 0.5.dp, color = divColor)
                     if (pinned.isEmpty()) {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text("No pinned messages", color = txtColor.copy(alpha = 0.55f), fontSize = 14.sp)
+                            Text(Lang.t("No pinned messages"), color = txtColor.copy(alpha = 0.55f), fontSize = 14.sp)
                         }
                     } else {
                         LazyColumn(
@@ -944,7 +944,7 @@ fun TelegramPinnedMessagesSheet(
                                     Column(Modifier.weight(1f)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
-                                                if (p.fromMe) "You" else p.senderName.ifBlank { "Message" },
+                                                if (p.fromMe) Lang.t("You") else p.senderName.ifBlank { Lang.t("Message") },
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = IOS_BLUE,
@@ -1033,8 +1033,8 @@ internal fun telegramDateLabel(ts: Long): String {
     val msgMidnight = dc.cal.timeInMillis
     val dayDiff = ((dc.cachedDayStartMs - msgMidnight) / 86_400_000L).toInt()
     return when {
-        dayDiff == 0 -> "Today"
-        dayDiff == 1 -> "Yesterday"
+        dayDiff == 0 -> Lang.t("Today")
+        dayDiff == 1 -> Lang.t("Yesterday")
         msgYear == dc.cachedYear -> dc.monthDayFmt.format(Date(ts))
         else -> dc.fullDateFmt.format(Date(ts))
     }
@@ -1065,8 +1065,7 @@ fun TelegramDatePill(
             .padding(horizontal = 13.dp, vertical = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            label,
+        Text(Lang.t(label),
             fontSize = 12.5.sp,
             fontWeight = FontWeight.SemiBold,
             color = txt,

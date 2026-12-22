@@ -219,7 +219,7 @@ class NodeService : Service() {
             val n = androidx.core.app.NotificationCompat.Builder(this, chId)
                 .setSmallIcon(if (iconId != 0) iconId else android.R.drawable.stat_sys_upload)
                 .setContentTitle("WhatsAyX")
-                .setContentText("Uploading status in background…")
+                .setContentText(Lang.t("Uploading status in background…"))
                 .setOngoing(true)
                 .setSilent(true)
                 .build()

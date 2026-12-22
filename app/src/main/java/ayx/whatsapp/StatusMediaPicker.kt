@@ -261,7 +261,7 @@ fun AyxStatusPickerSheet(
                             Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text("New Story", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
+                            Text(Lang.t("New Story"), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold, fontSize = 18.sp, modifier = Modifier.weight(1f))
                             Box(
                                 Modifier
                                     .size(34.dp)
@@ -280,18 +280,18 @@ fun AyxStatusPickerSheet(
             Box(Modifier.weight(1f)) {
             when {
                 permDenied -> Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                    Text("Photos & videos need media access", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
+                    Text(Lang.t("Photos & videos need media access"), color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(8.dp))
-                    Text("Allow access to pick a photo or video for your status.", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                    Text(Lang.t("Allow access to pick a photo or video for your status."), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                     Spacer(Modifier.height(16.dp))
-                    TextButton(onClick = { permLauncher.launch(perms) }) { Text("Allow access", color = MaterialTheme.colorScheme.onSurface) }
-                    if (onSystemPicker != null) TextButton(onClick = onSystemPicker) { Text("Use system gallery instead", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)) }
+                    TextButton(onClick = { permLauncher.launch(perms) }) { Text(Lang.t("Allow access"), color = MaterialTheme.colorScheme.onSurface) }
+                    if (onSystemPicker != null) TextButton(onClick = onSystemPicker) { Text(Lang.t("Use system gallery instead"), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)) }
                 }
                 items == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(color = MaterialTheme.colorScheme.onSurface)
                 }
                 items!!.isEmpty() -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-                    Text("No photos or videos yet", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+                    Text(Lang.t("No photos or videos yet"), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                 }
                 else -> LazyVerticalGrid(
                     columns = GridCells.Fixed(3),

@@ -237,25 +237,25 @@ fun AiSettingsFields(ctx: Context, dark: Boolean = true, onSaved: () -> Unit) {
         focusedBorderColor = borderF, unfocusedBorderColor = border,
         focusedLabelColor = tDim, unfocusedLabelColor = tDim)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Your OpenRouter key is stored only on this device and sent only to openrouter.ai with your own requests. Image edits use your OpenRouter credits.",
+        Text(Lang.t("Your OpenRouter key is stored only on this device and sent only to openrouter.ai with your own requests. Image edits use your OpenRouter credits."),
             style = MaterialTheme.typography.bodySmall, color = tDim)
-        OutlinedTextField(key, { key = it }, label = { Text("OpenRouter API key", color = tDim) }, singleLine = true,
+        OutlinedTextField(key, { key = it }, label = { Text(Lang.t("OpenRouter API key"), color = tDim) }, singleLine = true,
             visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
             trailingIcon = {
-                TextButton(onClick = { showKey = !showKey }) { Text(if (showKey) "Hide" else "Show", color = MaterialTheme.colorScheme.primary) }
+                TextButton(onClick = { showKey = !showKey }) { Text(if (showKey) Lang.t("Hide") else Lang.t("Show"), color = MaterialTheme.colorScheme.primary) }
             },
             colors = fieldColors, modifier = Modifier.fillMaxWidth())
-        OutlinedTextField(model, { model = it }, label = { Text("Image model", color = tDim) }, singleLine = true,
+        OutlinedTextField(model, { model = it }, label = { Text(Lang.t("Image model"), color = tDim) }, singleLine = true,
             placeholder = { Text(AiImgSettings.DEFAULT_MODEL, color = tFaint) },
             colors = fieldColors, modifier = Modifier.fillMaxWidth())
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = {
                 AiImgSettings.save(ctx, key, model)
                 savedTick = true
-                AyxToast.show(ctx, "AI settings saved", Toast.LENGTH_SHORT)
+                AyxToast.show(ctx, Lang.t("AI settings saved"), Toast.LENGTH_SHORT)
                 onSaved()
-            }) { Text("Save") }
-            if (savedTick) Text("Saved ✓", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+            }) { Text(Lang.t("Save")) }
+            if (savedTick) Text(Lang.t("Saved ✓"), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
         }
     }
 }
@@ -265,10 +265,10 @@ fun AiSettingsDialog(ctx: Context, onClose: () -> Unit) {
     Dialog(onDismissRequest = onClose) {
         Surface(shape = uiShapeFor(24), color = dialogBg(), tonalElevation = 0.dp, shadowElevation = 0.dp) {
             Column(Modifier.padding(18.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("AI Settings", color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
+                Text(Lang.t("AI Settings"), color = MaterialTheme.colorScheme.onSurface, style = MaterialTheme.typography.titleMedium)
                 AiSettingsFields(ctx, dark = false, onSaved = {})
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(onClick = onClose) { Text("Close", color = MaterialTheme.colorScheme.primary) }
+                    TextButton(onClick = onClose) { Text(Lang.t("Close"), color = MaterialTheme.colorScheme.primary) }
                 }
             }
         }
@@ -360,7 +360,7 @@ fun AiImageEditSheet(ctx: Context, sourceUri: Uri, onDone: (ByteArray) -> Unit, 
     var configError by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
         runCatching { GatewayClient.getSettings().customAi.active }.onSuccess { custom = it }
-            .onFailure { configError = "Could not load the AI configuration." }
+            .onFailure { configError = Lang.t("Could not load the AI configuration.") }
     }
     val hasKey = custom == true || (custom == false && AiImgSettings.getKey(ctx).isNotBlank())
     // ---- real AI state ----
@@ -385,15 +385,15 @@ fun AiImageEditSheet(ctx: Context, sourceUri: Uri, onDone: (ByteArray) -> Unit, 
     }
     fun runGenerate() {
         val p = promptText.trim()
-        if (p.isEmpty()) { promptError = "Type a prompt first — e.g. \"change the background to a beach at sunset\"."; return }
+        if (p.isEmpty()) { promptError = Lang.t("Type a prompt first — e.g. \"change the background to a beach at sunset\"."); return }
         promptError = null; genError = null
         generating = true
         scope.launch {
             val key = AiImgSettings.getKey(ctx)
             val model = AiImgSettings.getModel(ctx)
-            if (custom != true && key.isBlank()) { generating = false; genError = "No API key — add it in AI Settings first."; return@launch }
+            if (custom != true && key.isBlank()) { generating = false; genError = Lang.t("No API key — add it in AI Settings first."); return@launch }
             val jpeg = downscaleJpeg(ctx, sourceUri)
-            if (jpeg == null) { generating = false; genError = "Could not read the image."; return@launch }
+            if (jpeg == null) { generating = false; genError = Lang.t("Could not read the image."); return@launch }
             val r = if (custom == true) runCatching { GatewayClient.customImageEdit(jpeg, p) }
                 .getOrElse { ImgEditResult(null, it.message ?: "Image edit failed.") }
             else openRouterImageEdit(key, model, jpeg, p)
@@ -409,25 +409,25 @@ fun AiImageEditSheet(ctx: Context, sourceUri: Uri, onDone: (ByteArray) -> Unit, 
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF0E2A28), Color(0xFF101418), Color(0xFF08090B))))) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = onCancel) { Text("Cancel", color = Color.White) }
-                    Text("Edit image", color = Color.White, style = MaterialTheme.typography.titleMedium)
+                    TextButton(onClick = onCancel) { Text(Lang.t("Cancel"), color = Color.White) }
+                    Text(Lang.t("Edit image"), color = Color.White, style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.size(64.dp))
                 }
                 // ---------- SECTION 1: real AI edit ----------
-                Text(if (custom == true) "AI Edit (Custom)" else "AI Edit", color = Color.White, style = MaterialTheme.typography.titleSmall)
-                Text(if (custom == true) "Uses your selected image model." else "Uses your OpenRouter image model.",
+                Text(if (custom == true) Lang.t("AI Edit (Custom)") else Lang.t("AI Edit"), color = Color.White, style = MaterialTheme.typography.titleSmall)
+                Text(if (custom == true) Lang.t("Uses your selected image model.") else Lang.t("Uses your OpenRouter image model."),
                     color = Color.White.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall)
                 Spacer(Modifier.height(6.dp))
-                if (custom == null) { Text(configError ?: "Loading API configuration…", color = Color.White) }
+                if (custom == null) { Text(configError ?: Lang.t("Loading API configuration…"), color = Color.White) }
                 else if (!hasKey) {
-                    Text("Add your OpenRouter API key in AI Settings to use AI edit.",
+                    Text(Lang.t("Add your OpenRouter API key in AI Settings to use AI edit."),
                         color = Color(0xFFFFB84D), style = MaterialTheme.typography.bodySmall)
                     Spacer(Modifier.height(6.dp))
-                    Button(onClick = onOpenSettings) { Text("Open AI Settings") }
+                    Button(onClick = onOpenSettings) { Text(Lang.t("Open AI Settings")) }
                 } else {
                     OutlinedTextField(promptText, { promptText = it; promptError = null },
-                        placeholder = { Text("Change the background to a beautiful Indian village at sunset.", color = Color.White.copy(alpha = 0.45f)) },
-                        label = { Text("Describe the edit", color = Color.White.copy(alpha = 0.6f)) }, minLines = 2, maxLines = 4,
+                        placeholder = { Text(Lang.t("Change the background to a beautiful Indian village at sunset."), color = Color.White.copy(alpha = 0.45f)) },
+                        label = { Text(Lang.t("Describe the edit"), color = Color.White.copy(alpha = 0.6f)) }, minLines = 2, maxLines = 4,
                         colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White,
                             focusedBorderColor = Color.White.copy(alpha = 0.4f), unfocusedBorderColor = Color.White.copy(alpha = 0.2f),
                             focusedLabelColor = Color.White.copy(alpha = 0.7f), unfocusedLabelColor = Color.White.copy(alpha = 0.5f)),
@@ -441,63 +441,63 @@ fun AiImageEditSheet(ctx: Context, sourceUri: Uri, onDone: (ByteArray) -> Unit, 
                     }
                     Spacer(Modifier.height(8.dp))
                     Button(onClick = { runGenerate() }, enabled = !generating, modifier = Modifier.fillMaxWidth()) {
-                        if (generating) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White); Spacer(Modifier.size(8.dp)); Text("Generating…") }
-                        else Text("✨ Generate edit")
+                        if (generating) { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White); Spacer(Modifier.size(8.dp)); Text(Lang.t("Generating…")) }
+                        else Text(Lang.t("✨ Generate edit"))
                     }
                     if (genError != null) {
                         Text(genError!!, color = Color(0xFFFF8A80), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
-                        TextButton(onClick = { runGenerate() }, enabled = !generating) { Text("Retry", color = Color(0xFF4EA1FF)) }
+                        TextButton(onClick = { runGenerate() }, enabled = !generating) { Text(Lang.t("Retry"), color = Color(0xFF4EA1FF)) }
                     }
                     val res = genResult
                     if (res != null) {
                         Spacer(Modifier.height(8.dp))
-                        Text("Result (original unchanged until you Apply):", color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelMedium)
+                        Text(Lang.t("Result (original unchanged until you Apply):"), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelMedium)
                         Spacer(Modifier.height(4.dp))
                         Image(res.asImageBitmap(), null, Modifier.fillMaxWidth().heightIn(max = 320.dp))
                         Spacer(Modifier.height(6.dp))
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = { onDone(resultBytes(res)) }, modifier = Modifier.weight(1f)) { Text("Apply") }
+                            Button(onClick = { onDone(resultBytes(res)) }, modifier = Modifier.weight(1f)) { Text(Lang.t("Apply")) }
                             TextButton(onClick = {
                                 saving = true
                                 scope.launch {
                                     val ok = withContext(Dispatchers.IO) { MediaSaver.save(ctx, resultBytes(res), "ayx-ai-edit-${System.currentTimeMillis()}.jpg", "image") }
                                     saving = false
-                                    AyxToast.show(ctx, if (ok) "Saved to Pictures/WhatsAyX" else "Save failed", Toast.LENGTH_SHORT)
+                                    AyxToast.show(ctx, if (ok) Lang.t("Saved to Pictures/WhatsAyX") else Lang.t("Save failed"), Toast.LENGTH_SHORT)
                                 }
-                            }, enabled = !saving) { Text(if (saving) "Saving…" else "Save", color = Color(0xFF4EA1FF)) }
-                            TextButton(onClick = { genResult = null; genError = null }) { Text("Discard", color = Color.White.copy(alpha = 0.7f)) }
+                            }, enabled = !saving) { Text(if (saving) Lang.t("Saving…") else Lang.t("Save"), color = Color(0xFF4EA1FF)) }
+                            TextButton(onClick = { genResult = null; genError = null }) { Text(Lang.t("Discard"), color = Color.White.copy(alpha = 0.7f)) }
                         }
                     }
                 }
                 Spacer(Modifier.height(14.dp))
                 // ---------- SECTION 2: on-device filters ----------
-                Text("Filters (on-device)", color = Color.White, style = MaterialTheme.typography.titleSmall)
-                Text("Quick local adjustments — not AI.", color = Color.White.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall)
+                Text(Lang.t("Filters (on-device)"), color = Color.White, style = MaterialTheme.typography.titleSmall)
+                Text(Lang.t("Quick local adjustments — not AI."), color = Color.White.copy(alpha = 0.55f), style = MaterialTheme.typography.labelSmall)
                 Spacer(Modifier.height(6.dp))
                 Box(Modifier.fillMaxWidth().height(220.dp).background(Color(0xFF111111)), contentAlignment = Alignment.Center) {
                     val bmp = preview
-                    if (bmp != null) Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize()) else Text("Preview unavailable", color = Color.White)
+                    if (bmp != null) Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize()) else Text(Lang.t("Preview unavailable"), color = Color.White)
                 }
                 Spacer(Modifier.height(8.dp))
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     AiEditFilter.entries.forEach { f -> FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f.label) }) }
-                    FilterChip(selected = false, onClick = { brightness = 8f; contrast = 1.15f; saturation = 1.2f; filter = AiEditFilter.ORIGINAL }, label = { Text("✨ Auto enhance") })
-                    FilterChip(selected = vignette, onClick = { vignette = !vignette }, label = { Text("Vignette") })
+                    FilterChip(selected = false, onClick = { brightness = 8f; contrast = 1.15f; saturation = 1.2f; filter = AiEditFilter.ORIGINAL }, label = { Text(Lang.t("✨ Auto enhance")) })
+                    FilterChip(selected = vignette, onClick = { vignette = !vignette }, label = { Text(Lang.t("Vignette")) })
                 }
                 Spacer(Modifier.height(6.dp))
-                EditSlider("Brightness", brightness, -50f..50f, { brightness = it })
-                EditSlider("Contrast", contrast, 0.5f..1.5f, { contrast = it })
-                EditSlider("Saturation", saturation, 0f..2f, { saturation = it })
+                EditSlider(Lang.t("Brightness"), brightness, -50f..50f, { brightness = it })
+                EditSlider(Lang.t("Contrast"), contrast, 0.5f..1.5f, { contrast = it })
+                EditSlider(Lang.t("Saturation"), saturation, 0f..2f, { saturation = it })
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { rotation = (rotation + 90f) % 360f }) { Text("Rotate 90°", color = Color.White) }
-                    TextButton(onClick = { flip = !flip }) { Text(if (flip) "Unflip" else "Flip", color = Color.White) }
-                    TextButton(onClick = { filter = AiEditFilter.ORIGINAL; brightness = 0f; contrast = 1f; saturation = 1f; rotation = 0f; flip = false; vignette = false }) { Text("Reset", color = Color.White) }
+                    TextButton(onClick = { rotation = (rotation + 90f) % 360f }) { Text(Lang.t("Rotate 90°"), color = Color.White) }
+                    TextButton(onClick = { flip = !flip }) { Text(if (flip) Lang.t("Unflip") else Lang.t("Flip"), color = Color.White) }
+                    TextButton(onClick = { filter = AiEditFilter.ORIGINAL; brightness = 0f; contrast = 1f; saturation = 1f; rotation = 0f; flip = false; vignette = false }) { Text(Lang.t("Reset"), color = Color.White) }
                     Spacer(Modifier.weight(1f))
                     Button(onClick = {
                         val bmp = preview ?: return@Button
                         busy = true
                         onDone(resultBytes(bmp)); busy = false
-                    }, enabled = preview != null && !busy) { Text("Apply filters") }
+                    }, enabled = preview != null && !busy) { Text(Lang.t("Apply filters")) }
                 }
                 Spacer(Modifier.height(16.dp))
             }
@@ -508,8 +508,8 @@ fun AiImageEditSheet(ctx: Context, sourceUri: Uri, onDone: (ByteArray) -> Unit, 
 @Composable
 private fun EditSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, color = Color.White, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(end = 8.dp))
+        Text(Lang.t(label), color = Color.White, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(end = 8.dp))
         Slider(value = value, onValueChange = onChange, valueRange = range, modifier = Modifier.weight(1f))
-        Text(String.format("%.2f", value), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
+        Text(String.format(Lang.t("%.2f"), value), color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
     }
 }

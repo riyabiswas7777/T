@@ -704,7 +704,7 @@ object GatewayClient {
                 return@withContext awaitUploadStatus(gwId, type, caption.take(60), approxBytes, jids.size)
             }
             val ok = o.optBoolean("ok", false)
-            val msg = if (ok) "Status uploaded" else (o.optString("error") + " | " + o.optString("diag"))
+            val msg = if (ok) Lang.t("Status uploaded") else (o.optString("error") + " | " + o.optString("diag"))
             trackUploadLocal(StatusUploadInfo(localId, type, if (ok) "done" else "error", if (ok) "done" else "error", caption.take(60), approxBytes, jids.size, error = if (ok) "" else msg, updatedAt = System.currentTimeMillis()))
             ok to msg
         } catch (e: Exception) {
@@ -746,7 +746,7 @@ object GatewayClient {
                 "error" -> return false to st.optString("error").ifBlank { "Status upload failed" }
             }
         }
-        trackUploadLocal(StatusUploadInfo(uploadId, type, "error", "error", caption, approxBytes, recipients, error = "Status upload timed out", updatedAt = System.currentTimeMillis()))
+        trackUploadLocal(StatusUploadInfo(uploadId, type, "error", "error", caption, approxBytes, recipients, error = Lang.t("Status upload timed out"), updatedAt = System.currentTimeMillis()))
         return false to "Status upload timed out"
     }
 
@@ -790,7 +790,7 @@ object GatewayClient {
                 return@withContext awaitUploadStatus(gwId, type, caption.take(60), fileBytes, jids.size)
             }
             val ok = o.optBoolean("ok", false)
-            val msg = if (ok) "Status uploaded" else (o.optString("error") + " | " + o.optString("diag"))
+            val msg = if (ok) Lang.t("Status uploaded") else (o.optString("error") + " | " + o.optString("diag"))
             trackUploadLocal(StatusUploadInfo(localId, type, if (ok) "done" else "error", if (ok) "done" else "error", caption.take(60), fileBytes, jids.size, error = if (ok) "" else msg, updatedAt = System.currentTimeMillis()))
             ok to msg
         } catch (e: Exception) {
@@ -851,7 +851,7 @@ object GatewayClient {
                 return@withContext awaitUploadStatus(gwId, type, caption.take(60), totalCopied, jids.size)
             }
             val ok = o.optBoolean("ok", false)
-            val msg = if (ok) "Status uploaded" else (o.optString("error") + " | " + o.optString("diag"))
+            val msg = if (ok) Lang.t("Status uploaded") else (o.optString("error") + " | " + o.optString("diag"))
             trackUploadLocal(StatusUploadInfo(localId, type, if (ok) "done" else "error", if (ok) "done" else "error", caption.take(60), totalCopied, jids.size, error = if (ok) "" else msg, updatedAt = System.currentTimeMillis(), progress = if (ok) 100 else 0, sentBytes = totalCopied))
             ok to msg
         } catch (e: Exception) {

@@ -158,13 +158,13 @@ fun AyxDiagDialog(onClose: () -> Unit) {
     AlertDialog(tonalElevation = 0.dp, 
         onDismissRequest = onClose,
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text("Connection diagnostics") },
+        title = { Text(Lang.t("Connection diagnostics")) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(text, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
             }
         },
-        confirmButton = { TextButton(onClick = { clip.setText(AnnotatedString(text)) }) { Text("Copy") } },
-        dismissButton = { TextButton(onClick = onClose) { Text("Close") } },
+        confirmButton = { TextButton(onClick = { clip.setText(AnnotatedString(text)) }) { Text(Lang.t("Copy")) } },
+        dismissButton = { TextButton(onClick = onClose) { Text(Lang.t("Close")) } },
     )
 }

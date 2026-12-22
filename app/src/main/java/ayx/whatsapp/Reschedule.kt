@@ -597,7 +597,7 @@ object Reschedule {
                     // A previous attempt died mid-send: delivery state is unknown.
                     // Never resend (duplicate prevention); report honestly.
                     Reschedule.update(taskId) {
-                        it.copy(status = RescheduleStatus.FAILED, lastError = "interrupted during send")
+                        it.copy(status = RescheduleStatus.FAILED, lastError = Lang.t("interrupted during send"))
                     }
                     Reschedule.notifySimple(ctx, "Reminder status unknown",
                         "“${cur.action.ifBlank { cur.request.take(50) }}” bhejte waqt app band ho gaya tha. " +

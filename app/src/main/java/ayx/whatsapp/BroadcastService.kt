@@ -230,7 +230,7 @@ class BroadcastService : Service() {
         val text = if (total > 0) "Sent: $sent / $total" + if (failed > 0) "  •  Failed: $failed" else "" else "Starting broadcast…"
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL)
             else @Suppress("DEPRECATION") Notification.Builder(this)
-        return b.setContentTitle("Broadcast sending")
+        return b.setContentTitle(Lang.t("Broadcast sending"))
             .setContentText(text)
             .setSmallIcon(notifIcon(this))
             .setOnlyAlertOnce(true)
@@ -248,7 +248,7 @@ class BroadcastService : Service() {
         val text = "Sent: $sent / $total" + if (failed > 0) "  •  Failed: $failed" else ""
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL)
             else @Suppress("DEPRECATION") Notification.Builder(this)
-        mgr.notify(DONE_NOTIF_ID, b.setContentTitle("Broadcast complete")
+        mgr.notify(DONE_NOTIF_ID, b.setContentTitle(Lang.t("Broadcast complete"))
             .setContentText(text)
             .setSmallIcon(notifIcon(this))
             .setAutoCancel(true)

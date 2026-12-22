@@ -1034,12 +1034,12 @@ object AyxSync {
                 val errMsg = respBody?.trim()?.takeIf { it.isNotBlank() && !it.startsWith("{") }
                 val hint = when {
                     mediaUri != null && code == 422 && errCode == "validation_error" && errMsg == "Validation failed." ->
-                        "Backend server update needed for media upload (HTTP 422)"
+                        Lang.t("Backend server update needed for media upload (HTTP 422)")
                     mediaUri != null && (code == 400 || code == 415 || code == 422) ->
-                        errMsg?.let { "Media upload rejected: $it" }
-                            ?: "Media upload rejected (HTTP $code${if (errCode != null) " $errCode" else ""})"
+                        errMsg?.let { Lang.f("Media upload rejected: %s", it) }
+                            ?: Lang.f("Media upload rejected (HTTP %s%s)", code, if (errCode != null) " $errCode" else "")
                     else ->
-                        errMsg ?: "Failed to send (HTTP $code${if (errCode != null) ": $errCode" else ""})"
+                        errMsg ?: Lang.f("Failed to send (HTTP %s%s)", code, if (errCode != null) ": $errCode" else "")
                 }
                 return false to hint
             }

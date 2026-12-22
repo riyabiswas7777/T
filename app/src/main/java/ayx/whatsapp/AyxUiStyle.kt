@@ -55,7 +55,7 @@ data class UiStyle(
 val DefaultUi = UiStyle(
     id = "default",
     name = "Default",
-    description = "System default interface style",
+    description = Lang.t("System default interface style"),
     cardCorner = 12.dp, buttonCorner = 8.dp, inputCorner = 8.dp,
     bubbleCorner = 12.dp, chipCorner = 8.dp,
     cardElevation = 1.dp, buttonElevation = 1.dp, dialogElevation = 6.dp,
@@ -73,7 +73,7 @@ val DefaultUi = UiStyle(
 val NeumorphismUi = UiStyle(
     id = "neumorphism",
     name = "Neumorphism",
-    description = "Soft raised and recessed surfaces with dual shadows",
+    description = Lang.t("Soft raised and recessed surfaces with dual shadows"),
     cardCorner = 18.dp, buttonCorner = 14.dp, inputCorner = 14.dp,
     bubbleCorner = 16.dp, chipCorner = 20.dp,
     cardElevation = 0.dp, buttonElevation = 0.dp, dialogElevation = 8.dp,
@@ -90,7 +90,7 @@ val NeumorphismUi = UiStyle(
 val GlassmorphismUi = UiStyle(
     id = "glassmorphism",
     name = "Glassmorphism",
-    description = "Translucent glass cards with frosted blur and depth",
+    description = Lang.t("Translucent glass cards with frosted blur and depth"),
     cardCorner = 20.dp, buttonCorner = 16.dp, inputCorner = 16.dp,
     bubbleCorner = 18.dp, chipCorner = 20.dp,
     cardElevation = 0.dp, buttonElevation = 2.dp, dialogElevation = 12.dp,
@@ -107,7 +107,7 @@ val GlassmorphismUi = UiStyle(
 val SkeuomorphismUi = UiStyle(
     id = "skeuomorphism",
     name = "Skeuomorphism",
-    description = "Tactile physical controls with realistic depth",
+    description = Lang.t("Tactile physical controls with realistic depth"),
     cardCorner = 12.dp, buttonCorner = 10.dp, inputCorner = 8.dp,
     bubbleCorner = 12.dp, chipCorner = 14.dp,
     cardElevation = 4.dp, buttonElevation = 3.dp, dialogElevation = 12.dp,
@@ -124,7 +124,7 @@ val SkeuomorphismUi = UiStyle(
 val ClaymorphismUi = UiStyle(
     id = "claymorphism",
     name = "Claymorphism",
-    description = "Soft puffy clay surfaces with playful 3D depth",
+    description = Lang.t("Soft puffy clay surfaces with playful 3D depth"),
     cardCorner = 24.dp, buttonCorner = 20.dp, inputCorner = 20.dp,
     bubbleCorner = 22.dp, chipCorner = 24.dp,
     cardElevation = 6.dp, buttonElevation = 4.dp, dialogElevation = 10.dp,

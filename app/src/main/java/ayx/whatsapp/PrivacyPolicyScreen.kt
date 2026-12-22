@@ -53,9 +53,9 @@ fun PrivacyGate(onAgree: () -> Unit) {
                         AyxIcon(Icons.Filled.Shield, null, tint = colors.onPrimaryContainer, modifier = Modifier.size(26.dp))
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Privacy Policy", modifier = Modifier.semantics { heading() },
+                        Text(Lang.t("Privacy Policy"), modifier = Modifier.semantics { heading() },
                             style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                        Text("Your data never leaves your device",
+                        Text(Lang.t("Your data never leaves your device"),
                             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
                     }
                 }
@@ -71,7 +71,7 @@ fun PrivacyGate(onAgree: () -> Unit) {
             ) {
                 AyxIcon(Icons.Filled.CheckCircle, null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("I Agree & Continue", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Text(Lang.t("I Agree & Continue"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
             }
         }
     }

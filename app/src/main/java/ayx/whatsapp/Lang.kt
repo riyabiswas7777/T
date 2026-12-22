@@ -12,8 +12,9 @@ import java.util.Locale
  * Turkish/Urdu bhi). Pehli baar device locale se khud choose hota
  * hai, Appearance me Language picker se badal sakte hain.
  * "WhatsAyX" naam kabhi translate nahi hota.
- * Core UI strings yahan hain; baki gehri settings English fallback
- * par rehti hain jab tak unki string yahan na jude.
+ * Har UI text Lang.t("English text") / Lang.f("... %s ...", arg) se
+ * jata hai (Raju order 2026-12-22: har ek text, kuch missing nahi).
+ * Poori string table LangStrings.kt me hai, English text hi key hai.
  */
 object Lang {
     val code = mutableStateOf("en")
@@ -59,8 +60,23 @@ object Lang {
     }
 
     fun t(key: String): String {
-        val table = TABLES[code.value] ?: TABLES["en"]!!
-        return table[key] ?: TABLES["en"]!![key] ?: key
+        if (code.value == "en") return TABLES["en"]!![key] ?: key
+        val table = TABLES[code.value]
+        if (table != null) table[key]?.let { return it }
+        LangStrings.STRINGS[code.value]?.get(key)?.let { return it }
+        return TABLES["en"]!![key] ?: key
+    }
+
+    /** Template wala text: Lang.f("%s sent, %s failed", a, b).
+     * Translation me %s ki jagah badal sakti hai, ginti wahi rahegi. */
+    fun f(template: String, vararg args: Any?): String {
+        var out = t(template)
+        for (a in args) {
+            val idx = out.indexOf("%s")
+            if (idx < 0) break
+            out = out.substring(0, idx) + a.toString() + out.substring(idx + 2)
+        }
+        return out
     }
 
     private fun table(vararg pairs: Pair<String, String>) = mapOf(*pairs)

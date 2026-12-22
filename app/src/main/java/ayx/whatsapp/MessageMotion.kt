@@ -313,17 +313,17 @@ fun MessageMotionPreview() {
         ) {
             Column {
                 Row(Modifier.fillMaxWidth()) {
-                    DemoMotionBubble("Hey! How does this look?", out = false, startDelayMs = 0, replay = replay)
+                    DemoMotionBubble(Lang.t("Hey! How does this look?"), out = false, startDelayMs = 0, replay = replay)
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(Modifier.fillMaxWidth()) {
                     Spacer(Modifier.weight(1f))
-                    DemoMotionBubble("Super smooth ✨", out = true, startDelayMs = 380, replay = replay)
+                    DemoMotionBubble(Lang.t("Super smooth ✨"), out = true, startDelayMs = 380, replay = replay)
                 }
             }
         }
         Text(
-            "Tap to see it again",
+            Lang.t("Tap to see it again"),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp, top = 8.dp),

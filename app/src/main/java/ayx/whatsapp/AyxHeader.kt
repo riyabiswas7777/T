@@ -1141,8 +1141,7 @@ fun AyxDarkModalHeader(
                     Modifier.fillMaxWidth().padding(horizontal = 14.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    Text(
-                        title,
+                    Text(Lang.t(title),
                         color = Color.White,
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
@@ -1150,8 +1149,7 @@ fun AyxDarkModalHeader(
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (subtitle.isNotBlank()) {
-                        Text(
-                            subtitle,
+                        Text(Lang.t(subtitle),
                             color = Color.White.copy(alpha = 0.72f),
                             style = MaterialTheme.typography.labelSmall,
                             maxLines = 1,
@@ -1175,9 +1173,9 @@ fun AyxDarkModalHeader(
         ) {
             Box(Modifier.clickable(onClick = onLeading).padding(8.dp)) { leadingIcon() }
             Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(title, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(Lang.t(title), color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (subtitle.isNotBlank()) {
-                    Text(subtitle, color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(Lang.t(subtitle), color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (trailing != null) trailing() else Spacer(Modifier.size(48.dp))
@@ -1729,8 +1727,7 @@ fun AyxFloatingNaviBar(
                                 },
                             )
                             Spacer(Modifier.height(2.dp))
-                            Text(
-                                label,
+                            Text(Lang.t(label),
                                 color = if (activeIdx == idx) selC else dimC,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = if (activeIdx == idx) FontWeight.Bold else FontWeight.Medium,
@@ -1786,7 +1783,7 @@ fun AyxFloatingNaviBar(
                         scaleY = s
                     })
                     Spacer(Modifier.height(2.dp))
-                    Text(Lang.t("home"), color = if (classicActiveIdx == 0) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (classicActiveIdx == 0) FontWeight.SemiBold else FontWeight.Normal)
+                    Text(Lang.t(Lang.t("home")), color = if (classicActiveIdx == 0) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (classicActiveIdx == 0) FontWeight.SemiBold else FontWeight.Normal)
                 }
                 Column(
                     Modifier.width(104.dp).fillMaxHeight().clip(RoundedCornerShape(24.dp))
@@ -1808,7 +1805,7 @@ fun AyxFloatingNaviBar(
                         scaleY = s
                     })
                     Spacer(Modifier.height(2.dp))
-                    Text(Lang.t("status"), color = if (classicActiveIdx == 1) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (classicActiveIdx == 1) FontWeight.SemiBold else FontWeight.Normal)
+                    Text(Lang.t(Lang.t("status")), color = if (classicActiveIdx == 1) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (classicActiveIdx == 1) FontWeight.SemiBold else FontWeight.Normal)
                 }
             }
         }
@@ -1975,18 +1972,18 @@ fun AyxGlassToastHost(modifier: Modifier = Modifier) {
     if (AyxNaviSettings.glassResetNotice.value) {
         AlertDialog(
             onDismissRequest = { AyxNaviSettings.glassResetNotice.value = false },
-            title = { Text("Glass setting cleared") },
+            title = { Text(Lang.t("Glass setting cleared")) },
             text = {
                 Text(
-                    "The app closed unexpectedly while Glass was on, so Glass " +
-                        "has been turned off and the blur settings are back to " +
-                        "default. You can turn Glass on again from " +
-                        "Settings > Appearance."
+                    Lang.t("The app closed unexpectedly while Glass was on, so Glass ") +
+                        Lang.t("has been turned off and the blur settings are back to ") +
+                        Lang.t("default. You can turn Glass on again from ") +
+                        Lang.t("Settings > Appearance.")
                 )
             },
             confirmButton = {
                 TextButton(onClick = { AyxNaviSettings.glassResetNotice.value = false }) {
-                    Text("OK")
+                    Text(Lang.t("OK"))
                 }
             },
         )

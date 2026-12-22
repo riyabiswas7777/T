@@ -82,9 +82,9 @@ internal fun ProtectionGate(activity: androidx.fragment.app.FragmentActivity, vi
     DisposableEffect(prompt) { onDispose { prompt.cancelAuthentication() } }
     val promptInfo = remember {
         BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Unlock WhatsAyX")
+            .setTitle(Lang.t("Unlock WhatsAyX"))
             .setAllowedAuthenticators(biometricTypes)
-            .setNegativeButtonText("Use app passcode")
+            .setNegativeButtonText(Lang.t("Use app passcode"))
             .build()
     }
     LaunchedEffect(biometricAvailable) {
@@ -133,21 +133,21 @@ internal fun ProtectionGate(activity: androidx.fragment.app.FragmentActivity, vi
             ) {
                 AyxIcon(
                     Icons.Filled.Lock,
-                    contentDescription = "Locked",
+                    contentDescription = Lang.t("Locked"),
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(30.dp),
                 )
             }
             Spacer(Modifier.height(16.dp))
             Text(
-                "WhatsAyX Locked",
+                Lang.t("WhatsAyX Locked"),
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onBackground,
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                "Enter your 6-digit app passcode",
+                Lang.t("Enter your 6-digit app passcode"),
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
@@ -189,7 +189,7 @@ internal fun ProtectionGate(activity: androidx.fragment.app.FragmentActivity, vi
                     }
                     Spacer(Modifier.height(18.dp))
                     PinField(
-                        label = "App passcode",
+                        label = Lang.t("App passcode"),
                         value = pin,
                         imeAction = ImeAction.Done,
                         onDone = { submitPin(pin) },
@@ -236,7 +236,7 @@ internal fun ProtectionGate(activity: androidx.fragment.app.FragmentActivity, vi
                                 color = MaterialTheme.colorScheme.onPrimary,
                             )
                         } else {
-                            Text("Unlock", fontWeight = FontWeight.SemiBold)
+                            Text(Lang.t("Unlock"), fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -259,7 +259,7 @@ internal fun ProtectionGate(activity: androidx.fragment.app.FragmentActivity, vi
                         modifier = Modifier.size(20.dp),
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Use fingerprint or face", color = MaterialTheme.colorScheme.onSurface)
+                    Text(Lang.t("Use fingerprint or face"), color = MaterialTheme.colorScheme.onSurface)
                 }
             }
         }
@@ -281,7 +281,7 @@ private fun PinField(
     OutlinedTextField(
         value = value,
         onValueChange = { if (it.length <= 6 && it.all { c -> c in '0'..'9' }) change(it) },
-        label = { Text(label) },
+        label = { Text(Lang.t(label)) },
         singleLine = true,
         shape = uiShapeFor(16),
         visualTransformation = if (revealed) VisualTransformation.None else PasswordVisualTransformation(),
@@ -289,7 +289,7 @@ private fun PinField(
             IconButton(onClick = { revealed = !revealed }) {
                 AyxIcon(
                     if (revealed) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                    contentDescription = if (revealed) "Hide passcode" else "Show passcode",
+                    contentDescription = if (revealed) Lang.t("Hide passcode") else Lang.t("Show passcode"),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -319,30 +319,30 @@ internal fun ProtectionSettings() {
     var enabled by remember { mutableStateOf(ProtectionStore.enabled(context)) }
     var biometric by remember { mutableStateOf(ProtectionStore.biometrics(context)) }
     var action by remember { mutableStateOf<PinAction?>(null) }
-    SettingsGroup("App lock") {
+    SettingsGroup(Lang.t("App lock")) {
         Text(
-            if (enabled) "WhatsAyX locks when you leave the app." else "Require a passcode when you open WhatsAyX.",
+            if (enabled) Lang.t("WhatsAyX locks when you leave the app.") else Lang.t("Require a passcode when you open WhatsAyX."),
             Modifier.padding(16.dp),
             style = MaterialTheme.typography.bodyMedium,
         )
         if (enabled) {
-            TextButton(onClick = { action = PinAction.CHANGE }) { Text("Change passcode") }
+            TextButton(onClick = { action = PinAction.CHANGE }) { Text(Lang.t("Change passcode")) }
             val available = canUseBiometrics(context)
             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Fingerprint or face unlock")
-                    if (!available) Text("Enroll a supported biometric in Android settings.",
+                    Text(Lang.t("Fingerprint or face unlock"))
+                    if (!available) Text(Lang.t("Enroll a supported biometric in Android settings."),
                         style = MaterialTheme.typography.bodySmall)
                 }
                 Switch(checked = biometric, enabled = available || biometric, onCheckedChange = { action = PinAction.BIOMETRICS })
             }
-            TextButton(onClick = { action = PinAction.DISABLE }) { Text("Turn off protection") }
+            TextButton(onClick = { action = PinAction.DISABLE }) { Text(Lang.t("Turn off protection")) }
         } else {
             Button(
                 onClick = { action = PinAction.ENABLE },
                 shape = uiShapeFor(16),
                 modifier = Modifier.padding(12.dp),
-            ) { Text("Set app passcode") }
+            ) { Text(Lang.t("Set app passcode")) }
         }
     }
     val operation = action ?: return
@@ -364,13 +364,13 @@ internal fun ProtectionSettings() {
             onDismissRequest = { if (!busy) action = null },
             shape = RoundedCornerShape(24.dp),
             containerColor = dialogBg(),
-            title = { Text(title, fontWeight = FontWeight.Bold) },
+            title = { Text(Lang.t(title), fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (operation != PinAction.ENABLE) PinField("Current passcode", current) { current = it; error = "" }
+                    if (operation != PinAction.ENABLE) PinField(Lang.t("Current passcode"), current) { current = it; error = "" }
                     if (needsNew) {
-                        PinField("New 6-digit passcode", next) { next = it; error = "" }
-                        PinField("Confirm passcode", confirm, imeAction = ImeAction.Done) { confirm = it; error = "" }
+                        PinField(Lang.t("New 6-digit passcode"), next) { next = it; error = "" }
+                        PinField(Lang.t("Confirm passcode"), confirm, imeAction = ImeAction.Done) { confirm = it; error = "" }
                     }
                     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
@@ -381,7 +381,7 @@ internal fun ProtectionSettings() {
                         (!needsNew || (ProtectionStore.valid(next) && ProtectionStore.valid(confirm))),
                     shape = uiShapeFor(16),
                     onClick = {
-                        if (needsNew && next != confirm) { error = "Passcodes don’t match"; return@Button }
+                        if (needsNew && next != confirm) { error = Lang.t("Passcodes don’t match"); return@Button }
                         busy = true
                         scope.launch {
                             try {
@@ -401,10 +401,10 @@ internal fun ProtectionSettings() {
                             finally { busy = false }
                         }
                     },
-                ) { Text("Confirm") }
+                ) { Text(Lang.t("Confirm")) }
             },
             dismissButton = {
-                TextButton(enabled = !busy, onClick = { action = null }) { Text("Cancel") }
+                TextButton(enabled = !busy, onClick = { action = null }) { Text(Lang.t("Cancel")) }
             },
             properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
         )

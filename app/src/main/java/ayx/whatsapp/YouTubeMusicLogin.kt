@@ -85,7 +85,7 @@ fun YouTubeMusicLoginDialog(
         if (!cookie.contains("SAPISID=") && !cookie.contains("__Secure-3PAPISID=")) return
 
         verifying = true
-        statusText = "Detecting YT Music cookies…"
+        statusText = Lang.t("Detecting YT Music cookies…")
 
         var visitorData = ""
         var dataSyncId = ""
@@ -127,7 +127,7 @@ fun YouTubeMusicLoginDialog(
         completed = true
         verifying = false
         currentLabel = label
-        statusText = "Login saved ✓"
+        statusText = Lang.t("Login saved ✓")
         onLoggedIn(label)
     }
 
@@ -179,9 +179,9 @@ fun YouTubeMusicLoginDialog(
                                 ) {
                                     AyxIcon(Icons.Filled.CheckCircle, null, tint = AYX_GREEN, modifier = Modifier.size(30.dp))
                                 }
-                                Text("YouTube Music Connected", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(Lang.t("YouTube Music Connected"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 Text(
-                                    currentLabel.ifBlank { "Google account linked" },
+                                    currentLabel.ifBlank { Lang.t("Google account linked") },
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -194,7 +194,7 @@ fun YouTubeMusicLoginDialog(
                                     },
                                     shape = uiShapeFor(16),
                                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                                ) { Text("Switch Google account") }
+                                ) { Text(Lang.t("Switch Google account")) }
                                 OutlinedButton(
                                     onClick = {
                                         YouTubeMusicClient.logout(ctx)
@@ -204,7 +204,7 @@ fun YouTubeMusicLoginDialog(
                                     },
                                     shape = uiShapeFor(16),
                                     modifier = Modifier.fillMaxWidth().height(48.dp),
-                                ) { Text("Sign out", color = MaterialTheme.colorScheme.error) }
+                                ) { Text(Lang.t("Sign out"), color = MaterialTheme.colorScheme.error) }
                             }
                         }
                     }
@@ -258,7 +258,7 @@ fun YouTubeMusicLoginDialog(
                                         if (view != null) {
                                             val host = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("")
                                             if (host.contains("music.youtube.com")) {
-                                                statusText = "Checking YouTube Music session…"
+                                                statusText = Lang.t("Checking YouTube Music session…")
                                                 scope.launch { tryCaptureSession(view, url) }
                                             }
                                         }
@@ -299,7 +299,7 @@ fun YouTubeMusicLoginDialog(
                             ) {
                                 AyxIcon(Icons.Filled.MusicNote, null, tint = AYX_GREEN, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("YT Music Sign In", fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text(Lang.t("YT Music Sign In"), fontWeight = FontWeight.Bold, maxLines = 1)
                             }
                         }
                         Spacer(Modifier.size(44.dp))

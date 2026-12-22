@@ -137,9 +137,9 @@ private fun ayxDayLabel(ts: Long): String {
     val todayDay = now.get(Calendar.DAY_OF_YEAR)
     val msgDay = cal.get(Calendar.DAY_OF_YEAR)
     return when {
-        sameYear && todayDay == msgDay -> "Today"
-        sameYear && todayDay - msgDay == 1 -> "Yesterday"
-        else -> SimpleDateFormat("d MMMM yyyy", Locale.getDefault()).format(Date(ts))
+        sameYear && todayDay == msgDay -> Lang.t("Today")
+        sameYear && todayDay - msgDay == 1 -> Lang.t("Yesterday")
+        else -> SimpleDateFormat(Lang.t("d MMMM yyyy"), Locale.getDefault()).format(Date(ts))
     }
 }
 
@@ -270,7 +270,7 @@ fun AyxSupportChatHeader(
                     Spacer(Modifier.width(8.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            "AyX",
+                            Lang.t("AyX"),
                             maxLines = 1,
                             fontWeight = FontWeight.Bold,
                             color = onBar,
@@ -278,7 +278,7 @@ fun AyxSupportChatHeader(
                             modifier = Modifier.basicMarquee(),
                         )
                         Text(
-                            "Official support",
+                            Lang.t("Official support"),
                             style = MaterialTheme.typography.labelSmall,
                             color = ayxGreen,
                             maxLines = 1,
@@ -299,17 +299,17 @@ fun AyxSupportChatHeader(
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
                     ) {
                         DropdownMenuItem(
-                            text = { Text("Updates & announcements") },
+                            text = { Text(Lang.t("Updates & announcements")) },
                             leadingIcon = { AyxIcon(Icons.Filled.Campaign, null, tint = ayxGreen) },
                             onClick = { menu = false; onOpenAnnouncements() },
                         )
                         if (!AyxSync.feedbackUnavailable.value) DropdownMenuItem(
-                            text = { Text("Create ticket") },
+                            text = { Text(Lang.t("Create ticket")) },
                             leadingIcon = { AyxIcon(Icons.Filled.BugReport, null, tint = Color(0xFF4DD07A)) },
                             onClick = { menu = false; onOpenFeedback() },
                         )
                         DropdownMenuItem(
-                            text = { Text("Refresh chat") },
+                            text = { Text(Lang.t("Refresh chat")) },
                             leadingIcon = { AyxIcon(Icons.Filled.Refresh, null, tint = onBar) },
                             onClick = { menu = false; onRefresh() },
                         )
@@ -324,15 +324,15 @@ fun AyxSupportChatHeader(
                         Avatar(AyxSync.AYX_ADMIN_SENDER, "AyX", dpCache, 38.dp, CircleShape)
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("AyX", maxLines = 1, fontWeight = FontWeight.Bold, color = onBar, style = MaterialTheme.typography.titleMedium, modifier = Modifier.basicMarquee())
-                            Text("Official support", style = MaterialTheme.typography.labelSmall, color = ayxGreen, maxLines = 1)
+                            Text(Lang.t("AyX"), maxLines = 1, fontWeight = FontWeight.Bold, color = onBar, style = MaterialTheme.typography.titleMedium, modifier = Modifier.basicMarquee())
+                            Text(Lang.t("Official support"), style = MaterialTheme.typography.labelSmall, color = ayxGreen, maxLines = 1)
                         }
                         Box {
                             IconButton(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
-                                DropdownMenuItem(text = { Text("Updates & announcements") }, onClick = { menu = false; onOpenAnnouncements() })
-                                DropdownMenuItem(text = { Text("Create ticket") }, onClick = { menu = false; onOpenFeedback() })
-                                DropdownMenuItem(text = { Text("Refresh chat") }, onClick = { menu = false; onRefresh() })
+                                DropdownMenuItem(text = { Text(Lang.t("Updates & announcements")) }, onClick = { menu = false; onOpenAnnouncements() })
+                                DropdownMenuItem(text = { Text(Lang.t("Create ticket")) }, onClick = { menu = false; onOpenFeedback() })
+                                DropdownMenuItem(text = { Text(Lang.t("Refresh chat")) }, onClick = { menu = false; onRefresh() })
                             }
                         }
                     }
@@ -342,15 +342,15 @@ fun AyxSupportChatHeader(
                 Avatar(AyxSync.AYX_ADMIN_SENDER, "AyX", dpCache, 38.dp, CircleShape)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("AyX", maxLines = 1, fontWeight = FontWeight.Bold, color = onBar, style = MaterialTheme.typography.titleMedium, modifier = Modifier.basicMarquee())
-                    Text("Official support", style = MaterialTheme.typography.labelSmall, color = ayxGreen, maxLines = 1)
+                    Text(Lang.t("AyX"), maxLines = 1, fontWeight = FontWeight.Bold, color = onBar, style = MaterialTheme.typography.titleMedium, modifier = Modifier.basicMarquee())
+                    Text(Lang.t("Official support"), style = MaterialTheme.typography.labelSmall, color = ayxGreen, maxLines = 1)
                 }
                 Box {
                     IconButton(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
-                        DropdownMenuItem(text = { Text("Updates & announcements") }, onClick = { menu = false; onOpenAnnouncements() })
-                        DropdownMenuItem(text = { Text("Create ticket") }, onClick = { menu = false; onOpenFeedback() })
-                        DropdownMenuItem(text = { Text("Refresh chat") }, onClick = { menu = false; onRefresh() })
+                        DropdownMenuItem(text = { Text(Lang.t("Updates & announcements")) }, onClick = { menu = false; onOpenAnnouncements() })
+                        DropdownMenuItem(text = { Text(Lang.t("Create ticket")) }, onClick = { menu = false; onOpenFeedback() })
+                        DropdownMenuItem(text = { Text(Lang.t("Refresh chat")) }, onClick = { menu = false; onRefresh() })
                     }
                 }
             }
@@ -511,9 +511,9 @@ fun AyxSupportChatScreen(
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Avatar(AyxSync.AYX_ADMIN_SENDER, "AyX", dpCache, 54.dp, CircleShape)
-                                    Text("AyX Support", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                    Text(Lang.t("AyX Support"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                     Text(
-                                        "Send a message, screenshot, or video here. Admin replies arrive directly in this chat.",
+                                        Lang.t("Send a message, screenshot, or video here. Admin replies arrive directly in this chat."),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
@@ -599,7 +599,7 @@ fun AyxSupportChatScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    "Currently unavailable",
+                    Lang.t("Currently unavailable"),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontWeight = FontWeight.SemiBold,
@@ -682,7 +682,7 @@ fun AyxSupportChatScreen(
                     OutlinedTextField(
                         value = draft,
                         onValueChange = { if (it.length <= 2000) draft = it },
-                        placeholder = { Text("Message", style = composerTextStyle) },
+                        placeholder = { Text(Lang.t("Message"), style = composerTextStyle) },
                         textStyle = composerTextStyle,
                         maxLines = if (expanded) 8 else 4,
                         colors = OutlinedTextFieldDefaults.colors(
@@ -884,7 +884,7 @@ private fun AyxChatBubbleItem(
             Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 if (!item.fromMe) {
                     Text(
-                        "AyX",
+                        Lang.t("AyX"),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,
                         color = ayxGreen,
@@ -902,7 +902,7 @@ private fun AyxChatBubbleItem(
                         Box(Modifier.width(3.dp).height(26.dp).background(ayxGreen, uiShapeFor(2)))
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("Status", style = MaterialTheme.typography.labelSmall, color = ayxGreen, fontWeight = FontWeight.SemiBold)
+                            Text(Lang.t("Status"), style = MaterialTheme.typography.labelSmall, color = ayxGreen, fontWeight = FontWeight.SemiBold)
                             Text(item.statusQuote, style = MaterialTheme.typography.bodySmall, color = spec.second.copy(alpha = 0.85f), maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
@@ -940,7 +940,7 @@ private fun AyxChatBubbleItem(
                                 }
                             }
                             mediaLoading -> CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp)
-                            else -> Text("Media unavailable", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.75f))
+                            else -> Text(Lang.t("Media unavailable"), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.75f))
                         }
                     }
                 }
@@ -988,7 +988,7 @@ fun FeedbackTicketScreen(
 
     if (AyxSync.feedbackUnavailable.value) {
         StyledSurface(shape = uiShapeFor(26), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-            Text("Currently unavailable", modifier = Modifier.padding(22.dp),
+            Text(Lang.t("Currently unavailable"), modifier = Modifier.padding(22.dp),
                 style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -1015,9 +1015,9 @@ fun FeedbackTicketScreen(
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Report an issue", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(Lang.t("Report an issue"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    "Describe your problem with an optional screenshot. Your AyX support chat opens right after.",
+                    Lang.t("Describe your problem with an optional screenshot. Your AyX support chat opens right after."),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -1033,7 +1033,7 @@ fun FeedbackTicketScreen(
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    "DESCRIBE YOUR ISSUE",
+                    Lang.t("DESCRIBE YOUR ISSUE"),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
@@ -1044,7 +1044,7 @@ fun FeedbackTicketScreen(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {
                     Text(
-                        "${issue.length}/2000",
+                        Lang.f("%s/2000", issue.length),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
@@ -1081,7 +1081,7 @@ fun FeedbackTicketScreen(
                         Box {
                             if (issue.isEmpty()) {
                                 Text(
-                                    "What happened? Include steps or details…",
+                                    Lang.t("What happened? Include steps or details…"),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1093,7 +1093,7 @@ fun FeedbackTicketScreen(
             }
 
             Text(
-                "ATTACHMENT (OPTIONAL)",
+                Lang.t("ATTACHMENT (OPTIONAL)"),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold,
@@ -1120,8 +1120,8 @@ fun FeedbackTicketScreen(
                         }
                     }
                     Column(Modifier.weight(1f)) {
-                        Text("Upload screenshot or video", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                        Text("PNG, JPG, WebP or MP4 · max 25 MB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(Lang.t("Upload screenshot or video"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text(Lang.t("PNG, JPG, WebP or MP4 · max 25 MB"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             } else {
@@ -1155,10 +1155,10 @@ fun FeedbackTicketScreen(
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(fileName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         OutlinedButton(onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }, enabled = !busy, shape = uiShapeFor(18)) {
-                            Text("Change")
+                            Text(Lang.t("Change"))
                         }
                         OutlinedButton(onClick = { mediaUri = null }, enabled = !busy, shape = uiShapeFor(18)) {
-                            Text("Remove")
+                            Text(Lang.t("Remove"))
                         }
                     }
                 }
@@ -1196,10 +1196,10 @@ fun FeedbackTicketScreen(
                 if (res.first) {
                     issue = ""
                     mediaUri = null
-                    AyxToast.show(ctx, "Ticket created", Toast.LENGTH_SHORT)
+                    AyxToast.show(ctx, Lang.t(Lang.t("Ticket created")), Toast.LENGTH_SHORT)
                     onTicketCreated()
                 } else if (res.second == "feedback_unavailable") {
-                    errorMsg = "Currently unavailable"
+                    errorMsg = Lang.t("Currently unavailable")
                 } else {
                     errorMsg = res.second
                     AyxToast.show(ctx, res.second, Toast.LENGTH_SHORT)
@@ -1219,9 +1219,9 @@ fun FeedbackTicketScreen(
         if (busy) {
             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
             Spacer(Modifier.width(10.dp))
-            Text("Creating ticket…", fontWeight = FontWeight.Bold)
+            Text(Lang.t("Creating ticket…"), fontWeight = FontWeight.Bold)
         } else {
-            Text("Create ticket", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text(Lang.t("Create ticket"), fontWeight = FontWeight.Bold, fontSize = 15.sp)
         }
     }
 }
@@ -1267,11 +1267,11 @@ fun AyxAnnouncementsScreen(
                         }
                     }
                     Column(Modifier.weight(1f)) {
-                        Text("AyX Announcements", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text("Official updates and notices", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(Lang.t("AyX Announcements"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text(Lang.t("Official updates and notices"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     OutlinedButton(onClick = onOpenSupportChat, shape = uiShapeFor(18)) {
-                        Text("Chat")
+                        Text(Lang.t("Chat"))
                     }
                 }
             }
@@ -1282,11 +1282,11 @@ fun AyxAnnouncementsScreen(
                 Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
                     StyledSurface(shape = uiShapeFor(24), color = MaterialTheme.colorScheme.surfaceContainer) {
                         Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("No announcements yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text("Updates from AyX will appear here and in notifications.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(Lang.t("No announcements yet"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(Lang.t("Updates from AyX will appear here and in notifications."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Spacer(Modifier.height(4.dp))
                             OutlinedButton(onClick = { scope.launch { withContext(Dispatchers.IO) { AyxSync.foregroundSync(ctx) } } }) {
-                                Text("Refresh")
+                                Text(Lang.t("Refresh"))
                             }
                         }
                     }
@@ -1297,7 +1297,7 @@ fun AyxAnnouncementsScreen(
                 StyledSurface(shape = uiShapeFor(22), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(a.title.ifBlank { "AyX Update" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            Text(a.title.ifBlank { Lang.t("AyX Update") }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                             val ts = a.publishedAt.takeIf { it > 0L } ?: a.createdAt
                             if (ts > 0L) Text(viewTime(ts), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }

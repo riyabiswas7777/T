@@ -117,7 +117,7 @@ internal fun LanguageSelector(current: String, onSelect: (String) -> Unit) {
     )
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         opts.forEach { (key, label) ->
-            FilterChip(selected = current == key, onClick = { onSelect(key) }, label = { Text(label) })
+            FilterChip(selected = current == key, onClick = { onSelect(key) }, label = { Text(Lang.t(label)) })
         }
     }
 }
@@ -142,16 +142,16 @@ internal fun AiMemoryScreen(topInset: Dp = 0.dp) {
         Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
             Row(Modifier.padding(16.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("AI Memory", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    Text(if (loading) "Loading…" else "${items.size} contacts remembered",
+                    Text(Lang.t("AI Memory"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(if (loading) Lang.t("Loading…") else Lang.f("%s contacts remembered", items.size),
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                FilledTonalButton(onClick = { refresh() }) { Text("Refresh") }
+                FilledTonalButton(onClick = { refresh() }) { Text(Lang.t("Refresh")) }
             }
         }
 
         if (!loading && items.isEmpty()) {
-            Text("No memory yet. As people message you, their name, number/lid, language and full chat history are saved here — and the AI uses exactly that to reply.",
+            Text(Lang.t("No memory yet. As people message you, their name, number/lid, language and full chat history are saved here — and the AI uses exactly that to reply."),
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp))
         }
 
@@ -162,7 +162,7 @@ internal fun AiMemoryScreen(topInset: Dp = 0.dp) {
         }
 
         if (items.isNotEmpty()) {
-            OutlinedButton(onClick = { confirmClearAll = true }, modifier = Modifier.fillMaxWidth()) { Text("Clear all memory") }
+            OutlinedButton(onClick = { confirmClearAll = true }, modifier = Modifier.fillMaxWidth()) { Text(Lang.t("Clear all memory")) }
         }
         Spacer(Modifier.height(20.dp))
     }
@@ -171,10 +171,10 @@ internal fun AiMemoryScreen(topInset: Dp = 0.dp) {
         AlertDialog(tonalElevation = 0.dp, 
             onDismissRequest = { confirmClearAll = false },
             containerColor = dialogBg(),
-            title = { Text("Clear all memory?") },
-            text = { Text("Saari contacts ki chat history aur saved info delete ho jayegi.") },
-            confirmButton = { TextButton(onClick = { confirmClearAll = false; scope.launch { GatewayClient.clearAiMemory(""); refresh() } }) { Text("Clear all") } },
-            dismissButton = { TextButton(onClick = { confirmClearAll = false }) { Text("Cancel") } },
+            title = { Text(Lang.t("Clear all memory?")) },
+            text = { Text(Lang.t("Saari contacts ki chat history aur saved info delete ho jayegi.")) },
+            confirmButton = { TextButton(onClick = { confirmClearAll = false; scope.launch { GatewayClient.clearAiMemory(""); refresh() } }) { Text(Lang.t("Clear all")) } },
+            dismissButton = { TextButton(onClick = { confirmClearAll = false }) { Text(Lang.t("Cancel")) } },
         )
     }
 }
@@ -195,14 +195,14 @@ private fun MemCard(c: GatewayClient.MemContact, expanded: Boolean, onToggle: ()
                 InitialAvatar(title)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(Lang.t(title), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val sub = buildString {
                         if (c.number.isNotBlank()) append(c.number)
                         append(if (isEmpty()) "" else " · ")
                         append("${c.msgCount} msgs")
                         if (lang.isNotBlank()) append(" · $lang")
                     }
-                    Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(Lang.t(sub), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 AyxIcon(Icons.Filled.KeyboardArrowDown, "expand", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.rotate(arrow))
             }
@@ -212,16 +212,16 @@ private fun MemCard(c: GatewayClient.MemContact, expanded: Boolean, onToggle: ()
                     HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
                     Spacer(Modifier.height(10.dp))
                     if (c.lid.isNotBlank()) {
-                        Text("lid: ${c.lid}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(Lang.f("lid: %s", c.lid), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Spacer(Modifier.height(6.dp))
                     }
                     if (c.recent.isEmpty()) {
-                        Text("No saved messages yet.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(Lang.t("No saved messages yet."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     } else {
                         c.recent.forEach { m -> LogLine(m) }
                     }
                     Spacer(Modifier.height(8.dp))
-                    TextButton(onClick = onClear) { Text("Clear this chat's memory") }
+                    TextButton(onClick = onClear) { Text(Lang.t("Clear this chat's memory")) }
                 }
             }
         }
@@ -235,7 +235,7 @@ private fun LogLine(m: GatewayClient.MemMsg) {
     Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
         Surface(shape = RoundedCornerShape(14.dp), color = bubbleColor, modifier = Modifier.fillMaxWidth(0.82f)) {
             Column(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
-                Text(if (mine) "AI" else "Them", style = MaterialTheme.typography.labelSmall,
+                Text(if (mine) Lang.t("AI") else Lang.t("Them"), style = MaterialTheme.typography.labelSmall,
                     color = if (mine) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(m.content, style = MaterialTheme.typography.bodyMedium)
                 val t = timeOf(m.ts)
@@ -313,15 +313,15 @@ internal fun VoicePickerScreen(settings: GatewayClient.Settings, onToggle: (JSON
             player.setDataSource(ctx, android.net.Uri.parse(GatewayClient.ttsDemoUrl(v)), demoHeaders)
             player.setOnPreparedListener { loading = null; playing = v; it.start() }
             player.setOnCompletionListener { playing = null }
-            player.setOnErrorListener { _, _, _ -> loading = null; playing = null; AyxToast.show(ctx, "Demo didn't play, try again", Toast.LENGTH_SHORT); true }
+            player.setOnErrorListener { _, _, _ -> loading = null; playing = null; AyxToast.show(ctx, Lang.t("Demo didn't play, try again"), Toast.LENGTH_SHORT); true }
             player.prepareAsync()
-        }.onFailure { loading = null; AyxToast.show(ctx, "Demo failed", Toast.LENGTH_SHORT) }
+        }.onFailure { loading = null; AyxToast.show(ctx, Lang.t("Demo failed"), Toast.LENGTH_SHORT) }
     }
 
     fun pick(v: String) {
         selected = v
         onToggle(JSONObject().put("aiTtsVoice", v))
-        AyxToast.show(ctx, "Voice set", Toast.LENGTH_SHORT)
+        AyxToast.show(ctx, Lang.t("Voice set"), Toast.LENGTH_SHORT)
     }
 
     val scope = rememberCoroutineScope()
@@ -338,17 +338,17 @@ internal fun VoicePickerScreen(settings: GatewayClient.Settings, onToggle: (JSON
         Spacer(Modifier.height(topInset + 6.dp))
 
         // Voice feature switches (voice read + voice play) — moved out of AI Assistant
-        Text("VOICE REPLY", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp))
+        Text(Lang.t("VOICE REPLY"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp))
         Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
             Column {
                 VoiceToggle(
-                    "Hear voice notes + reply",
+                    Lang.t("Hear voice notes + reply"),
                     "Transcribes incoming voice notes, then the AI replies",
                     replyVoice,
                 ) { replyVoice = it; onToggle(JSONObject().put("aiReplyVoice", it)) }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                 VoiceToggle(
-                    "Reply with a voice note",
+                    Lang.t("Reply with a voice note"),
                     "Replies with a real voice note (TTS) instead of text — the toggle above must be ON",
                     voiceNote,
                     enabled = replyVoice,
@@ -356,7 +356,7 @@ internal fun VoicePickerScreen(settings: GatewayClient.Settings, onToggle: (JSON
             }
         }
 
-        Text("Pick a voice — tap ▶ for a demo, then tap to select. Replies go as a real recording voice note. If someone speaks Bangla, it auto-switches to a Bangla voice.",
+        Text(Lang.t("Pick a voice — tap ▶ for a demo, then tap to select. Replies go as a real recording voice note. If someone speaks Bangla, it auto-switches to a Bangla voice."),
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 2.dp))
 
         FilledTonalButton(onClick = {
@@ -370,36 +370,36 @@ internal fun VoicePickerScreen(settings: GatewayClient.Settings, onToggle: (JSON
                 checking = false
             }
         }, enabled = !checking, modifier = Modifier.fillMaxWidth()) {
-            Text(if (checking) "Checking…" else "Check voice (selected)")
+            Text(if (checking) Lang.t("Checking…") else Lang.t("Check voice (selected)"))
         }
 
         // SARVAM — real Hindi/Bangla human voices (needs a free Sarvam key)
         Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("HINDI / BANGLA — real human (Sarvam)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                Text("A free Sarvam key is needed for Hindi/Bangla human voices. Sign up at sarvam.ai, copy the key, paste it here and Save.",
+                Text(Lang.t("HINDI / BANGLA — real human (Sarvam)"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                Text(Lang.t("A free Sarvam key is needed for Hindi/Bangla human voices. Sign up at sarvam.ai, copy the key, paste it here and Save."),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                FilledTonalButton(onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://dashboard.sarvam.ai")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }) { Text("Get free Sarvam key") }
-                OutlinedTextField(sarvamKey, { sarvamKey = it }, label = { Text("Sarvam API key") }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
+                FilledTonalButton(onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://dashboard.sarvam.ai")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } }) { Text(Lang.t("Get free Sarvam key")) }
+                OutlinedTextField(sarvamKey, { sarvamKey = it }, label = { Text(Lang.t("Sarvam API key")) }, singleLine = true, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth())
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    FilledTonalButton(onClick = { onToggle(JSONObject().put("aiSarvamKey", sarvamKey.trim())); AyxToast.show(ctx, "Sarvam key saved", Toast.LENGTH_SHORT) }) { Text("Save key") }
+                    FilledTonalButton(onClick = { onToggle(JSONObject().put("aiSarvamKey", sarvamKey.trim())); AyxToast.show(ctx, Lang.t("Sarvam key saved"), Toast.LENGTH_SHORT) }) { Text(Lang.t("Save key")) }
                 }
             }
         }
 
-        Text("HINDI (Sarvam)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
+        Text(Lang.t("HINDI (Sarvam)"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
         SARVAM_HINDI.forEach { v -> VoiceRow(v, selected == v.id, playing == v.id, loading == v.id, { demo(v.id) }, { pick(v.id) }) }
 
-        Text("BANGLA (Sarvam)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+        Text(Lang.t("BANGLA (Sarvam)"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
         SARVAM_BANGLA.forEach { v -> VoiceRow(v, selected == v.id, playing == v.id, loading == v.id, { demo(v.id) }, { pick(v.id) }) }
 
-        Text("ENGLISH · FEMALE (Groq)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+        Text(Lang.t("ENGLISH · FEMALE (Groq)"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
         GROQ_FEMALE.forEach { v -> VoiceRow(v, selected == v.id, playing == v.id, loading == v.id, { demo(v.id) }, { pick(v.id) }) }
 
-        Text("ENGLISH · MALE (Groq)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+        Text(Lang.t("ENGLISH · MALE (Groq)"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
         GROQ_MALE.forEach { v -> VoiceRow(v, selected == v.id, playing == v.id, loading == v.id, { demo(v.id) }, { pick(v.id) }) }
 
-        Text("BACKUP", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
+        Text(Lang.t("BACKUP"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
         BACKUP_VOICES.forEach { v -> VoiceRow(v, selected == v.id, playing == v.id, loading == v.id, { demo(v.id) }, { pick(v.id) }) }
 
         Spacer(Modifier.height(20.dp))
@@ -409,9 +409,9 @@ internal fun VoicePickerScreen(settings: GatewayClient.Settings, onToggle: (JSON
         AlertDialog(tonalElevation = 0.dp, 
             onDismissRequest = { checkResult = null },
             containerColor = dialogBg(),
-            title = { Text("Voice check") },
+            title = { Text(Lang.t("Voice check")) },
             text = { Text(checkResult ?: "") },
-            confirmButton = { TextButton(onClick = { checkResult = null }) { Text("OK") } },
+            confirmButton = { TextButton(onClick = { checkResult = null }) { Text(Lang.t("OK")) } },
         )
     }
 }
@@ -423,9 +423,9 @@ private fun VoiceToggle(title: String, sub: String, checked: Boolean, enabled: B
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
+            Text(Lang.t(title), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
                 color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f))
-            Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(Lang.t(sub), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         Spacer(Modifier.width(10.dp))
         Switch(checked = checked, onCheckedChange = { onChange(it) }, enabled = enabled)

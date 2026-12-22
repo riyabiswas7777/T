@@ -46,7 +46,7 @@ internal fun ApiConfiguration(profile: CustomAiProfile, save: suspend (JSONObjec
             try {
                 save(JSONObject().put("customAi", change))
                 revision++
-                notice = "API configuration saved."
+                notice = Lang.t("API configuration saved.")
             } catch (cancel: CancellationException) { throw cancel }
             catch (e: Exception) { notice = e.message ?: "Could not save the provider." }
             finally { saving = false }
@@ -82,8 +82,7 @@ internal fun ApiConfiguration(profile: CustomAiProfile, save: suspend (JSONObjec
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        label,
+                    Text(Lang.t(label),
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         color = if (selected) MaterialTheme.colorScheme.onPrimary
@@ -99,8 +98,7 @@ internal fun ApiConfiguration(profile: CustomAiProfile, save: suspend (JSONObjec
             defaultFields()
         }
         notice?.let {
-            Text(
-                it,
+            Text(Lang.t(it),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary,
                 textAlign = TextAlign.Center,
@@ -124,15 +122,15 @@ private fun CustomProviderFields(profile: CustomAiProfile, saving: Boolean, save
     fun invalidate() { token = ""; models = emptyList(); error = null }
     StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-    Text("Custom provider", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-    Text("Use an OpenAI-compatible provider for replies, images, lyrics and voice. Select models that support the features you use.",
+    Text(Lang.t("Custom provider"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+    Text(Lang.t("Use an OpenAI-compatible provider for replies, images, lyrics and voice. Select models that support the features you use."),
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    if (profile.active) Text("Active models · " + profile.models.joinToString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-    OutlinedTextField(base, { base = it; invalidate() }, label = { Text("Base URL") },
+    if (profile.active) Text(Lang.t("Active models · ") + profile.models.joinToString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+    OutlinedTextField(base, { base = it; invalidate() }, label = { Text(Lang.t("Base URL")) },
         placeholder = { Text("https://provider.example/v1") }, enabled = !saving && !testing,
         singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
-    OutlinedTextField(keyText, { keyText = it; invalidate() }, label = { Text("API key") },
-        placeholder = { if (profile.configured && base.trim() == profile.base) Text("Use saved key") },
+    OutlinedTextField(keyText, { keyText = it; invalidate() }, label = { Text(Lang.t("API key")) },
+        placeholder = { if (profile.configured && base.trim() == profile.base) Text(Lang.t("Use saved key")) },
         visualTransformation = PasswordVisualTransformation(), singleLine = true, shape = uiShapeFor(14), enabled = !saving && !testing, modifier = Modifier.fillMaxWidth())
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Button(modifier = Modifier.weight(1f).height(48.dp), shape = uiShapeFor(14), enabled = !saving && !testing && base.isNotBlank() &&
@@ -147,24 +145,24 @@ private fun CustomProviderFields(profile: CustomAiProfile, saving: Boolean, save
                     selected = profile.models.filter { it in models }.ifEmpty { listOf(models.first()) }
                     picker = true
                 } catch (cancel: CancellationException) { throw cancel }
-                catch (e: Exception) { error = e.message ?: "Could not list models." }
+                catch (e: Exception) { error = e.message ?: Lang.t("Could not list models.") }
                 finally { testing = false }
             }
-        }) { Text(if (testing) "Testing…" else "Test connection", fontWeight = FontWeight.SemiBold) }
-        if (token.isNotBlank()) OutlinedButton(modifier = Modifier.height(48.dp), shape = uiShapeFor(14), enabled = !saving, onClick = { picker = true }) { Text("Select models") }
+        }) { Text(if (testing) Lang.t("Testing…") else Lang.t("Test connection"), fontWeight = FontWeight.SemiBold) }
+        if (token.isNotBlank()) OutlinedButton(modifier = Modifier.height(48.dp), shape = uiShapeFor(14), enabled = !saving, onClick = { picker = true }) { Text(Lang.t("Select models")) }
     }
-    error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-    if (profile.configured) TextButton(enabled = !saving, onClick = { save(JSONObject().put("remove", true)) }) { Text("Remove saved provider", color = MaterialTheme.colorScheme.error) }
+    error?.let { Text(Lang.t(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+    if (profile.configured) TextButton(enabled = !saving, onClick = { save(JSONObject().put("remove", true)) }) { Text(Lang.t("Remove saved provider"), color = MaterialTheme.colorScheme.error) }
     }
     }
     if (picker) {
         var filter by remember { mutableStateOf("") }
         val visible = remember(models, filter) { models.filter { it.contains(filter, ignoreCase = true) } }
-        AlertDialog(tonalElevation = 0.dp, onDismissRequest = { picker = false }, containerColor = dialogBg(), shape = uiShapeFor(24), title = { Text("Available models") },
+        AlertDialog(tonalElevation = 0.dp, onDismissRequest = { picker = false }, containerColor = dialogBg(), shape = uiShapeFor(24), title = { Text(Lang.t("Available models")) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Selected models are tried in order until one supports the request.")
-                    OutlinedTextField(filter, { filter = it }, label = { Text("Search models") }, singleLine = true)
+                    Text(Lang.t("Selected models are tried in order until one supports the request."))
+                    OutlinedTextField(filter, { filter = it }, label = { Text(Lang.t("Search models")) }, singleLine = true)
                     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp)) {
                         items(visible, key = { it }) { id ->
                             val checked = id in selected
@@ -183,8 +181,8 @@ private fun CustomProviderFields(profile: CustomAiProfile, saving: Boolean, save
                 Button(enabled = selected.isNotEmpty(), onClick = {
                     save(JSONObject().put("mode", "custom").put("token", token).put("models", JSONArray(selected)))
                     picker = false
-                }) { Text("Add selected (" + selected.size + ")") }
+                }) { Text(Lang.t("Add selected (") + selected.size + ")") }
             },
-            dismissButton = { TextButton(onClick = { picker = false }) { Text("Cancel") } })
+            dismissButton = { TextButton(onClick = { picker = false }) { Text(Lang.t("Cancel")) } })
     }
 }

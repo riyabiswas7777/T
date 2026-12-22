@@ -278,7 +278,7 @@ object MediaTools {
                     val outIdx = encoder!!.dequeueOutputBuffer(info, 10000)
                     if (outIdx == MediaCodec.INFO_TRY_AGAIN_LATER) { if (!endOfStream) break }
                     else if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-                        if (muxerStarted) throw RuntimeException("format changed twice")
+                        if (muxerStarted) throw RuntimeException(Lang.t("format changed twice"))
                         trackIndex = muxer!!.addTrack(encoder!!.outputFormat)
                         muxer!!.start(); muxerStarted = true
                     } else if (outIdx >= 0) {

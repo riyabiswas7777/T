@@ -236,7 +236,7 @@ object PinnedStore {
             else -> "\uD83D\uDCCE ${p.mediaType}"
         }
         return when {
-            t.isNotBlank() && p.mediaType != null && p.mediaType != "sticker" && p.mediaType != "audio" -> "$mediaPrefix · $t"
+            t.isNotBlank() && p.mediaType != null && p.mediaType != "sticker" && p.mediaType != "audio" -> Lang.f("%s · %s", mediaPrefix, t)
             t.isNotBlank() -> t
             mediaPrefix.isNotBlank() -> mediaPrefix
             else -> "Message"
