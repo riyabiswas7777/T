@@ -2508,8 +2508,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     }
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(googlePickLimit)) { uris: List<Uri> -> stagePicked(uris) }
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(googlePickLimit)) { uris: List<Uri> -> stagePicked(uris, forceVideo = true) }
-    // Folder se unlimited photo/video (OpenMultipleDocuments, koi cap nahi).
-    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris: List<Uri> -> stagePicked(uris) }
+    val customStickerPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri != null) {
+            scope.launch {
+                val added = StickerStore.addCustomFromUri(ctx, uri.toString())
+                notify(if (added != null) Lang.t("Sticker saved") else Lang.t("Could not convert image to sticker"))
+            }
+        }
+    }
     fun loadWallpaper() {
         // Decode on IO: this used to decode a 1440px JPEG on the MAIN
         // thread inside LaunchedEffect at first composition — a tens-of-ms
@@ -3981,7 +3987,59 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         onAttach = { picker.launch("*/*") },
                         onPickChatPhoto = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                         onPickChatVideo = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
-                        onPickChatFolder = { folderPicker.launch(arrayOf("image/*", "video/*")) },
+                        onAddCustomSticker = { customStickerPicker.launch("image/*") },
+                        onSendStickerWebP = { bytes, isAnim, quotedId ->
+                            val sjid = slotChat
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) { ensureActiveGateway(ctx.applicationContext) }
+                                    val b64 = withContext(Dispatchers.Default) { Base64.encodeToString(bytes, Base64.NO_WRAP) }
+                                    val cid = GatewayClient.newClientMsgId()
+                                    val sentId = GatewayClient.sendSticker(sjid, b64, clientMsgId = cid, quotedId = quotedId, isAnimated = isAnim)
+                                    if (sentId != null) {
+                                        withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                val f = StatusMediaCache.fileFor(ctx, "$sentId.webp")
+                                                val tmp = File(StatusMediaCache.dir(ctx), f.name + ".tmp")
+                                                tmp.writeBytes(bytes)
+                                                tmp.renameTo(f)
+                                            }
+                                        }
+                                    }
+                                    runCatching { messages = GatewayClient.getMessages() }
+                                } catch (e: Exception) {
+                                    notify(Lang.t("send failed: ") + (e.message ?: "sticker error"))
+                                }
+                            }
+                        },
+                        onSendVoiceNote = { vn ->
+                            val vjid = slotChat
+                            scope.launch {
+                                val up = UploadingMedia(vjid, Uri.fromFile(vn.file), "audio")
+                                uploading.add(up)
+                                try {
+                                    withContext(Dispatchers.IO) { ensureActiveGateway(ctx.applicationContext) }
+                                    val stream = withContext(Dispatchers.IO) { java.io.FileInputStream(vn.file) }
+                                    GatewayClient.sendMediaStream(
+                                        jid = vjid,
+                                        input = stream,
+                                        type = "ptt",
+                                        filename = "voice_${System.currentTimeMillis()}.${vn.mimeExt}",
+                                        caption = "",
+                                        ptt = true,
+                                        seconds = vn.durationSec,
+                                        waveformB64 = vn.waveformB64,
+                                    )
+                                    runCatching { messages = GatewayClient.getMessages() }
+                                    notify(Lang.t("sent"))
+                                } catch (e: Exception) {
+                                    notify(Lang.t("send failed: ") + (e.message ?: "voice error"))
+                                } finally {
+                                    uploading.remove(up)
+                                    withContext(Dispatchers.IO) { runCatching { vn.file.delete() } }
+                                }
+                            }
+                        },
                         onCamera = { openCamera() },
                         onReplySend = { text, qid, qtext ->
                             val ts = System.currentTimeMillis()
@@ -6280,7 +6338,9 @@ private fun ChatDetail(
     onAttach: () -> Unit,
     onPickChatPhoto: () -> Unit,
     onPickChatVideo: () -> Unit,
-    onPickChatFolder: () -> Unit = {},
+    onAddCustomSticker: () -> Unit = {},
+    onSendStickerWebP: (ByteArray, Boolean, String?) -> Unit = { _, _, _ -> },
+    onSendVoiceNote: (RecordedVoiceNote) -> Unit = {},
     onCamera: () -> Unit,
     onReplySend: (String, String, String) -> Unit,
     onEditMsg: (GatewayClient.Msg, String) -> Unit,
@@ -6355,6 +6415,43 @@ private fun ChatDetail(
     // Text Animation: bridge between the composer field and the send button (burst target + trigger).
     val textAnimBus = remember { TextAnimBus() }
     var attachMenu by remember { mutableStateOf(false) }
+    var stickerPickerOpen by remember(chat) { mutableStateOf(false) }
+    val voiceRecorder = remember(chat) { ChatVoiceRecorder(ctx) }
+    var recordingAudio by remember(chat) { mutableStateOf(false) }
+    var recElapsedMs by remember(chat) { mutableStateOf(0L) }
+    val recLevels = remember { mutableStateListOf<Float>() }
+    var pendingVoiceAfterPerm by remember(chat) { mutableStateOf(false) }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val chatFocusManager = LocalFocusManager.current
+    val recordAudioPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted && pendingVoiceAfterPerm) {
+            pendingVoiceAfterPerm = false
+            stickerPickerOpen = false
+            keyboardController?.hide()
+            chatFocusManager.clearFocus()
+            if (voiceRecorder.start()) recordingAudio = true
+            else AyxToast.show(ctx, Lang.t("Could not start microphone"), Toast.LENGTH_SHORT)
+        } else {
+            pendingVoiceAfterPerm = false
+            if (!granted) AyxToast.show(ctx, Lang.t("Microphone permission needed"), Toast.LENGTH_SHORT)
+        }
+    }
+    LaunchedEffect(recordingAudio) {
+        if (!recordingAudio) return@LaunchedEffect
+        recLevels.clear()
+        while (recordingAudio) {
+            recElapsedMs = voiceRecorder.elapsedMs()
+            recLevels.add(voiceRecorder.sampleLevel())
+            if (recLevels.size > 28) recLevels.removeAt(0)
+            delay(60L)
+        }
+    }
+    DisposableEffect(chat) {
+        onDispose {
+            recordingAudio = false
+            voiceRecorder.cancel()
+        }
+    }
     var replyTo by remember { mutableStateOf<GatewayClient.Msg?>(null) }
     var reactMsg by remember { mutableStateOf<GatewayClient.Msg?>(null) }
     // iOS-style selection: window bounds of the long-pressed bubble, captured
@@ -6409,10 +6506,23 @@ private fun ChatDetail(
         onDeleteMsg(m, everyone)
     }
     reactMsg?.let { rm ->
+        val favSt = remember(rm.mediaName, StickerStore.version.intValue) {
+            rm.mediaType == "sticker" && StickerStore.isMessageFavorited(ctx, rm.mediaName)
+        }
         MessageActionSheet(
             m = rm,
             anchor = reactAnchor,
             isPinned = PinnedStore.isMessagePinned(chat, rm),
+            isFavSticker = favSt,
+            onToggleFavSticker = if (rm.mediaType == "sticker" && !rm.deleted && rm.mediaName != null) {
+                {
+                    transScope.launch {
+                        val added = StickerStore.toggleFavoriteFromChat(ctx, rm)
+                        AyxToast.show(ctx, if (added) Lang.t("Added to favorite stickers") else Lang.t("Removed from favorites"), Toast.LENGTH_SHORT)
+                    }
+                    reactMsg = null
+                }
+            } else null,
             previewCache = previewCache,
             onDismiss = { reactMsg = null },
             onReact = { e -> onReact(rm, e); reactMsg = null },
@@ -6966,21 +7076,32 @@ private fun ChatDetail(
             // S4: uploading media (video/photo) — WhatsApp-style progress bubble.
             items(uploading, key = { it.ts }, contentType = { "uploading" }) { up ->
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                    // Uploading bubble: thumbnail + circular progress overlay.
-                    Box(Modifier.width(200.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
-                        // Thumbnail (video: first frame via coil? use placeholder + icon for now)
-                        Box(Modifier.fillMaxWidth().height(140.dp).background(Color.Black.copy(alpha = 0.7f)), contentAlignment = Alignment.Center) {
-                            AyxIcon(
-                                if (up.type == "video") Icons.Filled.Videocam else Icons.Filled.Image,
-                                "uploading", tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(40.dp)
-                            )
+                    if (up.type == "audio") {
+                        Row(
+                            Modifier.clip(RoundedCornerShape(18.dp))
+                                .background(IOS_BLUE.copy(alpha = 0.85f))
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            AyxIcon(Icons.Filled.Mic, "voice", tint = Color.White, modifier = Modifier.size(18.dp))
+                            Text(Lang.t("Sending voice note…"), color = Color.White, style = MaterialTheme.typography.labelMedium)
                         }
-                        // Progress overlay.
-                        Box(Modifier.fillMaxWidth().height(140.dp).background(Color.Black.copy(alpha = 0.4f)), contentAlignment = Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                CircularProgressIndicator(color = Color.White, modifier = Modifier.size(36.dp), strokeWidth = 3.dp)
-                                Spacer(Modifier.height(8.dp))
-                                Text(Lang.t("Uploading…"), color = Color.White, style = MaterialTheme.typography.labelMedium)
+                    } else {
+                        Box(Modifier.width(200.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                            Box(Modifier.fillMaxWidth().height(140.dp).background(Color.Black.copy(alpha = 0.7f)), contentAlignment = Alignment.Center) {
+                                AyxIcon(
+                                    if (up.type == "video") Icons.Filled.Videocam else Icons.Filled.Image,
+                                    "uploading", tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(40.dp)
+                                )
+                            }
+                            Box(Modifier.fillMaxWidth().height(140.dp).background(Color.Black.copy(alpha = 0.4f)), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(36.dp), strokeWidth = 3.dp)
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(Lang.t("Uploading…"), color = Color.White, style = MaterialTheme.typography.labelMedium)
+                                }
                             }
                         }
                     }
@@ -7151,7 +7272,16 @@ private fun ChatDetail(
             }
         }
         // ===== Composer: ONE rounded floating card (Claude-style). The attachment preview lives INSIDE it and the box grows as you type =====
+        BackHandler(enabled = stickerPickerOpen || recordingAudio) {
+            if (recordingAudio) {
+                recordingAudio = false
+                voiceRecorder.cancel()
+            } else {
+                stickerPickerOpen = false
+            }
+        }
         val hasMedia = pendingMedia != null || pendingBatch.isNotEmpty()
+        val hasSendPayload = input.isNotBlank() || hasMedia
         val expanded = hasMedia || input.contains('\n') || input.length > 26
         val fieldFocus = remember { FocusRequester() }
         var fieldHadFocus by remember { mutableStateOf(false) }
@@ -7166,39 +7296,68 @@ private fun ChatDetail(
                 // open and the menu opens beside it in one clean step;
                 // BackHandler restores menu-first back (a non-focusable
                 // popup does not consume back by itself). Icon pinned to
-                // 48dp button / 24dp glyph like the send button, so icon
-                // -pack bitmaps cannot render it at a stray size.
+                // 44dp button / 22dp glyph so icon-pack bitmaps match cleanly.
                 BackHandler(enabled = attachMenu) { attachMenu = false }
-                // v338: + icon Liquid Glass ON par glass circle, same
-                // 48dp. Type box khud glass nahi hota.
-                IconButton(onClick = { attachMenu = true }, modifier = Modifier.size(48.dp).ayxLiquidGlassButton(CircleShape)) { AyxIcon(Icons.Filled.Add, "add", modifier = Modifier.size(24.dp)) }
+                IconButton(onClick = { attachMenu = true }, modifier = Modifier.size(44.dp).ayxLiquidGlassButton(CircleShape)) { AyxIcon(Icons.Filled.Add, "add", modifier = Modifier.size(22.dp)) }
                 DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }, properties = PopupProperties(focusable = false), shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = ayxMenuAlpha(0.94f)), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
                     DropdownMenuItem(text = { Text(Lang.t("Camera")) }, leadingIcon = { AyxIcon(Icons.Filled.PhotoCamera, null) }, onClick = { attachMenu = false; onCamera() })
                     DropdownMenuItem(text = { Text(Lang.t("Photos & Videos")) }, leadingIcon = { AyxIcon(Icons.Filled.Image, null) }, onClick = { attachMenu = false; onPickChatPhoto() })
                     DropdownMenuItem(text = { Text(Lang.t("Videos")) }, leadingIcon = { AyxIcon(Icons.Filled.VideoFile, null) }, onClick = { attachMenu = false; onPickChatVideo() })
-                    DropdownMenuItem(text = { Text(Lang.t("Folder (unlimited)")) }, leadingIcon = { AyxIcon(Icons.Filled.FolderOpen, null) }, onClick = { attachMenu = false; onPickChatFolder() })
                     DropdownMenuItem(text = { Text(Lang.t("Files")) }, leadingIcon = { AyxIcon(Icons.Filled.AttachFile, null) }, onClick = { attachMenu = false; onAttach() })
                 }
             }
         }
+        val stickerButton: @Composable () -> Unit = {
+            IconButton(
+                onClick = {
+                    val next = !stickerPickerOpen
+                    stickerPickerOpen = next
+                    if (next) {
+                        keyboardController?.hide()
+                        chatFocusManager.clearFocus()
+                    }
+                },
+                modifier = Modifier.size(44.dp).ayxLiquidGlassButton(CircleShape),
+            ) {
+                AyxIcon(
+                    Icons.Filled.EmojiEmotions,
+                    Lang.t("Stickers"),
+                    tint = if (stickerPickerOpen) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
         val sendButton: @Composable () -> Unit = {
             FilledIconButton(onClick = {
-                // Text Animation: fire the send-burst BEFORE the text is cleared below.
-                if (TextAnimSettings.enabled.value && (input.isNotBlank() || pendingMedia != null || pendingBatch.isNotEmpty())) textAnimBus.fireSend()
-                if (pendingBatch.isNotEmpty()) {
-                    onSendBatch(input.trim()); input = ""; replyTo = null   // whole batch + caption, one album
-                } else if (pendingMedia != null) {
-                    onSend(input.trim()); input = ""; replyTo = null   // caption is optional when an attachment is staged
-                } else if (input.isNotBlank()) {
-                    val rt = replyTo
-                    if (rt?.id != null) onReplySend(input.trim(), rt.id!!, rt.text) else onSend(input.trim())
-                    input = ""; replyTo = null
+                if (hasSendPayload) {
+                    // Text Animation: fire the send-burst BEFORE the text is cleared below.
+                    if (TextAnimSettings.enabled.value) textAnimBus.fireSend()
+                    if (pendingBatch.isNotEmpty()) {
+                        onSendBatch(input.trim()); input = ""; replyTo = null   // whole batch + caption, one album
+                    } else if (pendingMedia != null) {
+                        onSend(input.trim()); input = ""; replyTo = null   // caption is optional when an attachment is staged
+                    } else if (input.isNotBlank()) {
+                        val rt = replyTo
+                        if (rt?.id != null) onReplySend(input.trim(), rt.id!!, rt.text) else onSend(input.trim())
+                        input = ""; replyTo = null
+                    }
+                    // v269: sending while scrolled up smoothly returns to the
+                    // latest message so the sent bubble is visible.
+                    scrollChatToBottom()
+                } else {
+                    if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                        stickerPickerOpen = false
+                        keyboardController?.hide()
+                        chatFocusManager.clearFocus()
+                        if (voiceRecorder.start()) recordingAudio = true
+                        else AyxToast.show(ctx, Lang.t("Could not start microphone"), Toast.LENGTH_SHORT)
+                    } else {
+                        pendingVoiceAfterPerm = true
+                        recordAudioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
                 }
-                // v269: sending while scrolled up smoothly returns to the
-                // latest message so the sent bubble is visible.
-                scrollChatToBottom()
-            }, enabled = (input.isNotBlank() || pendingMedia != null || pendingBatch.isNotEmpty()) && canSend,
-                modifier = Modifier.size(48.dp).ayxLiquidGlassButton(CircleShape, MaterialTheme.colorScheme.primary)
+            }, enabled = canSend,
+                modifier = Modifier.size(46.dp).ayxLiquidGlassButton(CircleShape, MaterialTheme.colorScheme.primary)
                     .onGloballyPositioned { lc ->
                         textAnimBus.sendTargetWindow = lc.positionInWindow() + Offset(lc.size.width / 2f, lc.size.height / 2f)
                     },
@@ -7207,7 +7366,13 @@ private fun ChatDetail(
                     contentColor = Color.White,
                     disabledContainerColor = Color.Transparent,
                     disabledContentColor = Color.White.copy(alpha = 0.5f),
-                ) else IconButtonDefaults.filledIconButtonColors()) { AyxIcon(Icons.AutoMirrored.Filled.Send, "send") }
+                ) else IconButtonDefaults.filledIconButtonColors()) {
+                AyxIcon(
+                    if (hasSendPayload) Icons.AutoMirrored.Filled.Send else Icons.Filled.Mic,
+                    if (hasSendPayload) "send" else Lang.t("Record voice message"),
+                    modifier = Modifier.size(22.dp),
+                )
+            }
         }
         // Composer text size: default bodyLarge is 16sp - user asked for a bigger type box (+3sp).
         val composerTextStyle = MaterialTheme.typography.bodyLarge.copy(fontSize = 19.sp)
@@ -7220,7 +7385,10 @@ private fun ChatDetail(
                     modifier = mod,
                     maxLines = if (expanded) 8 else 4,
                     focusRequester = fieldFocus,
-                    onFocusChanged = { fieldHadFocus = it.isFocused },
+                    onFocusChanged = {
+                        fieldHadFocus = it.isFocused
+                        if (it.isFocused) stickerPickerOpen = false
+                    },
                     bus = textAnimBus,
                     textStyle = composerTextStyle,
                 )
@@ -7228,7 +7396,10 @@ private fun ChatDetail(
                 OutlinedTextField(input, { input = it }, placeholder = { Text(Lang.t("message"), style = composerTextStyle) }, textStyle = composerTextStyle, maxLines = if (expanded) 8 else 4,
                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent,
                         focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent),
-                    modifier = mod.focusRequester(fieldFocus).onFocusChanged { fieldHadFocus = it.isFocused })
+                    modifier = mod.focusRequester(fieldFocus).onFocusChanged {
+                        fieldHadFocus = it.isFocused
+                        if (it.isFocused) stickerPickerOpen = false
+                    })
             }
         }
         // Queued banner: makes it unmistakable that these messages are NOT
@@ -7334,15 +7505,85 @@ private fun ChatDetail(
                         .background(Color.Black.copy(alpha = 0.55f), CircleShape)) { AyxIcon(Icons.Filled.Close, "remove", tint = Color.White, modifier = Modifier.size(16.dp)) }
                 }
             }
-            if (expanded) {
-                // expanded (Claude-style): attachment on top → text → [+] ........ [send]
+            if (recordingAudio) {
+                val recSec = (recElapsedMs / 1000L).toInt().coerceAtLeast(0)
+                val pulseInf = rememberInfiniteTransition(label = "recPulse")
+                val dotAlpha by pulseInf.animateFloat(
+                    initialValue = 0.35f, targetValue = 1f,
+                    animationSpec = infiniteRepeatable(tween(520), RepeatMode.Reverse),
+                    label = "recDotAlpha",
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    IconButton(
+                        onClick = {
+                            recordingAudio = false
+                            voiceRecorder.cancel()
+                        },
+                        modifier = Modifier.size(44.dp).ayxLiquidGlassButton(CircleShape),
+                    ) {
+                        AyxIcon(Icons.Filled.DeleteOutline, Lang.t("Cancel"), tint = Color(0xFFFF5252), modifier = Modifier.size(22.dp))
+                    }
+                    Box(
+                        Modifier.size(9.dp).clip(CircleShape)
+                            .background(Color(0xFFFF3B30).copy(alpha = dotAlpha))
+                    )
+                    Text(
+                        "%d:%02d".format(recSec / 60, recSec % 60),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Row(
+                        Modifier.weight(1f).height(26.dp).padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        val bars = if (recLevels.isEmpty()) listOf(0.2f) else recLevels.takeLast(24)
+                        bars.forEach { lv ->
+                            Box(
+                                Modifier.weight(1f, fill = false)
+                                    .width(3.dp)
+                                    .height((6f + 20f * lv).dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
+                            )
+                        }
+                    }
+                    FilledIconButton(
+                        onClick = {
+                            recordingAudio = false
+                            transScope.launch {
+                                val vn = voiceRecorder.stop()
+                                if (vn == null) {
+                                    AyxToast.show(ctx, Lang.t("Recording too short"), Toast.LENGTH_SHORT)
+                                } else {
+                                    onSendVoiceNote(vn)
+                                    scrollChatToBottom()
+                                }
+                            }
+                        },
+                        modifier = Modifier.size(46.dp).ayxLiquidGlassButton(CircleShape, AYX_GREEN),
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else AYX_GREEN,
+                            contentColor = Color.White,
+                        ),
+                    ) {
+                        AyxIcon(Icons.AutoMirrored.Filled.Send, Lang.t("Send"), tint = Color.White, modifier = Modifier.size(22.dp))
+                    }
+                }
+            } else if (expanded) {
+                // expanded (Claude-style): attachment on top → text → [+] [sticker] ........ [send/mic]
                 textField(Modifier.fillMaxWidth())
-                Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     plusButton()
+                    stickerButton()
                     Spacer(Modifier.weight(1f))
                     if (pendingMedia?.second == "image" || pendingMedia?.second == "video") {
                         Row(
-                            Modifier.padding(end = 8.dp)
+                            Modifier.padding(end = 4.dp)
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(if (viewOnce) AYX_GREEN.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
                                 .border(1.dp, if (viewOnce) AYX_GREEN else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.22f), RoundedCornerShape(18.dp))
@@ -7368,10 +7609,29 @@ private fun ChatDetail(
                 }
             } else {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    plusButton(); textField(Modifier.weight(1f)); sendButton()
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    plusButton(); stickerButton(); textField(Modifier.weight(1f)); sendButton()
                 }
             }
+        }
+        AnimatedVisibility(
+            visible = stickerPickerOpen && !composerReadOnly && !recordingAudio,
+            enter = fadeIn(tween(150)) + expandVertically(tween(200)),
+            exit = fadeOut(tween(120)) + shrinkVertically(tween(180)),
+        ) {
+            StickerPickerDrawer(
+                chatMessages = rows,
+                onSendWebP = { bytes, isAnim, recTok ->
+                    val qId = replyTo?.id
+                    onSendStickerWebP(bytes, isAnim, qId)
+                    replyTo = null
+                    if (!recTok.isNullOrBlank()) StickerStore.recordRecent(ctx, recTok)
+                    scrollChatToBottom()
+                },
+                onAddCustom = onAddCustomSticker,
+                onClose = { stickerPickerOpen = false },
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+            )
         }
         } // end floating bottom composer Column
     }
@@ -7438,6 +7698,8 @@ private fun MessageActionSheet(
     m: GatewayClient.Msg,
     anchor: androidx.compose.ui.geometry.Rect? = null,
     isPinned: Boolean = false,
+    isFavSticker: Boolean = false,
+    onToggleFavSticker: (() -> Unit)? = null,
     previewCache: MutableMap<String, ImageBitmap?>? = null,
     onDismiss: () -> Unit,
     onReact: (String) -> Unit,
@@ -7461,11 +7723,18 @@ private fun MessageActionSheet(
         }
     }
     val copyPreview = (mediaName?.let { previewCache?.get(it) }) ?: remember(m.thumb) { decodeThumb(m.thumb) }
-    val showMedia = copyPreview != null && m.mediaType != null && m.mediaType != "audio" && !m.deleted
+    val stickerLocalFile = remember(mediaName) {
+        if (m.mediaType == "sticker" && mediaName != null) StatusMediaCache.fileFor(ctx, mediaName).takeIf { it.isFile && it.length() > 0L }
+        else null
+    }
+    val showMedia = (copyPreview != null || stickerLocalFile != null) && m.mediaType != null && m.mediaType != "audio" && !m.deleted
 
     val canEdit = m.fromMe && m.text.isNotBlank() && !m.deleted
     val canCopy = m.text.isNotBlank() && !m.deleted
     val actions = buildList {
+        if (onToggleFavSticker != null) {
+            add(IosMenuAction(if (isFavSticker) "Remove sticker" else "Save sticker", IosGlyph.SAVE, onClick = onToggleFavSticker))
+        }
         if (!m.deleted) add(IosMenuAction("Reply", IosGlyph.REPLY, onClick = onReply))
         if (!m.deleted) add(IosMenuAction(if (isPinned) "Unpin" else "Pin", if (isPinned) IosGlyph.UNPIN else IosGlyph.PIN, onClick = onPinToggle))
         if (!m.deleted) add(IosMenuAction("Forward", IosGlyph.FORWARD, onClick = onForward))
@@ -7498,14 +7767,14 @@ private fun MessageActionSheet(
             )
         },
         preview = { _ ->
-            Surface(color = spec.first, shape = spec.third, shadowElevation = 0.dp, modifier = Modifier.widthIn(max = 300.dp)) {
+            if (m.mediaType == "sticker" && !m.deleted && showMedia) {
+                Box(Modifier.size(164.dp), contentAlignment = Alignment.Center) {
+                    AnimatedStickerImage(file = stickerLocalFile, fallbackBitmap = copyPreview, modifier = Modifier.fillMaxSize())
+                }
+            } else Surface(color = spec.first, shape = spec.third, shadowElevation = 0.dp, modifier = Modifier.widthIn(max = 300.dp)) {
                 Column(Modifier.clip(spec.third)) {
                     if (showMedia) {
-                        if (m.mediaType == "sticker") {
-                            Image(copyPreview!!, "sticker", Modifier.size(160.dp).align(Alignment.CenterHorizontally), contentScale = ContentScale.Fit)
-                        } else {
-                            Image(copyPreview!!, "message media", Modifier.widthIn(min = 200.dp, max = 300.dp).heightIn(max = 260.dp), contentScale = ContentScale.Crop)
-                        }
+                        Image(copyPreview!!, "message media", Modifier.widthIn(min = 200.dp, max = 300.dp).heightIn(max = 260.dp), contentScale = ContentScale.Crop)
                     }
                     val preview = when {
                         m.deleted -> "This message was deleted"
@@ -8535,7 +8804,33 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
         }
     }
     val preview = fetchedPreview ?: thumbDecoded
-    val isStickerMsg = m.mediaType == "sticker"
+    val isStickerMsg = m.mediaType == "sticker" && !m.deleted
+    var stickerFile by remember(name, isStickerMsg) {
+        mutableStateOf(
+            if (isStickerMsg && name != null) StatusMediaCache.fileFor(ctx, name).takeIf { it.isFile && it.length() > 0L }
+            else null
+        )
+    }
+    LaunchedEffect(isStickerMsg, name) {
+        if (!isStickerMsg || name == null || stickerFile != null) return@LaunchedEffect
+        val f = StatusMediaCache.fileFor(ctx, name)
+        if (f.isFile && f.length() > 0L) {
+            stickerFile = f
+        } else {
+            val bytes = withContext(Dispatchers.IO) { GatewayClient.mediaBytes(name) }
+            if (bytes != null && bytes.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val tmp = File(StatusMediaCache.dir(ctx), f.name + ".tmp")
+                        tmp.writeBytes(bytes)
+                        tmp.renameTo(f)
+                    }
+                }
+                stickerFile = f
+            }
+        }
+    }
+    var showStickerDialog by remember(m.id, m.ts) { mutableStateOf(false) }
 
     var swipeX by remember(m.id) { mutableStateOf(0f) }
     Box(Modifier.fillMaxWidth()) {
@@ -8571,6 +8866,87 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
             Box(Modifier.clip(CircleShape).clickable { onAvatarClick(m.sender!!) }) { Avatar(m.sender!!, m.name.ifBlank { "?" }, dpCache, 30.dp) }
             Spacer(Modifier.width(6.dp))
         }
+        if (isStickerMsg) {
+            // WhatsApp / WhatsApp Web native sticker UI: NO colored or glass bubble card,
+            // transparent animated WebP + tiny floating time/tick pill, never opens image viewer.
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 260.dp)
+                    .combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { if (selMode) onToggleSelect(m) else showStickerDialog = true },
+                        onLongClick = { if (!selMode) onLongClick(m) },
+                    ),
+                horizontalAlignment = if (m.fromMe) Alignment.End else Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                if (!m.fromMe && m.chat.endsWith("@g.us") && !m.name.isNullOrBlank()) {
+                    Surface(color = bubbleColor.copy(alpha = 0.85f), shape = RoundedCornerShape(10.dp)) {
+                        Text(
+                            SetName.get(m.sender ?: "") ?: m.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = IOS_BLUE,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+                if (!m.quotedText.isNullOrBlank()) {
+                    Surface(color = bubbleColor.copy(alpha = 0.88f), shape = RoundedCornerShape(12.dp)) {
+                        Row(
+                            Modifier.clickable(enabled = !selMode) { onQuoteTap(m) }.padding(horizontal = 8.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.width(3.dp).height(24.dp).background(if (m.fromMe) Color.White.copy(alpha = 0.7f) else IOS_BLUE, uiShapeFor(2)))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                m.quotedText!!,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (m.fromMe) Color.White.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Box(Modifier.size(164.dp), contentAlignment = Alignment.Center) {
+                    if (stickerFile != null || preview != null) {
+                        AnimatedStickerImage(
+                            file = stickerFile,
+                            fallbackBitmap = preview,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Box(
+                            Modifier.size(92.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AyxIcon(Icons.Filled.EmojiEmotions, Lang.t("Sticker"), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(40.dp))
+                        }
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (!m.reaction.isNullOrBlank()) {
+                        Surface(shape = CircleShape, color = Color.Black.copy(alpha = 0.45f)) {
+                            Text(m.reaction ?: "", modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp))
+                        }
+                    }
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.42f),
+                        shape = RoundedCornerShape(10.dp),
+                    ) {
+                        BubbleTimeTicks(
+                            m.copy(fromMe = m.fromMe),
+                            Color.White,
+                            Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
+        } else {
         val useGlass = GlassBubblesStore.isActiveFor(m.fromMe)
         val bubbleMod = Modifier
             .widthIn(max = 290.dp)
@@ -8630,23 +9006,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                     Text(SetName.get(m.sender ?: "") ?: m.name, style = MaterialTheme.typography.labelMedium, color = IOS_BLUE,
                         modifier = Modifier.padding(horizontal = 8.dp))
                 }
-                if (isStickerMsg && preview != null) {
-                    // Incoming sticker (WebP) — rendered as a STATIC IMAGE,
-                    // Fit (never Crop: stickers have transparency + padding).
-                    Box(Modifier.clip(uiShapeFor(14)).clickable { onMedia(m) }, contentAlignment = Alignment.Center) {
-                        Image(preview, "sticker", Modifier.size(180.dp), contentScale = ContentScale.Fit)
-                    }
-                } else if (isStickerMsg) {
-                    // Sticker bytes could not be decoded — placeholder, never
-                    // a blank bubble and never a crash.
-                    Box(Modifier.size(150.dp).clip(uiShapeFor(14)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
-                        contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            AyxIcon(Icons.Filled.EmojiEmotions, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(44.dp))
-                            Text(Lang.t("Sticker"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                } else if (hasMedia && preview != null) {
+                if (hasMedia && preview != null) {
                     var imgShown by remember(name) { mutableStateOf(false) }
                     LaunchedEffect(name) { imgShown = true }
                     val imgAlpha by animateFloatAsState(if (imgShown) 1f else 0f, tween(150), label = "ayxMediaIn")
@@ -9061,6 +9421,55 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                 }
             }
         }
+        }
+    }
+    if (showStickerDialog) {
+        val isFav = remember(name, StickerStore.version.intValue) {
+            StickerStore.isMessageFavorited(ctx, name)
+        }
+        Dialog(onDismissRequest = { showStickerDialog = false }) {
+            StyledSurface(
+                shape = uiShapeFor(24),
+                color = dialogBg(),
+                tonalElevation = 0.dp,
+                shadowElevation = 0.dp,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(Modifier.size(144.dp), contentAlignment = Alignment.Center) {
+                        AnimatedStickerImage(file = stickerFile, fallbackBitmap = preview, modifier = Modifier.fillMaxSize())
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (name != null) {
+                            Button(
+                                onClick = {
+                                    scope.launch {
+                                        val added = StickerStore.toggleFavoriteFromChat(ctx, m)
+                                        AyxToast.show(ctx, if (added) Lang.t("Added to favorite stickers") else Lang.t("Removed from favorites"), Toast.LENGTH_SHORT)
+                                    }
+                                    showStickerDialog = false
+                                },
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = if (isFav) MaterialTheme.colorScheme.surfaceVariant else AYX_GREEN),
+                            ) {
+                                Text(Lang.t(if (isFav) "Remove sticker" else "Save sticker"), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = { showStickerDialog = false; onReply(m) },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text(Lang.t("Reply"), maxLines = 1)
+                        }
+                    }
+                    TextButton(onClick = { showStickerDialog = false }) { Text(Lang.t("Close")) }
+                }
+            }
+        }
     }
     }
 }
@@ -9321,7 +9730,7 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
         SettingsSearchEntry("appearance", "Community tab", "Appearance · Navigation bar me alag Community tab", "community tab navigation bar communities", Icons.Filled.Groups, CAT_APPEARANCE, highlight = "Community tab"),
         SettingsSearchEntry("appearance", "Navigation bar", "Appearance · Group, Community, Status, Settings tabs", "navigation bar navi tabs group community", Icons.Filled.Group, CAT_APPEARANCE, highlight = "Group tab"),
         SettingsSearchEntry("ai", "Human-like presence", "AI Assistant · Read, online + type, reply, offline", "human presence typing online ai reply", Icons.Filled.Bolt, Color(0xFF4DD0C4), highlight = "Human-like presence"),
-        SettingsSearchEntry("language", "Language", "App language, left right button", "language bhasha russian indonesian polish hindi arabic spanish", Icons.Filled.Language, Color(0xFF4DD07A)),
+        SettingsSearchEntry("language", "Language", "App language and live preview", "language bhasha russian indonesian polish hindi arabic spanish preview", Icons.Filled.Language, Color(0xFF4DD07A)),
         SettingsSearchEntry("appearance", "Appearance", "Theme, palette, font, long press, motion blur and swipe", "theme palette font colour color dark long press ios selection menu motion blur scroll swipe actions", Icons.Filled.Palette, CAT_APPEARANCE),
         SettingsSearchEntry("styleblur", "Style Blur", "Header, navigation and rounded box blur", "blur header navigation rounded box frost", Icons.Filled.BlurOn, CAT_APPEARANCE),
         SettingsSearchEntry("bluranim", "Blur Animation", "Blur motion settings", "blur animation motion", Icons.Filled.Animation, CAT_APPEARANCE),
@@ -9467,121 +9876,237 @@ private fun SettingsHomeRow(icon: androidx.compose.ui.graphics.vector.ImageVecto
 }
 
 /**
- * Language page (Raju order 2026-12-22 raat): Settings home me
- * Appearance ke theek niche sirf "Language" row hai, selector
- * bahar nahi dikhta — tap karne par ye page khulta hai, andar
- * left/right button wala selector. Preview nahi, sirf language.
+ * Language page (v8.74): live app Preview at the top + modern vertical
+ * searchable Language list below (no horizontal slider or carousel).
  */
 @Composable
 private fun LanguageSettingsPage() {
-    SettingsGroup(Lang.t("language")) {
-        LanguageSelectorRow()
+    val currentCode = Lang.code.value
+    val englishNames = remember {
+        mapOf(
+            "en" to "English", "ru" to "Russian", "es" to "Spanish", "id" to "Indonesian",
+            "ar" to "Arabic", "pl" to "Polish", "de" to "German", "fa" to "Persian",
+            "pt" to "Portuguese", "hi" to "Hindi", "ur" to "Urdu", "bn" to "Bengali",
+            "tr" to "Turkish", "fr" to "French", "it" to "Italian", "zh" to "Chinese",
+            "ro" to "Romanian", "nl" to "Dutch",
+        )
     }
-}
-
-/**
- * Language selector: left/right gol button se bhasha badalti
- * hai, beech wale pill me current bhasha apne naam me slide hoke
- * aati hai, pill par swipe bhi chalta hai, niche dots position
- * dikhate hain. Glass mode me button + pill real liquid glass.
- * Bhasha badalte hi poori app usi bhasha me (Lang.code state hai).
- */
-@Composable
-private fun LanguageSelectorRow() {
-    val langs = Lang.languages
-    val idx = langs.indexOfFirst { it.first == Lang.code.value }.coerceAtLeast(0)
-    var dir by remember { mutableIntStateOf(1) }
-    fun step(d: Int) {
-        dir = d
-        Lang.set(langs[(idx + d + langs.size) % langs.size].first)
-    }
+    var query by remember { mutableStateOf("") }
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val liquid = AyxNaviSettings.liquidGlass.value
-    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconChip(Icons.Filled.Language, Color(0xFF4DD07A))
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(Lang.t("language"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
-                Text("${idx + 1} / ${langs.size}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+    val filtered = remember(query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) Lang.languages
+        else Lang.languages.filter { (code, nativeName) ->
+            nativeName.lowercase().contains(q) ||
+                (englishNames[code]?.lowercase()?.contains(q) == true) ||
+                code.lowercase().contains(q)
         }
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            // Left button — pichli bhasha
-            IconButton(
-                onClick = { step(-1) },
-                modifier = Modifier.size(48.dp)
-                    .clip(CircleShape)
-                    .background(if (liquid) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                    .ayxLiquidGlassButton(CircleShape),
-            ) {
-                AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, Lang.t("language"), modifier = Modifier.size(28.dp))
-            }
-            // Beech wala pill — current bhasha, swipe se bhi badle
-            var dragX by remember { mutableFloatStateOf(0f) }
-            Box(
-                Modifier.weight(1f).height(48.dp)
-                    .clip(RoundedCornerShape(24.dp))
-                    .background(if (liquid) Color.Transparent else MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
-                    .ayxLiquidGlassButton(RoundedCornerShape(24.dp), MaterialTheme.colorScheme.primary)
-                    .then(
-                        if (liquid) Modifier
-                        else Modifier.border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), RoundedCornerShape(24.dp))
-                    )
-                    .pointerInput(idx) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { dragX = 0f },
-                            onHorizontalDrag = { _, amount -> dragX += amount },
-                            onDragEnd = {
-                                if (dragX <= -40f) step(1) else if (dragX >= 40f) step(-1)
-                                dragX = 0f
-                            },
+    }
+
+    // ---- Live Preview Card ----
+    SettingsGroup(Lang.t("Preview")) {
+        val previewShape = RoundedCornerShape(22.dp)
+        Column(
+            Modifier.fillMaxWidth()
+                .padding(vertical = 8.dp)
+                .clip(previewShape)
+                .then(
+                    if (liquid) Modifier.ayxGlass(previewShape, headerGate = false, cornerDp = 22.dp)
+                    else Modifier
+                        .background(if (dark) Color(0xFF101318) else MaterialTheme.colorScheme.surfaceContainerLowest)
+                        .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), previewShape)
+                )
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // Mini Floating Header
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    Modifier.size(28.dp).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AyxIcon(Icons.Filled.Language, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                }
+                Box(
+                    Modifier.weight(1f).height(30.dp).clip(RoundedCornerShape(15.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f))
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(APP_NAME, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Text(
+                            Lang.languages.firstOrNull { it.first == currentCode }?.second ?: "English",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
                         )
-                    },
-                contentAlignment = Alignment.Center,
+                    }
+                }
+                Box(
+                    Modifier.size(28.dp).clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AyxIcon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                }
+            }
+            // Mini Sample Chat Preview
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f),
             ) {
-                AnimatedContent(
-                    targetState = idx,
-                    transitionSpec = {
-                        (slideInHorizontally(tween(220)) { w -> dir * w / 2 } + fadeIn(tween(220))) togetherWith
-                            (slideOutHorizontally(tween(220)) { w -> -dir * w / 2 } + fadeOut(tween(160)))
-                    },
-                    label = "langName",
-                ) { i ->
+                Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Box(
+                            Modifier.size(28.dp).clip(CircleShape).background(AYX_GREEN.copy(alpha = 0.22f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("A", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = AYX_GREEN)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("AyX", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            Text(Lang.t("online"), style = MaterialTheme.typography.labelSmall, color = AYX_GREEN)
+                        }
+                        Text(Lang.t("typing…"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf("General", "Appearance", "Notifications").forEach { itemKey ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text(
+                                    Lang.t(itemKey),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.75f))
+                                .padding(horizontal = 12.dp, vertical = 7.dp),
+                        ) {
+                            Text(Lang.t("message"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Box(
+                            Modifier.size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AyxIcon(Icons.AutoMirrored.Filled.Send, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                        }
+                    }
+                }
+            }
+            // Mini Bottom Navigation Preview
+            Row(
+                Modifier.fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f))
+                    .padding(vertical = 6.dp, horizontal = 8.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                listOf("home", "status", "settings").forEachIndexed { i, navKey ->
                     Text(
-                        langs[i].second,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                        Lang.t(navKey),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (i == 2) FontWeight.Bold else FontWeight.Medium,
+                        color = if (i == 2) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
-            // Right button — agli bhasha
-            IconButton(
-                onClick = { step(1) },
-                modifier = Modifier.size(48.dp)
-                    .clip(CircleShape)
-                    .background(if (liquid) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                    .ayxLiquidGlassButton(CircleShape),
-            ) {
-                AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, Lang.t("language"), modifier = Modifier.size(28.dp))
-            }
         }
-        // Dots — kaunsi bhasha par hain
-        Spacer(Modifier.height(10.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-            langs.forEachIndexed { i, _ ->
-                val w by animateDpAsState(if (i == idx) 16.dp else 5.dp, tween(220), label = "langDot")
+    }
+
+    // ---- Vertical Language List ----
+    SettingsGroup(Lang.t("language")) {
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            placeholder = { Text(Lang.t("Search")) },
+            leadingIcon = { AyxIcon(Icons.Filled.Search, null, modifier = Modifier.size(18.dp)) },
+            trailingIcon = {
+                if (query.isNotEmpty()) {
+                    IconButton(onClick = { query = "" }) {
+                        AyxIcon(Icons.Filled.Close, null, modifier = Modifier.size(16.dp))
+                    }
+                }
+            },
+            singleLine = true,
+            shape = uiShapeFor(18),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Color.Transparent,
+                unfocusedBorderColor = Color.Transparent,
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+            ),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+        )
+        filtered.forEachIndexed { idx, (code, nativeName) ->
+            val selected = code == currentCode
+            val eng = englishNames[code] ?: code.uppercase()
+            val rowSrc = remember(code) { MutableInteractionSource() }
+            if (idx > 0) UiDivider()
+            Row(
+                Modifier.fillMaxWidth()
+                    .clip(uiShapeFor(14))
+                    .ayxPress(rowSrc, 0.985f)
+                    .background(
+                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                        else Color.Transparent
+                    )
+                    .clickable(interactionSource = rowSrc, indication = androidx.compose.foundation.LocalIndication.current) {
+                        Lang.set(code)
+                    }
+                    .padding(horizontal = 10.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Box(
-                    Modifier.padding(horizontal = 2.dp).height(5.dp).width(w)
-                        .clip(RoundedCornerShape(3.dp))
+                    Modifier.size(36.dp).clip(RoundedCornerShape(11.dp))
                         .background(
-                            if (i == idx) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                            if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.20f)
+                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        code.uppercase(),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        nativeName,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (eng != nativeName) {
+                        Text(
+                            eng,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                )
+                    }
+                }
+                if (selected) {
+                    AyxIcon(Icons.Filled.CheckCircle, "selected", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
+                } else {
+                    AyxIcon(Icons.Filled.RadioButtonUnchecked, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f), modifier = Modifier.size(22.dp))
+                }
             }
         }
     }
@@ -16835,23 +17360,71 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
             // the music-open blur no longer wraps the WHOLE editor —
             // it now lives on the MEDIA layer only (below), so the
             // header bar + bottom sheet stay sharp and clean.
+            val editorBackdrop = rememberAyxChromeBackdropState()
+            val decodedImageState by produceState<Pair<Boolean, ImageBitmap?>>(false to null, mediaUri, mediaType, editedBytes) {
+                value = if (mediaUri != null && mediaType == "image") {
+                    withContext(Dispatchers.IO) {
+                        val eb = editedBytes
+                        val img = if (eb != null) {
+                            MediaTools.decodeDisplayBitmap(eb, 2048)?.asImageBitmap()
+                        } else {
+                            MediaTools.decodeDisplayBitmap(ctx, mediaUri!!, 2048)?.asImageBitmap()
+                        }
+                        true to img
+                    }
+                } else {
+                    false to null
+                }
+            }
+            val videoBackdropBmp by produceState<ImageBitmap?>(null, mediaUri, mediaType) {
+                value = if (mediaUri != null && mediaType == "video") {
+                    withContext(Dispatchers.IO) {
+                        val mmr = android.media.MediaMetadataRetriever()
+                        try {
+                            mmr.setDataSource(ctx, mediaUri)
+                            mmr.getFrameAtTime(0)?.let { raw ->
+                                val s = 360f / maxOf(raw.width, raw.height).coerceAtLeast(1)
+                                val bm = if (s < 1f) Bitmap.createScaledBitmap(raw, (raw.width * s).toInt().coerceAtLeast(1), (raw.height * s).toInt().coerceAtLeast(1), true) else raw
+                                bm.asImageBitmap()
+                            }
+                        } catch (_: Throwable) { null } finally { runCatching { mmr.release() } }
+                    }
+                } else null
+            }
+            CompositionLocalProvider(LocalAyxChromeBackdrop provides editorBackdrop) {
             Box(Modifier.fillMaxSize()) {
                 val statusTop = WindowInsets.statusBars.union(WindowInsets.displayCutout).asPaddingValues().calculateTopPadding()
                 val floatingHdr = AyxHeaderSettings.floating.value
                 val headerClearPad = statusTop + if (floatingHdr) 66.dp else 60.dp
-                // NOTE: the IME inset is deliberately NOT read in this scope
-                // any more. It was read here — at the top of the editor's
-                // whole content tree (media + header + sheet + lyrics +
-                // trimmer) — only to tint the caption field, so EVERY frame
-                // of the keyboard's open/close animation invalidated and
-                // recomposed the entire editor: the visible "keyboard /
-                // panel opens late and lags" the user reported (the same
-                // storm also ran under the auto-focusing music sheet).
-                // The tint now reads the inset inside its own leaf scope
-                // (CaptionFieldTint below); the sheet's rise stays
-                // imePadding, a layout-phase read that never recomposed.
+                // Backdrop layer for real Liquid Glass on top X, header pills, Add a caption..., and Send button.
+                // Videos record the extracted cover frame here while ExoVideoPlayer renders above untouched.
+                val editorGlassActive = AyxNaviSettings.liquidGlass.value || ChatStyle.roundedBoxBlurDp.value > 0
+                Box(
+                    Modifier.fillMaxSize().ayxEdgeBlurs(
+                        topStripHeight = 0.dp,
+                        topEnabled = false,
+                        topMaxRadius = 0.dp,
+                        backdropState = editorBackdrop,
+                        backdropCaptureEnabled = editorGlassActive,
+                        backdropBackground = Color.Black,
+                    ).safeBlur(editorBlur),
+                ) {
+                    val bgBmp = if (mediaType == "image") decodedImageState.second else videoBackdropBmp
+                    if (bgBmp != null) {
+                        Image(bgBmp, null, Modifier.fillMaxSize().alpha(0.32f), contentScale = ContentScale.Crop)
+                    }
+                    if (mediaType == "image" && decodedImageState.second != null) {
+                        Box(Modifier.fillMaxSize().padding(top = headerClearPad, bottom = 76.dp), contentAlignment = Alignment.Center) {
+                            Image(decodedImageState.second!!, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                        }
+                    } else if (mediaType == "video" && videoBackdropBmp != null) {
+                        Box(Modifier.fillMaxSize().padding(top = headerClearPad, bottom = 76.dp), contentAlignment = Alignment.Center) {
+                            Image(videoBackdropBmp!!, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                        }
+                    }
+                }
                 // ---- Media layer: framed cleanly below the top header + cutout bar so screenshots never bleed behind notification icons or New Story ----
-                Box(Modifier.fillMaxSize().padding(top = headerClearPad, bottom = 76.dp).background(Color.Black).safeBlur(editorBlur).clickable(
+                Box(Modifier.fillMaxSize().padding(top = headerClearPad, bottom = 76.dp).safeBlur(editorBlur).clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
                 ) { focusManager.clearFocus() }, contentAlignment = Alignment.Center) {
@@ -16868,19 +17441,8 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                             }
                         }
                         else if (mediaType == "image") {
-                            val decodedState by produceState<Pair<Boolean, ImageBitmap?>>(false to null, curUri, editedBytes) {
-                                value = withContext(Dispatchers.IO) {
-                                    val eb = editedBytes
-                                    val img = if (eb != null) {
-                                        MediaTools.decodeDisplayBitmap(eb, 2048)?.asImageBitmap()
-                                    } else {
-                                        MediaTools.decodeDisplayBitmap(ctx, curUri, 2048)?.asImageBitmap()
-                                    }
-                                    true to img
-                                }
-                            }
-                            val decodeDone = decodedState.first
-                            val bmp = decodedState.second
+                            val decodeDone = decodedImageState.first
+                            val bmp = decodedImageState.second
                             LaunchedEffect(bmp) {
                                 if (bmp != null) {
                                     mediaRendered = true   // v161: gates the backdrop captures
@@ -16894,17 +17456,8 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                     }
                                 }
                             }
-                            if (bmp != null) Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-                            else if (!decodeDone) CircularProgressIndicator(color = Color.White)
-                            else Text(Lang.t("Preview unavailable"), color = Color.White)
-                            // Compact dark-glass X cleanly below the header bar (top-end) so it never collides with screenshot content.
-                            AyxDarkGlassCircle(
-                                onClick = { mediaUri = null; editedBytes = null },
-                                size = 34.dp,
-                                modifier = Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 12.dp),
-                            ) {
-                                AyxIcon(Icons.Filled.Close, "remove photo", tint = Color.White, modifier = Modifier.size(18.dp))
-                            }
+                            if (bmp == null && !decodeDone) CircularProgressIndicator(color = Color.White)
+                            else if (bmp == null) Text(Lang.t("Preview unavailable"), color = Color.White)
                             if (editedBytes != null) Text(Lang.t("Edited ✓"), color = Color.White, style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier.align(Alignment.TopStart).padding(top = 12.dp, start = 12.dp).background(Color.Black.copy(alpha = 0.65f), uiShapeFor(8)).padding(horizontal = 8.dp, vertical = 4.dp))
                             // L: Crop moved to the header (icon); "Edit image with AI" removed for now.
@@ -16993,14 +17546,6 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                 }
                             }
                             // L: Trim moved to the header (icon).
-                            // LEFT-side X: remove the video (below the overlaid top bar).
-                            AyxDarkGlassCircle(
-                                onClick = { runCatching { exoPlayer?.stop() }; videoPlaying = false; mediaUri = null; videoDuration = 0L; vTrimStart = 0L; vTrimEnd = 0L; videoPos = 0L; videoTrimOpen = false },
-                                size = 34.dp,
-                                modifier = Modifier.align(Alignment.TopEnd).padding(top = 10.dp, end = 12.dp),
-                            ) {
-                                AyxIcon(Icons.Filled.Close, "remove video", tint = Color.White, modifier = Modifier.size(18.dp))
-                            }
                         }
                     if (displayLyrics.isNotEmpty() && !lyricsHidden) {
                         val active = displayLyrics.lastOrNull { it.first <= previewPos + 200L }
@@ -17193,6 +17738,22 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                         MusicStickerChip(sng.title, sng.artist, Modifier.align(Alignment.TopCenter).padding(top = headerClearPad + 12.dp))
                     }
                 }
+                // Unified Glass X button (top-end below header) over photo or video — outside backdrop capture so it stays crisp Liquid Glass.
+                if (mediaUri != null) {
+                    AyxDarkGlassCircle(
+                        onClick = {
+                            runCatching { exoPlayer?.stop() }
+                            videoPlaying = false
+                            mediaUri = null
+                            editedBytes = null
+                            videoDuration = 0L; vTrimStart = 0L; vTrimEnd = 0L; videoPos = 0L; videoTrimOpen = false
+                        },
+                        size = 38.dp,
+                        modifier = Modifier.align(Alignment.TopEnd).padding(top = headerClearPad + 10.dp, end = 12.dp),
+                    ) {
+                        AyxIcon(Icons.Filled.Close, "remove media", tint = Color.White, modifier = Modifier.size(19.dp))
+                    }
+                }
                 // ---- Top bar: matches WhatsAyX's original floating glass header or clean solid rounded header bar ----
                 if (floatingHdr) {
                     Row(
@@ -17242,8 +17803,10 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                     val headerShape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp)
                     Box(Modifier.align(Alignment.TopCenter).fillMaxWidth()
                         .onGloballyPositioned { headerRect = it.boundsInWindow() }
-                        .clip(headerShape)
-                        .background(Color(0xFF0E1115).copy(alpha = 0.94f))) {
+                        .then(
+                            if (AyxNaviSettings.liquidGlass.value) Modifier.ayxDarkGlass(headerShape, allowLiquidGlass = true)
+                            else Modifier.clip(headerShape).background(Color(0xFF0E1115).copy(alpha = 0.94f))
+                        )) {
                         Box(Modifier.fillMaxWidth().height(1.dp).align(Alignment.BottomCenter)
                             .background(Color.White.copy(alpha = 0.12f)))
                         Row(Modifier.fillMaxWidth().statusBarsPadding().displayCutoutPadding().padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -17281,11 +17844,13 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                     // capture runs, so the snapshot sees the video itself,
                     // not the sheet's own rendering).
                     Box(Modifier.matchParentSize().alpha(if (capturingSheet) 0f else 1f)) {
+                        val liquidBottom = AyxNaviSettings.liquidGlass.value
                         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(
-                            listOf(Color.Black.copy(alpha = 0.40f), Color.Black.copy(alpha = 0.58f)))))
+                            if (liquidBottom) listOf(Color.Black.copy(alpha = 0.14f), Color.Black.copy(alpha = 0.34f))
+                            else listOf(Color.Black.copy(alpha = 0.40f), Color.Black.copy(alpha = 0.58f)))))
                         // Glass lip: a faint light line on the sheet's top edge.
                         Box(Modifier.fillMaxWidth().height(1.dp).align(Alignment.TopCenter)
-                            .background(Color.White.copy(alpha = 0.10f)))
+                            .background(Color.White.copy(alpha = 0.12f)))
                     }
                     // L: real IME inset (+ small gap) — only this column rises, the media stays fixed.
                     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
@@ -17391,21 +17956,16 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                             // Explicit Row (not trailingIcon) so the button can never detach or misalign when the
                             // keyboard opens; the overlay's imePadding() keeps the whole row just above the keyboard.
                             Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                val capShape = uiShapeFor(24)
                                 Box(
                                     Modifier
                                         .weight(1f)
-                                        .clip(uiShapeFor(24))
-                                        .background(
-                                            Brush.verticalGradient(
-                                                listOf(
-                                                    Color(0xFF181C23).copy(alpha = 0.84f),
-                                                    Color(0xFF0E1116).copy(alpha = 0.90f),
-                                                )
-                                            )
-                                        )
-                                        .border(1.dp, Color.White.copy(alpha = 0.14f), uiShapeFor(24)),
+                                        .ayxDarkGlass(capShape, allowLiquidGlass = true)
+                                        .then(if (AyxNaviSettings.liquidGlass.value) Modifier.background(ayxLiquidGlassSheen(), capShape) else Modifier),
                                 ) {
-                                    Box(Modifier.matchParentSize().background(CaptionFieldTint()))
+                                    if (!AyxNaviSettings.liquidGlass.value) {
+                                        Box(Modifier.matchParentSize().background(CaptionFieldTint()))
+                                    }
                                     if (TextAnimSettings.enabled.value) {
                                         AnimatedOutlinedField(caption, { caption = it }, placeholderText = Lang.t("Add a caption…"), maxLines = 3, shape = uiShapeFor(24),
                                             textColor = Color.White, hintColor = Color.White.copy(alpha = 0.6f), accentColor = Color.White,
@@ -17420,8 +17980,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                     }
                                 }
                                 Spacer(Modifier.width(8.dp))
-                                // v338: status upload send button Liquid
-                                // Glass ON par green glass, same 48dp size.
+                                // v339: status upload send button Liquid Glass ON par green glass, same 48dp size.
                                 FilledIconButton(enabled = mediaUri != null,
                                     onClick = {
                                         val effTrimEnd = if (vTrimStart == 0L && (videoDuration == 0L || vTrimEnd >= videoDuration - 400L)) 0L else vTrimEnd
@@ -17437,6 +17996,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                         Spacer(Modifier.height(10.dp))
                     }
                 }
+            }
             }
         }
     }
@@ -18579,24 +19139,42 @@ private class ViewerZoom {
     var scale by mutableStateOf(1f)
     var offset by mutableStateOf(Offset.Zero)
     var touchedAt by mutableStateOf(0L)
+    var animJob: kotlinx.coroutines.Job? = null
     val zoomed: Boolean get() = scale > 1.01f
-    fun reset() { scale = 1f; offset = Offset.Zero }
+    fun cancelAnim() { animJob?.cancel(); animJob = null }
+    fun reset() { cancelAnim(); scale = 1f; offset = Offset.Zero }
+    fun animateTo(scope: CoroutineScope, targetScale: Float, targetOffset: Offset) {
+        animJob?.cancel()
+        val s0 = scale
+        val ox0 = offset.x
+        val oy0 = offset.y
+        animJob = scope.launch {
+            val p = Animatable(0f)
+            p.animateTo(1f, tween(280, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) {
+                val t = value
+                scale = s0 + (targetScale - s0) * t
+                offset = Offset(
+                    ox0 + (targetOffset.x - ox0) * t,
+                    oy0 + (targetOffset.y - oy0) * t,
+                )
+            }
+        }
+    }
     /** Status tap zones: swallow the tap while zoomed, or when it is the
      *  release of a pinch/pan that just happened. */
     fun blocksNav(): Boolean = zoomed || System.currentTimeMillis() - touchedAt < 400L
 }
 
 /**
- * Pinch-to-zoom + pan (plus an optional double-tap zoom toggle) for one
- * media element, rendered through a graphicsLayer. The zoom is anchored
- * on the pinch centroid — the content point under the fingers stays
- * put — and the pan is clamped so the media can't be dragged off into
- * the void. Plain single taps are left alone entirely: closing a viewer
- * is Back-only (v144, user request).
+ * Pinch-to-zoom + pan (plus smooth double-tap zoom toggle) for one
+ * media element, rendered through a graphicsLayer.
  */
+@Composable
 private fun Modifier.viewerGestures(zoom: ViewerZoom, doubleTap: Boolean): Modifier {
+    val scope = rememberCoroutineScope()
     var m = this.pointerInput(zoom) {
         detectTransformGestures { centroid, pan, gestureZoom, _ ->
+            zoom.cancelAnim()
             val old = zoom.scale
             val new = (old * gestureZoom).coerceIn(1f, 5f)
             zoom.touchedAt = System.currentTimeMillis()
@@ -18624,16 +19202,16 @@ private fun Modifier.viewerGestures(zoom: ViewerZoom, doubleTap: Boolean): Modif
             detectTapGestures(onDoubleTap = { tap ->
                 zoom.touchedAt = System.currentTimeMillis()
                 if (zoom.zoomed) {
-                    zoom.reset()
+                    zoom.animateTo(scope, 1f, Offset.Zero)
                 } else {
-                    zoom.scale = 2.5f
-                    // bring the double-tapped point to the centre
-                    val maxX = size.width * (zoom.scale - 1f) / 2f
-                    val maxY = size.height * (zoom.scale - 1f) / 2f
-                    zoom.offset = Offset(
-                        ((size.width / 2f - tap.x) * zoom.scale).coerceIn(-maxX, maxX),
-                        ((size.height / 2f - tap.y) * zoom.scale).coerceIn(-maxY, maxY),
+                    val targetScale = 2.5f
+                    val maxX = size.width * (targetScale - 1f) / 2f
+                    val maxY = size.height * (targetScale - 1f) / 2f
+                    val targetOffset = Offset(
+                        ((size.width / 2f - tap.x) * targetScale).coerceIn(-maxX, maxX),
+                        ((size.height / 2f - tap.y) * targetScale).coerceIn(-maxY, maxY),
                     )
+                    zoom.animateTo(scope, targetScale, targetOffset)
                 }
             })
         }
@@ -18648,33 +19226,31 @@ private fun Modifier.viewerGestures(zoom: ViewerZoom, doubleTap: Boolean): Modif
 
 /**
  * v202: pinch-zoom + pan for ONE page of the swipeable media viewer.
- * Same zoom math as [viewerGestures], but gesture CONSUMPTION is conditional:
- * a single-finger drag is consumed (pans the image) ONLY while zoomed in;
- * at minimum zoom it is left unconsumed so the HorizontalPager wins the
- * drag and swipes to the next/previous media. Pinch (2+ fingers) is always
- * consumed, so pinch-to-zoom works from minimum zoom too. This is what
- * makes "swipe = next photo" and "drag = pan" coexist like WhatsApp.
  */
+@Composable
 private fun Modifier.pagedViewerGestures(zoom: ViewerZoom): Modifier {
+    val scope = rememberCoroutineScope()
     var m = this.pointerInput(zoom) {
         detectTapGestures(onDoubleTap = { tap ->
             zoom.touchedAt = System.currentTimeMillis()
             if (zoom.zoomed) {
-                zoom.reset()
+                zoom.animateTo(scope, 1f, Offset.Zero)
             } else {
-                zoom.scale = 2.5f
-                val maxX = size.width * (zoom.scale - 1f) / 2f
-                val maxY = size.height * (zoom.scale - 1f) / 2f
-                zoom.offset = Offset(
-                    ((size.width / 2f - tap.x) * zoom.scale).coerceIn(-maxX, maxX),
-                    ((size.height / 2f - tap.y) * zoom.scale).coerceIn(-maxY, maxY),
+                val targetScale = 2.5f
+                val maxX = size.width * (targetScale - 1f) / 2f
+                val maxY = size.height * (targetScale - 1f) / 2f
+                val targetOffset = Offset(
+                    ((size.width / 2f - tap.x) * targetScale).coerceIn(-maxX, maxX),
+                    ((size.height / 2f - tap.y) * targetScale).coerceIn(-maxY, maxY),
                 )
+                zoom.animateTo(scope, targetScale, targetOffset)
             }
         })
     }
     m = m.pointerInput(zoom) {
         awaitEachGesture {
             awaitFirstDown(requireUnconsumed = false)
+            zoom.cancelAnim()
             var pastTouchSlop = false
             var slopPan = Offset.Zero
             var slopZoom = 1f

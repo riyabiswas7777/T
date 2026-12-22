@@ -5311,11 +5311,15 @@ app.post('/sendmedia', async (req, res) => {
     const thumbB64 = String(req.body?.thumb || '')
     const mediaW = parseInt(req.body?.width || 0) || 0
     const mediaH = parseInt(req.body?.height || 0) || 0
+    const pttFlag = !!(req.body?.ptt || req.query?.ptt === '1' || type === 'ptt')
+    const audioSeconds = parseInt(req.body?.seconds || req.query?.seconds || 0) || 0
+    const waveformB64 = String(req.body?.waveform || '')
+    const storeType = type === 'ptt' ? 'audio' : type
     if (!jid || !b64) return res.status(400).json({ ok: false, error: 'jid and data required' })
     const buf = Buffer.from(b64, 'base64')
     if (!buf || buf.length === 0) return res.status(400).json({ ok: false, error: 'empty media' })
     const uploadId = 'up' + (++_uploadSeq) + '_' + Date.now()
-    mediaUploads.set(uploadId, { state: 'pending', jid, type })
+    mediaUploads.set(uploadId, { state: 'pending', jid, type: storeType })
     // Bade batch (kitni bhi image/video) me purane upload ka status
     // evict na ho — app usi ko poll karke done/error janta hai.
     if (mediaUploads.size > 500) { const k = mediaUploads.keys().next().value; mediaUploads.delete(k) }
@@ -5324,15 +5328,41 @@ app.post('/sendmedia', async (req, res) => {
       try {
         if (!(await ensureLive())) throw new Error('not connected — will not retry automatically')
         let content
+        let savedBuf = buf
+        let savedExt = 'bin'
         const thumbFields = thumbB64 ? { jpegThumbnail: Buffer.from(thumbB64, 'base64'), ...(mediaW > 0 ? { width: mediaW } : {}), ...(mediaH > 0 ? { height: mediaH } : {}) } : {}
-        if (type === 'image') content = { image: buf, caption, ...thumbFields, ...(viewOnce ? { viewOnce: true } : {}) }
-        else if (type === 'video') {
+        if (type === 'image') {
+          content = { image: buf, caption, ...thumbFields, ...(viewOnce ? { viewOnce: true } : {}) }
+          savedExt = 'jpg'
+        } else if (type === 'video') {
           const ext = (filename.split('.').pop() || '').toLowerCase()
           const mime = ext === 'mp4' ? 'video/mp4' : ext === 'mov' ? 'video/quicktime' : ext === 'webm' ? 'video/webm' : ext === 'mkv' ? 'video/x-matroska' : 'video/mp4'
           content = { video: buf, caption, mimetype: mime, fileName: filename, ...thumbFields, ...(viewOnce ? { viewOnce: true } : {}) }
+          savedExt = ext || 'mp4'
+        } else if (type === 'audio' || type === 'ptt') {
+          const fin = buf.toString('latin1', 0, 4) === 'RIFF' ? finalizeVoice(buf) : null
+          const ak = fin ? { mime: fin.mime, ptt: fin.ptt } : audioKind(buf)
+          const sendBuf = fin ? fin.buf : buf
+          savedBuf = sendBuf
+          savedExt = (ak.mime || '').includes('ogg') ? 'ogg' : 'm4a'
+          let wfBuf = null
+          if (waveformB64) {
+            try {
+              const rawWf = Buffer.from(waveformB64, 'base64')
+              if (rawWf.length === 64) wfBuf = rawWf
+            } catch (_) {}
+          }
+          content = {
+            audio: sendBuf,
+            mimetype: ak.mime || 'audio/mp4',
+            ptt: pttFlag || !!ak.ptt,
+            ...(audioSeconds > 0 ? { seconds: audioSeconds } : {}),
+            ...(wfBuf ? { waveform: wfBuf } : {}),
+          }
+        } else {
+          content = { document: buf, fileName: filename, mimetype: 'application/octet-stream', caption }
+          savedExt = (filename.includes('.') ? filename.split('.').pop() : 'bin').toLowerCase()
         }
-        else if (type === 'audio') content = { audio: buf, mimetype: 'audio/mp4' }
-        else content = { document: buf, fileName: filename, mimetype: 'application/octet-stream', caption }
         await sendGapWait()
         // Group media (Appteka report 2026-12-22: photo/video group me
         // nahi jata, single chat me jata hai): group send ko sender-key
@@ -5358,15 +5388,37 @@ app.post('/sendmedia', async (req, res) => {
         const id = r?.key?.id || null
         markSocketActive()  // F3: successful send proves the socket is alive
         if (id) storeRawSent(id, r.key, r.message)  // A+: unified 2000 cap + disk backup
+        let savedMediaName = ''
+        if (id && savedBuf && savedBuf.length > 0 && !viewOnce) {
+          try {
+            savedMediaName = id + '.' + savedExt
+            fs.mkdirSync(MEDIA_DIR, { recursive: true })
+            const fp = path.join(MEDIA_DIR, savedMediaName)
+            const tmp = fp + '.tmp.' + process.pid
+            fs.writeFileSync(tmp, savedBuf)
+            fs.renameSync(tmp, fp)
+          } catch (_) { savedMediaName = '' }
+        }
         // Album: if the upsert echo stored this message before its id was
         // known here, tag that entry now (our own entry below carries it too).
         if (id && albumId) { const ex = msgStore.get(id); if (ex && !ex.albumId) { ex.albumId = albumId; _dataRev++; saveMessagesDebounced() } }
         // S2: add to msgStore immediately with status=2 so receipts update the tick.
         if (id && !msgStore.has(id)) {
-          const entry = { chat: canon(jid), fromMe: true, text: caption || '', ts: Date.now(), id, status: 2, mediaType: type, ...(viewOnce ? { viewOnce: true } : {}), ...(albumId ? { albumId } : {}) }
+          const entry = {
+            chat: canon(jid),
+            fromMe: true,
+            text: caption || '',
+            ts: Date.now(),
+            id,
+            status: 2,
+            mediaType: storeType,
+            ...(savedMediaName ? { media: { name: savedMediaName, type: storeType, thumb: thumbB64 || null, saved: true } } : {}),
+            ...(viewOnce ? { viewOnce: true } : {}),
+            ...(albumId ? { albumId } : {}),
+          }
           adoptPendingStatus(entry); msgStore.set(id, entry); msgLog.unshift(entry); _dataRev++; saveMessagesDebounced()
         }
-        mediaUploads.set(uploadId, { state: 'done', jid, type, id })
+        mediaUploads.set(uploadId, { state: 'done', jid, type: storeType, id })
         log('sendmedia done', uploadId, 'id=' + id)
       } catch (e) {
         // v139: same capture as /status/post — if this was a media
@@ -5380,7 +5432,7 @@ app.post('/sendmedia', async (req, res) => {
         const rawErr = String(e?.message || 'send failed')
         const cleanErr = /is not defined|is not a function|Cannot read propert|undefined/.test(rawErr)
           ? 'upload failed — try again' : rawErr
-        mediaUploads.set(uploadId, { state: 'error', jid, type, error: cleanErr + reason })
+        mediaUploads.set(uploadId, { state: 'error', jid, type: storeType, error: cleanErr + reason })
       }
     })()
     res.json({ ok: true, accepted: true, uploadId })
@@ -5428,6 +5480,82 @@ app.get('/status/uploads', (req, res) => {
   }
   uploads.sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0))
   res.json({ ok: true, uploads })
+})
+
+// REAL sticker send (official WhatsApp sticker protocol, WebP animated/static):
+// Supports groupMetadata prewarm/retry, optional quotedId, immediate MEDIA_DIR
+// cache write + msgStore registration so own animated stickers play cleanly right away.
+app.post('/sendsticker', async (req, res) => {
+  try {
+    const clientMsgId = String(req.body?.clientMsgId || '')
+    if (hasSeenSendId(clientMsgId)) return res.json({ ok: true, duplicate: true })
+    if (!(await ensureLive())) {
+      if (status.needRelogin) return res.json({ ok: false, needRelogin: true, error: 'session expired — scan QR again' })
+      return res.status(409).json({ ok: false, error: 'not connected' })
+    }
+    const jid = String(req.body?.jid || '')
+    const b64 = String(req.body?.data || '')
+    const quotedId = String(req.body?.quotedId || '')
+    const isAnimated = !!req.body?.isAnimated
+    if (!jid || !b64) return res.status(400).json({ ok: false, error: 'jid and data required' })
+    const buf = Buffer.from(b64, 'base64')
+    if (!buf || buf.length === 0 || buf.length > 1536 * 1024) {
+      return res.status(400).json({ ok: false, error: 'sticker invalid or too large (max 1.5MB)' })
+    }
+    const rawQuoted = quotedId ? rawStore.get(quotedId) : null
+    const opts = rawQuoted && rawQuoted.key && rawQuoted.message ? { quoted: rawQuoted } : undefined
+    await sendGapWait()
+    const isGroupSend = jid.endsWith('@g.us')
+    if (isGroupSend) {
+      try { await withTimeout(sock.groupMetadata(jid), 15000, 'groupMetadata') } catch (e) { log('sendsticker group meta prewarm fail', e?.message) }
+    }
+    let r
+    try {
+      r = await sock.sendMessage(jid, { sticker: buf, ...(isAnimated ? { isAnimated: true } : {}) }, opts)
+    } catch (e) {
+      if (!isGroupSend) throw e
+      log('sendsticker group first attempt fail, retrying once', e?.message)
+      try { await withTimeout(sock.groupMetadata(jid), 15000, 'groupMetadata') } catch (_) {}
+      r = await sock.sendMessage(jid, { sticker: buf, ...(isAnimated ? { isAnimated: true } : {}) }, opts)
+    }
+    markSendId(clientMsgId)
+    markSocketActive()
+    const id = r?.key?.id || null
+    if (id) {
+      storeRawSent(id, r.key, r.message)
+      const mediaName = id + '.webp'
+      try {
+        fs.mkdirSync(MEDIA_DIR, { recursive: true })
+        const fp = path.join(MEDIA_DIR, mediaName)
+        const tmp = fp + '.tmp.' + process.pid
+        fs.writeFileSync(tmp, buf)
+        fs.renameSync(tmp, fp)
+      } catch (_) {}
+      const qMeta = rawQuoted?.message ? { text: extractText(rawQuoted.message) || '[media]', sender: rawQuoted.key?.participant || '', id: quotedId } : null
+      if (!msgStore.has(id)) {
+        const entry = {
+          chat: canon(jid),
+          fromMe: true,
+          text: '',
+          ts: Date.now(),
+          id,
+          status: 2,
+          mediaType: 'sticker',
+          media: { name: mediaName, type: 'sticker', thumb: null, saved: true },
+          ...(qMeta ? { quoted: qMeta } : {}),
+        }
+        adoptPendingStatus(entry)
+        msgStore.set(id, entry)
+        msgLog.unshift(entry)
+        _dataRev++
+        saveMessagesDebounced()
+      }
+    }
+    res.json({ ok: true, id })
+  } catch (e) {
+    log('sendsticker error', e?.message)
+    res.status(500).json({ ok: false, error: e?.message || 'sticker send failed' })
+  }
 })
 
 // .vv command: the app sends ONLY the text; the gateway makes the speech (Sarvam → OGG/Opus) and sends
