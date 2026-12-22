@@ -1694,8 +1694,8 @@ fun AyxFloatingNaviBar(
                 Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                     navTabs.forEachIndexed { idx, kind ->
                         val label = when (kind) {
-                            "group" -> "Group"; "community" -> "Community"
-                            "status" -> "Status"; "settings" -> "Settings"; else -> "Home"
+                            "group" -> Lang.t("groups"); "community" -> Lang.t("community")
+                            "status" -> Lang.t("status"); "settings" -> Lang.t("settings"); else -> Lang.t("home")
                         }
                         val icon = when (kind) {
                             "group" -> Icons.Filled.Group; "community" -> Icons.Filled.Groups
@@ -1786,7 +1786,7 @@ fun AyxFloatingNaviBar(
                         scaleY = s
                     })
                     Spacer(Modifier.height(2.dp))
-                    Text("Home", color = if (classicActiveIdx == 0) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (classicActiveIdx == 0) FontWeight.SemiBold else FontWeight.Normal)
+                    Text(Lang.t("home"), color = if (classicActiveIdx == 0) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (classicActiveIdx == 0) FontWeight.SemiBold else FontWeight.Normal)
                 }
                 Column(
                     Modifier.width(104.dp).fillMaxHeight().clip(RoundedCornerShape(24.dp))
@@ -1808,7 +1808,7 @@ fun AyxFloatingNaviBar(
                         scaleY = s
                     })
                     Spacer(Modifier.height(2.dp))
-                    Text("Status", color = if (classicActiveIdx == 1) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (classicActiveIdx == 1) FontWeight.SemiBold else FontWeight.Normal)
+                    Text(Lang.t("status"), color = if (classicActiveIdx == 1) selC else dimC, style = MaterialTheme.typography.labelSmall, fontWeight = if (classicActiveIdx == 1) FontWeight.SemiBold else FontWeight.Normal)
                 }
             }
         }

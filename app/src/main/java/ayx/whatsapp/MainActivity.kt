@@ -857,6 +857,7 @@ open class MainActivity : FragmentActivity() {
             GlassBubblesStore.init(applicationContext)
             AyxHeaderSettings.init(applicationContext)
             AyxNaviSettings.init(applicationContext)
+            Lang.init(applicationContext)
             EmojiStore.init(applicationContext)
             LyricsStyleStore.init(applicationContext)
             IconStyleSettings.init(applicationContext)
@@ -7214,7 +7215,7 @@ private fun ChatDetail(
                     textStyle = composerTextStyle,
                 )
             } else {
-                OutlinedTextField(input, { input = it }, placeholder = { Text("Message", style = composerTextStyle) }, textStyle = composerTextStyle, maxLines = if (expanded) 8 else 4,
+                OutlinedTextField(input, { input = it }, placeholder = { Text(Lang.t("message"), style = composerTextStyle) }, textStyle = composerTextStyle, maxLines = if (expanded) 8 else 4,
                     colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent,
                         focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent),
                     modifier = mod.focusRequester(fieldFocus).onFocusChanged { fieldHadFocus = it.isFocused })
@@ -12833,7 +12834,26 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             onClick = onOpenLookFeel,
         )
     }
-    SettingsGroup("Effects") {
+    // Language (Raju order 2026-12-22): Russian, Indonesian, Polish
+    // + backend data wali important bhashayein. WhatsAyX naam kabhi
+    // translate nahi hota. Pehli baar device locale se khud set.
+    SettingsGroup(Lang.t("language")) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Lang.languages.forEach { (code, name) ->
+                    FilterChip(
+                        selected = Lang.code.value == code,
+                        onClick = { Lang.set(code) },
+                        label = { Text(name) },
+                    )
+                }
+            }
+        }
+    }
+    SettingsGroup(Lang.t("effects")) {
         UiNavRow(
             icon = Icons.Filled.BlurOn,
             tint = Color(0xFF8B7CFF),
