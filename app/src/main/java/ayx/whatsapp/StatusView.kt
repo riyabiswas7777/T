@@ -62,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -352,6 +353,10 @@ fun MyStatusSheet(
         val dividerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
         val subtitleText = "${sorted.size} uploaded · $totalViews ${if (totalViews == 1) "view" else "views"}"
 
+        // Header glass ke liye backdrop capture (baki screens jaisa):
+        // pehle yahan provider/capture tha hi nahi, isliye My Status
+        // header normal dark lagta tha — mismatch (user 2026-12-22).
+        val sheetBackdrop = rememberAyxChromeBackdropState()
         Surface(
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background,
@@ -361,7 +366,7 @@ fun MyStatusSheet(
                     Modifier
                         .fillMaxSize()
                         .then(if (sheetBlurDp > 0.dp) Modifier.safeBlur(sheetBlurDp) else Modifier)
-                        .ayxTopBlur(headerHeight, blurEnabled, ayxHeaderBackgroundBlurRadiusDp(), centerFromTop = statusTopPad + 30.dp, backdropBackground = MaterialTheme.colorScheme.background),
+                        .ayxTopBlur(headerHeight, blurEnabled, ayxHeaderBackgroundBlurRadiusDp(), centerFromTop = statusTopPad + 30.dp, backdropState = sheetBackdrop, backdropCaptureEnabled = AyxNaviSettings.liquidGlass.value || ChatStyle.headerBackgroundBlurDp.value > 0 || ChatStyle.roundedBoxBlurDp.value > 0, backdropBackground = MaterialTheme.colorScheme.background),
                     contentPadding = PaddingValues(
                         top = headerHeight + 8.dp,
                         bottom = navBottomPad + 24.dp,
@@ -640,6 +645,7 @@ fun MyStatusSheet(
 
                 // Floating glass header matching MainActivity's app header style
                 if (floatingHdr) {
+                  CompositionLocalProvider(LocalAyxChromeBackdrop provides sheetBackdrop) {
                     AyxFloatingHeader(
                         leading = {
                             AyxGlassCircle(onClick = onClose) {
@@ -673,6 +679,7 @@ fun MyStatusSheet(
                             }
                         },
                     )
+                  }
                 } else {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.85f),

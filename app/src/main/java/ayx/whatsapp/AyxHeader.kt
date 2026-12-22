@@ -776,13 +776,27 @@ fun Modifier.ayxLiquidGlassBackdrop(
         }
 }
 
+/**
+ * EK hi real-glass material har jagah (user order 2026-12-22,
+ * baar-baar mismatch): Home / Chat / Settings / Status list /
+ * Status viewer header, navigation background, type box, saare
+ * glass button — sab same blur 10dp, same tint, same rim, same
+ * refraction. Koi alag frosted/dark variant nahi. Tint itna
+ * gehra ki glass asal dikhe (pehle 0.16 par header normal/
+ * transparent lagta tha, "glass remove kar diya" wala bug) aur
+ * text saaf padhe, lekin piche ka content dhundla dikhta rahe.
+ * Glow/sheen bilkul nahi — sirf blur + refraction + rim.
+ */
+const val AYX_GLASS_TINT_ALPHA = 0.28f
+const val AYX_GLASS_TINT_ALPHA_NO_BACKDROP = 0.45f
+
 /** Plugin panel rim: 1dp stroke, vertical gradient white stops. */
 fun ayxLiquidGlassRim(): Brush = Brush.verticalGradient(
-    // Halka kinara hi, tez safed glow nahi (user order).
-    0f to Color.White.copy(alpha = 0.28f),
-    0.25f to Color.White.copy(alpha = 0.10f),
-    0.7f to Color.White.copy(alpha = 0.05f),
-    1f to Color.White.copy(alpha = 0.14f),
+    // Kinara saaf dikhe taaki glass pehchana jaye, glow nahi.
+    0f to Color.White.copy(alpha = 0.42f),
+    0.25f to Color.White.copy(alpha = 0.16f),
+    0.7f to Color.White.copy(alpha = 0.07f),
+    1f to Color.White.copy(alpha = 0.24f),
 )
 
 /** Liquid glass specular sheen: upar tez safed chamak, beech saaf, niche halki. */
@@ -861,7 +875,8 @@ fun Modifier.ayxGlass(
         return withBackdrop
             .background(
                 MaterialTheme.colorScheme.surfaceContainerHigh.copy(
-                    alpha = if (backdrop != null) 0.16f else 0.42f,
+                    alpha = if (backdrop != null) AYX_GLASS_TINT_ALPHA
+                    else AYX_GLASS_TINT_ALPHA_NO_BACKDROP,
                 ),
             )
             .background(ayxLiquidGlassSheen())
@@ -941,18 +956,20 @@ fun AyxGlassPill(modifier: Modifier = Modifier, transparent: Boolean = false, ho
 fun Modifier.ayxDarkGlass(shape: Shape, statusState: StatusBackdropState? = null): Modifier {
     val liquid = AyxNaviSettings.liquidGlass.value
     val backdrop = LocalAyxChromeBackdrop.current
-    // Glass ON par asal backdrop blur+refraction, sirf dark tint
-    // nahi — pehle status header kaala solid lagta tha kyunki
-    // backdrop sample hi nahi hota tha (user screenshot).
-    val a = if (liquid) (if (statusState != null) 0.06f else if (backdrop != null) 0.10f else 0.22f)
+    // Glass ON par WAHI ek material jo Home/Chat/Settings header
+    // ka hai (user order 2026-12-22: "status view header alag
+    // baki home chat settings alag" — alag frosted variant hata
+    // diya). Same blur 10dp, same refraction, same rim, same
+    // tint alpha; sirf tint ka rang dark canvas wala hai taaki
+    // safed naam/time bright media par saaf padhe. Status slice
+    // khud tint lagata hai, isliye yahan dobara tint nahi.
+    val a = if (liquid) (if (statusState != null) 0f
+        else if (backdrop != null) AYX_GLASS_TINT_ALPHA
+        else AYX_GLASS_TINT_ALPHA_NO_BACKDROP)
         else maxOf(ChatStyle.headerAlpha(), 0.62f)
     val tint = Color(0xFF1A1E24).copy(alpha = a)
-    // Status viewer me media backdrop hi asal glass hai.
-    // Status viewer header frosted: media image pill ke andar sharp
-    // nahi dikhni chahiye (user screenshot ghaas sharp thi, text
-    // padhna mushkil) — zyada downscale blur + gehra tint.
     val withStatus = if (liquid && statusState != null)
-        this.ayxStatusLiquidGlass(statusState, shape, frosted = true) else this
+        this.ayxStatusLiquidGlass(statusState, shape) else this
     return withStatus
         .clip(shape)
         .then(
@@ -1024,13 +1041,13 @@ fun Modifier.ayxLiquidGlassButton(shape: Shape, tint: Color? = null, refractionK
     if (!AyxNaviSettings.liquidGlass.value) return this
     val backdrop = LocalAyxChromeBackdrop.current
     val base = tint ?: MaterialTheme.colorScheme.surfaceContainerHigh
-    // Header pieces wala hi material: same tint 0.16, same rim,
+    // Header pieces wala hi material: same tint, same rim,
     // blur bhi wahi fixed 10dp (ayxLiquidGlassBackdrop default).
     val alpha = when {
-        tint != null && backdrop != null -> 0.38f
-        tint != null -> 0.60f
-        backdrop != null -> 0.16f
-        else -> 0.42f
+        tint != null && backdrop != null -> 0.42f
+        tint != null -> 0.62f
+        backdrop != null -> AYX_GLASS_TINT_ALPHA
+        else -> AYX_GLASS_TINT_ALPHA_NO_BACKDROP
     }
     return this
         .clip(shape)
@@ -1545,8 +1562,8 @@ fun AyxFloatingNaviBar(
         // Same fixed hard-frost tint as the chat/Home header pill; Off
         // or below Android 12 (no RenderEffect) uses the readable
         // near-solid fallback instead of see-through sharp content.
-        // Header wala hi glass material: tint 0.16, blur 10dp, rim same.
-        val tintAlpha = if (liquidGlass) 0.16f else if (navBlurActive) 0.42f else pillAlpha
+        // Header wala hi glass material: same tint, blur 10dp, rim same.
+        val tintAlpha = if (liquidGlass) AYX_GLASS_TINT_ALPHA else if (navBlurActive) 0.42f else pillAlpha
         // Plugin poora: blur 14 + AGSL refraction + panel rim gradient
         // (0x60/0x18/0x10/0x30 white stops), panel alpha bahut kam.
         Box(
@@ -1664,7 +1681,7 @@ fun AyxFloatingNaviBar(
     } else {
         val classicActiveIdx = nearestTab.coerceIn(0, 1)
         val classicShape = RoundedCornerShape(29.dp)
-        val classicAlpha = if (liquidGlass) 0.16f else if (navBlurActive) 0.42f else pillAlpha
+        val classicAlpha = if (liquidGlass) AYX_GLASS_TINT_ALPHA else if (navBlurActive) 0.42f else pillAlpha
         Box(
             motionMod
                 .clip(classicShape)
@@ -1822,20 +1839,18 @@ fun Modifier.ayxCaptionGlassBlur(
 }
 
 /**
- * v338: Liquid Glass for Status Viewer bottom buttons (reply box ke
- * right wale repost / like / send gol button). Media backdrop slice ->
- * blur 14dp (plugin GLASS_BLUR_RADIUS, downscaled) -> AGSL refraction
- * + plugin rim, SAME size/shape. Toggle OFF = modifier unchanged.
- * Type box khud glass NAHI hota, sirf ye button. Caller Surface ka
- * color liquid ON par Transparent rakhe.
+ * Status viewer ke glass piece (header pill/circle + reply box ke
+ * right wale repost / like / send button): media backdrop slice ->
+ * blur 10dp -> AGSL refraction + rim. Ye WAHI ek material hai jo
+ * Home/Chat/Settings header ka hai — alag frosted variant nahi
+ * (user order 2026-12-22). Toggle OFF = modifier unchanged.
+ * Caller Surface ka color liquid ON par Transparent rakhe.
  */
 @Composable
 fun Modifier.ayxStatusLiquidGlass(
     state: StatusBackdropState,
     shape: Shape,
     tint: Color = Color(0xFF141820),
-    // Header ke liye frosted: image sharp nahi, sirf dhundla rang.
-    frosted: Boolean = false,
 ): Modifier {
     if (!AyxNaviSettings.liquidGlass.value) return this
     val blurLayer = rememberGraphicsLayer()
@@ -1861,16 +1876,15 @@ fun Modifier.ayxStatusLiquidGlass(
                 src != null && state.ready > 0f && w > 1f && h > 1f
             ) {
                 val blurDp = 10f
-                // Frosted header pakka: 0.08 downscale par media
-                // detail bilkul khatm, sirf dhundla rang bachega.
-                // Pehle 0.25 tha, ghaas wali image pill ke andar
-                // sharp dikh rahi thi (user screenshot 2026-12-22).
-                val recScale = if (frosted) 0.08f else ayxBlurRecordScale(blurDp)
+                // Baki header pieces wala hi record scale + blur:
+                // piche ka media dhundla dikhega, sharp nahi, aur
+                // naam/time text saaf padhega.
+                val recScale = ayxBlurRecordScale(blurDp)
                 val margin = blurDp.dp.toPx()
                 val recW = ((w + margin * 2f) * recScale).toInt().coerceAtLeast(1)
                 val recH = ((h + margin * 2f) * recScale).toInt().coerceAtLeast(1)
                 val radiusPx = 24.dp.toPx() * recScale
-                val effectKey = "$recW,$recH,$radiusPx,$frosted"
+                val effectKey = "$recW,$recH,$radiusPx"
                 if (effectCache.key != effectKey) {
                     effectCache.key = effectKey
                     // Crash guard (TECNO nativePtr): see ayxLiquidGlassBackdrop.
@@ -1881,7 +1895,7 @@ fun Modifier.ayxStatusLiquidGlass(
                             shader.setFloatUniform("size", recW.toFloat(), recH.toFloat())
                             shader.setFloatUniform("inset", margin * recScale)
                             shader.setFloatUniform("radius", radiusPx)
-                            shader.setFloatUniform("k", if (frosted) 0f else 0.35f)
+                            shader.setFloatUniform("k", 0.35f)
                             android.graphics.RenderEffect.createChainEffect(
                                 android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content"),
                                 blurFx,
@@ -1914,9 +1928,11 @@ fun Modifier.ayxStatusLiquidGlass(
             }
             drawContent()
         }
-        // Frosted header tint gehra: image sharp bilkul nahi,
-        // naam/time saaf padhega, solid kaala bhi nahi.
-        .background(tint.copy(alpha = if (frosted) 0.62f else 0.26f))
+        // Blur/refraction/rim sab wahi ek material; tint dark
+        // canvas par thoda gehra (0.42, button wala hisaab) taaki
+        // bright media par safed naam/time saaf padhe, piche ka
+        // media dhundla dikhta rahe, solid kaala nahi.
+        .background(tint.copy(alpha = 0.42f))
         .background(ayxLiquidGlassSheen())
         .border(BorderStroke(1.dp, ayxLiquidGlassRim()), shape)
 }

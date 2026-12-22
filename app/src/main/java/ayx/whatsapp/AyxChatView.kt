@@ -612,7 +612,7 @@ fun AyxSupportChatScreen(
                 IconButton(
                     onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                     enabled = !sending,
-                    // v338: + icon Liquid Glass ON par glass, type box nahi.
+                    // v338: + icon Liquid Glass ON par glass, type box bhi glass.
                     modifier = Modifier.size(48.dp).ayxLiquidGlassButton(CircleShape, refractionK = 0f),
                 ) {
                     AyxIcon(Icons.Filled.Add, "add", modifier = Modifier.size(24.dp))
@@ -698,9 +698,15 @@ fun AyxSupportChatScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 8.dp, vertical = 6.dp)
                     .animateContentSize()
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = inputAlpha))
-                    .then(if (inputAlpha < 0.95f) Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)) else Modifier),
+                    // Type box bhi real glass (user order 2026-12-22):
+                    // wahi ek material jo header/nav ka hai.
+                    .then(
+                        if (AyxNaviSettings.liquidGlass.value)
+                            Modifier.ayxGlass(RoundedCornerShape(28.dp), headerGate = false, refractionK = 0f)
+                        else Modifier.clip(RoundedCornerShape(28.dp))
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = inputAlpha))
+                            .then(if (inputAlpha < 0.95f) Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)) else Modifier)
+                    ),
             ) {
                 attachedUri?.let { uri ->
                     var thumbState by remember(uri) { mutableStateOf<Pair<ImageBitmap?, Boolean>>(null to false) }

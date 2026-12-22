@@ -7022,14 +7022,31 @@ private fun ChatDetail(
             enter = AyxAnim.fabEnter, exit = AyxAnim.fabExit,
             modifier = Modifier.align(Alignment.BottomEnd).padding(end = 14.dp, bottom = 84.dp)
         ) {
-            SmallFloatingActionButton(
-                onClick = { jumpScope.launch { listState.animateScrollToItem(0) } },
-                // Liquid Glass ON: niche jaane wala button glass, size same.
-                modifier = if (AyxNaviSettings.liquidGlass.value) Modifier.ayxGlass(CircleShape, headerGate = false, sliceBackdrop = false, refractionK = 0f) else Modifier,
-                containerColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent
-                    else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                contentColor = MaterialTheme.colorScheme.onSurface
-            ) { AyxIcon(Icons.Filled.KeyboardArrowDown, "jump to latest") }
+            // FAB nahi: uski elevation/surface ka box glass circle ke
+            // andar dikhta tha (user screenshot "wo box kya ha").
+            // Sirf arrow icon, saaf glass circle me, koi box/shadow nahi.
+            // Recorded list ke andar hai isliye slice band (recursive
+            // draw = kick), tint+rim wala wahi glass material.
+            Box(
+                Modifier.size(40.dp)
+                    .then(
+                        if (AyxNaviSettings.liquidGlass.value)
+                            Modifier.ayxGlass(CircleShape, headerGate = false, sliceBackdrop = false, refractionK = 0f)
+                        else Modifier.clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+                            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f), CircleShape)
+                    )
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        jumpScope.launch { listState.animateScrollToItem(0) }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                AyxIcon(
+                    Icons.Filled.KeyboardArrowDown, "jump to latest",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
         }
         } // end v203 list Box
         }
@@ -7194,9 +7211,17 @@ private fun ChatDetail(
                     color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
             }
         } else Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp).animateContentSize()
-            .clip(RoundedCornerShape(28.dp))
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = inputAlpha))
-            .then(if (inputAlpha < 0.95f) Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)) else Modifier)) {
+            // Type box bhi real glass (user order 2026-12-22, purana
+            // type-box-glass-nahi rule khatm): wahi ek material jo
+            // header/nav ka hai, + aur send button bhi wahi.
+            // Chat par refraction band hi rakha hai (kick fix).
+            .then(
+                if (AyxNaviSettings.liquidGlass.value)
+                    Modifier.ayxGlass(RoundedCornerShape(28.dp), headerGate = false, refractionK = 0f)
+                else Modifier.clip(RoundedCornerShape(28.dp))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = inputAlpha))
+                    .then(if (inputAlpha < 0.95f) Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)) else Modifier)
+            )) {
             if (pendingBatch.isNotEmpty()) {
                 // Batch preview: every staged item as a thumbnail strip —
                 // what you see is exactly what sends as one album.
@@ -19833,7 +19858,12 @@ private fun StatusUserPage(
             val chromeGone = if (held) Modifier.alpha(0f).pointerInput("chromeBlock") {
                 awaitPointerEventScope { while (true) { awaitPointerEvent().changes.forEach { it.consume() } } }
             } else Modifier
-            Column(Modifier.fillMaxWidth().background(Color.Black).statusBarsPadding().displayCutoutPadding().padding(horizontal = 10.dp, vertical = 8.dp).then(chromeGone)) {
+            // Glass ON par header ke piche black band NAHI: media full
+            // bleed rahega aur header pill/circle wahi real glass
+            // honge jo Home/Chat/Settings par hain (user order
+            // 2026-12-22). Black band tha isliye pill ke andar media
+            // slice alag sharp dikhta tha, aas-paas kaala — mismatch.
+            Column(Modifier.fillMaxWidth().then(if (AyxNaviSettings.liquidGlass.value) Modifier else Modifier.background(Color.Black)).statusBarsPadding().displayCutoutPadding().padding(horizontal = 10.dp, vertical = 8.dp).then(chromeGone)) {
                 val activeLoading = st.mediaType == "audio"
                 val progStyle = ThemeStore.statusProgressStyle.value
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -20073,18 +20103,26 @@ private fun StatusUserPage(
                     val isLiked = st.id?.let { likedState[it] } ?: st.likedByMe
                     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (TextAnimSettings.enabled.value) {
+                            // Type box bhi real glass (user order
+                            // 2026-12-22), wahi ek material.
                             AnimatedOutlinedField(replyText, { if (!replySending && !adminSending) replyText = it }, placeholderText = "Reply to status…", singleLine = true, shape = uiShapeFor(26),
                                 textColor = Color.White, hintColor = Color.White.copy(alpha = 0.6f), accentColor = Color.White,
-                                borderColor = Color.White.copy(alpha = 0.25f), focusedBorderColor = Color.White.copy(alpha = 0.4f),
-                                containerColor = Color.Black.copy(alpha = 0.4f),
+                                borderColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else Color.White.copy(alpha = 0.25f),
+                                focusedBorderColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else Color.White.copy(alpha = 0.4f),
+                                containerColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else Color.Black.copy(alpha = 0.4f),
                                 onFocusChanged = { replyFocused = it.isFocused },
-                                modifier = Modifier.weight(1f))
+                                modifier = Modifier.weight(1f).then(if (AyxNaviSettings.liquidGlass.value) Modifier.ayxStatusLiquidGlass(statusBackdrop, RoundedCornerShape(26.dp)) else Modifier))
                         } else {
                             OutlinedTextField(replyText, { if (!replySending && !adminSending) replyText = it }, placeholder = { Text("Reply to status…", color = Color.White.copy(alpha = 0.6f)) }, singleLine = true, shape = uiShapeFor(26),
-                                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Color.White.copy(alpha = 0.4f), unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
-                                    focusedContainerColor = Color.Black.copy(alpha = 0.4f), unfocusedContainerColor = Color.Black.copy(alpha = 0.4f),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else Color.White.copy(alpha = 0.4f),
+                                    unfocusedBorderColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else Color.White.copy(alpha = 0.25f),
+                                    focusedContainerColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else Color.Black.copy(alpha = 0.4f),
+                                    unfocusedContainerColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else Color.Black.copy(alpha = 0.4f),
                                     focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White),
-                                modifier = Modifier.weight(1f).onFocusChanged { replyFocused = it.isFocused })
+                                modifier = Modifier.weight(1f)
+                                    .then(if (AyxNaviSettings.liquidGlass.value) Modifier.ayxStatusLiquidGlass(statusBackdrop, RoundedCornerShape(26.dp)) else Modifier)
+                                    .onFocusChanged { replyFocused = it.isFocused })
                         }
                         val lockRepost: () -> Unit = {
                             val snapItem = st
@@ -20093,8 +20131,8 @@ private fun StatusUserPage(
                                 onOpenRepost(RepostTarget(sender, snapName, snapItem, false))
                             }
                         }
-                        // v338: type box ke RIGHT wale button Liquid Glass
-                        // ON par glass (same size), type box khud nahi.
+                        // v338: type box + RIGHT wale button dono
+                        // Liquid Glass ON par glass (same size/material).
                         if (replyText.isNotBlank()) {
                             val liquidBtn = AyxNaviSettings.liquidGlass.value
                             FilledIconButton(enabled = !replySending, onClick = {
