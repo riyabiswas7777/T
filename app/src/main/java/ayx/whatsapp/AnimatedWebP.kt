@@ -92,12 +92,28 @@ private fun extractFrameChunk(webp: ByteArray): ByteArray? {
     if (webp.size < 12) return null
     if (tagAt(webp, 0) != "RIFF" || tagAt(webp, 8) != "WEBP") return null
     var off = 12
+    var alphChunk: ByteArray? = null
     while (off + 8 <= webp.size) {
         val tag = tagAt(webp, off)
         val size = le32At(webp, off + 4)
         if (size < 0 || off + 8 + size > webp.size) return null
-        if (tag == "VP8 " || tag == "VP8L") {
-            return webp.copyOfRange(off, off + 8 + size)
+        when (tag) {
+            "ALPH" -> {
+                alphChunk = webp.copyOfRange(off, off + 8 + size)
+            }
+            "VP8L" -> {
+                return webp.copyOfRange(off, off + 8 + size)
+            }
+            "VP8 " -> {
+                val vp8 = webp.copyOfRange(off, off + 8 + size)
+                val al = alphChunk ?: return vp8
+                val out = ByteArrayOutputStream(al.size + 1 + vp8.size)
+                out.write(al)
+                // Intermediate ALPH chunk before VP8 inside ANMF must stay 2-byte aligned per RIFF spec
+                if (al.size % 2 == 1) out.write(0)
+                out.write(vp8)
+                return out.toByteArray()
+            }
         }
         off += 8 + size + (size and 1)
     }
@@ -108,6 +124,21 @@ private fun extractFrameChunk(webp: ByteArray): ByteArray? {
 // Animated WebP muxer & strict spec validator
 // ---------------------------------------------------------------------------
 
+private fun isValidFramePayload(f: ByteArray): Boolean {
+    if (f.size < 9) return false
+    var off = 0
+    if (tagAt(f, 0) == "ALPH") {
+        val alSz = le32At(f, 4)
+        if (alSz < 0) return false
+        off = 8 + alSz + (alSz and 1)
+        if (off + 9 > f.size) return false
+    }
+    val tag = tagAt(f, off)
+    if (tag != "VP8 " && tag != "VP8L") return false
+    val sz = le32At(f, off + 4)
+    return sz > 0 && (off + 8 + sz == f.size || off + 8 + sz + 1 == f.size)
+}
+
 fun muxAnimatedWebP(
     frames: List<ByteArray>,
     width: Int,
@@ -117,11 +148,7 @@ fun muxAnimatedWebP(
 ): ByteArray? {
     if (frames.isEmpty() || width <= 0 || height <= 0 || frameDurationMs <= 0) return null
     for (f in frames) {
-        if (f.size < 9) return null
-        val tag = tagAt(f, 0)
-        if (tag != "VP8 " && tag != "VP8L") return null
-        val sz = le32At(f, 4)
-        if (sz + 8 != f.size && sz + 8 + 1 != f.size) return null
+        if (!isValidFramePayload(f)) return null
     }
     val body = ByteArrayOutputStream()
     body.write("WEBP".toByteArray(Charsets.US_ASCII))
@@ -147,7 +174,8 @@ fun muxAnimatedWebP(
         le24(width - 1, anmf)
         le24(height - 1, anmf)
         le24(frameDurationMs, anmf)
-        anmf.write(0x05) // dispose to bg (0x01) + no-blend (0x04)
+        // WebP §4.7 ANMF flags: bit 0 = dispose to bg (0x01), bit 1 = no-blend (0x02), bits 2..7 = 0
+        anmf.write(0x03)
         anmf.write(f)
         writeChunk(body, "ANMF", anmf.toByteArray())
     }
@@ -203,13 +231,20 @@ fun validateAnimatedWebP(
                 val flags = bytes[dataOff + 15].toInt() and 0xFF
                 if (frameX != 0 || frameY != 0) return false
                 if (frameW != canvasWidth || frameH != canvasHeight) return false
-                if (duration <= 0 || flags and 0x03 > 1 || flags and 0xF8 != 0) return false
-                val subOff = dataOff + 16
+                if (duration <= 0 || flags and 0xFC != 0) return false
+                var subOff = dataOff + 16
+                val endOff = dataOff + size
+                if (subOff + 8 <= endOff && tagAt(bytes, subOff) == "ALPH") {
+                    val alSize = le32At(bytes, subOff + 4)
+                    if (alSize < 0 || subOff + 8 + alSize > endOff) return false
+                    subOff += 8 + alSize + (alSize and 1)
+                }
+                if (subOff + 8 > endOff) return false
                 val subTag = tagAt(bytes, subOff)
                 if (subTag != "VP8 " && subTag != "VP8L") return false
                 val subSize = le32At(bytes, subOff + 4)
                 if (subSize < 1) return false
-                if (size != 16 + 8 + subSize && size != 16 + 8 + subSize + 1) return false
+                if (subOff + 8 + subSize != endOff && subOff + 8 + subSize + 1 != endOff) return false
                 if (!validateFrameBitstream(bytes, subOff, subSize, canvasWidth, canvasHeight)) return false
                 anmfCount++
             }
@@ -269,9 +304,13 @@ fun countAnimatedWebPFrames(bytes: ByteArray): Int {
     return if (hasVp8x && hasAnim && anmf > 0) anmf else -1
 }
 
-internal fun compressWebP(bmp: Bitmap, quality: Int, out: ByteArrayOutputStream): Boolean {
+internal fun compressWebP(bmp: Bitmap, quality: Int, out: ByteArrayOutputStream, lossy: Boolean = false): Boolean {
     return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-        bmp.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, quality, out)
+        bmp.compress(
+            if (lossy) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.WEBP_LOSSLESS,
+            quality,
+            out,
+        )
     } else {
         @Suppress("DEPRECATION")
         bmp.compress(Bitmap.CompressFormat.WEBP, quality, out)
@@ -279,9 +318,10 @@ internal fun compressWebP(bmp: Bitmap, quality: Int, out: ByteArrayOutputStream)
 }
 
 /**
- * Renders a multi-frame procedural Canvas animation into a WhatsApp-ready
- * animated WebP (512x512 transparent VP8L muxed with ANIM/ANMF chunks, staying
- * safely under WhatsApp's 500 KB animated sticker size cap).
+ * Renders a multi-frame procedural Canvas animation into a strict 512x512 WhatsApp-ready
+ * animated WebP (VP8X + ANIM + ANMF flags=0x03), preferring lossless VP8L and falling
+ * back cleanly to 512x512 lossy+alpha (ALPH + VP8) to always stay under 500 KB
+ * without ever shrinking below WhatsApp's mandatory 512x512 canvas size.
  */
 internal fun renderAnimatedCanvasWebP(
     frameCount: Int = 10,
@@ -289,27 +329,32 @@ internal fun renderAnimatedCanvasWebP(
     sizePx: Int = 512,
     drawFrame: (Canvas, Int, Float) -> Unit,
 ): ByteArray? {
-    val presets = listOf(
-        frameCount to sizePx,
-        minOf(frameCount, 8) to sizePx,
-        minOf(frameCount, 8) to 384,
-        minOf(frameCount, 6) to 320,
+    val totalMs = frameCount * delayMs
+    // Always preserve exact sizePx (512x512 for WhatsApp compatibility)
+    val attempts = listOf(
+        Triple(frameCount, false, 90),
+        Triple(minOf(frameCount, 8), false, 80),
+        Triple(frameCount, true, 86),
+        Triple(minOf(frameCount, 8), true, 82),
+        Triple(minOf(frameCount, 8), true, 72),
+        Triple(minOf(frameCount, 6), true, 68),
     )
-    for ((count, dim) in presets) {
+    for ((count, lossy, quality) in attempts) {
+        val stepDelay = (totalMs / count.coerceAtLeast(1)).coerceIn(30, 500)
         val frames = ArrayList<ByteArray>(count)
         for (i in 0 until count) {
             val t = i.toFloat() / count.coerceAtLeast(1)
-            val bmp = Bitmap.createBitmap(dim, dim, Bitmap.Config.ARGB_8888)
+            val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
             val c = Canvas(bmp)
-            drawFrame(c, dim, t)
+            drawFrame(c, sizePx, t)
             val out = ByteArrayOutputStream()
-            val ok = compressWebP(bmp, 90, out)
+            val ok = compressWebP(bmp, quality, out, lossy = lossy)
             if (ok) extractFrameChunk(out.toByteArray())?.let { frames.add(it) }
             bmp.recycle()
         }
         if (frames.size < 2) continue
-        val muxed = muxAnimatedWebP(frames, dim, dim, delayMs) ?: continue
-        if (muxed.size <= 490_000 && validateAnimatedWebP(muxed, frames.size, dim, dim)) {
+        val muxed = muxAnimatedWebP(frames, sizePx, sizePx, stepDelay) ?: continue
+        if (muxed.size <= 480_000 && validateAnimatedWebP(muxed, frames.size, sizePx, sizePx)) {
             return muxed
         }
     }

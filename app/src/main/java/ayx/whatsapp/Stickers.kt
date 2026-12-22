@@ -92,12 +92,41 @@ object StickerStore {
 
     val version = mutableIntStateOf(0)
 
+    private val hashCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     private fun rootDir(ctx: Context): File = File(ctx.filesDir, "stickers").apply { if (!exists()) mkdirs() }
-    private fun packDir(ctx: Context): File = File(rootDir(ctx), "packs_v2").apply { if (!exists()) mkdirs() }
+    private fun packDir(ctx: Context): File {
+        // Purge broken ANMF=0x05 packs_v2 cache automatically once
+        val oldDir = File(rootDir(ctx), "packs_v2")
+        if (oldDir.exists()) runCatching { oldDir.deleteRecursively() }
+        return File(rootDir(ctx), "packs_v3").apply { if (!exists()) mkdirs() }
+    }
     private fun favDir(ctx: Context): File = File(rootDir(ctx), "fav").apply { if (!exists()) mkdirs() }
     private fun customDir(ctx: Context): File = File(rootDir(ctx), "custom").apply { if (!exists()) mkdirs() }
 
     fun mascotFile(ctx: Context, id: String): File = File(packDir(ctx), "$id.webp")
+
+    /** Returns fast cached SHA-1 hex digest of a local sticker file's bytes for deduplication. */
+    fun fileSha1Hex(f: File): String? {
+        if (!f.isFile || f.length() == 0L) return null
+        val cacheKey = "${f.absolutePath}:${f.length()}:${f.lastModified()}"
+        hashCache[cacheKey]?.let { return it }
+        val h = runCatching {
+            val md = MessageDigest.getInstance("SHA-1")
+            FileInputStream(f).use { inp ->
+                val buf = ByteArray(8192)
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n <= 0) break
+                    md.update(buf, 0, n)
+                }
+            }
+            md.digest().joinToString("") { "%02x".format(it) }.take(16)
+        }.getOrNull() ?: return null
+        if (hashCache.size > 600) hashCache.clear()
+        hashCache[cacheKey] = h
+        return h
+    }
 
     /** Generates & caches an animated mascot WebP sticker on disk. */
     suspend fun ensureMascotStickerFile(ctx: Context, spec: MascotStickerSpec): File? = withContext(Dispatchers.Default) {
@@ -248,23 +277,46 @@ object StickerStore {
 
     // ---- Recents ("pack:<id>" | "file:<path>") ----
 
+    private fun tokenContentHash(ctx: Context, token: String): String? = when {
+        token.startsWith("pack:") -> {
+            val id = token.removePrefix("pack:")
+            fileSha1Hex(mascotFile(ctx, id)) ?: token
+        }
+        token.startsWith("file:") -> {
+            val f = File(token.removePrefix("file:"))
+            fileSha1Hex(f) ?: token
+        }
+        else -> token
+    }
+
     fun recentTokens(ctx: Context): List<String> {
         val arr = readJsonArr(ctx, KEY_RECENTS)
         val out = ArrayList<String>(arr.length())
+        val seenHashes = HashSet<String>()
         for (i in 0 until arr.length()) {
             val t = arr.optString(i)
-            if (t.isNotBlank() && !t.startsWith("noto:")) out.add(t)
+            if (t.isBlank() || t.startsWith("noto:")) continue
+            if (t.startsWith("file:")) {
+                val f = File(t.removePrefix("file:"))
+                if (!f.isFile || f.length() == 0L) continue
+            }
+            val h = tokenContentHash(ctx, t) ?: t
+            if (seenHashes.add(h)) out.add(t)
         }
         return out
     }
 
     fun recordRecent(ctx: Context, token: String) {
         if (token.isBlank() || token.startsWith("noto:")) return
+        val newHash = tokenContentHash(ctx, token)
         val arr = readJsonArr(ctx, KEY_RECENTS)
         val out = JSONArray().apply { put(token) }
+        val seenHashes = HashSet<String>().apply { if (newHash != null) add(newHash) }
         for (i in 0 until arr.length()) {
             val t = arr.optString(i)
-            if (t.isNotBlank() && t != token && !t.startsWith("noto:") && out.length() < MAX_RECENTS) out.put(t)
+            if (t.isBlank() || t == token || t.startsWith("noto:")) continue
+            val h = tokenContentHash(ctx, t) ?: t
+            if (seenHashes.add(h) && out.length() < MAX_RECENTS) out.put(t)
         }
         writeJsonArr(ctx, KEY_RECENTS, out)
     }
@@ -306,32 +358,43 @@ fun StickerPickerDrawer(
     val favs = remember(storeVer) { StickerStore.favoriteList(ctx) }
     val customItems = remember(storeVer) { StickerStore.customList(ctx) }
 
-    // Collect ALL WhatsApp stickers: Favorites first, then every sticker in current chat,
-    // all synced chats, AND locally cached .webp files in StatusMediaCache.
+    // Collect ALL unique WhatsApp stickers (deduplicated by content SHA-1 hash so
+    // sending/receiving the same sticker multiple times never shows repeats).
     val waChatStickers = remember(chatMessages, globalStickerMessages, favs, storeVer, downloadRev) {
-        val seen = HashSet<String>()
+        val seenNames = HashSet<String>()
+        val seenHashes = HashSet<String>()
         val list = ArrayList<WaSavedSticker>()
-        for (f in favs) {
-            list.add(f)
-            f.mediaName?.let { seen.add(it) }
-            seen.add(f.key)
+        for (fav in favs) {
+            val ff = File(fav.fileName)
+            val fh = StickerStore.fileSha1Hex(ff)
+            if (fh != null && !seenHashes.add(fh)) continue
+            fav.mediaName?.let { seenNames.add(it) }
+            seenNames.add(fav.key)
+            list.add(fav)
         }
         val combinedMsgs = (chatMessages + globalStickerMessages)
             .filter { it.mediaType == "sticker" && !it.deleted && !it.mediaName.isNullOrBlank() }
             .sortedByDescending { it.ts }
         for (m in combinedMsgs) {
             val mn = m.mediaName ?: continue
-            if (!seen.add(mn)) continue
+            if (!seenNames.add(mn)) continue
             val f = StatusMediaCache.fileFor(ctx, mn)
+            if (f.isFile && f.length() > 0L) {
+                val fh = StickerStore.fileSha1Hex(f)
+                if (fh != null && !seenHashes.add(fh)) continue
+            }
             list.add(WaSavedSticker(key = mn, fileName = f.absolutePath, isFav = false, mediaName = mn))
         }
-        // Fallback scan of StatusMediaCache for any WebP stickers from other/archived history
+        // Fallback scan of StatusMediaCache for any unique WebP stickers from other/archived history
         StatusMediaCache.dir(ctx).listFiles()
             ?.filter { !it.name.endsWith(".tmp") && isWebpFile(it) }
             ?.sortedByDescending { it.lastModified() }
             ?.forEach { f ->
-                if (list.size < 160 && seen.add(f.name)) {
-                    list.add(WaSavedSticker(key = f.name, fileName = f.absolutePath, isFav = false, mediaName = f.name))
+                if (list.size < 160 && seenNames.add(f.name)) {
+                    val fh = StickerStore.fileSha1Hex(f)
+                    if (fh == null || seenHashes.add(fh)) {
+                        list.add(WaSavedSticker(key = f.name, fileName = f.absolutePath, isFav = false, mediaName = f.name))
+                    }
                 }
             }
         list

@@ -2757,6 +2757,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     var settingsSearchMode by remember { mutableStateOf(false) }
     var settingsSearchJump by remember { mutableStateOf(false) }
     var settingsSearchQuery by remember { mutableStateOf("") }
+    var newChatSearchMode by remember { mutableStateOf(false) }
+    var newChatSearchQuery by remember { mutableStateOf("") }
+    LaunchedEffect(screen) {
+        if (screen != "newchat" && (newChatSearchMode || newChatSearchQuery.isNotEmpty())) {
+            newChatSearchMode = false
+            newChatSearchQuery = ""
+        }
+    }
     var chatPresence by remember { mutableStateOf<GatewayClient.Presence?>(null) }
     // v278: presence for the CHAT LIST rows (1:1 chats only) — a slow rotation
     // poll, one JID per 1.5 s, so each row can show online / last seen next
@@ -3268,6 +3276,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             }
             screen == "chats" && chatsPage == settingsPageIdx && AyxNaviSettings.naviStyle.value == "new" -> {
                 chatsPage = preSettingsTab.coerceIn(0, statusPageIdx)
+            }
+            screen == "newchat" && newChatSearchMode -> {
+                newChatSearchMode = false
+                newChatSearchQuery = ""
             }
             else -> screen = "chats"
         }
@@ -4449,7 +4461,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             ) {
                                 AyxGlassCircle(homeChrome = true, enabled = settingsDominant || otherBackScreen, onClick = {
                                     if (settingsDominant || otherBackScreen) {
-                                        if (screen == "settings" && settingsPage != "home") {
+                                        if (screen == "newchat" && newChatSearchMode) {
+                                            newChatSearchMode = false
+                                            newChatSearchQuery = ""
+                                        } else if (screen == "settings" && settingsPage != "home") {
                                             val parent = settingsParent(settingsPage)
                                             if (parent == "home" && AyxNaviSettings.naviStyle.value == "new") {
                                                 settingsPage = "home"
@@ -4528,19 +4543,29 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     ),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                if (screen == "chats" && isSessionActive) {
+                                if ((screen == "chats" || screen == "newchat") && isSessionActive) {
+                                    val isNewChatPg = screen == "newchat"
+                                    val activeSearch = if (isNewChatPg) newChatSearchMode else searchMode
+                                    val activeQuery = if (isNewChatPg) newChatSearchQuery else searchQuery
+                                    val activeHint = when {
+                                        isNewChatPg -> Lang.t("Search name or number")
+                                        chatsPage == statusPageIdx -> Lang.t("Search status")
+                                        else -> Lang.t("Search chats")
+                                    }
                                     // v312: tap the search icon -> the title fades out and the search field
                                     // grows in place (AnimatedContent); close puts the title back.
                                     AnimatedContent(
-                                        targetState = searchMode,
+                                        targetState = activeSearch,
                                         transitionSpec = { (fadeIn(tween(260, easing = CubicBezierEasing(0.1878f, 0.0023f, 0.5399f, 0.9629f))) + slideInHorizontally(tween(260, easing = CubicBezierEasing(0.1878f, 0.0023f, 0.5399f, 0.9629f))) { (it * 0.12f).toInt() }) togetherWith (fadeOut(tween(160)) + slideOutHorizontally(tween(160)) { -(it * 0.12f).toInt() }) },
                                         label = "headerSearch",
                                     ) { inSearch ->
                                         if (inSearch) {
                                             val searchFr = remember { FocusRequester() }
-                                            LaunchedEffect(Unit) { delay(120); runCatching { searchFr.requestFocus() } }
+                                            LaunchedEffect(isNewChatPg) { delay(120); runCatching { searchFr.requestFocus() } }
                                             androidx.compose.foundation.text.BasicTextField(
-                                                value = searchQuery, onValueChange = { searchQuery = it }, singleLine = true,
+                                                value = activeQuery,
+                                                onValueChange = { if (isNewChatPg) newChatSearchQuery = it else searchQuery = it },
+                                                singleLine = true,
                                                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                                                 cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
                                                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusRequester(searchFr),
@@ -4549,7 +4574,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                                         AyxIcon(Icons.Filled.Search, "search", tint = MaterialTheme.colorScheme.onSurface)
                                                         Spacer(Modifier.width(10.dp))
                                                         Box(Modifier.weight(1f)) {
-                                                            if (searchQuery.isEmpty()) Text(if (chatsPage == statusPageIdx) Lang.t("Search status") else Lang.t("Search chats"), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                                            if (activeQuery.isEmpty()) Text(activeHint, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                                             inner()
                                                         }
                                                     }
@@ -4637,7 +4662,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         // progress (user order).
                         Box(
                             Modifier.size(
-                                width = if (AyxNaviSettings.naviStyle.value == "new") 44.dp else 96.dp,
+                                width = if (AyxNaviSettings.naviStyle.value == "new" || otherBackScreen) 44.dp else 96.dp,
                                 height = 44.dp,
                             ),
                             contentAlignment = Alignment.CenterEnd,
@@ -4656,7 +4681,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     else Modifier,
                                 ),
                         ) {
-                            if (isSessionActive && (screen == "chats" || screen == "settings")) {
+                            if (isSessionActive && screen == "newchat") {
+                                if (newChatSearchMode) {
+                                    AyxGlassCircle(homeChrome = true, enabled = !settingsDominant, onClick = {
+                                        newChatSearchMode = false; newChatSearchQuery = ""
+                                    }) { AyxIcon(Icons.Filled.Close, "close") }
+                                } else {
+                                    AyxGlassCircle(homeChrome = true, enabled = !settingsDominant, onClick = {
+                                        newChatSearchMode = true
+                                    }) { AyxIcon(Icons.Filled.Search, "search") }
+                                }
+                            } else if (isSessionActive && (screen == "chats" || screen == "settings")) {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -4688,7 +4723,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             } else {
                                 Spacer(
                                     Modifier.size(
-                                        width = if (AyxNaviSettings.naviStyle.value == "new") 44.dp else 96.dp,
+                                        width = if (AyxNaviSettings.naviStyle.value == "new" || otherBackScreen) 44.dp else 96.dp,
                                         height = 44.dp,
                                     ),
                                 )
@@ -4738,15 +4773,20 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     // Settings search field in the title slot, same
                     // animation as the floating header / Home search.
                     AnimatedContent(
-                        targetState = headerInSettings && settingsSearchMode,
+                        targetState = (headerInSettings && settingsSearchMode) || (screen == "newchat" && isSessionActive && newChatSearchMode),
                         transitionSpec = { (fadeIn(tween(260, easing = CubicBezierEasing(0.1878f, 0.0023f, 0.5399f, 0.9629f))) + slideInHorizontally(tween(260, easing = CubicBezierEasing(0.1878f, 0.0023f, 0.5399f, 0.9629f))) { (it * 0.12f).toInt() }) togetherWith (fadeOut(tween(160)) + slideOutHorizontally(tween(160)) { -(it * 0.12f).toInt() }) },
                         label = "flatSettingsHeaderSearch",
                     ) { inSearch ->
                     if (inSearch) {
+                        val isNewChatSrch = screen == "newchat"
+                        val srchVal = if (isNewChatSrch) newChatSearchQuery else settingsSearchQuery
+                        val srchHint = if (isNewChatSrch) Lang.t("Search name or number") else Lang.t("Search settings")
                         val searchFr = remember { FocusRequester() }
-                        LaunchedEffect(Unit) { delay(120); runCatching { searchFr.requestFocus() } }
+                        LaunchedEffect(isNewChatSrch) { delay(120); runCatching { searchFr.requestFocus() } }
                         androidx.compose.foundation.text.BasicTextField(
-                            value = settingsSearchQuery, onValueChange = { settingsSearchQuery = it }, singleLine = true,
+                            value = srchVal,
+                            onValueChange = { if (isNewChatSrch) newChatSearchQuery = it else settingsSearchQuery = it },
+                            singleLine = true,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
                             cursorBrush = androidx.compose.ui.graphics.SolidColor(MaterialTheme.colorScheme.primary),
                             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).focusRequester(searchFr),
@@ -4755,7 +4795,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     AyxIcon(Icons.Filled.Search, "search", tint = MaterialTheme.colorScheme.onSurface)
                                     Spacer(Modifier.width(10.dp))
                                     Box(Modifier.weight(1f)) {
-                                        if (settingsSearchQuery.isEmpty()) Text(Lang.t("Search settings"), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                        if (srchVal.isEmpty()) Text(srchHint, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                         inner()
                                     }
                                 }
@@ -4788,7 +4828,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 navigationIcon = {
                     if (headerInSettings || screen == "newchat" || screen == "profile" || screen == "ayxupdates")
                         IconButton(onClick = {
-                            if (screen == "settings" && settingsPage != "home") {
+                            if (screen == "newchat" && newChatSearchMode) {
+                                newChatSearchMode = false
+                                newChatSearchQuery = ""
+                            } else if (screen == "settings" && settingsPage != "home") {
                                 val parent = settingsParent(settingsPage)
                                 if (parent == "home" && AyxNaviSettings.naviStyle.value == "new") {
                                     settingsPage = "home"
@@ -4818,6 +4861,12 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             IconButton(onClick = { settingsSearchMode = false; settingsSearchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
                         } else {
                             IconButton(onClick = { settingsSearchMode = true }) { AyxIcon(Icons.Filled.Search, "search settings") }
+                        }
+                    } else if (isSessionActive && screen == "newchat") {
+                        if (newChatSearchMode) {
+                            IconButton(onClick = { newChatSearchMode = false; newChatSearchQuery = "" }) { AyxIcon(Icons.Filled.Close, "close") }
+                        } else {
+                            IconButton(onClick = { newChatSearchMode = true }) { AyxIcon(Icons.Filled.Search, "search") }
                         }
                     } else if (isSessionActive && screen == "chats" && !settingsApproaching) {
                         if (searchMode) {
@@ -4902,7 +4951,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             when {
                 slotScreen == "ayxupdates" -> Box(
                     Modifier.fillMaxSize().ayxEdgeBlurs(
-                        topStripHeight = pad.calculateTopPadding() + 78.dp,
+                        topStripHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp,
                         topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
                         topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
                         backdropState = if (!introVisible) homeBackdrop else null,
@@ -5039,7 +5088,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 }
                 slotScreen == "newchat" -> Box(
                     Modifier.fillMaxSize().ayxEdgeBlurs(
-                        topStripHeight = pad.calculateTopPadding() + 78.dp,
+                        topStripHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp,
                         topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
                         topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
                         backdropState = if (!introVisible) homeBackdrop else null,
@@ -5053,14 +5102,20 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 ) {
                     NewChatScreen(
                         deviceContacts, contactsLoading, dpCache,
-                        onPickNumber = { num -> openChat = num + "@s.whatsapp.net"; screen = "chats" },
+                        onPickNumber = { num ->
+                            newChatSearchMode = false
+                            newChatSearchQuery = ""
+                            openChat = num + "@s.whatsapp.net"
+                            screen = "chats"
+                        },
+                        searchQuery = newChatSearchQuery,
                         topPadding = pad.calculateTopPadding(),
                         bottomPadding = pad.calculateBottomPadding() + 20.dp,
                     )
                 }
                 slotScreen == "profile" -> Box(
                     Modifier.fillMaxSize().ayxEdgeBlurs(
-                        topStripHeight = pad.calculateTopPadding() + 78.dp,
+                        topStripHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp,
                         topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
                         topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
                         backdropState = if (!introVisible) homeBackdrop else null,
@@ -16045,47 +16100,42 @@ private fun NewChatScreen(
     loading: Boolean,
     dpCache: MutableMap<String, ImageBitmap?>,
     onPickNumber: (String) -> Unit,
+    searchQuery: String = "",
     topPadding: androidx.compose.ui.unit.Dp = 0.dp,
     bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
 ) {
-    var q by remember { mutableStateOf("") }
-    val filtered = remember(contacts, q) {
-        if (q.isBlank()) contacts else contacts.filter { it.name.contains(q, true) || it.number.contains(q) }
+    val filtered = remember(contacts, searchQuery) {
+        if (searchQuery.isBlank()) contacts
+        else contacts.filter { it.name.contains(searchQuery, true) || it.number.contains(searchQuery) }
     }
-    Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-        Spacer(Modifier.height(topPadding + 10.dp))
-        if (TextAnimSettings.enabled.value) {
-            AnimatedOutlinedField(q, { q = it }, placeholderText = Lang.t("Search name or number"),
-                singleLine = true, shape = uiShapeFor(28),
-                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                borderColor = Color.Transparent, focusedBorderColor = Color.Transparent,
-                leadingIcon = { AyxIcon(Icons.Filled.Search, null, tint = IOS_BLUE) },
-                modifier = Modifier.fillMaxWidth())
-        } else {
-            OutlinedTextField(q, { q = it }, placeholder = { Text(Lang.t("Search name or number")) },
-                leadingIcon = { AyxIcon(Icons.Filled.Search, null, tint = IOS_BLUE) },
-                singleLine = true, shape = uiShapeFor(28),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent,
-                    focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant),
-                modifier = Modifier.fillMaxWidth())
-        }
-        Spacer(Modifier.height(8.dp))
+    Box(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
         when {
-            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            loading -> Box(Modifier.fillMaxSize().padding(top = topPadding), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator()
                     Spacer(Modifier.height(10.dp))
                     Text(Lang.t("Finding your WhatsApp contacts…"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            contacts.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            contacts.isEmpty() -> Box(Modifier.fillMaxSize().padding(top = topPadding), contentAlignment = Alignment.Center) {
                 Text(Lang.t("No WhatsApp contacts found"), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             else -> {
-                Text(Lang.f("%s contacts on WhatsApp", filtered.size), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = bottomPadding)) {
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                        top = topPadding + 6.dp,
+                        bottom = bottomPadding,
+                    ),
+                ) {
+                    item(key = "_contacts_count") {
+                        Text(
+                            Lang.f("%s contacts on WhatsApp", filtered.size),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
+                        )
+                    }
                     itemsIndexed(filtered) { _, c ->
                         Row(Modifier.fillMaxWidth().clickable { onPickNumber(c.number) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Avatar(c.number + "@s.whatsapp.net", c.name, dpCache, 46.dp)
