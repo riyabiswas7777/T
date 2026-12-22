@@ -530,6 +530,11 @@ fun Modifier.ayxGlassBackdrop(
     return this
         .ayxBackdropConsumer(state)
         .onGloballyPositioned { coords ->
+            val p = coords.positionInRoot()
+            myPos[0] = p.x
+            myPos[1] = p.y
+        }
+        .drawWithContent {
             val backdropVersion = state.version.intValue
             if (backdropVersion < 0 || !state.ready) {
                 drawContent()
