@@ -512,7 +512,8 @@ fun Modifier.ayxGlassBackdrop(
 
 /**
  * Real Liquid Glass backdrop (user plugin liquid_glass_nav + GitHub
- * Kyant0/AndroidLiquidGlass technique, original implementation):
+ * QWEA0/Liquid-Glass-Android (MIT) technique, original Compose
+ * implementation — View-system library hai wo, code copy nahi):
  * recorded backdrop slice -> Gaussian blur 14dp (plugin
  * GLASS_BLUR_RADIUS, downscaled record) -> AGSL RuntimeShader SDF
  * edge refraction (plugin shader math: smoothstep(r*0.55, r, d),
@@ -521,6 +522,57 @@ fun Modifier.ayxGlassBackdrop(
  * only; below that caller tint fallback. Never blurs foreground.
  */
 private const val AYX_LIQUID_GLASS_AGSL = """
+uniform shader content;
+uniform float2 size;
+uniform float inset;
+uniform float radius;
+uniform float k;
+float ayxSd(float2 p, float2 halfSize, float r) {
+    float2 q = abs(p) - (halfSize - r);
+    return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+half4 main(float2 p) {
+    float2 halfSize = size * 0.5 - inset;
+    float r = min(radius, min(halfSize.x, halfSize.y));
+    float2 c = p - size * 0.5;
+    float sd = ayxSd(c, halfSize, r);
+    float depth = max(-sd, 0.0);
+    float eps = 1.5;
+    float gx = ayxSd(c + float2(eps, 0.0), halfSize, r) - ayxSd(c - float2(eps, 0.0), halfSize, r);
+    float gy = ayxSd(c + float2(0.0, eps), halfSize, r) - ayxSd(c - float2(0.0, eps), halfSize, r);
+    float2 n = float2(gx, gy);
+    float nl = length(n);
+    n = nl > 0.001 ? n / nl : float2(0.0, -1.0);
+    float bevel = clamp(min(halfSize.y * 0.9, r * 1.15), 4.0, 64.0);
+    float t = clamp(depth / bevel, 0.0, 1.0);
+    // Inverse-power style falloff: bending piles up at the rim,
+    // centre stays clear (edge compression ring).
+    float profile = pow(1.0 - t, 2.2);
+    float2 disp = -n * bevel * 0.85 * k * profile;
+    // Physical dispersion: R/G/B refract by slightly different
+    // amounts along the surface normal -> spectral rim fringe.
+    half4 g;
+    g.r = content.eval(p + disp * 1.07).r;
+    g.g = content.eval(p + disp).g;
+    g.b = content.eval(p + disp * 0.93).b;
+    g.a = content.eval(p + disp).a;
+    float gray = dot(g.rgb, half3(0.299, 0.587, 0.114));
+    g.rgb = mix(half3(gray), g.rgb, 1.18);
+    // Adaptive luminance: bright backdrop halka dim (text padhne
+    // layak), dark backdrop halka lift — clear material jaisa.
+    float dim = smoothstep(0.55, 1.0, gray) * 0.16;
+    float lift = (1.0 - smoothstep(0.0, 0.35, gray)) * 0.05;
+    g.rgb = g.rgb * (1.0 - dim) + half3(lift);
+    // Two-lobe rim specular: upar tez, niche halki, kinare par hi.
+    float rimBand = 1.0 - smoothstep(0.0, bevel * 0.45, depth);
+    float topLobe = pow(clamp(-n.y, 0.0, 1.0), 2.0);
+    float botLobe = pow(clamp(n.y, 0.0, 1.0), 3.0) * 0.35;
+    float sideLobe = pow(abs(n.x), 3.0) * 0.18;
+    float spec = rimBand * (topLobe * 0.20 + botLobe * 0.12 + sideLobe) * min(k * 2.2, 1.0);
+    g.rgb += half3(spec);
+    return g;
+}
+"""
 uniform shader content;
 uniform float2 size;
 uniform float inset;
@@ -558,6 +610,10 @@ fun Modifier.ayxLiquidGlassBackdrop(
     cornerRadiusDp: Dp,
     refractionK: () -> Float = { 0.35f },
     blurRadiusDp: Float = 14f,
+    // Clear material (Header Background Blur Off): blur bilkul
+    // nahi, sirf SDF refraction/dispersion sharp backdrop par —
+    // header transparent glass dikhega, solid black nahi.
+    clearGlass: Boolean = false,
 ): Modifier {
     if (state == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return this
     val blurLayer = rememberGraphicsLayer()
@@ -607,32 +663,34 @@ fun Modifier.ayxLiquidGlassBackdrop(
             // Plugin: GLASS_BLUR_RADIUS 14 + downscaled record.
             // Style Blur slider liquid mode me bhi kaam kare: caller
             // Rounded Box value pass karta hai, 0 = plugin default 14.
-            val blurDp = if (blurRadiusDp > 0f) blurRadiusDp else 14f
-            val recScale = ayxBlurRecordScale(blurDp)
-            val margin = blurDp.dp.toPx()
+            val blurDp = if (clearGlass) 0f else if (blurRadiusDp > 0f) blurRadiusDp else 14f
+            val recScale = if (clearGlass) 1f else ayxBlurRecordScale(blurDp)
+            val margin = if (clearGlass) 16.dp.toPx() else blurDp.dp.toPx()
             val recW = ((w + margin * 2f) * recScale).toInt().coerceAtLeast(1)
             val recH = ((h + margin * 2f) * recScale).toInt().coerceAtLeast(1)
             val k = refractionK().coerceIn(0f, 1.4f)
             val radiusPx = cornerRadiusDp.toPx() * recScale
-            val effectKey = "$recW,$recH,${(k * 50).toInt()},${radiusPx.toInt()}"
+            val effectKey = "$recW,$recH,${(k * 50).toInt()},${radiusPx.toInt()},$blurDp,$clearGlass"
             if (effectCache.key != effectKey) {
                 effectCache.key = effectKey
                 // Crash guard (TECNO nativePtr): radius floored/capped,
                 // creation runCatching — fail = no blur, tint/rim only.
-                val blurFx = safeAndroidBlurEffect(blurDp.dp.toPx() * recScale)
+                val blurFx = if (clearGlass) null else safeAndroidBlurEffect(blurDp.dp.toPx() * recScale)
                 effectCache.effect = when {
-                    blurFx == null -> null
                     shader != null && k > 0.02f -> runCatching {
                         shader.setFloatUniform("size", recW.toFloat(), recH.toFloat())
                         shader.setFloatUniform("inset", margin * recScale)
                         shader.setFloatUniform("radius", radiusPx)
                         shader.setFloatUniform("k", k)
-                        android.graphics.RenderEffect.createChainEffect(
-                            android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content"),
-                            blurFx,
-                        ).asComposeRenderEffect()
-                    }.getOrElse { blurFx.asComposeRenderEffect() }
-                    else -> blurFx.asComposeRenderEffect()
+                        val lensFx = android.graphics.RenderEffect
+                            .createRuntimeShaderEffect(shader, "content")
+                        if (blurFx != null) {
+                            android.graphics.RenderEffect.createChainEffect(lensFx, blurFx)
+                                .asComposeRenderEffect()
+                        } else lensFx.asComposeRenderEffect()
+                    }.getOrElse { blurFx?.asComposeRenderEffect() }
+                    blurFx != null -> blurFx.asComposeRenderEffect()
+                    else -> null
                 }
             }
             if (blurLayer.renderEffect !== effectCache.effect) {
@@ -710,9 +768,8 @@ fun Modifier.ayxGlass(
     homeChrome: Boolean = false,
     // Header pieces (title pill / header circles) respect the Header
     // Background Blur setting as master: Off = NO blur inside the
-    // pill/circle at all, solid readable tint, content behind can
-    // never bleed/overlap through it (user bug 2026-12-22: header
-    // blur off kiya fir bhi rounded box blur show ho raha tha).
+    // pill/circle at all — clear glass, solid black nahi, piche
+    // ka content halka dikhega (user bug 2026-12-22).
     // Non-header glass buttons (FAB, scroll-down, status badge)
     // pass headerGate=false so their Liquid Glass stays untouched.
     headerGate: Boolean = true,
@@ -729,27 +786,35 @@ fun Modifier.ayxGlass(
     // Liquid Glass ON: har header piece real glass style me, SAME
     // size/shape — lekin header blur Off ho to liquid backdrop blur
     // bhi band (pehle rounded 0 par bhi 14dp default blur lag jata
-    // tha, wahi override bug tha). Solid tint + rim, blur bilkul nahi.
+    // tha, wahi override bug tha). Clear glass, blur bilkul nahi.
     if (AyxNaviSettings.liquidGlass.value && !transparent) {
         val corner = if (shape == CircleShape) 22.dp else 24.dp
         // Non-header buttons keep the plugin 14dp default when the
         // rounded setting is 0; header pieces use the exact setting.
         val liquidBlurDp = when {
+            blurOverrideDp != null -> blurOverrideDp.toFloat()
             pillBlurOn -> roundedDp.toFloat()
             !headerGate -> 14f
             else -> 0f
         }
+        // Header Blur Off = CLEAR glass: blur band, lekin solid
+        // black bhi nahi — sharp backdrop par sirf refraction,
+        // piche ka content halka dikhega (user bug 2026-12-22:
+        // "header background blur off krta ho ye black kyu ho
+        // raha ha"). Preview 0 par bhi yahi clear look.
+        val clearGlass = liquidBlurDp <= 0f
         val base = this.clip(shape)
-        val withBackdrop = if (liquidBlurDp > 0f) {
-            base.ayxLiquidGlassBackdrop(backdrop, corner, blurRadiusDp = liquidBlurDp)
-        } else base
+        val withBackdrop = base.ayxLiquidGlassBackdrop(
+            backdrop, corner, blurRadiusDp = liquidBlurDp, clearGlass = clearGlass,
+        )
         return withBackdrop
             .background(
                 MaterialTheme.colorScheme.surfaceContainerHigh.copy(
                     alpha = when {
-                        liquidBlurDp > 0f && backdrop != null -> 0.08f
-                        liquidBlurDp > 0f -> 0.82f
-                        else -> 0.96f
+                        !clearGlass && backdrop != null -> 0.08f
+                        !clearGlass -> 0.82f
+                        backdrop != null -> 0.14f
+                        else -> 0.30f
                     },
                 ),
             )
@@ -758,16 +823,19 @@ fun Modifier.ayxGlass(
     }
     // Rounded Box Blur = pill/circle ke andar ka frost, lekin Header
     // Background Blur Off ho to header piece par wo bhi nahi chalega.
-    // Dono me se ek bhi Off = solid tint, piche ka sharp content
-    // pill ke andar overlap nahi karega.
+    // Dono me se ek bhi Off = clear tint, solid black nahi.
     val blurOn = pillBlurOn &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop != null
     val raw = ChatStyle.headerAlpha()
+    // Blur Off par solid black nahi: clear translucent tint,
+    // piche ka content halka dikhega, rim se kinara saaf rahega
+    // taaki sharp overlap jaisa na lage.
+    val clearOff = !pillBlurOn && !transparent
     val a = when {
         transparent -> minOf(raw, 0.24f)
         pillBlurOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> 0.42f
-        else -> 0.96f
+        else -> 0.34f
     }
     val tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = a)
     return this
@@ -778,25 +846,25 @@ fun Modifier.ayxGlass(
             enabled = blurOn,
         )
         .background(tint)
+        .then(if (clearOff) Modifier.background(ayxLiquidGlassSheen()) else Modifier)
+        .then(
+            if (clearOff) Modifier.border(BorderStroke(1.dp, ayxLiquidGlassRim()), shape)
+            else Modifier,
+        )
 }
 
 /**
- * Header Background Blur Off par header ke piche solid band (bottom
- * fade ke sath): scroll hota content header ke aas-paas sharp
- * overlap nahi karega. Blur ON par kuch nahi lagta — blurred strip
- * hi background hai.
+ * Pehle Header Blur Off par solid band lagta tha — header kaala
+ * ho gaya, user ne mana kiya. Ab kuch nahi lagta, clear glass hi
+ * header hai.
  */
 @Composable
 fun Modifier.ayxHeaderOffBand(): Modifier {
-    if (ChatStyle.headerBackgroundBlurDp.value > 0) return this
-    val bandColor = MaterialTheme.colorScheme.background
-    return this.background(
-        Brush.verticalGradient(
-            0f to bandColor,
-            0.82f to bandColor,
-            1f to bandColor.copy(alpha = 0f),
-        ),
-    )
+    // Header Blur Off par solid black band NAHI (user bug
+    // 2026-12-22). Header clear glass hai, piche ka content
+    // halka dikhta hai — band lagane se poora header kaala
+    // ho jata tha. Function callers ke liye rakha hai.
+    return this
 }
 
 /** 44dp round glass button with instant press-down response. */
@@ -826,11 +894,12 @@ fun AyxGlassPill(modifier: Modifier = Modifier, transparent: Boolean = false, ho
 @Composable
 fun Modifier.ayxDarkGlass(shape: Shape): Modifier {
     val liquid = AyxNaviSettings.liquidGlass.value
-    val a = if (liquid) 0.42f else maxOf(ChatStyle.headerAlpha(), 0.62f)
+    val a = if (liquid) 0.30f else maxOf(ChatStyle.headerAlpha(), 0.62f)
     val tint = Color(0xFF1A1E24).copy(alpha = a)
     return this
         .clip(shape)
         .background(tint)
+        .then(if (liquid) Modifier.background(ayxLiquidGlassSheen()) else Modifier)
         .border(
             BorderStroke(
                 1.dp,
@@ -896,13 +965,14 @@ fun Modifier.ayxLiquidGlassButton(shape: Shape, tint: Color? = null): Modifier {
     val alpha = when {
         tint != null && backdrop != null -> 0.45f
         tint != null -> 0.78f
-        backdrop != null -> 0.12f
+        backdrop != null -> 0.10f
         else -> 0.82f
     }
     return this
         .clip(shape)
         .ayxLiquidGlassBackdrop(backdrop, 24.dp)
         .background(base.copy(alpha = alpha))
+        .background(ayxLiquidGlassSheen())
         .border(BorderStroke(1.dp, ayxLiquidGlassRim()), shape)
 }
 
@@ -988,25 +1058,10 @@ fun AyxFloatingHeader(
     applyInsets: Boolean = true,
     blurOverrideDp: Int? = null,
 ) {
-    // Header Background Blur Off: header ke piche solid band, taaki
-    // scroll hoti list ke naam/time pill ke aas-paas sharp overlap
-    // na karein (screenshot bug). Blur ON par band nahi — blurred
-    // strip hi background hai. Bottom kinara halka fade.
-    val headerBandOff = !transparent &&
-        (blurOverrideDp ?: ChatStyle.headerBackgroundBlurDp.value) <= 0
-    val bandColor = MaterialTheme.colorScheme.background
+    // Header Blur Off = clear glass, piche band nahi (black bug).
     Row(
         modifier.ayxAppear(risePx = 0f, initialScale = 1f, removeLayerWhenDone = true)
             .fillMaxWidth()
-            .then(
-                if (headerBandOff) Modifier.background(
-                    Brush.verticalGradient(
-                        0f to bandColor,
-                        0.82f to bandColor,
-                        1f to bandColor.copy(alpha = 0f),
-                    ),
-                ) else Modifier,
-            )
             .then(if (applyInsets) Modifier.statusBarsPadding().displayCutoutPadding() else Modifier)
             .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1579,13 +1634,29 @@ fun AyxFloatingNaviBar(
     } else {
         val classicActiveIdx = nearestTab.coerceIn(0, 1)
         val classicShape = RoundedCornerShape(29.dp)
-        val classicAlpha = if (navBlurActive) 0.42f else pillAlpha
+        val classicAlpha = if (liquidGlass) 0.08f else if (navBlurActive) 0.42f else pillAlpha
         Box(
             motionMod
                 .clip(classicShape)
-                .ayxGlassBackdrop(backdrop, navBlurRadius, enabled = navBlurActive)
+                .then(
+                    if (liquidGlass) Modifier.ayxLiquidGlassBackdrop(backdrop, 29.dp)
+                    else Modifier.ayxGlassBackdrop(backdrop, navBlurRadius, enabled = navBlurActive)
+                )
                 .background(MaterialTheme.colorScheme.surface.copy(alpha = classicAlpha))
-                .border(BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)), classicShape),
+                .then(if (liquidGlass) Modifier.background(ayxLiquidGlassSheen()) else Modifier)
+                .border(
+                    BorderStroke(
+                        1.dp,
+                        if (liquidGlass) ayxLiquidGlassRim()
+                        else Brush.verticalGradient(
+                            listOf(
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                            ),
+                        ),
+                    ),
+                    classicShape,
+                ),
         ) {
             Row(Modifier.padding(horizontal = 6.dp).height(58.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(
@@ -1807,6 +1878,7 @@ fun Modifier.ayxStatusLiquidGlass(
             }
             drawContent()
         }
-        .background(tint.copy(alpha = 0.34f))
+        .background(tint.copy(alpha = 0.26f))
+        .background(ayxLiquidGlassSheen())
         .border(BorderStroke(1.dp, ayxLiquidGlassRim()), shape)
 }

@@ -12773,17 +12773,36 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             onChange = { IosSelectionSettings.setEnabled(it) },
         )
         UiDivider()
-        // Liquid Glass Navigation (user plugin file 2026-12-21): default
-        // OFF. ON karne par navigation bar, header, search aur status
-        // buttons real liquid glass style me, same size. OFF = purana.
-        UiToggleRow(
-            icon = Icons.Filled.Search,
-            tint = Color(0xFF82AAFF),
-            title = "Liquid Glass Navigation",
-            desc = "Real liquid glass navigation bar, header and buttons. Search stays in the header. OFF = old style",
-            checked = AyxNaviSettings.liquidGlass.value,
-            onChange = { AyxNaviSettings.setLiquidGlass(it) },
-        )
+        // Appearance style (user order 2026-12-22): do option —
+        // Normal (default) aur Glass. Glass sirf user ke choose
+        // karne par dikhega, pehle se on nahi. Glass = navigation
+        // bar, header aur saare buttons real liquid glass, same
+        // size. Normal = purana normal look.
+        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            Text(
+                "Style",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                "Normal is the default look. Glass makes the navigation bar, header and buttons real liquid glass.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = !AyxNaviSettings.liquidGlass.value,
+                    onClick = { AyxNaviSettings.setLiquidGlass(false) },
+                    label = { Text("Normal") },
+                )
+                FilterChip(
+                    selected = AyxNaviSettings.liquidGlass.value,
+                    onClick = { AyxNaviSettings.setLiquidGlass(true) },
+                    label = { Text("Glass") },
+                )
+            }
+        }
     }
 
     // Motion blur: scroll pe directional blur, home/status/chat/settings
