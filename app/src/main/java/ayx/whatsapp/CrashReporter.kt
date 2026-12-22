@@ -34,13 +34,22 @@ object CrashReporter {
         val appCtx = ctx.applicationContext
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            // Glass ON tha aur crash hua: setting clear + blur
-            // default, taaki agli baar crash-loop na bane aur
-            // clear-setting message dikhe (user order 2026-12-22).
+            // Glass ON tha aur crash glass/blur path ka hai: setting
+            // clear + blur default, taaki agli baar crash-loop na bane
+            // (user order 2026-12-22). Unrelated crash par glass clear
+            // NAHI — warna har chhote crash par user ki setting ud
+            // jati thi aur "dono mode crash" jaisa lagta tha.
             runCatching {
                 val navi = appCtx.getSharedPreferences("ayxnavi", Context.MODE_PRIVATE)
                 if (navi.getBoolean("liquidGlassNav", false)) {
-                    AyxNaviSettings.clearGlassAfterCrash(appCtx)
+                    val trace = error.stackTraceToString()
+                    val glassPath = trace.contains("AyxHeader") ||
+                        trace.contains("ayxLiquidGlass") ||
+                        trace.contains("RenderEffect") ||
+                        trace.contains("RuntimeShader") ||
+                        trace.contains("BlurEffect") ||
+                        trace.contains("nativePtr")
+                    if (glassPath) AyxNaviSettings.clearGlassAfterCrash(appCtx)
                 }
             }
             runCatching { writeReport(appCtx, thread, error) }

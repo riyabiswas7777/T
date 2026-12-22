@@ -3871,7 +3871,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                         val input = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(buri) }
                                         if (input == null) { failCount++ }
                                         else {
-                                            GatewayClient.sendMediaStream(mjid, input, btype, queryName(ctx, buri) ?: "file", if (idx == 0) caption else "", albumId, batch.size)
+                                            val (bThumb, bW, bH) = withContext(Dispatchers.IO) { MediaTools.sendThumbnail(ctx, buri, btype) }
+                                            GatewayClient.sendMediaStream(mjid, input, btype, queryName(ctx, buri) ?: "file", if (idx == 0) caption else "", albumId, batch.size, thumbB64 = bThumb, mediaWidth = bW, mediaHeight = bH)
                                             sentCount++
                                         }
                                     } catch (e: Exception) { failCount++ }
@@ -3901,7 +3902,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                         val up = UploadingMedia(mjid, muri, mtypeSend)
                                         uploading.add(up)
                                         try {
-                                            GatewayClient.sendMediaStream(mjid, input, mtypeSend, queryName(ctx, muri) ?: "file", mcap, viewOnce = voSend)
+                                            val (mThumb, mW, mH) = withContext(Dispatchers.IO) { MediaTools.sendThumbnail(ctx, muri, mtypeSend) }
+                                            GatewayClient.sendMediaStream(mjid, input, mtypeSend, queryName(ctx, muri) ?: "file", mcap, viewOnce = voSend, thumbB64 = mThumb, mediaWidth = mW, mediaHeight = mH)
                                             notify(if (voSend) "sent (view once)" else "sent")
                                             runCatching { messages = GatewayClient.getMessages() }
                                         } finally {

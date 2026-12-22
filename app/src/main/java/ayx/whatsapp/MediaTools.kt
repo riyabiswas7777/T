@@ -33,6 +33,48 @@ object MediaTools {
 
     private const val MAX_CANVAS_BMP_BYTES = 24_000_000L
 
+    /**
+     * Send-time jpeg thumbnail + asal dimensions (image/video).
+     * Gateway/Baileys ke paas sharp/jimp nahi hai — uska thumbnail
+     * step har media par throw karta tha. App thumb bana ke bhejta
+     * hai, gateway seedha message me lagata hai. Fail = Triple
+     * khali, send phir bhi chalega.
+     */
+    fun sendThumbnail(ctx: Context, uri: Uri, type: String): Triple<String, Int, Int> {
+        return runCatching {
+            val bmp: Bitmap? = when (type) {
+                "image" -> decodeDisplayBitmap(ctx, uri, 320)
+                "video" -> {
+                    val mmr = android.media.MediaMetadataRetriever()
+                    try {
+                        mmr.setDataSource(ctx, uri)
+                        mmr.getFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    } finally {
+                        runCatching { mmr.release() }
+                    }
+                }
+                else -> null
+            } ?: return Triple("", 0, 0)
+            val w = bmp.width
+            val h = bmp.height
+            val scale = 96f / maxOf(w, h).coerceAtLeast(1)
+            val thumb = if (scale < 1f) {
+                Bitmap.createScaledBitmap(
+                    bmp,
+                    (w * scale).toInt().coerceAtLeast(1),
+                    (h * scale).toInt().coerceAtLeast(1),
+                    true,
+                )
+            } else bmp
+            val out = java.io.ByteArrayOutputStream()
+            thumb.compress(Bitmap.CompressFormat.JPEG, 60, out)
+            Triple(
+                android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP),
+                w, h,
+            )
+        }.getOrDefault(Triple("", 0, 0))
+    }
+
     private fun computeSafeSampleSize(width: Int, height: Int, maxDim: Int): Int {
         if (width <= 0 || height <= 0) return 1
         var sample = 1

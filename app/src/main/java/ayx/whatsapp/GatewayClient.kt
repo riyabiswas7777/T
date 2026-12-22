@@ -397,14 +397,20 @@ object GatewayClient {
     // 2026-11-12): a long video picked in a chat hit the same
     // readBytes()+Base64 whole-file-in-RAM pattern. Streams the file
     // through a Base64 encoder in 8 KB chunks; peak memory ~16 KB.
-    suspend fun sendMediaStream(jid: String, input: java.io.InputStream, type: String, filename: String, caption: String, albumId: String = "", albumCount: Int = 0, viewOnce: Boolean = false): Boolean = withContext(Dispatchers.IO) {
+    suspend fun sendMediaStream(jid: String, input: java.io.InputStream, type: String, filename: String, caption: String, albumId: String = "", albumCount: Int = 0, viewOnce: Boolean = false, thumbB64: String = "", mediaWidth: Int = 0, mediaHeight: Int = 0): Boolean = withContext(Dispatchers.IO) {
         val albumPart = if (albumId.isNotBlank()) {
             ",\"albumId\":" + org.json.JSONObject.quote(albumId) + ",\"albumCount\":" + albumCount
+        } else ""
+        // App-generated jpeg thumbnail: gateway/Baileys ke paas image
+        // library nahi hai, thumbnail wahi se fail hota tha.
+        val thumbPart = if (thumbB64.isNotBlank()) {
+            ",\"thumb\":" + org.json.JSONObject.quote(thumbB64) +
+                ",\"width\":" + mediaWidth + ",\"height\":" + mediaHeight
         } else ""
         val prefix = "{\"jid\":" + org.json.JSONObject.quote(jid) +
             ",\"type\":" + org.json.JSONObject.quote(type) + ",\"data\":\""
         val suffix = "\",\"filename\":" + org.json.JSONObject.quote(filename) +
-            ",\"caption\":" + org.json.JSONObject.quote(caption) + albumPart + "}"
+            ",\"caption\":" + org.json.JSONObject.quote(caption) + albumPart + thumbPart + "}"
         val qs = if (viewOnce) "?viewOnce=1" else ""
         val c = (URL("$base/sendmedia$qs").openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"; doOutput = true

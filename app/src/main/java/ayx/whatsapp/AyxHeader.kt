@@ -246,13 +246,22 @@ object AyxNaviSettings {
         }.getOrDefault(0L)
         val armedVer = prefs!!.getLong("glassArmedVer", appVer)
         // Crash-loop guard: pichli baar glass ON tha aur same APK version
-        // startup ke 2.5s stable hone se pehle crash ho gaya to setting
-        // clear + blur default. App update / normal Recents kill par reset nahi.
+        // startup ke 2.5s stable hone se pehle band ho gaya. Ek abnormal
+        // exit swipe-kill / system-kill bhi ho sakta hai — us par setting
+        // clear karna galat tha ("dono mode crash" report). Lagatar 2
+        // abnormal exit = asal crash-loop, tabhi clear + blur default.
+        // App update / normal Recents kill par reset nahi.
         if (liquidGlass.value && prefs!!.getBoolean("glassArmed", false) && armedVer == appVer) {
-            clearGlassAfterCrash(ctx)
-            liquidGlass.value = false
-            glassResetNotice.value = true
-            prefs!!.edit().putBoolean("glassResetNotice", false).apply()
+            val exits = prefs!!.getInt("glassAbnormalExits", 0) + 1
+            if (exits >= 2) {
+                clearGlassAfterCrash(ctx)
+                liquidGlass.value = false
+                glassResetNotice.value = true
+                prefs!!.edit().putBoolean("glassResetNotice", false)
+                    .putInt("glassAbnormalExits", 0).apply()
+            } else {
+                prefs!!.edit().putInt("glassAbnormalExits", exits).apply()
+            }
         } else if (prefs!!.getBoolean("glassResetNotice", false)) {
             glassResetNotice.value = true
             prefs!!.edit().putBoolean("glassResetNotice", false).apply()
@@ -269,9 +278,10 @@ object AyxNaviSettings {
         prefs?.edit()?.putBoolean("glassArmed", false)?.apply()
     }
 
-    /** App background gaya = crash nahi hua, guard disarm. */
+    /** App background gaya = crash nahi hua, guard disarm + counter reset. */
     fun onAppBackground() {
         disarmCrashGuard()
+        prefs?.edit()?.putInt("glassAbnormalExits", 0)?.apply()
     }
 
     /**

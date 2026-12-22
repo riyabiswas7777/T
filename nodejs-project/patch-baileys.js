@@ -432,6 +432,18 @@ patchFile(path.join('Socket', 'messages-send.js'), [
   }
 ])
 
+patchFile(path.join('Utils', 'media-image.js'), [
+  {
+    // DP fix ka dusra hissa: getImageProcessingLibrary khud throw
+    // karta hai jab sharp/jimp dono missing hon — generateProfilePicture
+    // ka fallback tabhi chalega jab ye khali object de, throw na kare.
+    name: 'image lib missing = empty object, never throw',
+    marker: 'AYX_NO_IMAGE_LIB_EMPTY',
+    target: "    throw new Boom('No image processing library available');",
+    replace: '    return {}; // AYX_NO_IMAGE_LIB_EMPTY'
+  }
+])
+
 patchFile(path.join('Utils', 'messages-media.js'), [
   {
     name: 'pass onProgress and stat file size in uploadWithNodeHttp',
@@ -526,6 +538,32 @@ patchFile(path.join('Utils', 'messages-media.js'), [
     replace:
       'export const getWAUploadToServer = ({ customUploadHosts, fetchAgent, logger, options }, refreshMediaConn) => {\n' +
       '    return async (filePath, { mediaType, fileEncSha256B64, timeoutMs, newsletter, onProgress }) => {'
+  },
+  {
+    // DP fix (2026-12-22, Appteka report "can't change profile
+    // picture"): generateProfilePicture throws 'No image processing
+    // library available' when neither sharp nor jimp is installed —
+    // gateway deps me dono nahi hain, isliye har DP change fail tha.
+    // App pehle hi 720px square JPEG crop karke bhejta hai, to lib
+    // na ho to buffer as-is use karo, throw kabhi nahi.
+    name: 'profile picture fallback without sharp/jimp (buffer as-is)',
+    marker: 'AYX_DP_NO_IMAGE_LIB_FALLBACK',
+    target:
+      "    else {\n" +
+      "        throw new Boom('No image processing library available');\n" +
+      "    }\n" +
+      "    return {\n" +
+      "        img: await img\n" +
+      "    };",
+    replace:
+      "    else {\n" +
+      "        // AYX_DP_NO_IMAGE_LIB_FALLBACK: caller (app) already sends a\n" +
+      "        // square cropped JPEG; use it as-is instead of throwing.\n" +
+      "        img = buffer;\n" +
+      "    }\n" +
+      "    return {\n" +
+      "        img: await img\n" +
+      "    };"
   },
   {
     name: 'forward onProgress from getWAUploadToServer to uploadMedia',

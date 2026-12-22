@@ -5195,6 +5195,13 @@ app.post('/sendmedia', async (req, res) => {
     const albumId = String(req.body?.albumId || '')
     const albumCount = parseInt(req.body?.albumCount || 0) || 0
     const viewOnce = !!(req.body?.viewOnce || req.query?.viewOnce === '1')
+    // App-generated jpeg thumbnail (image/video): Baileys ke paas
+    // sharp/jimp nahi hai, uska thumbnail step har baar throw karta
+    // tha (caught, par width/height bhi nahi milte the). App thumb
+    // bhej de to wo step skip, bubble sahi shape me turant dikhta hai.
+    const thumbB64 = String(req.body?.thumb || '')
+    const mediaW = parseInt(req.body?.width || 0) || 0
+    const mediaH = parseInt(req.body?.height || 0) || 0
     if (!jid || !b64) return res.status(400).json({ ok: false, error: 'jid and data required' })
     const buf = Buffer.from(b64, 'base64')
     if (!buf || buf.length === 0) return res.status(400).json({ ok: false, error: 'empty media' })
@@ -5208,16 +5215,37 @@ app.post('/sendmedia', async (req, res) => {
       try {
         if (!(await ensureLive())) throw new Error('not connected — will not retry automatically')
         let content
-        if (type === 'image') content = { image: buf, caption, ...(viewOnce ? { viewOnce: true } : {}) }
+        const thumbFields = thumbB64 ? { jpegThumbnail: Buffer.from(thumbB64, 'base64'), ...(mediaW > 0 ? { width: mediaW } : {}), ...(mediaH > 0 ? { height: mediaH } : {}) } : {}
+        if (type === 'image') content = { image: buf, caption, ...thumbFields, ...(viewOnce ? { viewOnce: true } : {}) }
         else if (type === 'video') {
           const ext = (filename.split('.').pop() || '').toLowerCase()
           const mime = ext === 'mp4' ? 'video/mp4' : ext === 'mov' ? 'video/quicktime' : ext === 'webm' ? 'video/webm' : ext === 'mkv' ? 'video/x-matroska' : 'video/mp4'
-          content = { video: buf, caption, mimetype: mime, fileName: filename, ...(viewOnce ? { viewOnce: true } : {}) }
+          content = { video: buf, caption, mimetype: mime, fileName: filename, ...thumbFields, ...(viewOnce ? { viewOnce: true } : {}) }
         }
         else if (type === 'audio') content = { audio: buf, mimetype: 'audio/mp4' }
         else content = { document: buf, fileName: filename, mimetype: 'application/octet-stream', caption }
         await sendGapWait()
-        const r = await sock.sendMessage(jid, content)
+        // Group media (Appteka report 2026-12-22: photo/video group me
+        // nahi jata, single chat me jata hai): group send ko sender-key
+        // distribution ke liye fresh groupMetadata chahiye; wo query
+        // latke/fail ho to poora send fail. Pehle metadata prewarm
+        // (timeout ke sath), fir send; pehli baar fail ho to ek retry
+        // sirf group par — dusri baar metadata/devices cache garam
+        // milte hain. Double-send risk: retry sirf tab jab pehla
+        // attempt error de (message id mila hi nahi).
+        const isGroupSend = jid.endsWith('@g.us')
+        if (isGroupSend) {
+          try { await withTimeout(sock.groupMetadata(jid), 15000, 'groupMetadata') } catch (e) { log('sendmedia group meta prewarm fail', e?.message) }
+        }
+        let r
+        try {
+          r = await sock.sendMessage(jid, content)
+        } catch (e) {
+          if (!isGroupSend) throw e
+          log('sendmedia group first attempt fail, retrying once', e?.message)
+          try { await withTimeout(sock.groupMetadata(jid), 15000, 'groupMetadata') } catch (_) {}
+          r = await sock.sendMessage(jid, content)
+        }
         const id = r?.key?.id || null
         markSocketActive()  // F3: successful send proves the socket is alive
         if (id) storeRawSent(id, r.key, r.message)  // A+: unified 2000 cap + disk backup
