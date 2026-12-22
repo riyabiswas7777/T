@@ -9320,7 +9320,7 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
         SettingsSearchEntry("appearance", "Community tab", "Appearance · Navigation bar me alag Community tab", "community tab navigation bar communities", Icons.Filled.Groups, CAT_APPEARANCE, highlight = "Community tab"),
         SettingsSearchEntry("appearance", "Navigation bar", "Appearance · Group, Community, Status, Settings tabs", "navigation bar navi tabs group community", Icons.Filled.Group, CAT_APPEARANCE, highlight = "Group tab"),
         SettingsSearchEntry("ai", "Human-like presence", "AI Assistant · Read, online + type, reply, offline", "human presence typing online ai reply", Icons.Filled.Bolt, Color(0xFF4DD0C4), highlight = "Human-like presence"),
-        SettingsSearchEntry("home", "Language", "Settings · App language under Appearance, left right button", "language bhasha russian indonesian polish hindi arabic spanish", Icons.Filled.Language, Color(0xFF4DD07A)),
+        SettingsSearchEntry("appearance", "Language", "Appearance · App language, left right button with preview", "language bhasha russian indonesian polish hindi arabic spanish", Icons.Filled.Language, Color(0xFF4DD07A)),
         SettingsSearchEntry("appearance", "Appearance", "Theme, palette, font, long press, motion blur and swipe", "theme palette font colour color dark long press ios selection menu motion blur scroll swipe actions", Icons.Filled.Palette, CAT_APPEARANCE),
         SettingsSearchEntry("styleblur", "Style Blur", "Header, navigation and rounded box blur", "blur header navigation rounded box frost", Icons.Filled.BlurOn, CAT_APPEARANCE),
         SettingsSearchEntry("bluranim", "Blur Animation", "Blur motion settings", "blur animation motion", Icons.Filled.Animation, CAT_APPEARANCE),
@@ -9418,11 +9418,6 @@ private fun SettingsHome(
                     SettingsHomeRow(Icons.Filled.Chat, CAT_WALLPAPER, Lang.t("Chat"), Lang.t("Wallpaper, bubble style and header")) { onOpen("chat") }
                     UiDivider()
                     SettingsHomeRow(Icons.Filled.Palette, CAT_APPEARANCE, Lang.t("Appearance"), Lang.t("Theme, palette and font")) { onOpen("appearance") }
-                    UiDivider()
-                    // Language (Raju order 2026-12-22 raat): Settings me
-                    // Appearance ke theek niche, left/right button se
-                    // bhasha badlo, beech me current bhasha ka naam.
-                    LanguageSelectorRow()
                     UiDivider()
                     SettingsHomeRow(Icons.Filled.Sync, CAT_AI, Lang.t("Sync"), Lang.t("Drive backup of API keys & prompts")) { onOpen("sync") }
                     UiDivider()
@@ -9566,6 +9561,49 @@ private fun LanguageSelectorRow() {
                             else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                         )
                 )
+            }
+        }
+        // Preview (Raju order): bhasha badalte hi yahi dikhega app
+        // kaisa lagega — header, settings rows, nav aur type box,
+        // sab current bhasha me (Lang.t state hai, turant badalta hai).
+        Spacer(Modifier.height(12.dp))
+        Column(
+            Modifier.fillMaxWidth()
+                .clip(RoundedCornerShape(20.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                .border(1.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.18f), RoundedCornerShape(20.dp))
+                .padding(14.dp),
+        ) {
+            Box(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
+                    .padding(vertical = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(Lang.t("Settings"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(10.dp))
+            listOf("General", "Appearance", "Chats").forEach { k ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)))
+                    Spacer(Modifier.width(10.dp))
+                    Text(Lang.t(k), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                    AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                listOf("Chats", "Status", "Settings").forEach { k ->
+                    Text(Lang.t(k), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Box(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+            ) {
+                Text(Lang.t("Message"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -12983,6 +13021,11 @@ private fun VoiceNoteStyleGrid() {
 @Composable
 private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -> Unit, onOpenIconStyle: () -> Unit, onOpenBlurAnim: () -> Unit, onOpenStyleBlur: () -> Unit, onOpenFont: () -> Unit, onOpenEmoji: () -> Unit, onOpenLookFeel: () -> Unit) {
     val ctx = LocalContext.current
+    // Language (Raju order 2026-12-22 raat): Appearance ke ANDAR,
+    // Settings home par nahi. Left/right button + preview niche.
+    SettingsGroup(Lang.t("language")) {
+        LanguageSelectorRow()
+    }
     // v271 (user): the old Accent Color page is gone — palettes on the
     // Look & feel page are the only accent now. Theme + palette live on
     // the Look & feel page (Orion-style cards); this row opens it.
