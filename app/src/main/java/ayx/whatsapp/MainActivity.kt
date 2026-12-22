@@ -281,6 +281,7 @@ import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
@@ -9319,6 +9320,7 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
         SettingsSearchEntry("appearance", "Community tab", "Appearance · Navigation bar me alag Community tab", "community tab navigation bar communities", Icons.Filled.Groups, CAT_APPEARANCE, highlight = "Community tab"),
         SettingsSearchEntry("appearance", "Navigation bar", "Appearance · Group, Community, Status, Settings tabs", "navigation bar navi tabs group community", Icons.Filled.Group, CAT_APPEARANCE, highlight = "Group tab"),
         SettingsSearchEntry("ai", "Human-like presence", "AI Assistant · Read, online + type, reply, offline", "human presence typing online ai reply", Icons.Filled.Bolt, Color(0xFF4DD0C4), highlight = "Human-like presence"),
+        SettingsSearchEntry("home", "Language", "Settings · App language under Appearance, left right button", "language bhasha russian indonesian polish hindi arabic spanish", Icons.Filled.Language, Color(0xFF4DD07A)),
         SettingsSearchEntry("appearance", "Appearance", "Theme, palette, font, long press, motion blur and swipe", "theme palette font colour color dark long press ios selection menu motion blur scroll swipe actions", Icons.Filled.Palette, CAT_APPEARANCE),
         SettingsSearchEntry("styleblur", "Style Blur", "Header, navigation and rounded box blur", "blur header navigation rounded box frost", Icons.Filled.BlurOn, CAT_APPEARANCE),
         SettingsSearchEntry("bluranim", "Blur Animation", "Blur motion settings", "blur animation motion", Icons.Filled.Animation, CAT_APPEARANCE),
@@ -9417,6 +9419,11 @@ private fun SettingsHome(
                     UiDivider()
                     SettingsHomeRow(Icons.Filled.Palette, CAT_APPEARANCE, Lang.t("Appearance"), Lang.t("Theme, palette and font")) { onOpen("appearance") }
                     UiDivider()
+                    // Language (Raju order 2026-12-22 raat): Settings me
+                    // Appearance ke theek niche, left/right button se
+                    // bhasha badlo, beech me current bhasha ka naam.
+                    LanguageSelectorRow()
+                    UiDivider()
                     SettingsHomeRow(Icons.Filled.Sync, CAT_AI, Lang.t("Sync"), Lang.t("Drive backup of API keys & prompts")) { onOpen("sync") }
                     UiDivider()
                     SettingsHomeRow(Icons.Filled.Share, CAT_AUTOREPLY, Lang.t("Broadcast"), Lang.t("Send bulk messages via JSON with timer")) { onOpen("broadcast") }
@@ -9452,6 +9459,115 @@ private fun SettingsHomeRow(icon: androidx.compose.ui.graphics.vector.ImageVecto
             Text(Lang.t(desc), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/**
+ * Language selector (Raju order 2026-12-22 raat): Settings home me
+ * Appearance ke theek niche. Left/right gol button se bhasha badalti
+ * hai, beech wale pill me current bhasha apne naam me slide hoke
+ * aati hai, pill par swipe bhi chalta hai, niche dots position
+ * dikhate hain. Glass mode me button + pill real liquid glass.
+ * Bhasha badalte hi poori app usi bhasha me (Lang.code state hai).
+ */
+@Composable
+private fun LanguageSelectorRow() {
+    val langs = Lang.languages
+    val idx = langs.indexOfFirst { it.first == Lang.code.value }.coerceAtLeast(0)
+    var dir by remember { mutableIntStateOf(1) }
+    fun step(d: Int) {
+        dir = d
+        Lang.set(langs[(idx + d + langs.size) % langs.size].first)
+    }
+    val liquid = AyxNaviSettings.liquidGlass.value
+    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconChip(Icons.Filled.Language, Color(0xFF4DD07A))
+            Spacer(Modifier.width(14.dp))
+            Column(Modifier.weight(1f)) {
+                Text(Lang.t("language"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+                Text("${idx + 1} / ${langs.size}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            // Left button — pichli bhasha
+            IconButton(
+                onClick = { step(-1) },
+                modifier = Modifier.size(48.dp)
+                    .clip(CircleShape)
+                    .background(if (liquid) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                    .ayxLiquidGlassButton(CircleShape),
+            ) {
+                AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, Lang.t("language"), modifier = Modifier.size(28.dp))
+            }
+            // Beech wala pill — current bhasha, swipe se bhi badle
+            var dragX by remember { mutableFloatStateOf(0f) }
+            Box(
+                Modifier.weight(1f).height(48.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(if (liquid) Color.Transparent else MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                    .ayxLiquidGlassButton(RoundedCornerShape(24.dp), MaterialTheme.colorScheme.primary)
+                    .then(
+                        if (liquid) Modifier
+                        else Modifier.border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f), RoundedCornerShape(24.dp))
+                    )
+                    .pointerInput(idx) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { dragX = 0f },
+                            onHorizontalDrag = { _, amount -> dragX += amount },
+                            onDragEnd = {
+                                if (dragX <= -40f) step(1) else if (dragX >= 40f) step(-1)
+                                dragX = 0f
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                AnimatedContent(
+                    targetState = idx,
+                    transitionSpec = {
+                        (slideInHorizontally(tween(220)) { w -> dir * w / 2 } + fadeIn(tween(220))) togetherWith
+                            (slideOutHorizontally(tween(220)) { w -> -dir * w / 2 } + fadeOut(tween(160)))
+                    },
+                    label = "langName",
+                ) { i ->
+                    Text(
+                        langs[i].second,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            // Right button — agli bhasha
+            IconButton(
+                onClick = { step(1) },
+                modifier = Modifier.size(48.dp)
+                    .clip(CircleShape)
+                    .background(if (liquid) Color.Transparent else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                    .ayxLiquidGlassButton(CircleShape),
+            ) {
+                AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, Lang.t("language"), modifier = Modifier.size(28.dp))
+            }
+        }
+        // Dots — kaunsi bhasha par hain
+        Spacer(Modifier.height(10.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            langs.forEachIndexed { i, _ ->
+                val w by animateDpAsState(if (i == idx) 16.dp else 5.dp, tween(220), label = "langDot")
+                Box(
+                    Modifier.padding(horizontal = 2.dp).height(5.dp).width(w)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(
+                            if (i == idx) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                        )
+                )
+            }
+        }
     }
 }
 
@@ -12879,25 +12995,6 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             value = "${LookFeelStore.currentPalette().name} · ${themeModeLabel(ThemeStore.mode.value)}",
             onClick = onOpenLookFeel,
         )
-    }
-    // Language (Raju order 2026-12-22): Russian, Indonesian, Polish
-    // + backend data wali important bhashayein. WhatsAyX naam kabhi
-    // translate nahi hota. Pehli baar device locale se khud set.
-    SettingsGroup(Lang.t(Lang.t("language"))) {
-        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Lang.languages.forEach { (code, name) ->
-                    FilterChip(
-                        selected = Lang.code.value == code,
-                        onClick = { Lang.set(code) },
-                        label = { Text(name) },
-                    )
-                }
-            }
-        }
     }
     SettingsGroup(Lang.t(Lang.t("effects"))) {
         UiNavRow(
