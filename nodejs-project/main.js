@@ -188,9 +188,6 @@ let settings = {
   freezeJids: [],
   alwaysOnlineAll: true, // default sabko online dikhe; false = sirf alwaysOnlineJids ko
   alwaysOnlineJids: [],
-  hideDp: false,       // DP (profile photo) chhupana ON/OFF
-  hideDpAll: true,     // default sabse DP chhupe; false = sirf hideDpJids se
-  hideDpJids: [],
   aiPresenceFlow: false, // appear offline; for each AI reply: mark read → go online + typing → reply → go offline
   aiExcludeJids: [],   // chats where NO auto-reply / AI reply is sent ("reply nothing to this person")
   aiReplyVoice: false, // transcribe incoming voice notes (Groq Whisper) then AI-reply
@@ -2886,81 +2883,34 @@ function applyFreezePrivacy() {
     saveSettings()
   })().catch(e => { _privacyErr = 'audience privacy: ' + (e && e.message); log('audience privacy err', e && e.message) })
 }
-let _dpPrivacyAt = 0
-function applyDpPrivacy() {
-  // Hide DP per-contact (owner 2026-12-22): WhatsApp privacy category
-  // 'profile' — value contact_blacklist + list = sirf selected logo ko
-  // DP nahi dikhti, baki sabko normal (official "My contacts except"
-  // wala hi protocol). Everyone = value 'none' (kisi ko nahi).
-  // OFF karne par purani privacy wapas: pehli baar apply se pehle asal
-  // value fetch karke save karte hain, taaki contacts-only wale ka DP
-  // galti se sabke liye na khul jaye.
-  if (!sock || status.connection !== 'open') return
-  const active = !!settings.hideDp
-  if (!active && !settings._dpPrivacySet) return
-  const now = Date.now()
-  if (now - _dpPrivacyAt < 5000) return
-  _dpPrivacyAt = now
-  const send = (value, jids) => {
-    const cat = { tag: 'category', attrs: { name: 'profile', value } }
-    if (jids && jids.length) cat.content = privacyListNode(jids)
-    const node = { tag: 'iq', attrs: { type: 'set', xmlns: 'privacy', to: 's.whatsapp.net' },
-      content: [{ tag: 'privacy', attrs: {}, content: [cat] }] }
-    return sock.query(node, 10000)
-  }
-  const doApply = async () => {
-    try {
-      if (active) {
-        const subset = settings.hideDpAll === false && Array.isArray(settings.hideDpJids) && settings.hideDpJids.length
-        // Selected contacts ke phone JID banao — @lid list server
-        // ignore kar deta tha, yahi "separate contact kaam nahi
-        // karta" ki wajah thi. Ek bhi phone JID na mile to galat
-        // 'none' (sabse hide) mat bhejo, error diag me dikhao.
-        const jids = subset ? await privacyJids(settings.hideDpJids) : []
-        if (subset && !jids.length) {
-          // Phone JID na mile to pehle laga 'none' (Nobody) waisa hi
-          // chhodna galat hai — purani privacy wapas lao, error diag me.
-          _privacyErr = 'hideDp: selected contacts ke phone JID nahi mile'
-          log(_privacyErr)
-          if (settings._dpPrivacySet) { await send(settings._dpPrivacyPrev || 'all', null); settings._dpPrivacySet = false; settings._dpAppliedValue = settings._dpPrivacyPrev || 'all'; saveSettings() }
-          return
-        }
-        if (subset) {
-          const after = await setPrivacyBlacklist('profile', jids)
-          settings._dpAppliedValue = after.value
-          settings._dpAppliedUsers = after.users.length
-        } else {
-          await send('none', null)
-          settings._dpAppliedValue = 'none'
-          settings._dpAppliedUsers = 0
-        }
-        settings._dpPrivacySet = true
-      } else {
-        await send(settings._dpPrivacyPrev || 'all', null)
-        settings._dpPrivacySet = false
-        settings._dpAppliedValue = settings._dpPrivacyPrev || 'all'
-        settings._dpAppliedUsers = 0
-      }
-      _privacyErr = null
-      saveSettings()
-    } catch (e) {
-      _privacyErr = 'hideDp privacy: ' + (e && e.message)
-      log('hide dp privacy err', e && e.message)
-    }
-  }
-  if (active && !settings._dpPrivacySet && !settings._dpPrivacyPrev && sock.fetchPrivacySettings) {
-    sock.fetchPrivacySettings(true).then(ps => {
-      const prev = ps && ps.profile
-      if (prev && prev !== 'contact_blacklist' && prev !== 'none') { settings._dpPrivacyPrev = prev; saveSettings() }
-      doApply()
-    }).catch(() => doApply())
-  } else doApply()
+let _dpRestoreDone = false
+function restoreDpPrivacy() {
+  // Hide DP feature hata diya (owner 2026-12-22, work nahi kiya).
+  // Jiski DP privacy Nobody/blacklist par atki hai (purane feature ne
+  // lagayi thi), app khulte hi purani/normal value wapas — DP sabko
+  // dikhe. Ek hi baar: settings ke nishan saaf karke save, fir kabhi
+  // nahi chhuenge (official WhatsApp se khud Nobody kiya ho to wo
+  // waisa hi rahega, kyunki nishan sirf purane feature ke hain).
+  if (_dpRestoreDone || !sock || status.connection !== 'open') return
+  if (!settings._dpPrivacySet && !settings.hideDp && !settings._dpAppliedValue) { _dpRestoreDone = true; return }
+  _dpRestoreDone = true
+  const prev = settings._dpPrivacyPrev || 'all'
+  const cat = { tag: 'category', attrs: { name: 'profile', value: prev } }
+  const node = { tag: 'iq', attrs: { type: 'set', xmlns: 'privacy', to: 's.whatsapp.net' },
+    content: [{ tag: 'privacy', attrs: {}, content: [cat] }] }
+  sock.query(node, 10000).then(() => {
+    delete settings.hideDp; delete settings.hideDpAll; delete settings.hideDpJids
+    delete settings._dpPrivacySet; delete settings._dpPrivacyPrev
+    delete settings._dpAppliedValue; delete settings._dpAppliedUsers
+    saveSettings()
+    log('dp privacy restored to', prev)
+  }).catch(e => { _dpRestoreDone = false; log('dp privacy restore err', e && e.message) })
 }
 function applyPresence() {
   if (presenceTimer) { clearInterval(presenceTimer); presenceTimer = null }
   if (!sock || status.connection !== 'open') return
   applyFreezePrivacy()
-  applyDpPrivacy()
+  restoreDpPrivacy()
   if (settings.stayOffline && settings.freezeAll !== false) {
     // Never broadcast "online" — keeps the account appearing offline (freeze last seen).
     const tick = () => { try { sock.sendPresenceUpdate('unavailable') } catch (_) {} }
@@ -7048,10 +6998,6 @@ app.post('/settings', (req, res) => {
   if (Array.isArray(b.freezeJids)) settings.freezeJids = b.freezeJids.map(x => String(x)).filter(Boolean)
   if (typeof b.alwaysOnlineAll === 'boolean') settings.alwaysOnlineAll = b.alwaysOnlineAll
   if (Array.isArray(b.alwaysOnlineJids)) settings.alwaysOnlineJids = b.alwaysOnlineJids.map(x => String(x)).filter(Boolean)
-  if (typeof b.hideDp === 'boolean') settings.hideDp = b.hideDp
-  if (typeof b.hideDpAll === 'boolean') settings.hideDpAll = b.hideDpAll
-  if (Array.isArray(b.hideDpJids)) settings.hideDpJids = b.hideDpJids.map(x => String(x)).filter(Boolean)
-  _dpPrivacyAt = 0 // DP audience change turant apply ho
   _freezePrivacyAt = 0 // audience change turant apply ho, 5s throttle na roke
   const prevStayOffline = settings.stayOffline
   if (typeof b.stayOffline === 'boolean') settings.stayOffline = b.stayOffline
@@ -7591,7 +7537,7 @@ app.get('/diag', (req, res) => {
     idleSec: Math.round((now - _lastSocketActivity) / 1000),
     lastUpsert: _diagLastUpsert ? { agoSec: Math.round((now - _diagLastUpsert.at) / 1000), type: _diagLastUpsert.type, n: _diagLastUpsert.n } : null,
     lastClose: _diagLastClose ? { code: _diagLastClose.code, msg: _diagLastClose.msg, agoSec: Math.round((now - _diagLastClose.at) / 1000) } : null,
-    dpErr: _dpErr, privacyErr: _privacyErr, hideDp: { on: !!settings.hideDp, all: settings.hideDpAll !== false, selected: Array.isArray(settings.hideDpJids) ? settings.hideDpJids.length : 0, applied: !!settings._dpPrivacySet, appliedValue: settings._dpAppliedValue || null, appliedUsers: settings._dpAppliedUsers || 0 }, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, chats: chatMap.size, msgChats: _msgChatsDistinct, derivedChats: _derivedChatsLast, lastChunk: _lastChunk ? { chats: _lastChunk.chats, messages: _lastChunk.messages, contacts: _lastChunk.contacts, added: _lastChunk.added, skipped: _lastChunk.skipped, chatRows: _lastChunk.chatRows, syncType: _lastChunk.syncType, progress: _lastChunk.progress, agoSec: Math.round((now - _lastChunk.at) / 1000) } : null, historyChunks: _historyChunks, historySyncDone: !!_historySyncCompleteAt, initialSyncDone, personalChats: [...chatMap.keys()].filter(j => String(j).endsWith('@s.whatsapp.net')).length, groupChats: [...chatMap.keys()].filter(j => String(j).endsWith('@g.us')).length, personalDerived: _personalDerivedLast, contacts: contacts.size, groupFetch: _groupFetchDiag, appState: _appStateDiag, dpPrefetch: _dpPrefetch, dpCached: [...dpCache.values()].filter(v => v && v.url).length, syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total }, statuses: statuses.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
+    dpErr: _dpErr, privacyErr: _privacyErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, chats: chatMap.size, msgChats: _msgChatsDistinct, derivedChats: _derivedChatsLast, lastChunk: _lastChunk ? { chats: _lastChunk.chats, messages: _lastChunk.messages, contacts: _lastChunk.contacts, added: _lastChunk.added, skipped: _lastChunk.skipped, chatRows: _lastChunk.chatRows, syncType: _lastChunk.syncType, progress: _lastChunk.progress, agoSec: Math.round((now - _lastChunk.at) / 1000) } : null, historyChunks: _historyChunks, historySyncDone: !!_historySyncCompleteAt, initialSyncDone, personalChats: [...chatMap.keys()].filter(j => String(j).endsWith('@s.whatsapp.net')).length, groupChats: [...chatMap.keys()].filter(j => String(j).endsWith('@g.us')).length, personalDerived: _personalDerivedLast, contacts: contacts.size, groupFetch: _groupFetchDiag, appState: _appStateDiag, dpPrefetch: _dpPrefetch, dpCached: [...dpCache.values()].filter(v => v && v.url).length, syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total }, statuses: statuses.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
     presence: {
       known: presences.size, subscribed: presenceSubscribed.size, subOk: _presenceSubCount,
       lastUpdateAgoSec: _presenceLastUpdateAt ? Math.round((now - _presenceLastUpdateAt) / 1000) : null,

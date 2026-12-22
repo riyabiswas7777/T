@@ -9563,49 +9563,6 @@ private fun LanguageSelectorRow() {
                 )
             }
         }
-        // Preview (Raju order): bhasha badalte hi yahi dikhega app
-        // kaisa lagega — header, settings rows, nav aur type box,
-        // sab current bhasha me (Lang.t state hai, turant badalta hai).
-        Spacer(Modifier.height(12.dp))
-        Column(
-            Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
-                .border(1.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.18f), RoundedCornerShape(20.dp))
-                .padding(14.dp),
-        ) {
-            Box(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
-                    .padding(vertical = 8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(Lang.t("Settings"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-            }
-            Spacer(Modifier.height(10.dp))
-            listOf("General", "Appearance", "Chats").forEach { k ->
-                Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)))
-                    Spacer(Modifier.width(10.dp))
-                    Text(Lang.t(k), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                listOf("Chats", "Status", "Settings").forEach { k ->
-                    Text(Lang.t(k), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            Box(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f))
-                    .padding(horizontal = 14.dp, vertical = 9.dp),
-            ) {
-                Text(Lang.t("Message"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
     }
 }
 
@@ -10932,14 +10889,12 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
     var draftFreeze by rememberSaveable { mutableStateOf(false) }
     var draftHideStatus by rememberSaveable { mutableStateOf(false) }
     var draftOneTick by rememberSaveable { mutableStateOf(false) }
-    var draftHideDp by rememberSaveable { mutableStateOf(false) }
     var saveGateFeature by rememberSaveable { mutableStateOf("") }
     var saveGateRequest by rememberSaveable { mutableStateOf(0) }
     LaunchedEffect(settings.alwaysOnline) { if (settings.alwaysOnline) draftAlwaysOnline = false }
     LaunchedEffect(settings.stayOffline) { if (settings.stayOffline) draftFreeze = false }
     LaunchedEffect(settings.hideStatusRead) { if (settings.hideStatusRead) draftHideStatus = false }
     LaunchedEffect(settings.oneTickMode) { if (settings.oneTickMode) draftOneTick = false }
-    LaunchedEffect(settings.hideDp) { if (settings.hideDp) draftHideDp = false }
     // Prefetch gate config/cooldown on settings open so the Save tap
     // decision needs no network (cooldown/OFF = direct save).
     LaunchedEffect(Unit) { launch(Dispatchers.IO) { runCatching { AyxSync.prefetchAudienceAdGate(ctx) } } }
@@ -11048,41 +11003,6 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             )
         }
         if (draftHideStatus && !settings.hideStatusRead) PendingSettingSaveButton { saveGateFeature = "hide_status"; saveGateRequest++ }
-        // Hide profile picture (DP) per-contact: WhatsApp privacy
-        // 'profile' blacklist — selected logo ko DP nahi dikhti,
-        // baki sabko normal. Everyone = kisi ko nahi.
-        SettingRow(Icons.Filled.Person, Color(0xFFFFB74D), Lang.t("Hide profile picture"), Lang.t("Choose who cannot see your profile picture (DP) \u2014 everyone else sees it as normal"), settings.hideDp || draftHideDp) {
-            if (it) draftHideDp = true
-            else if (draftHideDp && !settings.hideDp) draftHideDp = false
-            else onToggle(JSONObject().put("hideDp", false))
-        }
-        if (settings.hideDp || draftHideDp) {
-            var showHideDpFor by remember { mutableStateOf(false) }
-            ActionRow(Icons.Filled.Person, Color(0xFFFFB74D), if (settings.hideDpAll) Lang.t("Hide DP from everyone") else Lang.f("Hide DP from %s selected", settings.hideDpJids.size), null) { showHideDpFor = true }
-            if (showHideDpFor) AudiencePickerDialog(
-                title = Lang.t("Hide DP from"),
-                settingName = Lang.t("Hide profile picture"),
-                accentColor = AYX_RED,
-                allLabel = Lang.t("Everyone"),
-                guideKey = "hide_dp",
-                feature = "hide_dp",
-                guideIcon = Icons.Filled.Person,
-                guideColor = Color(0xFFFFB74D),
-                guideLines = listOf(
-                    Lang.t("Select the people who will not see your profile picture (DP)."),
-                    Lang.t("If you don't select anyone, Everyone stays ON \u2014 nobody will see your DP. People you don't select will see your DP as normal."),
-                    Lang.t("Search and select \u2014 that's it. Keep Hide profile picture ON for this to work."),
-                ),
-                initialAll = settings.hideDpAll,
-                initialJids = settings.hideDpJids,
-                onDismiss = { showHideDpFor = false },
-                onSave = { all, jids ->
-                    showHideDpFor = false
-                    onToggle(JSONObject().put("hideDp", true).put("hideDpAll", all).put("hideDpJids", org.json.JSONArray(jids)))
-                },
-            )
-        }
-        if (draftHideDp && !settings.hideDp) PendingSettingSaveButton { saveGateFeature = "hide_dp"; saveGateRequest++ }
         // Single tick mode: gateway stops every delivered/read receipt (even
         // after opening/replying); my own outgoing ticks stay normal.
         LaunchedEffect(settings.oneTickMode) { ChatStyle.setOneTickMode(settings.oneTickMode) }
@@ -11139,14 +11059,12 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
                 "always_online" -> Lang.t("Always online for")
                 "freeze" -> Lang.t("Freeze for")
                 "hide_status" -> Lang.t("Hide status for")
-                "hide_dp" -> Lang.t("Hide DP from")
                 else -> Lang.t("Single tick for")
             },
             settingName = when (saveGateFeature) {
                 "always_online" -> Lang.t("Always online")
                 "freeze" -> Lang.t("Freeze last seen")
                 "hide_status" -> Lang.t("Hide status view")
-                "hide_dp" -> Lang.t("Hide profile picture")
                 else -> Lang.t("Single tick")
             },
             accentColor = AYX_RED,
@@ -11158,7 +11076,6 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
                     "always_online" -> onToggle(JSONObject().put("alwaysOnline", true).put("alwaysOnlineAll", settings.alwaysOnlineAll).put("alwaysOnlineJids", org.json.JSONArray(settings.alwaysOnlineJids)))
                     "freeze" -> onToggle(JSONObject().put("stayOffline", true).put("freezeAll", settings.freezeAll).put("freezeJids", org.json.JSONArray(settings.freezeJids)))
                     "hide_status" -> onToggle(JSONObject().put("hideStatusRead", true).put("hideStatusAll", settings.hideStatusAll).put("hideStatusJids", org.json.JSONArray(settings.hideStatusJids)))
-                    "hide_dp" -> onToggle(JSONObject().put("hideDp", true).put("hideDpAll", settings.hideDpAll).put("hideDpJids", org.json.JSONArray(settings.hideDpJids)))
                     else -> onToggle(JSONObject().put("oneTickMode", true).put("oneTickAll", settings.oneTickAll).put("oneTickJids", org.json.JSONArray(settings.oneTickJids)))
                 }
                 saveGateFeature = ""
