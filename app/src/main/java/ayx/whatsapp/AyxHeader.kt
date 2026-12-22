@@ -590,7 +590,7 @@ uniform shader content;
 uniform float2 size;
 uniform float inset;
 uniform float radius;
-uniform float k;
+uniform float refractPx;
 float ayxSd(float2 p, float2 halfSize, float r) {
     float2 q = abs(p) - (halfSize - r);
     return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
@@ -601,35 +601,57 @@ half4 main(float2 p) {
     float2 c = p - size * 0.5;
     float sd = ayxSd(c, halfSize, r);
     float depth = max(-sd, 0.0);
-    float eps = 1.5;
-    float gx = ayxSd(c + float2(eps, 0.0), halfSize, r) - ayxSd(c - float2(eps, 0.0), halfSize, r);
-    float gy = ayxSd(c + float2(0.0, eps), halfSize, r) - ayxSd(c - float2(0.0, eps), halfSize, r);
-    float2 n = float2(gx, gy);
+    float2 n = float2(
+        ayxSd(c + float2(1.0, 0.0), halfSize, r) - ayxSd(c - float2(1.0, 0.0), halfSize, r),
+        ayxSd(c + float2(0.0, 1.0), halfSize, r) - ayxSd(c - float2(0.0, 1.0), halfSize, r));
     float nl = length(n);
-    n = nl > 0.001 ? n / nl : float2(0.0, -1.0);
-    float bevel = clamp(min(halfSize.y * 0.9, r * 1.15), 4.0, 64.0);
+    n = nl > 0.0001 ? n / nl : float2(0.0, -1.0);
+    // Repo bevel: short side x 0.30 (adaptiveLensScale).
+    float minDim = min(halfSize.x, halfSize.y) * 2.0;
+    float bevel = clamp(minDim * 0.30, 3.0, 72.0);
     float t = clamp(depth / bevel, 0.0, 1.0);
-    // Inverse-power style falloff: bending piles up at the rim,
-    // centre stays clear (edge compression ring).
-    float profile = pow(1.0 - t, 2.2);
-    float2 disp = -n * bevel * 0.85 * k * profile;
-    // Physical dispersion: R/G/B refract by slightly different
-    // amounts along the surface normal -> spectral rim fringe.
-    half4 g;
-    g.r = content.eval(p + disp * 1.07).r;
-    g.g = content.eval(p + disp).g;
-    g.b = content.eval(p + disp * 0.93).b;
-    g.a = content.eval(p + disp).a;
-    float gray = dot(g.rgb, half3(0.299, 0.587, 0.114));
-    g.rgb = mix(half3(gray), g.rgb, 1.18);
-    // Adaptive luminance: bright backdrop halka dim (text padhne
-    // layak), dark backdrop halka lift — clear material jaisa.
-    float dim = smoothstep(0.55, 1.0, gray) * 0.16;
-    g.rgb = g.rgb * (1.0 - dim);
-    // NO specular / light glow (user order 2026-12-22: glass on
-    // par glow light nahi, only real glass). Sirf refraction +
-    // dispersion + blur hi glass hai.
-    return g;
+    // Repo inverse-power falloff p=2: bending piles at rim, centre clear.
+    float gB = pow(5.0, -2.0);
+    float slope = (pow(1.0 + 4.0 * t, -2.0) - gB) / (1.0 - gB);
+    // Inward sampling (repo refractDir=-1, iOS jaisa): rim par
+    // andar ke background ki compressed ring.
+    float2 offset = -n * slope * refractPx;
+    // Dispersion 0.12 repo style: channel alag bend, rim fringe.
+    float2 lo = float2(1.0);
+    float2 hi = size - 1.0;
+    float2 cR = clamp(p + offset * (1.0 - 0.12 * slope), lo, hi);
+    float2 cG = clamp(p + offset, lo, hi);
+    float2 cB = clamp(p + offset * (1.0 + 0.12 * slope), lo, hi);
+    // Rim soft 3-tap along normal: compression ring hard line nahi.
+    float2 sm = n * (2.0 * slope);
+    float3 col = float3(
+        (content.eval(cR).r + content.eval(clamp(cR - sm, lo, hi)).r + content.eval(clamp(cR + sm, lo, hi)).r) / 3.0,
+        (content.eval(cG).g + content.eval(clamp(cG - sm, lo, hi)).g + content.eval(clamp(cG + sm, lo, hi)).g) / 3.0,
+        (content.eval(cB).b + content.eval(clamp(cB - sm, lo, hi)).b + content.eval(clamp(cB + sm, lo, hi)).b) / 3.0);
+    // Saturation 140 vibrancy curve (repo): kam saturated zyada,
+    // bright protect.
+    float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+    float satNow = max(col.r, max(col.g, col.b)) - min(col.r, min(col.g, col.b));
+    float room = 1.0 - smoothstep(0.2, 0.85, satNow);
+    float hl = 1.0 - smoothstep(0.75, 0.98, lum);
+    float amount = 1.0 + 0.40 * mix(0.3, 1.0, room * hl);
+    col = clamp(mix(float3(lum), col, amount), float3(0.0), float3(1.0));
+    // Adaptive tint per-pixel (repo Regular): bright backdrop par
+    // dark ki taraf, dark par light ki taraf, halka sa.
+    float lumT = dot(col, float3(0.2126, 0.7152, 0.0722));
+    float e = smoothstep(0.35, 0.75, lumT);
+    col = mix(col, float3(1.0 - e), 0.14 + 0.08 * e);
+    // Two-lobe hairline rim (repo edge highlight):light-side + back-side dono
+    // kinare par patli safed line, side par zero. Glow term
+    // jaan-bujh kar nahi (user: glow light nahi, only real glass).
+    float2 lightDir = float2(0.866, 0.5);
+    float facing = dot(n, -lightDir);
+    float lobe = pow(max(facing, 0.0), 4.5) + pow(max(-facing, 0.0), 4.5);
+    float cov = clamp(0.5 - sd / 1.5, 0.0, 1.0);
+    float hair = clamp(1.0 - abs(sd + 1.0) / 2.0, 0.0, 1.0) * cov;
+    col += float3(hair * 0.70 * lobe);
+    col = clamp(col, float3(0.0), float3(1.0));
+    return half4(half3(col), 1.0);
 }
 """
 
@@ -642,8 +664,8 @@ private class AyxLiquidEffectCache {
 fun Modifier.ayxLiquidGlassBackdrop(
     state: AyxChromeBackdropState?,
     cornerRadiusDp: Dp,
-    refractionK: () -> Float = { 0.35f },
-    blurRadiusDp: Float = 10f,
+    refractionK: () -> Float = { 1f },
+    blurRadiusDp: Float = 4f,
     // Clear material (Header Background Blur Off): blur bilkul
     // nahi, sirf SDF refraction/dispersion sharp backdrop par —
     // header transparent glass dikhega, solid black nahi.
@@ -705,8 +727,15 @@ fun Modifier.ayxLiquidGlassBackdrop(
             val recW = ((w + margin * 2f) * recScale).toInt().coerceAtLeast(1)
             val recH = ((h + margin * 2f) * recScale).toInt().coerceAtLeast(1)
             val k = refractionK().coerceIn(0f, 1.4f)
+            // Repo adaptive refraction: cap = 0.7*shortSide, 110dp
+            // se chhote par (shortSide/110dp) square se kam
+            // (48dp button ~38px). Recorded coords me scale.
+            val minDimPx = minOf(w, h)
+            val refPx110 = 110.dp.toPx()
+            val refractCapPx = 0.7f * minDimPx * minOf(1f, minDimPx / refPx110)
+            val refractPx = refractCapPx * k * recScale
             val radiusPx = cornerRadiusDp.toPx() * recScale
-            val effectKey = "$recW,$recH,${(k * 50).toInt()},${radiusPx.toInt()},$blurDp,$clearGlass"
+            val effectKey = "$recW,$recH,${refractPx.toInt()},${radiusPx.toInt()},$blurDp,$clearGlass"
             if (effectCache.key != effectKey) {
                 effectCache.key = effectKey
                 // Crash guard (TECNO nativePtr): radius floored/capped,
@@ -717,7 +746,7 @@ fun Modifier.ayxLiquidGlassBackdrop(
                         shader.setFloatUniform("size", recW.toFloat(), recH.toFloat())
                         shader.setFloatUniform("inset", margin * recScale)
                         shader.setFloatUniform("radius", radiusPx)
-                        shader.setFloatUniform("k", k)
+                        shader.setFloatUniform("refractPx", refractPx)
                         val lensFx = android.graphics.RenderEffect
                             .createRuntimeShaderEffect(shader, "content")
                         if (blurFx != null) {
@@ -787,7 +816,7 @@ fun Modifier.ayxLiquidGlassBackdrop(
  * text saaf padhe, lekin piche ka content dhundla dikhta rahe.
  * Glow/sheen bilkul nahi — sirf blur + refraction + rim.
  */
-const val AYX_GLASS_TINT_ALPHA = 0.28f
+const val AYX_GLASS_TINT_ALPHA = 0.10f
 const val AYX_GLASS_TINT_ALPHA_NO_BACKDROP = 0.45f
 
 /** Plugin panel rim: 1dp stroke, vertical gradient white stops. */
@@ -834,10 +863,10 @@ fun Modifier.ayxGlass(
     // layer draw = native crash / app kick (user bug 2026-12-22).
     // Unke liye tint+rim glass hi, slice band.
     sliceBackdrop: Boolean = true,
-    // Chat screen par AGSL refraction band (sirf blur+tint+rim):
-    // chat open transition me home+chat dono ke glass shader ek
-    // sath GPU par padte the, app kick ho jata tha.
-    refractionK: Float = 0.35f,
+    // Chat par bhi poora repo glass (refraction samet) — pehle
+    // band tha isliye chat glass Normal jaisa lagta tha. Kick
+    // wala recursive slice fix alag hai, wo rakha hai.
+    refractionK: Float = 1f,
 ): Modifier {
     val backdrop = if (transparent || !sliceBackdrop) null else LocalAyxChromeBackdrop.current
     val roundedDp = blurOverrideDp ?: ChatStyle.roundedBoxBlurDp.value
@@ -861,10 +890,13 @@ fun Modifier.ayxGlass(
         // piche ka content dhundla dikhega, text saaf padhega.
         // Sirf Style Blur preview (blurOverrideDp) exact value
         // dikhata hai, 0 par clear.
+        // Repo Regular blur halka hai (~6-14px): 10dp frost
+        // refraction ring ko kha jata tha, Glass Normal jaisa
+        // lagta tha. Glass blur 4dp (10dp cap ke andar), preview
+        // exact slider value dikhata hai.
         val liquidBlurDp = when {
             blurOverrideDp != null -> blurOverrideDp.toFloat()
-            pillBlurOn -> minOf(roundedDp, 10).toFloat()
-            else -> 10f
+            else -> 4f
         }
         val clearGlass = liquidBlurDp <= 0f
         val base = this.clip(shape)
@@ -875,8 +907,9 @@ fun Modifier.ayxGlass(
         return withBackdrop
             .background(
                 MaterialTheme.colorScheme.surfaceContainerHigh.copy(
-                    alpha = if (backdrop != null) AYX_GLASS_TINT_ALPHA
-                    else AYX_GLASS_TINT_ALPHA_NO_BACKDROP,
+                    alpha = if (backdrop == null) AYX_GLASS_TINT_ALPHA_NO_BACKDROP
+                    else if (Build.VERSION.SDK_INT >= 33) AYX_GLASS_TINT_ALPHA
+                    else 0.28f,
                 ),
             )
             .background(ayxLiquidGlassSheen())
@@ -930,7 +963,7 @@ fun Modifier.ayxHeaderOffBand(): Modifier {
 
 /** 44dp round glass button with instant press-down response. */
 @Composable
-fun AyxGlassCircle(onClick: () -> Unit, modifier: Modifier = Modifier, transparent: Boolean = false, homeChrome: Boolean = false, enabled: Boolean = true, headerGate: Boolean = true, blurOverrideDp: Int? = null, refractionK: Float = 0.35f, content: @Composable () -> Unit) {
+fun AyxGlassCircle(onClick: () -> Unit, modifier: Modifier = Modifier, transparent: Boolean = false, homeChrome: Boolean = false, enabled: Boolean = true, headerGate: Boolean = true, blurOverrideDp: Int? = null, refractionK: Float = 1f, content: @Composable () -> Unit) {
     val src = remember { MutableInteractionSource() }
     Box(
         modifier
@@ -1037,7 +1070,7 @@ fun AyxDarkGlassPill(
  * ON par Transparent rakhe, warna solid rang glass ko dhak dega.
  */
 @Composable
-fun Modifier.ayxLiquidGlassButton(shape: Shape, tint: Color? = null, refractionK: Float = 0.35f): Modifier {
+fun Modifier.ayxLiquidGlassButton(shape: Shape, tint: Color? = null, refractionK: Float = 1f): Modifier {
     if (!AyxNaviSettings.liquidGlass.value) return this
     val backdrop = LocalAyxChromeBackdrop.current
     val base = tint ?: MaterialTheme.colorScheme.surfaceContainerHigh

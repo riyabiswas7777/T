@@ -255,13 +255,13 @@ fun AyxSupportChatHeader(
     Box(Modifier.fillMaxWidth().ayxHeaderOffBand().statusBarsPadding().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 6.dp)) {
         Row(Modifier.padding(start = 2.dp, end = 2.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             if (AyxHeaderSettings.floating.value) {
-                AyxGlassCircle(onClick = onBack, refractionK = 0f) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = onBar) }
+                AyxGlassCircle(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = onBar) }
                 Spacer(Modifier.width(8.dp))
                 Row(
                     Modifier
                         .weight(1f)
                         .height(44.dp)
-                        .ayxGlass(RoundedCornerShape(24.dp), refractionK = 0f)
+                        .ayxGlass(RoundedCornerShape(24.dp))
                         .padding(horizontal = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -287,7 +287,7 @@ fun AyxSupportChatHeader(
                 }
                 Spacer(Modifier.width(8.dp))
                 Box {
-                    AyxGlassCircle(onClick = { menu = true }, refractionK = 0f) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
+                    AyxGlassCircle(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
                     DropdownMenu(
                         expanded = menu,
                         onDismissRequest = { menu = false },
@@ -613,7 +613,7 @@ fun AyxSupportChatScreen(
                     onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                     enabled = !sending,
                     // v338: + icon Liquid Glass ON par glass, type box bhi glass.
-                    modifier = Modifier.size(48.dp).ayxLiquidGlassButton(CircleShape, refractionK = 0f),
+                    modifier = Modifier.size(48.dp).ayxLiquidGlassButton(CircleShape),
                 ) {
                     AyxIcon(Icons.Filled.Add, "add", modifier = Modifier.size(24.dp))
                 }
@@ -644,7 +644,7 @@ fun AyxSupportChatScreen(
                         }
                     },
                     enabled = canSend,
-                    modifier = Modifier.ayxLiquidGlassButton(CircleShape, MaterialTheme.colorScheme.primary, refractionK = 0f)
+                    modifier = Modifier.ayxLiquidGlassButton(CircleShape, MaterialTheme.colorScheme.primary)
                         .onGloballyPositioned { lc ->
                             textAnimBus.sendTargetWindow = lc.positionInWindow() + Offset(lc.size.width / 2f, lc.size.height / 2f)
                         },
@@ -702,7 +702,7 @@ fun AyxSupportChatScreen(
                     // wahi ek material jo header/nav ka hai.
                     .then(
                         if (AyxNaviSettings.liquidGlass.value)
-                            Modifier.ayxGlass(RoundedCornerShape(28.dp), headerGate = false, refractionK = 0f)
+                            Modifier.ayxGlass(RoundedCornerShape(28.dp), headerGate = false)
                         else Modifier.clip(RoundedCornerShape(28.dp))
                             .background(MaterialTheme.colorScheme.surface.copy(alpha = inputAlpha))
                             .then(if (inputAlpha < 0.95f) Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)) else Modifier)

@@ -7117,7 +7117,7 @@ private fun ChatDetail(
                 BackHandler(enabled = attachMenu) { attachMenu = false }
                 // v338: + icon Liquid Glass ON par glass circle, same
                 // 48dp. Type box khud glass nahi hota.
-                IconButton(onClick = { attachMenu = true }, modifier = Modifier.size(48.dp).ayxLiquidGlassButton(CircleShape, refractionK = 0f)) { AyxIcon(Icons.Filled.Add, "add", modifier = Modifier.size(24.dp)) }
+                IconButton(onClick = { attachMenu = true }, modifier = Modifier.size(48.dp).ayxLiquidGlassButton(CircleShape)) { AyxIcon(Icons.Filled.Add, "add", modifier = Modifier.size(24.dp)) }
                 DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }, properties = PopupProperties(focusable = false), shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = ayxMenuAlpha(0.94f)), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
                     DropdownMenuItem(text = { Text("Camera") }, leadingIcon = { AyxIcon(Icons.Filled.PhotoCamera, null) }, onClick = { attachMenu = false; onCamera() })
                     DropdownMenuItem(text = { Text("Photos & Videos") }, leadingIcon = { AyxIcon(Icons.Filled.Image, null) }, onClick = { attachMenu = false; onPickChatPhoto() })
@@ -7145,7 +7145,7 @@ private fun ChatDetail(
                 scrollChatToBottom()
             }, enabled = (input.isNotBlank() || pendingMedia != null || pendingBatch.isNotEmpty()) && canSend,
                 // v338: send icon bhi Liquid Glass ON par glass, same size.
-                modifier = Modifier.ayxLiquidGlassButton(CircleShape, MaterialTheme.colorScheme.primary, refractionK = 0f)
+                modifier = Modifier.ayxLiquidGlassButton(CircleShape, MaterialTheme.colorScheme.primary)
                     .onGloballyPositioned { lc ->
                         textAnimBus.sendTargetWindow = lc.positionInWindow() + Offset(lc.size.width / 2f, lc.size.height / 2f)
                     },
@@ -7214,10 +7214,10 @@ private fun ChatDetail(
             // Type box bhi real glass (user order 2026-12-22, purana
             // type-box-glass-nahi rule khatm): wahi ek material jo
             // header/nav ka hai, + aur send button bhi wahi.
-            // Chat par refraction band hi rakha hai (kick fix).
+            // Chat type box bhi poora repo glass, refraction samet.
             .then(
                 if (AyxNaviSettings.liquidGlass.value)
-                    Modifier.ayxGlass(RoundedCornerShape(28.dp), headerGate = false, refractionK = 0f)
+                    Modifier.ayxGlass(RoundedCornerShape(28.dp), headerGate = false)
                 else Modifier.clip(RoundedCornerShape(28.dp))
                     .background(MaterialTheme.colorScheme.surface.copy(alpha = inputAlpha))
                     .then(if (inputAlpha < 0.95f) Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)) else Modifier)
@@ -7632,9 +7632,9 @@ private fun ChatGlassHeader(
             } else {
                 if (AyxHeaderSettings.floating.value) {
                     // v310: floating glass chat header — back | avatar+name pill | menu.
-                    AyxGlassCircle(onClick = onBack, refractionK = 0f) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = onBar) }
+                    AyxGlassCircle(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = onBar) }
                     Spacer(Modifier.width(8.dp))
-                    Row(Modifier.weight(1f).height(44.dp).ayxGlass(RoundedCornerShape(24.dp), refractionK = 0f).padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).height(44.dp).ayxGlass(RoundedCornerShape(24.dp)).padding(horizontal = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.clip(CircleShape).clickable { onAvatarClick() }) { Avatar(jid, name, dpCache, 38.dp, CircleShape) }
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f).clickable { onInfo() }) {
@@ -7649,7 +7649,7 @@ private fun ChatGlassHeader(
                     }
                     Spacer(Modifier.width(8.dp))
                     Box {
-                        AyxGlassCircle(onClick = { menu = true }, refractionK = 0f) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
+                        AyxGlassCircle(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
                         DropdownMenu(
                             expanded = menu,
                             onDismissRequest = { menu = false },
@@ -15541,7 +15541,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                                 // Liquid Glass ON: Status + badge glass (green halka), size same.
                                 .then(
                                     if (AyxNaviSettings.liquidGlass.value)
-                                        Modifier.ayxGlass(CircleShape, headerGate = false, sliceBackdrop = false).background(AYX_GREEN.copy(alpha = 0.35f))
+                                        Modifier.ayxGlass(CircleShape, headerGate = false, sliceBackdrop = false, refractionK = 0f).background(AYX_GREEN.copy(alpha = 0.35f))
                                     else Modifier.clip(CircleShape).background(AYX_GREEN)
                                         .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
                                 )
@@ -15558,7 +15558,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                             Surface(
                                 shape = CircleShape,
                                 color = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else AYX_GREEN.copy(alpha = 0.16f),
-                                modifier = if (AyxNaviSettings.liquidGlass.value) Modifier.ayxGlass(CircleShape, headerGate = false, sliceBackdrop = false) else Modifier,
+                                modifier = if (AyxNaviSettings.liquidGlass.value) Modifier.ayxGlass(CircleShape, headerGate = false, sliceBackdrop = false, refractionK = 0f) else Modifier,
                             ) {
                                 Text(
                                     "${mine.size} uploaded",
