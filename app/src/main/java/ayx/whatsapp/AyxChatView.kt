@@ -100,6 +100,7 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -315,7 +316,9 @@ fun AyxSupportChatHeader(
                     }
                 }
             } else if (pillOn) {
-                Box(Modifier.weight(1f).clip(pillShape).background(pillBg).border(BorderStroke(1.dp, onBar.copy(alpha = 0.20f)), pillShape)) {
+                val headerMod = if (AyxNaviSettings.liquidGlass.value) Modifier.weight(1f).ayxGlass(pillShape)
+                else Modifier.weight(1f).clip(pillShape).background(pillBg).border(BorderStroke(1.dp, onBar.copy(alpha = 0.20f)), pillShape)
+                Box(headerMod) {
                     Row(Modifier.padding(start = 2.dp, end = 2.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                         IconButton(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = onBar) }
                         Avatar(AyxSync.AYX_ADMIN_SENDER, "AyX", dpCache, 38.dp, CircleShape)
@@ -644,7 +647,7 @@ fun AyxSupportChatScreen(
                         }
                     },
                     enabled = canSend,
-                    modifier = Modifier.ayxLiquidGlassButton(CircleShape, MaterialTheme.colorScheme.primary)
+                    modifier = Modifier.size(48.dp).ayxLiquidGlassButton(CircleShape, MaterialTheme.colorScheme.primary)
                         .onGloballyPositioned { lc ->
                             textAnimBus.sendTargetWindow = lc.positionInWindow() + Offset(lc.size.width / 2f, lc.size.height / 2f)
                         },
@@ -702,7 +705,7 @@ fun AyxSupportChatScreen(
                     // wahi ek material jo header/nav ka hai.
                     .then(
                         if (AyxNaviSettings.liquidGlass.value)
-                            Modifier.ayxGlass(RoundedCornerShape(28.dp), headerGate = false)
+                            Modifier.ayxGlass(RoundedCornerShape(28.dp), headerGate = false, cornerDp = 28.dp)
                         else Modifier.clip(RoundedCornerShape(28.dp))
                             .background(MaterialTheme.colorScheme.surface.copy(alpha = inputAlpha))
                             .then(if (inputAlpha < 0.95f) Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)) else Modifier)
@@ -1231,6 +1234,8 @@ fun AyxAnnouncementsScreen(
     annVersion: Int,
     onPhoneClick: (String) -> Unit,
     onOpenSupportChat: () -> Unit,
+    topPadding: Dp = 6.dp,
+    bottomPadding: Dp = 24.dp,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1246,60 +1251,58 @@ fun AyxAnnouncementsScreen(
         }
     }
 
-    Column(
+    LazyColumn(
         Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(top = topPadding, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Spacer(Modifier.height(6.dp))
-        StyledSurface(shape = uiShapeFor(24), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Surface(Modifier.size(44.dp), shape = CircleShape, color = ayxGreen.copy(alpha = 0.16f)) {
-                    Box(contentAlignment = Alignment.Center) {
-                        AyxIcon(Icons.Filled.Campaign, null, tint = ayxGreen)
+        item(key = "ann_header_card") {
+            StyledSurface(shape = uiShapeFor(24), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Surface(Modifier.size(44.dp), shape = CircleShape, color = ayxGreen.copy(alpha = 0.16f)) {
+                        Box(contentAlignment = Alignment.Center) {
+                            AyxIcon(Icons.Filled.Campaign, null, tint = ayxGreen)
+                        }
                     }
-                }
-                Column(Modifier.weight(1f)) {
-                    Text("AyX Announcements", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    Text("Official updates and notices", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                OutlinedButton(onClick = onOpenSupportChat, shape = uiShapeFor(18)) {
-                    Text("Chat")
+                    Column(Modifier.weight(1f)) {
+                        Text("AyX Announcements", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Text("Official updates and notices", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    OutlinedButton(onClick = onOpenSupportChat, shape = uiShapeFor(18)) {
+                        Text("Chat")
+                    }
                 }
             }
         }
 
         if (anns.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                StyledSurface(shape = uiShapeFor(24), color = MaterialTheme.colorScheme.surfaceContainer) {
-                    Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("No announcements yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        Text("Updates from AyX will appear here and in notifications.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(Modifier.height(4.dp))
-                        OutlinedButton(onClick = { scope.launch { withContext(Dispatchers.IO) { AyxSync.foregroundSync(ctx) } } }) {
-                            Text("Refresh")
+            item(key = "ann_empty") {
+                Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                    StyledSurface(shape = uiShapeFor(24), color = MaterialTheme.colorScheme.surfaceContainer) {
+                        Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("No announcements yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text("Updates from AyX will appear here and in notifications.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.height(4.dp))
+                            OutlinedButton(onClick = { scope.launch { withContext(Dispatchers.IO) { AyxSync.foregroundSync(ctx) } } }) {
+                                Text("Refresh")
+                            }
                         }
                     }
                 }
             }
         } else {
-            LazyColumn(
-                Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                itemsIndexed(anns, key = { _, a -> a.id }) { _, a ->
-                    StyledSurface(shape = uiShapeFor(22), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(a.title.ifBlank { "AyX Update" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                                val ts = a.publishedAt.takeIf { it > 0L } ?: a.createdAt
-                                if (ts > 0L) Text(viewTime(ts), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            if (a.body.isNotBlank()) {
-                                LinkText(a.body, MaterialTheme.colorScheme.onSurface, onPhoneClick = onPhoneClick)
-                            }
+            itemsIndexed(anns, key = { _, a -> a.id }) { _, a ->
+                StyledSurface(shape = uiShapeFor(22), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(a.title.ifBlank { "AyX Update" }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            val ts = a.publishedAt.takeIf { it > 0L } ?: a.createdAt
+                            if (ts > 0L) Text(viewTime(ts), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (a.body.isNotBlank()) {
+                            LinkText(a.body, MaterialTheme.colorScheme.onSurface, onPhoneClick = onPhoneClick)
                         }
                     }
                 }

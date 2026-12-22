@@ -922,6 +922,10 @@ open class MainActivity : FragmentActivity() {
                     LaunchedEffect(introVisible, locked) {
                         if (!introVisible && !locked) requestBatteryExemptionOnce()
                     }
+                    LaunchedEffect(Unit) {
+                        delay(2500L)
+                        AyxNaviSettings.disarmCrashGuard()
+                    }
                     Surface(Modifier.fillMaxSize()) {
                         val ctx = LocalContext.current
                         var agreed by remember { mutableStateOf(AyxPrivacy.accepted(ctx)) }
@@ -4073,21 +4077,15 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         label = "homeChromeCompact",
     )
 
+    val fabBackdrop = if (!introVisible && isSessionActive && screen == "chats") homeBackdrop else null
     Scaffold(
         floatingActionButton = {
-            // Hidden on Settings from the pager halfway point, with the same
-            // smooth fade/slide exit as the Navi bar. openChat is not part
-            // of the condition: the fade exit made the FAB vanish in place
-            // before the chat slide covered it and return late on Back —
-            // now the opaque chat overlay covers/reveals it frame by frame.
-            // Ghost fix: pager slide 280ms hai, FAB ka alag slide/scale
-            // exit dono pages ke upar overlap dikhata tha. Ab sirf fade,
-            // pager ke barabar duration — koi alag movement nahi.
             AnimatedVisibility(
                 visible = isSessionActive && screen == "chats" && !settingsApproaching,
                 enter = fadeIn(tween(280, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))),
                 exit = fadeOut(tween(280, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))),
             ) {
+                CompositionLocalProvider(LocalAyxChromeBackdrop provides fabBackdrop) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -4126,6 +4124,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             modifier = Modifier.size(27.dp),
                         )
                     }
+                }
                 }
             }
         },
@@ -4321,10 +4320,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 // even one frame made the glass pill vanish and return
                 // (see homeCaptureFrozen note). The chat overlay covers
                 // this header; it does not need to unbind.
-                val hdrBackdrop = if (isSessionActive && (screen == "chats" || screen == "settings") && !introVisible) homeBackdrop else null
-                // ONE header style everywhere (user order, repeated):
-                // Settings/search use the exact Home blur + tint, no
-                // settings-only radius or tint override.
+                val hdrBackdrop = if (!introVisible) homeBackdrop else null
                 CompositionLocalProvider(
                     LocalAyxChromeBackdrop provides hdrBackdrop,
                 ) {
@@ -4653,18 +4649,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         }
                         }
                     },
-                    // Settings name header uses the same glass/blur style
-                    // as Home/Status/chat; only unrelated screens stay
-                    // transparent.
-                    transparent = screen != "chats" && !headerInSettings,
+                    transparent = false,
                 )
                 }
             } else {
-            // Flat sheet over the hard-blurred top strip — no sheen, no glow
-            // border, no shadow (user order: header me glow light nahi).
-            Surface(color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = if (ChatStyle.headerBackgroundBlurDp.value > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.42f else 0.96f), shadowElevation = 0.dp, tonalElevation = 0.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
-                shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp), modifier = Modifier.fillMaxWidth().offset(y = (-4).dp)) {
+            val flatGlassMod = if (AyxNaviSettings.liquidGlass.value) {
+                Modifier.fillMaxWidth().offset(y = (-4).dp)
+                    .ayxGlass(RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp), homeChrome = true, cornerDp = 26.dp)
+            } else Modifier.fillMaxWidth().offset(y = (-4).dp)
+            Surface(color = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = if (ChatStyle.headerBackgroundBlurDp.value > 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) 0.42f else 0.96f), shadowElevation = 0.dp, tonalElevation = 0.dp,
+                border = if (AyxNaviSettings.liquidGlass.value) null else BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
+                shape = RoundedCornerShape(bottomStart = 26.dp, bottomEnd = 26.dp), modifier = flatGlassMod) {
             Box {
             CenterAlignedTopAppBar(
                 colors = TopAppBarDefaults.centerAlignedTopAppBarColors(containerColor = Color.Transparent),
@@ -4834,12 +4829,26 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             val slotPage = slotParts.getOrNull(1) ?: "home"
             val slotLink = slotParts.getOrNull(2) ?: "main"
             when {
-                // AyX announcements view — independent of WhatsApp link state.
-                slotScreen == "ayxupdates" -> Box(Modifier.padding(pad)) {
+                slotScreen == "ayxupdates" -> Box(
+                    Modifier.fillMaxSize().ayxEdgeBlurs(
+                        topStripHeight = pad.calculateTopPadding() + 78.dp,
+                        topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
+                        topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                        backdropState = if (!introVisible) homeBackdrop else null,
+                        backdropCaptureEnabled = !introVisible &&
+                            (ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                                ChatStyle.roundedBoxBlurDp.value > 0 ||
+                                AyxNaviSettings.liquidGlass.value),
+                        backdropBackground = MaterialTheme.colorScheme.background,
+                        freezeCapture = screen != "ayxupdates",
+                    ),
+                ) {
                     AyxAnnouncementsScreen(
                         annVersion = ayxAnnVer,
                         onPhoneClick = { num -> openChat = num + "@s.whatsapp.net"; screen = "chats" },
                         onOpenSupportChat = { openChat = AyxSync.AYX_ADMIN_SENDER; screen = "chats" },
+                        topPadding = pad.calculateTopPadding() + 8.dp,
+                        bottomPadding = pad.calculateBottomPadding() + 24.dp,
                     )
                 }
                 slotLink == "restoring" -> Box(Modifier.padding(pad)) { RestoringScreen(
@@ -4957,14 +4966,44 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     }
                     }
                 }
-                slotScreen == "newchat" -> Box(Modifier.padding(pad)) { NewChatScreen(deviceContacts, contactsLoading, dpCache,
-                    onPickNumber = { num -> openChat = num + "@s.whatsapp.net"; screen = "chats" }) }
-                slotScreen == "profile" -> Box(Modifier.padding(pad)) {
+                slotScreen == "newchat" -> Box(
+                    Modifier.fillMaxSize().ayxEdgeBlurs(
+                        topStripHeight = pad.calculateTopPadding() + 78.dp,
+                        topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
+                        topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                        backdropState = if (!introVisible) homeBackdrop else null,
+                        backdropCaptureEnabled = !introVisible &&
+                            (ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                                ChatStyle.roundedBoxBlurDp.value > 0 ||
+                                AyxNaviSettings.liquidGlass.value),
+                        backdropBackground = MaterialTheme.colorScheme.background,
+                        freezeCapture = screen != "newchat",
+                    ),
+                ) {
+                    NewChatScreen(
+                        deviceContacts, contactsLoading, dpCache,
+                        onPickNumber = { num -> openChat = num + "@s.whatsapp.net"; screen = "chats" },
+                        topPadding = pad.calculateTopPadding(),
+                        bottomPadding = pad.calculateBottomPadding() + 20.dp,
+                    )
+                }
+                slotScreen == "profile" -> Box(
+                    Modifier.fillMaxSize().ayxEdgeBlurs(
+                        topStripHeight = pad.calculateTopPadding() + 78.dp,
+                        topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
+                        topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                        backdropState = if (!introVisible) homeBackdrop else null,
+                        backdropCaptureEnabled = !introVisible &&
+                            (ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                                ChatStyle.roundedBoxBlurDp.value > 0 ||
+                                AyxNaviSettings.liquidGlass.value),
+                        backdropBackground = MaterialTheme.colorScheme.background,
+                        freezeCapture = screen != "profile",
+                    ),
+                ) {
                     LaunchedEffect(Unit) {
                         val info = GatewayClient.getMeInfo()
                         if (info != null) {
-                            // Blank About bhi persist: remote clear/expire
-                            // local me reflect ho, purana note wapas na aaye.
                             persistProfileMeta(
                                 name = info.name.trim().takeIf { it.isNotBlank() },
                                 note = info.about.trim(),
@@ -4978,6 +5017,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         dpUploading = profileDpUploading,
                         dpVersion = profileDpVersion,
                         dpCache = dpCache,
+                        topPadding = pad.calculateTopPadding(),
+                        bottomPadding = pad.calculateBottomPadding() + 20.dp,
                         onPickPhoto = { profilePicPicker.launch("image/*") },
                         onRemovePhoto = { removeProfileDp() },
                         onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { persistProfileMeta(name = n); notify("name updated") }.onFailure { notify("name: ${it.message}") } } },
@@ -7144,8 +7185,7 @@ private fun ChatDetail(
                 // latest message so the sent bubble is visible.
                 scrollChatToBottom()
             }, enabled = (input.isNotBlank() || pendingMedia != null || pendingBatch.isNotEmpty()) && canSend,
-                // v338: send icon bhi Liquid Glass ON par glass, same size.
-                modifier = Modifier.ayxLiquidGlassButton(CircleShape, MaterialTheme.colorScheme.primary)
+                modifier = Modifier.size(48.dp).ayxLiquidGlassButton(CircleShape, MaterialTheme.colorScheme.primary)
                     .onGloballyPositioned { lc ->
                         textAnimBus.sendTargetWindow = lc.positionInWindow() + Offset(lc.size.width / 2f, lc.size.height / 2f)
                     },
@@ -7217,7 +7257,7 @@ private fun ChatDetail(
             // Chat type box bhi poora repo glass, refraction samet.
             .then(
                 if (AyxNaviSettings.liquidGlass.value)
-                    Modifier.ayxGlass(RoundedCornerShape(28.dp), headerGate = false)
+                    Modifier.ayxGlass(RoundedCornerShape(28.dp), headerGate = false, cornerDp = 28.dp)
                 else Modifier.clip(RoundedCornerShape(28.dp))
                     .background(MaterialTheme.colorScheme.surface.copy(alpha = inputAlpha))
                     .then(if (inputAlpha < 0.95f) Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)) else Modifier)
@@ -7624,11 +7664,24 @@ private fun ChatGlassHeader(
     Box(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 2.dp, end = 2.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             if (selCount > 0) {
-                IconButton(onClick = onExitSel) { AyxIcon(Icons.Filled.Close, "Cancel", tint = onBar) }
-                Text("%1\$d selected".format(selCount), maxLines = 1, fontWeight = FontWeight.Bold, color = onBar,
-                    style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 4.dp))
-                IconButton(onClick = onSelectAll) { AyxIcon(Icons.Filled.Checklist, "Select all", tint = onBar) }
-                IconButton(onClick = onDeleteSel) { AyxIcon(Icons.Filled.Delete, "Delete", tint = AYX_RED) }
+                if (AyxHeaderSettings.floating.value) {
+                    AyxGlassCircle(onClick = onExitSel) { AyxIcon(Icons.Filled.Close, "Cancel", tint = onBar) }
+                    Spacer(Modifier.width(8.dp))
+                    Box(Modifier.weight(1f).height(44.dp).ayxGlass(RoundedCornerShape(24.dp)).padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
+                        Text("%1\$d selected".format(selCount), maxLines = 1, fontWeight = FontWeight.Bold, color = onBar,
+                            style = MaterialTheme.typography.titleMedium)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    AyxGlassCircle(onClick = onSelectAll) { AyxIcon(Icons.Filled.Checklist, "Select all", tint = onBar) }
+                    Spacer(Modifier.width(8.dp))
+                    AyxGlassCircle(onClick = onDeleteSel) { AyxIcon(Icons.Filled.Delete, "Delete", tint = AYX_RED) }
+                } else {
+                    IconButton(onClick = onExitSel) { AyxIcon(Icons.Filled.Close, "Cancel", tint = onBar) }
+                    Text("%1\$d selected".format(selCount), maxLines = 1, fontWeight = FontWeight.Bold, color = onBar,
+                        style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(start = 4.dp))
+                    IconButton(onClick = onSelectAll) { AyxIcon(Icons.Filled.Checklist, "Select all", tint = onBar) }
+                    IconButton(onClick = onDeleteSel) { AyxIcon(Icons.Filled.Delete, "Delete", tint = AYX_RED) }
+                }
             } else {
                 if (AyxHeaderSettings.floating.value) {
                     // v310: floating glass chat header — back | avatar+name pill | menu.
@@ -7668,7 +7721,9 @@ private fun ChatGlassHeader(
                         }
                     }
                 } else if (pillOn) {
-                    Box(Modifier.weight(1f).clip(pillShape).background(pillBg).border(BorderStroke(1.dp, onBar.copy(alpha = 0.20f)), pillShape)) {
+                    val chatPillMod = if (AyxNaviSettings.liquidGlass.value) Modifier.weight(1f).ayxGlass(pillShape)
+                    else Modifier.weight(1f).clip(pillShape).background(pillBg).border(BorderStroke(1.dp, onBar.copy(alpha = 0.20f)), pillShape)
+                    Box(chatPillMod) {
                         Row(Modifier.padding(start = 2.dp, end = 2.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = onBar) }
                             Box(Modifier.clip(CircleShape).clickable { onAvatarClick() }) { Avatar(jid, name, dpCache, 38.dp, CircleShape) }
@@ -13030,8 +13085,11 @@ private fun StyleBlurSettingsPage() {
     SettingsGroup("Rounded Box Blur") {
         StyleBlurRoundedPreview(roundedState)
         StyleBlurStrengthSlider(
-            value = ChatStyle.roundedBoxBlurDp.value,
+            value = if (AyxNaviSettings.liquidGlass.value)
+                minOf(ChatStyle.roundedBoxBlurDp.value, 10)
+            else ChatStyle.roundedBoxBlurDp.value,
             onSelect = { ChatStyle.setRoundedBoxBlurDp(it) },
+            maxDp = if (AyxNaviSettings.liquidGlass.value) 10 else 50,
         )
     }
 
@@ -15166,13 +15224,20 @@ private fun LinkStep(n: String, text: String) {
 
 
 @Composable
-private fun NewChatScreen(contacts: List<DeviceContact>, loading: Boolean, dpCache: MutableMap<String, ImageBitmap?>, onPickNumber: (String) -> Unit) {
+private fun NewChatScreen(
+    contacts: List<DeviceContact>,
+    loading: Boolean,
+    dpCache: MutableMap<String, ImageBitmap?>,
+    onPickNumber: (String) -> Unit,
+    topPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
+) {
     var q by remember { mutableStateOf("") }
     val filtered = remember(contacts, q) {
         if (q.isBlank()) contacts else contacts.filter { it.name.contains(q, true) || it.number.contains(q) }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(topPadding + 10.dp))
         if (TextAnimSettings.enabled.value) {
             AnimatedOutlinedField(q, { q = it }, placeholderText = "Search name or number",
                 singleLine = true, shape = uiShapeFor(28),
@@ -15204,7 +15269,7 @@ private fun NewChatScreen(contacts: List<DeviceContact>, loading: Boolean, dpCac
             }
             else -> {
                 Text("${filtered.size} contacts on WhatsApp", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, bottom = 4.dp))
-                LazyColumn(Modifier.fillMaxSize()) {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = bottomPadding)) {
                     itemsIndexed(filtered) { _, c ->
                         Row(Modifier.fillMaxWidth().clickable { onPickNumber(c.number) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Avatar(c.number + "@s.whatsapp.net", c.name, dpCache, 46.dp)
@@ -17774,28 +17839,39 @@ private fun AiLyricsTranslateSheet(
         }
     }
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val lyricsModalBackdrop = rememberAyxChromeBackdropState()
         Box(Modifier.fillMaxSize().background(Color(0xFF090B0F))) {
-            // Soft-blurred status media / album cover artwork behind centered frosted lyrics stage
-            if (bgBitmap != null) {
-                Image(
-                    bitmap = bgBitmap,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    alpha = 0.56f,
-                    modifier = Modifier.fillMaxSize().safeBlur(18.dp),
-                )
-            }
             Box(
-                Modifier.fillMaxSize().background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color(0xFF0A0E14).copy(alpha = 0.62f),
-                            Color(0xFF080B10).copy(alpha = if (bgBitmap != null) 0.44f else 0.78f),
-                            Color(0xFF07090D).copy(alpha = 0.92f),
+                Modifier.fillMaxSize().ayxEdgeBlurs(
+                    topStripHeight = 0.dp,
+                    topEnabled = false,
+                    topMaxRadius = 0.dp,
+                    backdropState = lyricsModalBackdrop,
+                    backdropCaptureEnabled = AyxNaviSettings.liquidGlass.value,
+                    backdropBackground = Color(0xFF090B0F),
+                ),
+            ) {
+                if (bgBitmap != null) {
+                    Image(
+                        bitmap = bgBitmap,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alpha = 0.56f,
+                        modifier = Modifier.fillMaxSize().safeBlur(18.dp),
+                    )
+                }
+                Box(
+                    Modifier.fillMaxSize().background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(0xFF0A0E14).copy(alpha = 0.62f),
+                                Color(0xFF080B10).copy(alpha = if (bgBitmap != null) 0.44f else 0.78f),
+                                Color(0xFF07090D).copy(alpha = 0.92f),
+                            )
                         )
                     )
                 )
-            )
+            }
             Column(
                 Modifier.fillMaxSize()
                     .statusBarsPadding()
@@ -17804,12 +17880,14 @@ private fun AiLyricsTranslateSheet(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                AyxDarkModalHeader(
-                    title = "AI Lyrics Translate",
-                    subtitle = songTitle,
-                    onLeading = onCancel,
-                    leadingIcon = { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "Cancel", tint = Color.White) },
-                )
+                CompositionLocalProvider(LocalAyxChromeBackdrop provides lyricsModalBackdrop) {
+                    AyxDarkModalHeader(
+                        title = "AI Lyrics Translate",
+                        subtitle = songTitle,
+                        onLeading = onCancel,
+                        leadingIcon = { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "Cancel", tint = Color.White) },
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 val tr = translated
                 if (hasLyrics) {
@@ -19858,12 +19936,8 @@ private fun StatusUserPage(
             val chromeGone = if (held) Modifier.alpha(0f).pointerInput("chromeBlock") {
                 awaitPointerEventScope { while (true) { awaitPointerEvent().changes.forEach { it.consume() } } }
             } else Modifier
-            // Glass ON par header ke piche black band NAHI: media full
-            // bleed rahega aur header pill/circle wahi real glass
-            // honge jo Home/Chat/Settings par hain (user order
-            // 2026-12-22). Black band tha isliye pill ke andar media
-            // slice alag sharp dikhta tha, aas-paas kaala — mismatch.
-            Column(Modifier.fillMaxWidth().then(if (AyxNaviSettings.liquidGlass.value) Modifier else Modifier.background(Color.Black)).statusBarsPadding().displayCutoutPadding().padding(horizontal = 10.dp, vertical = 8.dp).then(chromeGone)) {
+            // Status View header stays non-Liquid-Glass dark (user order: "All header pa add hoga only status view mein nhi hoga").
+            Column(Modifier.fillMaxWidth().background(Color.Black).statusBarsPadding().displayCutoutPadding().padding(horizontal = 10.dp, vertical = 8.dp).then(chromeGone)) {
                 val activeLoading = st.mediaType == "audio"
                 val progStyle = ThemeStore.statusProgressStyle.value
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -19910,7 +19984,7 @@ private fun StatusUserPage(
                 val vctx = LocalContext.current
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     if (AyxHeaderSettings.floating.value) {
-                        AyxDarkGlassCircle(onClick = onClose, size = 38.dp, statusState = statusBackdrop) {
+                        AyxDarkGlassCircle(onClick = onClose, size = 38.dp, statusState = null, allowLiquidGlass = false) {
                             AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = Color.White, modifier = Modifier.size(19.dp))
                         }
                         Spacer(Modifier.width(8.dp))
@@ -19918,7 +19992,7 @@ private fun StatusUserPage(
                             Modifier
                                 .weight(1f)
                                 .height(42.dp)
-                                .ayxDarkGlass(RoundedCornerShape(24.dp), statusBackdrop)
+                                .ayxDarkGlass(RoundedCornerShape(24.dp), statusState = null, allowLiquidGlass = false)
                                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, enabled = chatTapEnabled, onClick = openViewerChat)
                                 .padding(horizontal = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -19950,7 +20024,7 @@ private fun StatusUserPage(
                         }
                         Spacer(Modifier.width(8.dp))
                         if (st.mediaType == "video") {
-                            AyxDarkGlassCircle(onClick = { muted = !muted }, size = 38.dp, statusState = statusBackdrop) {
+                            AyxDarkGlassCircle(onClick = { muted = !muted }, size = 38.dp, statusState = null, allowLiquidGlass = false) {
                                 AyxIcon(if (muted) Icons.Filled.VolumeOff else Icons.Filled.VolumeUp, "mute", tint = Color.White, modifier = Modifier.size(19.dp))
                             }
                             Spacer(Modifier.width(8.dp))
@@ -19990,7 +20064,7 @@ private fun StatusUserPage(
                     }
                     Box {
                         if (AyxHeaderSettings.floating.value) {
-                            AyxDarkGlassCircle(onClick = { viewerMenu = true }, size = 38.dp, statusState = statusBackdrop) {
+                            AyxDarkGlassCircle(onClick = { viewerMenu = true }, size = 38.dp, statusState = null, allowLiquidGlass = false) {
                                 AyxIcon(Icons.Filled.MoreVert, "menu", tint = Color.White, modifier = Modifier.size(19.dp))
                             }
                         } else {
@@ -20103,25 +20177,22 @@ private fun StatusUserPage(
                     val isLiked = st.id?.let { likedState[it] } ?: st.likedByMe
                     Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (TextAnimSettings.enabled.value) {
-                            // Type box bhi real glass (user order
-                            // 2026-12-22), wahi ek material.
                             AnimatedOutlinedField(replyText, { if (!replySending && !adminSending) replyText = it }, placeholderText = "Reply to status…", singleLine = true, shape = uiShapeFor(26),
                                 textColor = Color.White, hintColor = Color.White.copy(alpha = 0.6f), accentColor = Color.White,
-                                borderColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else Color.White.copy(alpha = 0.25f),
-                                focusedBorderColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else Color.White.copy(alpha = 0.4f),
-                                containerColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else Color.Black.copy(alpha = 0.4f),
+                                borderColor = Color.White.copy(alpha = 0.25f),
+                                focusedBorderColor = Color.White.copy(alpha = 0.4f),
+                                containerColor = Color.Black.copy(alpha = 0.4f),
                                 onFocusChanged = { replyFocused = it.isFocused },
-                                modifier = Modifier.weight(1f).then(if (AyxNaviSettings.liquidGlass.value) Modifier.ayxStatusLiquidGlass(statusBackdrop, RoundedCornerShape(26.dp)) else Modifier))
+                                modifier = Modifier.weight(1f))
                         } else {
                             OutlinedTextField(replyText, { if (!replySending && !adminSending) replyText = it }, placeholder = { Text("Reply to status…", color = Color.White.copy(alpha = 0.6f)) }, singleLine = true, shape = uiShapeFor(26),
                                 colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else Color.White.copy(alpha = 0.4f),
-                                    unfocusedBorderColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else Color.White.copy(alpha = 0.25f),
-                                    focusedContainerColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else Color.Black.copy(alpha = 0.4f),
-                                    unfocusedContainerColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else Color.Black.copy(alpha = 0.4f),
+                                    focusedBorderColor = Color.White.copy(alpha = 0.4f),
+                                    unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                                    focusedContainerColor = Color.Black.copy(alpha = 0.4f),
+                                    unfocusedContainerColor = Color.Black.copy(alpha = 0.4f),
                                     focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White),
                                 modifier = Modifier.weight(1f)
-                                    .then(if (AyxNaviSettings.liquidGlass.value) Modifier.ayxStatusLiquidGlass(statusBackdrop, RoundedCornerShape(26.dp)) else Modifier)
                                     .onFocusChanged { replyFocused = it.isFocused })
                         }
                         val lockRepost: () -> Unit = {
@@ -20131,34 +20202,23 @@ private fun StatusUserPage(
                                 onOpenRepost(RepostTarget(sender, snapName, snapItem, false))
                             }
                         }
-                        // v338: type box + RIGHT wale button dono
-                        // Liquid Glass ON par glass (same size/material).
                         if (replyText.isNotBlank()) {
-                            val liquidBtn = AyxNaviSettings.liquidGlass.value
                             FilledIconButton(enabled = !replySending, onClick = {
                                 replySending = true
                                 onReply(sender, st, replyText.trim()) { accepted ->
                                     replySending = false
                                     replyAccepted = accepted
                                 }
-                            },
-                                modifier = Modifier.ayxStatusLiquidGlass(statusBackdrop, CircleShape, AYX_GREEN),
-                                colors = if (liquidBtn) IconButtonDefaults.filledIconButtonColors(
-                                    containerColor = Color.Transparent,
-                                    contentColor = Color.White,
-                                    disabledContainerColor = Color.Transparent,
-                                    disabledContentColor = Color.White.copy(alpha = 0.5f),
-                                ) else IconButtonDefaults.filledIconButtonColors()) {
+                            }) {
                                 AyxIcon(Icons.AutoMirrored.Filled.Send, "send")
                             }
                         } else {
                             Surface(
                                 modifier = Modifier.size(46.dp).clip(CircleShape)
-                                    .ayxStatusLiquidGlass(statusBackdrop, CircleShape)
                                     .clickable(onClick = lockRepost),
                                 shape = CircleShape,
-                                color = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else Color.Black.copy(alpha = 0.48f),
-                                border = if (AyxNaviSettings.liquidGlass.value) null else BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                                color = Color.Black.copy(alpha = 0.48f),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     AyxIcon(Icons.Filled.Repeat, "Repost status", tint = Color.White, modifier = Modifier.size(21.dp))
@@ -20166,7 +20226,6 @@ private fun StatusUserPage(
                             }
                             Surface(
                                 modifier = Modifier.size(46.dp).clip(CircleShape)
-                                    .ayxStatusLiquidGlass(statusBackdrop, CircleShape)
                                     .clickable {
                                     val sid = st.id ?: return@clickable
                                     // Like par yahi status ruke, next auto nahi.
@@ -20178,9 +20237,6 @@ private fun StatusUserPage(
                                         val (ok, err) = GatewayClient.reactStatus(sid, sender, if (nextLiked) "💚" else "")
                                         if (ok) {
                                             onNotify(if (nextLiked) "Liked status 💚" else "Like removed")
-                                            // Refresh nahi: refresh se list badalti
-                                            // thi aur viewer next status par jump
-                                            // kar jata tha. Liked state local hai.
                                         } else {
                                             likedState[sid] = !nextLiked
                                             StatusData.setLiked(sid, !nextLiked, if (!nextLiked) "💚" else "")
@@ -20189,13 +20245,11 @@ private fun StatusUserPage(
                                     }
                                 },
                                 shape = CircleShape,
-                                color = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else Color.Black.copy(alpha = 0.48f),
-                                // Liked wala green ring glass par bhi dikhe.
-                                border = when {
-                                    isLiked -> BorderStroke(1.dp, Color(0xFF25D366).copy(alpha = 0.7f))
-                                    AyxNaviSettings.liquidGlass.value -> null
-                                    else -> BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
-                                },
+                                color = Color.Black.copy(alpha = 0.48f),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isLiked) Color(0xFF25D366).copy(alpha = 0.7f) else Color.White.copy(alpha = 0.22f),
+                                ),
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     AyxIcon(
@@ -20345,6 +20399,8 @@ private fun ProfileScreen(
     onRemovePhoto: () -> Unit,
     onSaveName: (String) -> Unit,
     onSaveNote: (String) -> Unit,
+    topPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
 ) {
     var showNameDlg by remember { mutableStateOf(false) }
     var showRemoveDpDlg by remember { mutableStateOf(false) }
@@ -20359,7 +20415,7 @@ private fun ProfileScreen(
     val noteBubbleBg = MaterialTheme.colorScheme.surfaceContainerHigh
     val noteBubbleBorder = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = topPadding + 20.dp, bottom = bottomPadding + 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Spacer(Modifier.height(10.dp))
         // Instagram Notes style floating bubble with two trailing thought circles over the DP avatar
         Column(horizontalAlignment = Alignment.CenterHorizontally) {

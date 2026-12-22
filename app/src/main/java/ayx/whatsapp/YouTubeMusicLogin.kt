@@ -140,34 +140,26 @@ fun YouTubeMusicLoginDialog(
         ),
     ) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+            val loginBackdrop = rememberAyxChromeBackdropState()
+            val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+            Box(Modifier.fillMaxSize().navigationBarsPadding()) {
+                Box(
+                    Modifier.fillMaxSize().then(
+                        if (!showWebView) Modifier.ayxTopBlur(
+                            stripHeight = statusTop + 72.dp,
+                            enabled = ChatStyle.headerBackgroundBlurDp.value > 0,
+                            maxRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                            backdropState = loginBackdrop,
+                            backdropCaptureEnabled = AyxNaviSettings.liquidGlass.value ||
+                                ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                                ChatStyle.roundedBoxBlurDp.value > 0,
+                            backdropBackground = MaterialTheme.colorScheme.background,
+                        ) else Modifier
+                    ),
                 ) {
-                    AyxGlassCircle(onClick = onDismiss) {
-                        AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "Close")
-                    }
-                    Spacer(Modifier.width(8.dp))
-                    AyxGlassPill(Modifier.weight(1f)) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                        ) {
-                            AyxIcon(Icons.Filled.MusicNote, null, tint = AYX_GREEN, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("YT Music Sign In", fontWeight = FontWeight.Bold, maxLines = 1)
-                        }
-                    }
-                    Spacer(Modifier.size(44.dp))
-                }
-
                 if (!showWebView) {
                     Box(
-                        Modifier.fillMaxSize().padding(24.dp),
+                        Modifier.fillMaxSize().padding(top = statusTop + 60.dp, start = 24.dp, end = 24.dp, bottom = 24.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Surface(
@@ -217,6 +209,7 @@ fun YouTubeMusicLoginDialog(
                         }
                     }
                 } else {
+                    Column(Modifier.fillMaxSize().padding(top = statusTop + 60.dp)) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier.fillMaxWidth(),
@@ -282,6 +275,35 @@ fun YouTubeMusicLoginDialog(
                             }
                         },
                     )
+                    }
+                }
+                }
+                CompositionLocalProvider(LocalAyxChromeBackdrop provides if (!showWebView) loginBackdrop else null) {
+                    Row(
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AyxGlassCircle(onClick = onDismiss) {
+                            AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "Close")
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        AyxGlassPill(Modifier.weight(1f)) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                AyxIcon(Icons.Filled.MusicNote, null, tint = AYX_GREEN, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("YT Music Sign In", fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                        Spacer(Modifier.size(44.dp))
+                    }
                 }
             }
         }
