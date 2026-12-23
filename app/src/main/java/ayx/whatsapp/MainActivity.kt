@@ -17300,7 +17300,7 @@ private object StatusDraftExtras {
     var recentChats: List<Pair<String, String>> = emptyList()
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, dpCache: MutableMap<String, ImageBitmap?>, onUpload: (String, String, List<String>, GatewayClient.Song?, Long, Long, List<Pair<Long, String>>, Float, Float, Int, Boolean, ByteArray?, Long, Long, Boolean, Uri?, String, Boolean, Long) -> Unit, onCancel: () -> Unit) {
     val ctx = LocalContext.current
