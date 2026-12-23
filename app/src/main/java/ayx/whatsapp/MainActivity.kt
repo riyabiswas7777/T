@@ -3306,7 +3306,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             }
             out
         }
-        StatusEditor(ps.first, ps.second, deviceContacts, dpCache, onUpload = { caption, audience, jids, song, tStart, tEnd, lyrics, lyricY, lyricScale, animStyle, romanize, editedBytes, vTrimStart, vTrimEnd, videoMuted, mediaUri, mediaType, lyricsOff ->
+        StatusEditor(ps.first, ps.second, deviceContacts, dpCache, onUpload = { caption, audience, jids, song, tStart, tEnd, lyrics, lyricY, lyricScale, animStyle, romanize, editedBytes, vTrimStart, vTrimEnd, videoMuted, mediaUri, mediaType, lyricsOff, scheduleAt ->
             val u = mediaUri
             val t = mediaType
             pendingStatus = null
@@ -3336,7 +3336,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     }.getOrNull()
                                 }
                                 val thumbB64 = withContext(Dispatchers.IO) { makeMicroJpegThumbB64(bytes) }
-                                val res = if (imgFile != null && imgFile.exists()) {
+                                val res = if (scheduleAt > 0L) {
+                                    // Scheduled status: bake is done, copy the
+                                    // final file into the schedule store; the
+                                    // worker uploads it at the picked time.
+                                    val src = imgFile?.takeIf { it.exists() } ?: withContext(Dispatchers.IO) {
+                                        runCatching { File(ctx.cacheDir, "stimg_${System.currentTimeMillis()}.jpg").also { it.writeBytes(bytes) } }.getOrNull()
+                                    }
+                                    val item = src?.let { ScheduledSend.scheduleStatusFile(ctx, it, t, caption, audience, recipients, "", "", scheduleAt) }
+                                    if (src != null) runCatching { src.delete() }
+                                    (item != null) to if (item != null) Lang.f("Status scheduled for %s", ScheduledSend.formatAt(scheduleAt)) else Lang.t("Could not schedule status")
+                                } else if (imgFile != null && imgFile.exists()) {
                                     GatewayClient.postStatusFile(t, imgFile, caption, audience, recipients, thumbB64 = thumbB64)
                                 } else {
                                     GatewayClient.postStatusBytes(t, bytes, caption, audience, recipients)
@@ -3385,7 +3395,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     null
                                 }
                             }
-                            if (videoFile != null && videoFile.exists() && videoFile.length() > 0L) { notify(Lang.t("Uploading status…")); val res = GatewayClient.postStatusFile(t, videoFile, caption, audience, recipients); notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
+                            if (videoFile != null && videoFile.exists() && videoFile.length() > 0L) {
+                                if (scheduleAt > 0L) {
+                                    val item = ScheduledSend.scheduleStatusFile(ctx, videoFile, t, caption, audience, recipients, "", "", scheduleAt)
+                                    runCatching { videoFile.delete() }
+                                    notify(if (item != null) "✅ " + Lang.f("Status scheduled for %s", ScheduledSend.formatAt(scheduleAt)) else "❌ " + Lang.t("Could not schedule status"))
+                                } else { notify(Lang.t("Uploading status…")); val res = GatewayClient.postStatusFile(t, videoFile, caption, audience, recipients); notify((if (res.first) "✅ " else "❌ ") + res.second); if (res.first) { delay(1200); statuses = StatusData.merge(GatewayClient.getStatuses()) } }
+                            }
                             else if (videoFile != null) notify(Lang.t("❌ Video file is empty"))
                         }
                     } else {
@@ -3451,7 +3467,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             runCatching { vFile.delete(); aFile.delete(); muxTmp.delete(); File(dir, "sil_$stamp.m4a").delete() }
                             outFile
                         }
-                        if (finalMp4 != null && finalMp4.exists()) {
+                        if (finalMp4 != null && finalMp4.exists() && scheduleAt > 0L) {
+                            val item = ScheduledSend.scheduleStatusFile(ctx, finalMp4, "video", caption, audience, recipients, song?.title ?: "", song?.artist ?: "", scheduleAt)
+                            runCatching { finalMp4.delete() }
+                            notify(if (item != null) "✅ " + Lang.f("Status scheduled for %s", ScheduledSend.formatAt(scheduleAt)) else "❌ " + Lang.t("Could not schedule status"))
+                        } else if (finalMp4 != null && finalMp4.exists()) {
                             notify(Lang.t("Uploading…"))
                             // OOM fix: stream the file — never readBytes() a
                             // whole video into RAM (a ~96 MB bake OOMed).
@@ -6513,6 +6533,8 @@ private fun ChatDetail(
         }
     }
     var replyTo by remember { mutableStateOf<GatewayClient.Msg?>(null) }
+    var showScheduledList by remember { mutableStateOf(false) }
+    if (showScheduledList) ScheduledListDialog { showScheduledList = false }
     var reactMsg by remember { mutableStateOf<GatewayClient.Msg?>(null) }
     // iOS-style selection: window bounds of the long-pressed bubble, captured
     // at press time so the action sheet can float its copy at the message's
@@ -7388,50 +7410,79 @@ private fun ChatDetail(
             }
         }
         val sendButton: @Composable () -> Unit = {
-            FilledIconButton(onClick = {
-                if (hasSendPayload) {
-                    // Text Animation: fire the send-burst BEFORE the text is cleared below.
-                    if (TextAnimSettings.enabled.value) textAnimBus.fireSend()
-                    if (pendingBatch.isNotEmpty()) {
-                        onSendBatch(input.trim()); input = ""; replyTo = null   // whole batch + caption, one album
-                    } else if (pendingMedia != null) {
-                        onSend(input.trim()); input = ""; replyTo = null   // caption is optional when an attachment is staged
-                    } else if (input.isNotBlank()) {
-                        val rt = replyTo
-                        if (rt?.id != null) onReplySend(input.trim(), rt.id!!, rt.text) else onSend(input.trim())
-                        input = ""; replyTo = null
-                    }
-                    // v269: sending while scrolled up smoothly returns to the
-                    // latest message so the sent bubble is visible.
-                    scrollChatToBottom()
-                } else {
-                    if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                        stickerPickerOpen = false
-                        keyboardController?.hide()
-                        chatFocusManager.clearFocus()
-                        if (voiceRecorder.start()) recordingAudio = true
-                        else AyxToast.show(ctx, Lang.t("Could not start microphone"), Toast.LENGTH_SHORT)
-                    } else {
-                        pendingVoiceAfterPerm = true
-                        recordAudioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    }
+            val doSend: () -> Unit = {
+                // Text Animation: fire the send-burst BEFORE the text is cleared below.
+                if (TextAnimSettings.enabled.value && (input.isNotBlank() || pendingMedia != null || pendingBatch.isNotEmpty())) textAnimBus.fireSend()
+                if (pendingBatch.isNotEmpty()) {
+                    onSendBatch(input.trim()); input = ""; replyTo = null   // whole batch + caption, one album
+                } else if (pendingMedia != null) {
+                    onSend(input.trim()); input = ""; replyTo = null   // caption is optional when an attachment is staged
+                } else if (input.isNotBlank()) {
+                    val rt = replyTo
+                    if (rt?.id != null) onReplySend(input.trim(), rt.id!!, rt.text) else onSend(input.trim())
+                    input = ""; replyTo = null
                 }
-            }, enabled = canSend,
-                modifier = Modifier.size(46.dp).ayxLiquidGlassButton(CircleShape, MaterialTheme.colorScheme.primary)
-                    .onGloballyPositioned { lc ->
-                        textAnimBus.sendTargetWindow = lc.positionInWindow() + Offset(lc.size.width / 2f, lc.size.height / 2f)
+                // v269: sending while scrolled up smoothly returns to the
+                // latest message so the sent bubble is visible.
+                scrollChatToBottom()
+            }
+            // v339 mic: empty box tap = record voice note (ptt).
+            val startVoice: () -> Unit = {
+                if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    stickerPickerOpen = false
+                    keyboardController?.hide()
+                    chatFocusManager.clearFocus()
+                    if (voiceRecorder.start()) recordingAudio = true
+                    else AyxToast.show(ctx, Lang.t("Could not start microphone"), Toast.LENGTH_SHORT)
+                } else {
+                    pendingVoiceAfterPerm = true
+                    recordAudioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                }
+            }
+            // Schedule (2026-12-23): LONG-PRESS send = pick date/time.
+            // A transparent overlay takes tap (normal send / mic,
+            // unchanged) and long-press; the button below keeps its
+            // exact remote look. Long-press on an empty box opens the
+            // scheduled list.
+            Box(Modifier.size(46.dp)) {
+                FilledIconButton(onClick = { if (hasSendPayload) doSend() else startVoice() }, enabled = canSend,
+                    modifier = Modifier.size(46.dp).ayxLiquidGlassButton(CircleShape, MaterialTheme.colorScheme.primary)
+                        .onGloballyPositioned { lc ->
+                            textAnimBus.sendTargetWindow = lc.positionInWindow() + Offset(lc.size.width / 2f, lc.size.height / 2f)
+                        },
+                    colors = if (AyxNaviSettings.liquidGlass.value) IconButtonDefaults.filledIconButtonColors(
+                        containerColor = Color.Transparent,
+                        contentColor = Color.White,
+                        disabledContainerColor = Color.Transparent,
+                        disabledContentColor = Color.White.copy(alpha = 0.5f),
+                    ) else IconButtonDefaults.filledIconButtonColors()) {
+                    AyxIcon(
+                        if (hasSendPayload) Icons.AutoMirrored.Filled.Send else Icons.Filled.Mic,
+                        if (hasSendPayload) "send" else Lang.t("Record voice message"),
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Box(Modifier.matchParentSize().combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() }, indication = null,
+                    onClick = { if (canSend) { if (hasSendPayload) doSend() else startVoice() } },
+                    onLongClick = {
+                        when {
+                            pendingMedia != null || pendingBatch.isNotEmpty() ->
+                                AyxToast.show(ctx, Lang.t("Scheduling works for text messages. Send media now, or clear it and schedule text."), Toast.LENGTH_LONG)
+                            input.isBlank() -> showScheduledList = true
+                            !canSend -> AyxToast.show(ctx, Lang.t("Cannot send in this chat right now"), Toast.LENGTH_SHORT)
+                            else -> {
+                                val text = input.trim()
+                                val quoted = replyTo?.id ?: ""
+                                pickScheduleDateTime(ctx) { at ->
+                                    ScheduledSend.scheduleMessage(ctx, chat, text, quoted, at)
+                                    input = ""; replyTo = null
+                                    AyxToast.show(ctx, Lang.f("Scheduled for %s", ScheduledSend.formatAt(at)), Toast.LENGTH_LONG)
+                                }
+                            }
+                        }
                     },
-                colors = if (AyxNaviSettings.liquidGlass.value) IconButtonDefaults.filledIconButtonColors(
-                    containerColor = Color.Transparent,
-                    contentColor = Color.White,
-                    disabledContainerColor = Color.Transparent,
-                    disabledContentColor = Color.White.copy(alpha = 0.5f),
-                ) else IconButtonDefaults.filledIconButtonColors()) {
-                AyxIcon(
-                    if (hasSendPayload) Icons.AutoMirrored.Filled.Send else Icons.Filled.Mic,
-                    if (hasSendPayload) "send" else Lang.t("Record voice message"),
-                    modifier = Modifier.size(22.dp),
-                )
+                ))
             }
         }
         // Composer text size: default bodyLarge is 16sp - user asked for a bigger type box (+3sp).
@@ -7696,6 +7747,71 @@ private fun ChatDetail(
         }
         } // end floating bottom composer Column
     }
+}
+
+/**
+ * Schedule date+time picker (long-press send): date dialog, then time
+ * dialog. Past times are rejected with a clear English message; when
+ * the exact-alarm permission is off the user is told timing may slip
+ * a little (WorkManager fallback still fires it).
+ */
+private fun pickScheduleDateTime(ctx: Context, onPick: (Long) -> Unit) {
+    val cal = java.util.Calendar.getInstance()
+    android.app.DatePickerDialog(ctx, { _, y, mo, d ->
+        android.app.TimePickerDialog(ctx, { _, h, min ->
+            val at = java.util.Calendar.getInstance().apply {
+                set(y, mo, d, h, min, 0); set(java.util.Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            if (at <= System.currentTimeMillis() + 30_000L) {
+                AyxToast.show(ctx, Lang.t("Pick a future date and time"), Toast.LENGTH_LONG)
+            } else {
+                if (!ScheduledSend.canExact(ctx)) {
+                    AyxToast.show(ctx, Lang.t("Exact alarm permission is off, so it may send a few minutes late. Allow \"Alarms & reminders\" for WhatsAyX in system settings for exact timing."), Toast.LENGTH_LONG)
+                }
+                onPick(at)
+            }
+        }, cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE), false).show()
+    }, cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH), cal.get(java.util.Calendar.DAY_OF_MONTH)).show()
+}
+
+/** Pending scheduled messages/statuses with cancel (long-press send on an empty box). */
+@Composable
+private fun ScheduledListDialog(onDismiss: () -> Unit) {
+    val ctx = LocalContext.current
+    var items by remember { mutableStateOf(ScheduledSend.pending(ctx)) }
+    AlertDialog(tonalElevation = 0.dp,
+        onDismissRequest = onDismiss,
+        containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
+        shape = uiShapeFor(24),
+        title = { Text(Lang.t("Scheduled")) },
+        text = {
+            if (items.isEmpty()) {
+                Text(Lang.t("Nothing scheduled. Type a message and long-press the send button to schedule it."))
+            } else {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    items.forEach { item ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (item.kind == ScheduledSend.Kind.MESSAGE) item.text.take(60)
+                                    else Lang.t("Status") + if (item.caption.isNotBlank()) ": " + item.caption.take(40) else "",
+                                    style = MaterialTheme.typography.bodyMedium, maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(ScheduledSend.formatAt(item.at), style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            TextButton(onClick = {
+                                ScheduledSend.cancel(ctx, item.id)
+                                items = ScheduledSend.pending(ctx)
+                            }) { Text(Lang.t("Cancel")) }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(Lang.t("Close")) } },
+    )
 }
 
 // First-time language picker for message translation — saved as the default
@@ -17143,7 +17259,7 @@ private object StatusDraftExtras {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, dpCache: MutableMap<String, ImageBitmap?>, onUpload: (String, String, List<String>, GatewayClient.Song?, Long, Long, List<Pair<Long, String>>, Float, Float, Int, Boolean, ByteArray?, Long, Long, Boolean, Uri?, String, Boolean) -> Unit, onCancel: () -> Unit) {
+private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, dpCache: MutableMap<String, ImageBitmap?>, onUpload: (String, String, List<String>, GatewayClient.Song?, Long, Long, List<Pair<Long, String>>, Float, Float, Int, Boolean, ByteArray?, Long, Long, Boolean, Uri?, String, Boolean, Long) -> Unit, onCancel: () -> Unit) {
     val ctx = LocalContext.current
     var caption by remember { mutableStateOf("") }
     var audience by remember { mutableStateOf("all") }
@@ -18177,16 +18293,39 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                 }
                                 Spacer(Modifier.width(8.dp))
                                 // v339: status upload send button Liquid Glass ON par green glass, same 48dp size.
+                                Box(Modifier.size(48.dp)) {
                                 FilledIconButton(enabled = mediaUri != null,
                                     onClick = {
                                         val effTrimEnd = if (vTrimStart == 0L && (videoDuration == 0L || vTrimEnd >= videoDuration - 400L)) 0L else vTrimEnd
-                                        onUpload(caption.trim(), audience, selected.toList(), song, trimStart, trimEnd, if (lyricsHidden) emptyList() else displayLyrics, lyricY, lyricScale, animStyle, romanize, editedBytes, vTrimStart, effTrimEnd, videoMuted, mediaUri, mediaType, lyricsHidden)
+                                        onUpload(caption.trim(), audience, selected.toList(), song, trimStart, trimEnd, if (lyricsHidden) emptyList() else displayLyrics, lyricY, lyricScale, animStyle, romanize, editedBytes, vTrimStart, effTrimEnd, videoMuted, mediaUri, mediaType, lyricsHidden, 0L)
                                     },
                                     modifier = Modifier.size(48.dp).ayxLiquidGlassButton(CircleShape, AYX_GREEN),
                                     colors = IconButtonDefaults.filledIconButtonColors(
                                         containerColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else AYX_GREEN,
                                         disabledContainerColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else AYX_GREEN.copy(alpha = 0.4f),
                                     )) { AyxIcon(Icons.AutoMirrored.Filled.Send, "upload", tint = Color.White) }
+                                // Schedule status: LONG-PRESS = pick date/time;
+                                // tap posts now exactly as before.
+                                Box(Modifier.matchParentSize().combinedClickable(
+                                    interactionSource = remember { MutableInteractionSource() }, indication = null,
+                                    onClick = {
+                                        if (mediaUri != null) {
+                                            val effTrimEnd = if (vTrimStart == 0L && (videoDuration == 0L || vTrimEnd >= videoDuration - 400L)) 0L else vTrimEnd
+                                            onUpload(caption.trim(), audience, selected.toList(), song, trimStart, trimEnd, if (lyricsHidden) emptyList() else displayLyrics, lyricY, lyricScale, animStyle, romanize, editedBytes, vTrimStart, effTrimEnd, videoMuted, mediaUri, mediaType, lyricsHidden, 0L)
+                                        }
+                                    },
+                                    onLongClick = {
+                                        if (mediaUri == null) {
+                                            AyxToast.show(ctx, Lang.t("Add a photo or video first"), Toast.LENGTH_SHORT)
+                                        } else {
+                                            pickScheduleDateTime(ctx) { at ->
+                                                val effTrimEnd = if (vTrimStart == 0L && (videoDuration == 0L || vTrimEnd >= videoDuration - 400L)) 0L else vTrimEnd
+                                                onUpload(caption.trim(), audience, selected.toList(), song, trimStart, trimEnd, if (lyricsHidden) emptyList() else displayLyrics, lyricY, lyricScale, animStyle, romanize, editedBytes, vTrimStart, effTrimEnd, videoMuted, mediaUri, mediaType, lyricsHidden, at)
+                                            }
+                                        }
+                                    },
+                                ))
+                                }
                             }
                         }
                         Spacer(Modifier.height(10.dp))

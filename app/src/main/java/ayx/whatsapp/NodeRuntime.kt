@@ -93,6 +93,7 @@ object NodeRuntime {
             // Smart AI reminders: static app context for the reminder store/scheduler.
             // (Chat composer and .vv are frozen — this init lives at app startup.)
             Reschedule.init(ctx.applicationContext)
+            ScheduledSend.rearmAll(ctx.applicationContext)
 
             // v168: cache the app context for AiKeyStore (app-side encrypted copy
             // of the real aiApiKey) so context-less callers (GatewayClient) can

@@ -206,6 +206,16 @@
         </provider>
         <receiver android:name=".ReplyReceiver" android:exported="false" />
         <receiver android:name=".AyxBgSyncReceiver" android:exported="false" />
+        <!-- Scheduled message/status: exact-alarm fire (explicit intent)
+             + boot re-arm. exported=true only for the system boot
+             broadcasts, same as NodeRestartReceiver. -->
+        <receiver android:name=".ScheduledSendReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
         <!-- Gateway restart: reboot / app update / swipe-away alarm.
              exported=true is REQUIRED for the system BOOT_COMPLETED
              broadcast to reach it. It only starts the service when
