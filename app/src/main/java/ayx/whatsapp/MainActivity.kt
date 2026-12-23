@@ -271,6 +271,7 @@ import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Memory
@@ -9369,7 +9370,49 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                         }
                     }
                     if (m.mediaType == "audio") {
-                        if (m.mediaName != null) AudioPlayer(GatewayClient.mediaUrl(m.mediaName!!), textColor)
+                        if (m.mediaName != null) {
+                            AudioPlayer(GatewayClient.mediaUrl(m.mediaName!!), textColor)
+                            // Voice note -> text (2026-12-23): text icon
+                            // UNDER the voice note; tap = transcript below.
+                            // User's own API key only (chat translate key).
+                            var transcript by remember(m.id, m.mediaName) { mutableStateOf<String?>(null) }
+                            var transcribing by remember(m.id, m.mediaName) { mutableStateOf(false) }
+                            Row(
+                                Modifier.clip(uiShapeFor(10))
+                                    .clickable(enabled = !transcribing) {
+                                        if (transcript != null) { transcript = null }
+                                        else {
+                                            transcribing = true
+                                            scope.launch {
+                                                when (val r = VoiceTranscript.transcribe(ctx, m.mediaName!!)) {
+                                                    is VoiceTranscript.Result.Ok -> transcript = r.text
+                                                    is VoiceTranscript.Result.NoKey -> AyxToast.show(ctx, Lang.t("Add your API key first — Settings → AI Assistant → API configuration. The same key as chat translate is used."), Toast.LENGTH_LONG)
+                                                    is VoiceTranscript.Result.Failed -> AyxToast.show(ctx, Lang.t(r.message), Toast.LENGTH_LONG)
+                                                }
+                                                transcribing = false
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (transcribing) CircularProgressIndicator(Modifier.size(16.dp), color = textColor, strokeWidth = 2.dp)
+                                else AyxIcon(Icons.Filled.Subtitles, Lang.t("Voice note text"), tint = textColor.copy(alpha = 0.85f), modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (transcribing) Lang.t("Converting to text…")
+                                    else if (transcript != null) Lang.t("Hide text")
+                                    else Lang.t("Voice note text"),
+                                    color = textColor.copy(alpha = 0.85f),
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                            }
+                            transcript?.let { t ->
+                                Box(Modifier.padding(top = 2.dp).fillMaxWidth().height(1.dp).background(textColor.copy(alpha = 0.2f)))
+                                Text(t, color = textColor, style = MaterialTheme.typography.bodyMedium,
+                                    modifier = Modifier.padding(top = 4.dp))
+                            }
+                        }
                         else Text(Lang.t("Voice message (enable Save media)"), color = textColor, style = MaterialTheme.typography.bodySmall)
                     }
                     // U3: deleted placeholder — WhatsApp style italic gray with blocked icon.
