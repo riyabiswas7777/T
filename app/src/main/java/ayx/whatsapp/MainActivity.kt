@@ -12861,7 +12861,7 @@ private fun DriveBackupSection() {
             status.lastBackupAt > 0L ->
                 "Last backup: " + SimpleDateFormat("d MMM yyyy, h:mm a", Locale.US).format(Date(status.lastBackupAt))
             status.accountEmail == null -> "One sign-in and backups save themselves to Drive — no folders, ever."
-            else -> "The backup and its key file stay together in the “AyX Backup” folder in your Drive."
+            else -> Lang.t("Restore needs no key — just sign in with the same Google account.")
         }
         Text(
             statusLine ?: "",

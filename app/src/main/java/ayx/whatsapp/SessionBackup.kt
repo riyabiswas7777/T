@@ -28,10 +28,13 @@ import javax.crypto.spec.SecretKeySpec
  *    Drive" button. There is NO auto-sync, NO auto-restore, NO auto-popup,
  *    and no call to this object from any automatic path (startup, poll,
  *    mirror update, or otherwise). Search the callers to prove it.
- *  - ENCRYPTED ONLY. The payload is AES-256-GCM with a random key; the
- *    KEY FILE lives in Drive beside the backup as a SEPARATE file
- *    (ayx-session-backup-key.ayxkey), exactly like the settings backup.
- *    Plaintext session JSON NEVER touches Drive, logs, or UI text.
+ *  - NO KEY NEEDED TO RESTORE (user order 2026-12-23: "No key needed").
+ *    New backups are SELF-CONTAINED: the AES-256-GCM envelope carries
+ *    its own key, so restore works from the backup file alone — a
+ *    missing/deleted key file can no longer block it. The old separate
+ *    KEY FILE (ayx-session-backup-key.ayxkey) is still written for
+ *    older app versions, and old backups still open with it when
+ *    present. Plaintext session JSON NEVER touches Drive, logs, or UI.
  *  - OWN FILES. The session pair lives in the SAME "AyX Backup" folder
  *    as the settings pair but under DIFFERENT filenames, so a session
  *    backup can be deleted independently and never collides with the
@@ -147,7 +150,7 @@ object SessionBackup {
             requireAccount(ctx)
             val authDir = File(ctx.noBackupFilesDir, "auth")
             val files = collectAuthFiles(authDir)
-            val key = resolveKeyForBackup(ctx)
+            val (key, uploadKeyAfter) = resolveKeyForBackup(ctx)
             val payload = JSONObject()
                 .put("v", 1)
                 .put("createdAt", System.currentTimeMillis())
@@ -155,6 +158,10 @@ object SessionBackup {
                 .put("files", files)
             val envelope = encrypt(key, payload.toString().toByteArray(Charsets.UTF_8))
             writeRemote(ctx, SESSION_BACKUP_FILE, BACKUP_MIME, envelope.toString().toByteArray(Charsets.UTF_8))
+            // Legacy key file only, AFTER the backup landed: writing a
+            // fresh key first could orphan the previous backup if this
+            // upload then failed. Best-effort — backup needs no key file.
+            if (uploadKeyAfter) uploadKeyFileBestEffort(ctx, key)
             recordSuccess(ctx)
             Log.i(TAG, "session backup uploaded (${files.length()} files)")
             return "Session backup saved to Drive."
@@ -328,23 +335,43 @@ object SessionBackup {
 
     private fun readPayload(ctx: Context, useCache: Boolean = false): JSONObject {
         val now = System.currentTimeMillis()
-        val (key, raw) = if (useCache && cachedBackupRaw != null && cachedKey != null && now - cachedAt < PEEK_CACHE_MS) {
-            cachedKey!! to cachedBackupRaw!!
+        // Backup FIRST, key never required: new backups carry their own
+        // key in the envelope. Only old backups fall back to the Drive
+        // key file (cached from the peek when present).
+        val raw = if (useCache && cachedBackupRaw != null && now - cachedAt < PEEK_CACHE_MS) {
+            cachedBackupRaw!!
         } else {
-            val k = resolveKeyForRestore(ctx)
-            val r = readRemote(ctx, SESSION_BACKUP_FILE)
+            readRemote(ctx, SESSION_BACKUP_FILE)
                 ?: throw SessionError("No session backup found in Drive ($SESSION_BACKUP_FILE is missing). Nothing was restored.")
-            k to r
         }
         val envelope = try {
             JSONObject(String(raw, Charsets.UTF_8))
         } catch (e: Exception) {
             throw SessionError("The session backup is damaged and cannot be read. Nothing was restored.")
         }
-        val plain = try {
-            decrypt(key, envelope)
-        } catch (e: Exception) {
-            throw SessionError("This session backup cannot be opened with the key file in Drive — the backup and its key file do not belong together. Nothing was restored.")
+        val candidates = mutableListOf<ByteArray>()
+        embeddedKey(envelope)?.let { candidates.add(it) }
+        if (candidates.isEmpty()) {
+            cachedKey?.let { candidates.add(it) }
+            resolveKeyForRestore(ctx)?.let { k ->
+                if (candidates.none { it.contentEquals(k) }) candidates.add(k)
+            }
+        }
+        var key: ByteArray? = null
+        var plain: ByteArray? = null
+        for (candidate in candidates) {
+            plain = runCatching { decrypt(candidate, envelope) }.getOrNull()
+            if (plain != null) {
+                key = candidate
+                break
+            }
+        }
+        if (plain == null) {
+            throw SessionError(
+                "This is an old session backup and its key file is missing or does not match, so it cannot be opened. " +
+                    "Nothing was restored. Link WhatsApp once and make a fresh session backup — " +
+                    "new backups restore with no key at all."
+            )
         }
         val payload = try {
             JSONObject(String(plain, Charsets.UTF_8))
@@ -377,7 +404,7 @@ object SessionBackup {
         Process.killProcess(Process.myPid())
     }
 
-    // ---------------- Key handling (no local key cache, by design) --------
+    // ---------------- Key handling (restore needs no key) ----------------
 
     /**
      * The key for a session backup write: the key file in Drive WINS when
@@ -386,25 +413,38 @@ object SessionBackup {
      * Unlike the settings backup, the session key is NEVER cached in app
      * prefs — Drive's key file is the only copy besides the live backup.
      */
-    private fun resolveKeyForBackup(ctx: Context): ByteArray {
+    /**
+     * Key for a backup write + whether the legacy key file still needs
+     * uploading after the backup lands. A readable Drive key file wins
+     * (older app versions keep reading new backups); a missing/unreadable
+     * one no longer blocks backup — the envelope is self-contained.
+     * The session key is still NEVER cached in app prefs.
+     */
+    private fun resolveKeyForBackup(ctx: Context): Pair<ByteArray, Boolean> {
         readRemote(ctx, SESSION_KEY_FILE)?.let { raw ->
-            val k = parseKeyFile(raw)
-            if (k != null) return k
-            // An unreadable key file must not be silently overwritten —
-            // it may belong to backups this phone hasn't seen.
-            throw SessionError("The session key file in Drive ($SESSION_KEY_FILE) cannot be read. Backup stopped so nothing is overwritten.")
+            parseKeyFile(raw)?.let { return it to false }
         }
-        val key = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        val keyJson = JSONObject().put("v", 1).put("k", Base64.encodeToString(key, Base64.NO_WRAP))
-        writeRemote(ctx, SESSION_KEY_FILE, KEY_MIME, keyJson.toString().toByteArray(Charsets.UTF_8))
-        return key
+        return ByteArray(32).also { SecureRandom().nextBytes(it) } to true
     }
 
-    private fun resolveKeyForRestore(ctx: Context): ByteArray {
-        val raw = readRemote(ctx, SESSION_KEY_FILE)
-            ?: throw SessionError("Session key file not found in Drive ($SESSION_KEY_FILE). Restore is impossible without it — the backup and its key file must stay together.")
+    private fun uploadKeyFileBestEffort(ctx: Context, key: ByteArray) {
+        runCatching {
+            val keyJson = JSONObject().put("v", 1).put("k", Base64.encodeToString(key, Base64.NO_WRAP))
+            writeRemote(ctx, SESSION_KEY_FILE, KEY_MIME, keyJson.toString().toByteArray(Charsets.UTF_8))
+        }.onFailure { Log.w(TAG, "legacy session key file upload failed (backup itself is fine): ${it.message}") }
+    }
+
+    /** Old backups only: the Drive key file, or null when absent/unreadable. */
+    private fun resolveKeyForRestore(ctx: Context): ByteArray? {
+        val raw = runCatching { readRemote(ctx, SESSION_KEY_FILE) }.getOrNull() ?: return null
         return parseKeyFile(raw)
-            ?: throw SessionError("The session key file in Drive ($SESSION_KEY_FILE) cannot be read. Nothing was restored.")
+    }
+
+    /** The self-contained key new envelopes carry, or null on old backups. */
+    private fun embeddedKey(envelope: JSONObject): ByteArray? = try {
+        Base64.decode(envelope.optString("k", ""), Base64.NO_WRAP).takeIf { it.size == 32 }
+    } catch (e: Exception) {
+        null
     }
 
     private fun parseKeyFile(raw: ByteArray): ByteArray? = try {
@@ -424,6 +464,9 @@ object SessionBackup {
         return JSONObject()
             .put("v", 1)
             .put("alg", "AES-256-GCM")
+            // Self-contained: restore needs no separate key file. Older
+            // app versions ignore this field and use the key file.
+            .put("k", Base64.encodeToString(key, Base64.NO_WRAP))
             .put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
             .put("data", Base64.encodeToString(data, Base64.NO_WRAP))
     }
@@ -514,7 +557,9 @@ object SessionBackup {
     }
 
     private fun driveListFirst(token: String, query: String): JSONObject? {
-        val url = "$DRIVE_API/files?q=${enc(query)}&fields=${enc("files(id,name)")}&pageSize=1"
+        // Newest first: if duplicate files ever exist, read/write agree
+        // on the latest one instead of a stale copy.
+        val url = "$DRIVE_API/files?q=${enc(query)}&fields=${enc("files(id,name,modifiedTime)")}&orderBy=${enc("modifiedTime desc")}&pageSize=1"
         val (code, bytes) = driveHttp("GET", url, token)
         return when {
             code in 200..299 -> {

@@ -26,11 +26,14 @@ import javax.crypto.spec.SecretKeySpec
  *  - SETTINGS ONLY (API keys + custom prompts, mirrored app-side by
  *    [SettingsMirror]). Login/session material NEVER enters the payload —
  *    the WhatsApp session never leaves the device (v148 rule).
- *  - NO password (he rejected one, twice). The payload is AES-256-GCM
- *    encrypted with a random app-generated key; the KEY FILE lives in
- *    Drive beside the backup as a SEPARATE file, so a format / new phone
- *    restores by signing in with the same Google account — no folder
- *    picking, ever (v171).
+ *  - NO password and NO key needed to restore (user order 2026-12-23:
+ *    "No key needed"). New backups are SELF-CONTAINED: the envelope
+ *    carries its own AES-256-GCM key, so restore works from the backup
+ *    file alone after signing in with the same Google account — a
+ *    missing/deleted key file can no longer block restore. The old
+ *    separate KEY FILE is still written (legacy, so older app versions
+ *    can read new backups) and old backups still open with it (or with
+ *    this phone's cached key) when present.
  *  - Transport is Drive v3 REST over the account added once in Settings
  *    (see [GoogleDriveAuth], drive.file scope: the app only ever sees
  *    the "AyX Backup" folder it creates). The two logical files stay
@@ -157,7 +160,7 @@ object DriveBackup {
                         "save your AI API key / prompts once in Settings → AI Assistant, then back up."
                 )
             }
-            val key = resolveKeyForBackup(ctx)
+            val (key, uploadKeyAfter) = resolveKeyForBackup(ctx)
             val payload = JSONObject()
                 .put("v", 1)
                 .put("createdAt", System.currentTimeMillis())
@@ -165,6 +168,10 @@ object DriveBackup {
                 .put("fields", SettingsMirror.snapshotFields())
             val envelope = encrypt(key, payload.toString().toByteArray(Charsets.UTF_8))
             writeRemote(ctx, BACKUP_FILE, BACKUP_MIME, envelope.toString().toByteArray(Charsets.UTF_8))
+            // Legacy key file only, AFTER the backup landed: writing it
+            // first could orphan the previous backup if this upload then
+            // failed. Best-effort — the backup itself needs no key file.
+            if (uploadKeyAfter) uploadKeyFileBestEffort(ctx, key)
             recordSuccess(ctx)
             return "Backup saved to Drive."
         } catch (e: BackupError) {
@@ -254,7 +261,9 @@ object DriveBackup {
     }
 
     private fun readPayload(ctx: Context): JSONObject {
-        val key = resolveKeyForRestore(ctx)
+        // Backup FIRST, key never required: new backups carry their own
+        // key in the envelope. Only old backups fall back to the Drive
+        // key file, then to this phone's cached key.
         val raw = readRemote(ctx, BACKUP_FILE)
             ?: throw BackupError("No backup found in Drive ($BACKUP_FILE is missing). Nothing was restored.")
         val envelope = try {
@@ -262,10 +271,28 @@ object DriveBackup {
         } catch (e: Exception) {
             throw BackupError("The backup file is damaged and cannot be read. Nothing was restored.")
         }
-        val plain = try {
-            decrypt(key, envelope)
-        } catch (e: Exception) {
-            throw BackupError("This backup cannot be opened with the key file in Drive — the backup and its key file do not belong together. Nothing was restored.")
+        val candidates = mutableListOf<ByteArray>()
+        embeddedKey(envelope)?.let { candidates.add(it) }
+        if (candidates.isEmpty()) {
+            resolveKeyForRestore(ctx)?.let { candidates.add(it) }
+            SettingsMirror.cachedBackupKey()?.let { cached ->
+                if (candidates.none { it.contentEquals(cached) }) candidates.add(cached)
+            }
+        }
+        var plain: ByteArray? = null
+        for (key in candidates) {
+            plain = runCatching { decrypt(key, envelope) }.getOrNull()
+            if (plain != null) {
+                SettingsMirror.cacheBackupKey(key)
+                break
+            }
+        }
+        if (plain == null) {
+            throw BackupError(
+                "This is an old backup and its key file is missing or does not match, so it cannot be opened. " +
+                    "Nothing was restored. Make a fresh backup once on the phone that has your settings — " +
+                    "new backups restore with no key at all."
+            )
         }
         return try {
             JSONObject(String(plain, Charsets.UTF_8))
@@ -309,33 +336,44 @@ object DriveBackup {
      * use); otherwise the app's cached/generated key, uploaded as the
      * key file.
      */
-    private fun resolveKeyForBackup(ctx: Context): ByteArray {
+    /**
+     * Key for a backup write + whether the legacy key file still needs
+     * uploading after the backup lands. A readable Drive key file wins
+     * (older app versions keep reading new backups); a missing/unreadable
+     * one no longer blocks backup — the envelope is self-contained.
+     */
+    private fun resolveKeyForBackup(ctx: Context): Pair<ByteArray, Boolean> {
         readRemote(ctx, KEY_FILE)?.let { raw ->
-            val k = parseKeyFile(raw)
-            if (k != null) {
+            parseKeyFile(raw)?.let { k ->
                 SettingsMirror.cacheBackupKey(k)
-                return k
+                return k to false
             }
-            // An unreadable key file must not be silently overwritten —
-            // it may belong to backups this phone hasn't seen.
-            throw BackupError("The key file in Drive ($KEY_FILE) cannot be read. Backup stopped so nothing is overwritten.")
         }
         val key = SettingsMirror.cachedBackupKey() ?: ByteArray(32).also {
             SecureRandom().nextBytes(it)
             SettingsMirror.cacheBackupKey(it)
         }
-        val keyJson = JSONObject().put("v", 1).put("k", Base64.encodeToString(key, Base64.NO_WRAP))
-        writeRemote(ctx, KEY_FILE, KEY_MIME, keyJson.toString().toByteArray(Charsets.UTF_8))
-        return key
+        return key to true
     }
 
-    private fun resolveKeyForRestore(ctx: Context): ByteArray {
-        val raw = readRemote(ctx, KEY_FILE)
-            ?: throw BackupError("Key file not found in Drive ($KEY_FILE). Restore is impossible without it — the backup and its key file must stay together.")
-        val k = parseKeyFile(raw)
-            ?: throw BackupError("The key file in Drive ($KEY_FILE) cannot be read. Nothing was restored.")
-        SettingsMirror.cacheBackupKey(k)
-        return k
+    private fun uploadKeyFileBestEffort(ctx: Context, key: ByteArray) {
+        runCatching {
+            val keyJson = JSONObject().put("v", 1).put("k", Base64.encodeToString(key, Base64.NO_WRAP))
+            writeRemote(ctx, KEY_FILE, KEY_MIME, keyJson.toString().toByteArray(Charsets.UTF_8))
+        }.onFailure { Log.w(TAG, "legacy key file upload failed (backup itself is fine): ${it.message}") }
+    }
+
+    /** Old backups only: the Drive key file, or null when absent/unreadable. */
+    private fun resolveKeyForRestore(ctx: Context): ByteArray? {
+        val raw = runCatching { readRemote(ctx, KEY_FILE) }.getOrNull() ?: return null
+        return parseKeyFile(raw)
+    }
+
+    /** The self-contained key new envelopes carry, or null on old backups. */
+    private fun embeddedKey(envelope: JSONObject): ByteArray? = try {
+        Base64.decode(envelope.optString("k", ""), Base64.NO_WRAP).takeIf { it.size == 32 }
+    } catch (e: Exception) {
+        null
     }
 
     private fun parseKeyFile(raw: ByteArray): ByteArray? = try {
@@ -355,6 +393,9 @@ object DriveBackup {
         return JSONObject()
             .put("v", 1)
             .put("alg", "AES-256-GCM")
+            // Self-contained: restore needs no separate key file. Older
+            // app versions ignore this field and use the key file.
+            .put("k", Base64.encodeToString(key, Base64.NO_WRAP))
             .put("iv", Base64.encodeToString(iv, Base64.NO_WRAP))
             .put("data", Base64.encodeToString(data, Base64.NO_WRAP))
     }
@@ -445,7 +486,9 @@ object DriveBackup {
     }
 
     private fun driveListFirst(token: String, query: String): JSONObject? {
-        val url = "$DRIVE_API/files?q=${enc(query)}&fields=${enc("files(id,name)")}&pageSize=1"
+        // Newest first: if duplicate files ever exist, read/write agree
+        // on the latest one instead of a stale copy.
+        val url = "$DRIVE_API/files?q=${enc(query)}&fields=${enc("files(id,name,modifiedTime)")}&orderBy=${enc("modifiedTime desc")}&pageSize=1"
         val (code, bytes) = driveHttp("GET", url, token)
         return when {
             code in 200..299 -> {
