@@ -303,7 +303,7 @@ fun MyStatusSheet(
     onClose: () -> Unit,
 ) {
     val uploads by GatewayClient.statusUploads.collectAsState()
-    val sorted = remember(mine) { mine.sortedByDescending { it.ts } }
+    val sorted = remember(mine) { mine.filter { !it.deleted }.sortedByDescending { it.ts } }
     var viewersForId by remember { mutableStateOf<String?>(null) }
     var confirmDeleteId by remember { mutableStateOf<String?>(null) }
     var menuStatus by remember { mutableStateOf<GatewayClient.StatusItem?>(null) }

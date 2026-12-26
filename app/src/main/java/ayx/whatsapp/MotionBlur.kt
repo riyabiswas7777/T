@@ -68,7 +68,10 @@ object MotionBlurSettings {
 fun Modifier.motionBlur(state: LazyListState): Modifier {
     // Hooks run unconditionally (toggle flip must not change hook count);
     // the enabled/API gate is applied to the radius below instead.
-    val active = Build.VERSION.SDK_INT >= 31 && MotionBlurSettings.enabled.value
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val active = Build.VERSION.SDK_INT >= 31 &&
+        MotionBlurSettings.enabled.value &&
+        !LookFeelStore.isCalm(ctx)
 
     var target by remember(state) { mutableFloatStateOf(0f) }
     // Smooth bina lag (owner 2026-12-17): while scrolling the radius
@@ -112,14 +115,12 @@ fun Modifier.motionBlur(state: LazyListState): Modifier {
             val delta = (index - prevIndex) * itemSize + (offset - prevOffset)
             prevIndex = index
             prevOffset = offset
-            // Same smoothing + strength as the plugin's medium preset:
-            // velocity lerp 0.5, radius = min(velocity * 0.45, 24px).
+            // Keep slow reading/chat scrolling at native 120Hz with zero offscreen pass;
+            // only fast flicks engage the gentle vertical blur (capped at 12px, 4px steps).
             smoothed = smoothed * 0.5f + abs(delta.toFloat()) * 0.5f
-            val r = min(smoothed * 0.45f, 24f)
-            // Quantize to 2px steps: sub-pixel radius churn only
-            // rebuilt the effect; 2px steps are visually identical.
-            val q = (r / 2f).toInt() * 2f
-            target = if (q < 2f) 0f else q
+            val r = min(smoothed * 0.30f, 12f)
+            val q = (r / 4f).toInt() * 4f
+            target = if (q < 4f) 0f else q
         }
     }
 

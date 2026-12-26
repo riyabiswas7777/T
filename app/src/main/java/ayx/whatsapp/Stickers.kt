@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.CircularProgressIndicator
@@ -39,6 +40,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,8 +56,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -93,6 +101,19 @@ object StickerStore {
     val version = mutableIntStateOf(0)
 
     private val hashCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val failedMedia = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private const val FAILED_TTL_MS = 5L * 60L * 1000L
+
+    fun isMediaFailed(name: String): Boolean {
+        val t = failedMedia[name] ?: return false
+        if (System.currentTimeMillis() - t > FAILED_TTL_MS) {
+            failedMedia.remove(name)
+            return false
+        }
+        return true
+    }
+    fun markMediaFailed(name: String) { failedMedia[name] = System.currentTimeMillis() }
+    fun clearMediaFailed(name: String) { failedMedia.remove(name) }
 
     private fun rootDir(ctx: Context): File = File(ctx.filesDir, "stickers").apply { if (!exists()) mkdirs() }
     private fun packDir(ctx: Context): File {
@@ -353,13 +374,18 @@ fun StickerPickerDrawer(
     val liquid = AyxNaviSettings.liquidGlass.value
     val drawerShape = RoundedCornerShape(24.dp)
 
-    var downloadRev by remember { mutableIntStateOf(0) }
     val recentTokens = remember(storeVer) { StickerStore.recentTokens(ctx) }
     val favs = remember(storeVer) { StickerStore.favoriteList(ctx) }
     val customItems = remember(storeVer) { StickerStore.customList(ctx) }
 
+    var downloadRev by remember { mutableIntStateOf(0) }
+    var retryTick by remember { mutableIntStateOf(0) }
+    val failedNames = remember { mutableStateMapOf<String, Boolean>() }
+
     // Collect ALL unique WhatsApp stickers (deduplicated by content SHA-1 hash so
     // sending/receiving the same sticker multiple times never shows repeats).
+    // Note: keep downloadRev out of the download-launcher key so completing one
+    // batch never restarts downloading dead/404 stickers in a tight loop.
     val waChatStickers = remember(chatMessages, globalStickerMessages, favs, storeVer, downloadRev) {
         val seenNames = HashSet<String>()
         val seenHashes = HashSet<String>()
@@ -400,35 +426,64 @@ fun StickerPickerDrawer(
         list
     }
 
-    // Auto-download uncached WhatsApp stickers in background so official WA history
-    // & newly received stickers appear cleanly inside the WhatsApp tab!
-    LaunchedEffect(waChatStickers) {
-        val missing = waChatStickers
-            .filter { item ->
-                val mn = item.mediaName ?: return@filter false
+    // Concurrent bounded sticker downloads with fast timeout + per-item failure tracking.
+    // Prevents infinite spinners on expired/404 WhatsApp stickers and updates tiles as each arrives.
+    val missingMediaNames = remember(waChatStickers, retryTick) {
+        waChatStickers
+            .mapNotNull { item ->
+                val mn = item.mediaName ?: return@mapNotNull null
                 val f = File(item.fileName)
-                !f.isFile || f.length() == 0L
+                if (f.isFile && f.length() > 0L) null else mn
             }
-            .take(36)
-        if (missing.isEmpty()) return@LaunchedEffect
-        var anyDownloaded = false
+            .distinct()
+            .filter { !StickerStore.isMediaFailed(it) }
+            .take(48)
+    }
+    LaunchedEffect(missingMediaNames, retryTick) {
+        if (missingMediaNames.isEmpty()) return@LaunchedEffect
+        val gate = Semaphore(4)
         withContext(Dispatchers.IO) {
-            for (item in missing) {
-                val mn = item.mediaName ?: continue
-                val f = StatusMediaCache.fileFor(ctx, mn)
-                if (f.isFile && f.length() > 0L) continue
-                val bytes = runCatching { GatewayClient.mediaBytes(mn) }.getOrNull()
-                if (bytes != null && bytes.isNotEmpty()) {
-                    runCatching {
-                        val tmp = File(StatusMediaCache.dir(ctx), f.name + ".tmp")
-                        tmp.writeBytes(bytes)
-                        tmp.renameTo(f)
-                        anyDownloaded = true
+            coroutineScope {
+                missingMediaNames.map { mn ->
+                    async {
+                        gate.withPermit {
+                            val f = StatusMediaCache.fileFor(ctx, mn)
+                            if (f.isFile && f.length() > 0L) {
+                                StickerStore.clearMediaFailed(mn)
+                                withContext(Dispatchers.Main) {
+                                    failedNames.remove(mn)
+                                    downloadRev++
+                                }
+                                return@withPermit
+                            }
+                            val bytes = withTimeoutOrNull(12_000L) {
+                                runCatching { GatewayClient.mediaBytes(mn) }.getOrNull()
+                            }
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                val saved = runCatching {
+                                    val tmp = File(StatusMediaCache.dir(ctx), f.name + ".tmp")
+                                    tmp.writeBytes(bytes)
+                                    tmp.renameTo(f)
+                                    true
+                                }.getOrDefault(false)
+                                if (saved) {
+                                    StickerStore.clearMediaFailed(mn)
+                                    withContext(Dispatchers.Main) {
+                                        failedNames.remove(mn)
+                                        downloadRev++
+                                    }
+                                    return@withPermit
+                                }
+                            }
+                            StickerStore.markMediaFailed(mn)
+                            withContext(Dispatchers.Main) {
+                                failedNames[mn] = true
+                            }
+                        }
                     }
-                }
+                }.awaitAll()
             }
         }
-        if (anyDownloaded) downloadRev++
     }
 
     // Default to WhatsApp tab when user has WA stickers, else Mochi mascot pack
@@ -616,12 +671,30 @@ fun StickerPickerDrawer(
                     ) {
                         items(waChatStickers, key = { it.key + ":" + it.isFav }) { item ->
                             val f = File(item.fileName)
+                            val mn = item.mediaName
+                            val isFailed = mn != null && !f.isFile && (failedNames[mn] == true || StickerStore.isMediaFailed(mn))
                             FileStickerCell(
                                 file = f,
                                 downloadRev = downloadRev,
                                 sending = busyKey == item.fileName,
                                 isFav = item.isFav,
-                                onClick = { sendFileSticker(f, "file:${f.absolutePath}", mediaName = item.mediaName) },
+                                failed = isFailed,
+                                onRetry = {
+                                    if (mn != null) {
+                                        StickerStore.clearMediaFailed(mn)
+                                        failedNames.remove(mn)
+                                        retryTick++
+                                    }
+                                },
+                                onClick = {
+                                    if (isFailed && mn != null) {
+                                        StickerStore.clearMediaFailed(mn)
+                                        failedNames.remove(mn)
+                                        retryTick++
+                                    } else {
+                                        sendFileSticker(f, "file:${f.absolutePath}", mediaName = mn)
+                                    }
+                                },
                             )
                         }
                     }
@@ -706,26 +779,33 @@ private fun FileStickerCell(
     downloadRev: Int = 0,
     sending: Boolean,
     isFav: Boolean = false,
+    failed: Boolean = false,
+    onRetry: () -> Unit = {},
     onClick: () -> Unit,
 ) {
     var readyFile by remember(file.absolutePath, downloadRev) {
         mutableStateOf(if (file.isFile && file.length() > 0L) file else null)
     }
     var thumb by remember(file.absolutePath, downloadRev) { mutableStateOf<ImageBitmap?>(null) }
+    var decodeFailed by remember(file.absolutePath, downloadRev) { mutableStateOf(false) }
     LaunchedEffect(file.absolutePath, downloadRev) {
         val f = file.takeIf { it.isFile && it.length() > 0L }
         readyFile = f
         if (f != null && thumb == null) {
-            thumb = withContext(Dispatchers.IO) {
+            val bmp = withContext(Dispatchers.IO) {
                 runCatching { BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() }.getOrNull()
             }
+            thumb = bmp
+            if (bmp == null && !isWebpFile(f)) decodeFailed = true
         }
     }
+    val showRetry = (failed || decodeFailed) && readyFile == null
     Box(
         Modifier
             .size(74.dp)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(enabled = !sending, onClick = onClick),
+            .background(if (showRetry) MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f) else Color.Transparent)
+            .clickable(enabled = !sending, onClick = if (showRetry) onRetry else onClick),
         contentAlignment = Alignment.Center,
     ) {
         if (readyFile != null || thumb != null) {
@@ -734,6 +814,11 @@ private fun FileStickerCell(
                 fallbackBitmap = thumb,
                 modifier = Modifier.fillMaxSize().padding(4.dp),
             )
+        } else if (showRetry) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                AyxIcon(Icons.Filled.Refresh, Lang.t("Retry"), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f), modifier = Modifier.size(18.dp))
+                Text(Lang.t("Retry"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f))
+            }
         } else {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 1.8.dp)
         }

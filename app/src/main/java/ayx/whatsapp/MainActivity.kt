@@ -6,7 +6,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import ayx.whatsapp.ui.AyxAnimatedScreen
 import ayx.whatsapp.ui.AyxFadeInListItem
 import ayx.whatsapp.ui.BlurElement
+import ayx.whatsapp.ui.AnimCategory
 import ayx.whatsapp.ui.AnimationStyle
+import ayx.whatsapp.ui.AyxAxis
+import ayx.whatsapp.ui.ayxAnimRecipeFor
 import ayx.whatsapp.ui.UiAnimationSettings
 import ayx.whatsapp.ui.ayxDialogAlpha
 import ayx.whatsapp.ui.ayxGlassAlpha
@@ -147,6 +150,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -2351,6 +2355,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // and feed scroll-reactive header / navi pill compacting & motion blur.
     val homeChatListState = remember { LazyListState() }
     val homeStatusListState = remember { LazyListState() }
+    val homeSettingsListState = remember { LazyListState() }
     val chatTailMsgs = remember { mutableStateMapOf<String, GatewayClient.Msg>() }
     val tailSnapshot by remember { derivedStateOf { chatTailMsgs.toMap() } }
     val homeRows = rememberHomeRows(messages, chats, tailSnapshot)
@@ -5130,6 +5135,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     Box(Modifier.fillMaxSize().padding(bottom = pad.calculateBottomPadding())) {
                         SettingsScreen(status, settings, page = slotPage, onPage = { settingsPage = it }, wallpaperVersion = wallpaperVersion,
                             topInset = pad.calculateTopPadding(),
+                            settingsListState = homeSettingsListState,
                             onApiSaved = { settings = it },
                             onToggle = { patch -> scope.launch { runCatching { GatewayClient.patchSettings(patch) }.onSuccess { settings = it }.onFailure { notify(Lang.t("save failed: ") + (it.message ?: Lang.t("gateway busy"))) } } },
                             onRules = { r -> scope.launch { runCatching { GatewayClient.setRules(r) }.onSuccess { settings = it }.onFailure { notify(Lang.t("save failed: ") + (it.message ?: Lang.t("gateway busy"))) } } },
@@ -5307,6 +5313,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     onSearchQuery = { searchQuery = it },
                     chatListState = homeChatListState,
                     statusListState = homeStatusListState,
+                    settingsListState = homeSettingsListState,
                     updateBlur = updateBlur,
                     pickerOpen = statusPickerOpen,
                     onPageChange = { chatsPage = it },
@@ -7193,8 +7200,25 @@ private fun ChatDetail(
                 CircularProgressIndicator(color = AYX_GREEN, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))
             }
         }
+        val stickerDrawerShown = stickerPickerOpen && !composerReadOnly && !recordingAudio && !voiceStagedDraft
+        val extraDrawerPad by animateDpAsState(
+            targetValue = if (stickerDrawerShown) 326.dp else 0.dp,
+            animationSpec = tween(200, easing = AyxMotion.EaseOutStrong),
+            label = "stickerDrawerChatPad",
+        )
+        val extraReplyPad by animateDpAsState(
+            targetValue = if (replyTo != null && !composerReadOnly) 58.dp else 0.dp,
+            animationSpec = tween(160, easing = AyxMotion.EaseOutStrong),
+            label = "replyBannerChatPad",
+        )
+        LaunchedEffect(stickerDrawerShown) {
+            if (stickerDrawerShown && listState.firstVisibleItemIndex <= 3) {
+                delay(40L)
+                scrollChatToBottom()
+            }
+        }
         LazyColumn(state = listState, reverseLayout = true, modifier = Modifier.fillMaxSize().motionBlur(listState).padding(horizontal = 8.dp),
-            contentPadding = PaddingValues(top = if (searchOpen) 8.dp else topClear, bottom = 80.dp),
+            contentPadding = PaddingValues(top = if (searchOpen) 8.dp else topClear, bottom = 80.dp + extraDrawerPad + extraReplyPad),
             verticalArrangement = Arrangement.spacedBy(3.dp)) {
             item(key = "_pad", contentType = "spacer") { Spacer(Modifier.height(6.dp)) }
             // S4: uploading media (video/photo) — WhatsApp-style progress bubble.
@@ -9022,15 +9046,18 @@ private fun ViewerZoomBlur(
                 // zoom tha, baki screens se match nahi karta tha).
                 val p = progress.value
                 val q = 1f - p
-                when (style) {
-                    AnimationStyle.IOS_PUSH -> translationX = q * boxW
-                    AnimationStyle.IOS_SHEET -> translationY = q * boxH
-                    AnimationStyle.FADE_SLIDE -> { translationY = q * boxH * 0.14f; alpha = p }
-                    AnimationStyle.MATERIAL_SHARED_X -> { translationX = q * boxW * 0.20f; alpha = p }
-                    AnimationStyle.MATERIAL_FADE_THROUGH -> {
-                        val sc = 0.96f + 0.04f * p; scaleX = sc; scaleY = sc; alpha = p
+                val rec = ayxAnimRecipeFor(style)
+                if (style != AnimationStyle.NONE) {
+                    when (rec.axis) {
+                        AyxAxis.X -> translationX = q * boxW * rec.enterFrac
+                        AyxAxis.Y -> translationY = q * boxH * rec.enterFrac
+                        AyxAxis.NONE -> {}
                     }
-                    AnimationStyle.NONE -> {}
+                    if (rec.enterScale != 1f) {
+                        val sc = rec.enterScale + (1f - rec.enterScale) * p
+                        scaleX = sc; scaleY = sc
+                    }
+                    if (rec.fadeEnter || rec.axis == AyxAxis.NONE) alpha = p
                 }
                 val r = if (UiAnimationSettings.motionBlurEnabled.value) q * 6f else 0f
                 renderEffect = if (Build.VERSION.SDK_INT >= 31 && r > 0.5f)
@@ -10116,7 +10143,7 @@ private fun settingsTitle(page: String): String = when (page) {
     "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "language" -> "Language"; "styleblur" -> "Style Blur"; "bluranim" -> "Blur & Animation"; "animstyle" -> "Animation Style"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
 }
 // parent page for nested back (Wallpaper & Glass Bubbles under Chat Settings; Image AI / AI Memory / Voice under AI Assistant; Font / Emoji / Text Animation / Message Motion / Icon Style / Blur & Animation under Appearance)
-private fun settingsParent(page: String): String = when (page) { "protection" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; "animstyle" -> "bluranim"; "styleblur" -> "appearance"; else -> "home" }
+private fun settingsParent(page: String): String = when (page) { "protection" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; "animstyle" -> "bluranim"; "styleblur" -> "appearance"; "lookfeel" -> "appearance"; else -> "home" }
 
 @Composable
 private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient.Settings, page: String, onPage: (String) -> Unit, wallpaperVersion: Int, topInset: Dp = 0.dp,
@@ -10124,7 +10151,8 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
     onApiSaved: (GatewayClient.Settings) -> Unit, onSaveName: (String) -> Unit,
     onPickWallpaper: () -> Unit, onRemoveWallpaper: () -> Unit, onPickPhoto: () -> Unit,
     dpCache: MutableMap<String, ImageBitmap?>, messages: List<GatewayClient.Msg>,
-    onOpenAyxChat: () -> Unit = {}) {
+    onOpenAyxChat: () -> Unit = {},
+    settingsListState: LazyListState = rememberLazyListState()) {
     LaunchedEffect(page) { AyxSync.refreshConfigAsync(ctx) }
     // back arrow + title live in the top app bar; sub-pages have no second arrow
     // v190 (A): no inner AnimatedContent here — the outer AyxAnimatedScreen
@@ -10155,11 +10183,11 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
             "msgmotion" -> SettingsSubPage(topInset) { MessageMotionSettingsPage() }
             "iconstyle" -> SettingsSubPage(topInset) { IconStyleSettingsPage() }
             "feedback" -> if (!AyxSync.feedbackUnavailable.value && AyxSync.feedbackEnabled(ctx)) SettingsSubPage(topInset) { FeedbackTicketScreen(onTicketCreated = onOpenAyxChat, onOpenExistingChat = onOpenAyxChat) }
-                else SettingsHome(status, contentPadding = PaddingValues(top = topInset + 20.dp, bottom = 24.dp)) { onPage(it) }
+                else SettingsHome(status, contentPadding = PaddingValues(top = topInset + 20.dp, bottom = 24.dp), listState = settingsListState) { onPage(it) }
             "about" -> SettingsSubPage(topInset) { AboutSettings(ctx, onLogout) }
             "sync" -> SettingsSubPage(topInset) { DriveBackupSection() }
             "support" -> SettingsSubPage(topInset) { SupportSettings(ctx) }
-            else -> SettingsHome(status, contentPadding = PaddingValues(top = topInset + 20.dp, bottom = 24.dp)) { onPage(it) }
+            else -> SettingsHome(status, contentPadding = PaddingValues(top = topInset + 20.dp, bottom = 24.dp), listState = settingsListState) { onPage(it) }
     }
 }
 
@@ -10273,13 +10301,13 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
 private fun SettingsHome(
     status: GatewayClient.Status,
     contentPadding: androidx.compose.foundation.layout.PaddingValues = androidx.compose.foundation.layout.PaddingValues(0.dp),
+    listState: LazyListState = rememberLazyListState(),
     onOpen: (String) -> Unit,
 ) {
-    // Lazy-composed Orion Settings home so opening tab/sub-screen never inflates all sections synchronously.
-    val settingsListState = rememberLazyListState()
+    // Hoisted LazyListState preserves scroll offset when returning from any sub-page.
     LazyColumn(
-        state = settingsListState,
-        modifier = Modifier.fillMaxSize().clipToBounds().motionBlur(settingsListState),
+        state = listState,
+        modifier = Modifier.fillMaxSize().clipToBounds().motionBlur(listState),
         contentPadding = PaddingValues(
             top = maxOf(contentPadding.calculateTopPadding(), WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 80.dp) + 4.dp,
             bottom = contentPadding.calculateBottomPadding().coerceAtLeast(16.dp),
@@ -14612,71 +14640,177 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
 @Composable
 private fun AnimationStyleSettingsPage() {
     val animStyle by UiAnimationSettings.animationStyle
-    var previewTick by remember { mutableStateOf(0) }
-    SettingsGroup(Lang.t("Preview")) {
+    var previewTick by remember { mutableIntStateOf(0) }
+    var autoLoop by remember { mutableStateOf(true) }
+    var selectedCategory by remember { mutableStateOf(AnimCategory.ALL) }
+    val filteredStyles = remember(selectedCategory) {
+        if (selectedCategory == AnimCategory.ALL) AnimationStyle.entries
+        else AnimationStyle.entries.filter { it.category == selectedCategory }
+    }
+    LaunchedEffect(autoLoop, animStyle) {
+        if (!autoLoop || animStyle == AnimationStyle.NONE) return@LaunchedEffect
+        while (true) {
+            delay(1750L)
+            previewTick++
+        }
+    }
+    SettingsGroup(Lang.t("Live Preview")) {
         Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
             Box(
-                Modifier.fillMaxWidth().height(240.dp)
+                Modifier.fillMaxWidth().height(236.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
             ) {
                 AnimatedContent(
                     targetState = previewTick,
                     transitionSpec = {
-                        ayxTransitionFor(animStyle, backwards = targetState < initialState)
+                        val back = targetState % 2 == 0
+                        ayxTransitionFor(animStyle, backwards = back)
                             .using(SizeTransform(clip = true) { _, _ -> androidx.compose.animation.core.snap() })
                     },
                     label = "animStylePreview",
                 ) { tick ->
                     val first = tick % 2 == 0
+                    val accent = if (first) AYX_GREEN else Color(0xFF7CA4FF)
                     Column(
                         Modifier.fillMaxSize()
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                            .padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                            .background(if (first) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainerHigh)
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Box(
-                                Modifier.size(44.dp).clip(CircleShape)
-                                    .background(if (first) AYX_GREEN else Color(0xFF82AAFF)),
+                                Modifier.size(34.dp).clip(CircleShape).background(accent),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(if (first) Lang.t("A") else Lang.t("B"), color = Color.White, fontWeight = FontWeight.Bold)
                             }
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text(if (first) Lang.t("Chats") else Lang.t("Settings"), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
-                                Text(animStyle.label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    if (first) Lang.t("Chats") else Lang.t("Settings"),
+                                    fontWeight = FontWeight.Bold,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    animStyle.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                )
+                            }
+                            Surface(shape = CircleShape, color = accent.copy(alpha = 0.16f)) {
+                                Text(
+                                    if (animStyle.durationMs == 0) "0ms" else "${animStyle.durationMs}ms",
+                                    color = accent,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
                             }
                         }
-                        repeat(3) { i ->
-                            Box(
-                                Modifier.fillMaxWidth(if (i == 1) 0.72f else 0.92f).height(18.dp)
-                                    .clip(RoundedCornerShape(9.dp))
-                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)),
-                            )
+                        if (first) {
+                            Box(Modifier.fillMaxWidth(0.72f).height(26.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)))
+                            Box(Modifier.align(Alignment.End).fillMaxWidth(0.56f).height(26.dp).clip(RoundedCornerShape(14.dp)).background(accent.copy(alpha = 0.30f)))
+                            Box(Modifier.fillMaxWidth(0.64f).height(26.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)))
+                        } else {
+                            repeat(3) { i ->
+                                Row(
+                                    Modifier.fillMaxWidth().height(26.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)).padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(Modifier.size(12.dp).clip(CircleShape).background(accent.copy(alpha = 0.55f + i * 0.15f)))
+                                    Spacer(Modifier.width(8.dp))
+                                    Box(Modifier.fillMaxWidth(0.55f - i * 0.08f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.20f)))
+                                }
+                            }
                         }
                         Spacer(Modifier.weight(1f))
-                        Box(
-                            Modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(22.dp))
-                                .background(if (first) AYX_GREEN else Color(0xFF82AAFF)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(if (first) Lang.t("Page A") else Lang.t("Page B"), color = Color.White, fontWeight = FontWeight.Bold)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Box(
+                                Modifier.weight(1f).height(34.dp).clip(RoundedCornerShape(17.dp))
+                                    .background(accent),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    if (first) Lang.t("Forward ->") else Lang.t("<- Back"),
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(17.dp),
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f),
+                            ) {
+                                Text(
+                                    animStyle.feel,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                )
+                            }
                         }
                     }
                 }
             }
             Spacer(Modifier.height(10.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (autoLoop) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                    modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable { autoLoop = !autoLoop },
+                ) {
+                    Text(
+                        if (autoLoop) Lang.t("Auto-loop: ON") else Lang.t("Auto-loop: OFF"),
+                        color = if (autoLoop) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    )
+                }
                 TextButton(onClick = { previewTick++ }) { Text(Lang.t("Replay preview")) }
             }
         }
     }
-    SettingsGroup(Lang.t("Animation Style")) {
-        AnimationStyle.entries.forEach { style ->
+    LazyRow(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(AnimCategory.entries) { cat ->
+            val sel = selectedCategory == cat
+            val count = if (cat == AnimCategory.ALL) AnimationStyle.entries.size
+            else AnimationStyle.entries.count { it.category == cat }
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+                modifier = Modifier.clip(RoundedCornerShape(18.dp)).clickable { selectedCategory = cat },
+            ) {
+                Text(
+                    "${cat.label} ($count)",
+                    color = if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                )
+            }
+        }
+    }
+    SettingsGroup(Lang.t("Animation Style (${filteredStyles.size} presets)")) {
+        filteredStyles.forEachIndexed { idx, style ->
+            if (idx > 0) UiDivider()
+            val selected = animStyle == style
             Row(
                 Modifier.fillMaxWidth().clip(uiShapeFor(14))
+                    .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f) else Color.Transparent)
                     .clickable {
                         UiAnimationSettings.setAnimationStyle(style)
                         previewTick++
@@ -14685,18 +14819,31 @@ private fun AnimationStyleSettingsPage() {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 RadioButton(
-                    selected = animStyle == style,
+                    selected = selected,
                     onClick = {
                         UiAnimationSettings.setAnimationStyle(style)
                         previewTick++
                     },
                 )
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(style.label, style = MaterialTheme.typography.bodyLarge)
-                    Text(style.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(style.label, style = MaterialTheme.typography.bodyLarge, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                        ) {
+                            Text(
+                                if (style.durationMs == 0) "0ms" else "${style.durationMs}ms · ${style.feel}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    Text(style.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
-                if (animStyle == style) {
+                if (selected) {
                     AyxIcon(Icons.Filled.Check, "selected", tint = AYX_GREEN, modifier = Modifier.size(20.dp))
                 }
             }
@@ -16516,7 +16663,7 @@ private fun NewChatScreen(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, pickerOpen: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}, listPresence: Map<String, GatewayClient.Presence> = emptyMap(), beyondViewport: Int = 1, paused: Boolean = false, onPagerScrollingChange: (Boolean) -> Unit = {}, onPagerPositionChange: (Float) -> Unit = {}, onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}, statusListState: LazyListState = rememberLazyListState(), navStyle: String = "classic", settingsStatus: GatewayClient.Status = GatewayClient.Status(), onOpenSettingsPage: (String) -> Unit = {}) {
+private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, pickerOpen: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}, listPresence: Map<String, GatewayClient.Presence> = emptyMap(), beyondViewport: Int = 1, paused: Boolean = false, onPagerScrollingChange: (Boolean) -> Unit = {}, onPagerPositionChange: (Float) -> Unit = {}, onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}, statusListState: LazyListState = rememberLazyListState(), settingsListState: LazyListState = rememberLazyListState(), navStyle: String = "classic", settingsStatus: GatewayClient.Status = GatewayClient.Status(), onOpenSettingsPage: (String) -> Unit = {}) {
     val navTabs = AyxNaviSettings.tabs()
     val pageCount = navTabs.size
     val statusPg = navTabs.indexOf("status").coerceAtLeast(0)
@@ -16701,6 +16848,7 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
                 SettingsHome(
                     status = settingsStatus,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(top = topInset + 20.dp, bottom = 24.dp),
+                    listState = settingsListState,
                     onOpen = onOpenSettingsPage,
                 )
             }
@@ -16722,7 +16870,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
     val statusMountKey = StatusCascadeKey.key
     val revealStatus = StatusFlags.reveal
     fun statusStaggerMs(@Suppress("UNUSED_PARAMETER") index: Int): Int = 0
-    val mine = remember(statuses) { statuses.filter { it.mine }.sortedByDescending { it.ts } }
+    val mine = remember(statuses) { statuses.filter { it.mine && !it.deleted }.sortedByDescending { it.ts } }
     val totalMyViews = remember(mine) { mine.sumOf { it.viewCount } }
     val others = remember(statuses) { statuses.filter { !it.mine } }
     val (unread, read, muted) = remember(others, version, revealStatus, StatusFlags.hidden.toMap(), StatusFlags.muted.toMap()) {

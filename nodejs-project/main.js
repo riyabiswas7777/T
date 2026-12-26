@@ -734,7 +734,7 @@ let statusDeleted = []         // [{ id, sender, name, ts, mine }]
 try {
   const loadedD = JSON.parse(fs.readFileSync(STATUS_DELETED_FILE, 'utf8'))
   const cutoffD = Date.now() - 24 * 3600 * 1000
-  if (Array.isArray(loadedD)) statusDeleted = loadedD.filter(x => x && x.id && x.ts && x.ts > cutoffD)
+  if (Array.isArray(loadedD)) statusDeleted = loadedD.filter(x => x && x.id && x.ts && x.ts > cutoffD && !x.mine)
 } catch (_) { statusDeleted = [] }
 
 // FULL CHAT LIST (BUG FIX: chat list showed only chats that had a message
@@ -1148,6 +1148,14 @@ function saveStatusDeletedDebounced() {
 // app to fetch and keep playing the deleted status.
 function tombstoneStatus(entry) {
   if (!entry || !entry.id) return
+  if (entry.mine) {
+    // Own deleted statuses must disappear cleanly from "My status" — anti-delete
+    // tombstones are kept only for other contacts' revoked statuses.
+    const before = statusDeleted.length
+    statusDeleted = statusDeleted.filter(x => !(x && x.id === entry.id))
+    if (statusDeleted.length !== before) { _dataRev++; saveStatusDeletedDebounced() }
+    return
+  }
   if (!statusDeleted.find(x => x.id === entry.id)) {
     const mn = entry.mediaName || (entry.media && entry.media.name) || ''
     const mt = entry.mediaType || (entry.media && entry.media.type) || ''
@@ -7538,7 +7546,10 @@ app.post('/status/delete', async (req, res) => {
     if (ok) {
       const gone = statuses.find(x => x.id === id)
       statuses = statuses.filter(x => x.id !== id); _dataRev++; saveStatusesDebounced()
-      if (gone) tombstoneStatus(gone)
+      if (mine) {
+        statusDeleted = statusDeleted.filter(x => !(x && x.id === id))
+        saveStatusDeletedDebounced()
+      } else if (gone) tombstoneStatus(gone)
       try { rawStore.delete(id) } catch (_) {}
     }
     res.json({ ok, error: err })
@@ -7841,7 +7852,7 @@ app.get('/statuses', (req, res) => {
   // cached copy alive for the full 24h.
   const liveIds = new Set(items.map(x => x.id))
   for (const d of statusDeleted) {
-    if (!d || !d.id || liveIds.has(d.id) || !(d.ts > cutoff)) continue
+    if (!d || !d.id || d.mine || liveIds.has(d.id) || !(d.ts > cutoff)) continue
     // v266: carry the media linkage on the tombstone so the app can
     // still play a status it never saw live (posted + deleted between
     // Status-tab polls). Without the name the app had no way to fetch it.
@@ -7960,6 +7971,7 @@ app.get('/chats', (req, res) => res.json({ items: chatsList() }))
 app.get('/deleted', (req, res) => res.json({ items: deletedList }))
 
 const _mediaInflight = new Map()
+const _mediaFailAt = new Map()
 async function ensureDownloadedMediaFile(f, raw) {
   try {
     if (fs.existsSync(f)) {
@@ -7969,20 +7981,26 @@ async function ensureDownloadedMediaFile(f, raw) {
     }
   } catch (_) {}
   const key = path.basename(f)
+  const failAt = _mediaFailAt.get(key) || 0
+  if (failAt && (Date.now() - failAt) < 5 * 60 * 1000) return false
   if (_mediaInflight.has(key)) return _mediaInflight.get(key)
+  const isSticker = key.toLowerCase().endsWith('.webp')
+  const timeoutMs = isSticker ? 10000 : 22000
   const job = (async () => {
     try {
-      if (!raw || !raw.message || !sock) return false
+      if (!raw || !raw.message || !sock) { _mediaFailAt.set(key, Date.now()); return false }
       const dlPromise = downloadMediaMessage({ key: raw.key, message: raw.message }, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage })
-      const timeoutPromise = new Promise((_, rej) => setTimeout(() => rej(new Error('media download timeout')), 22000))
+      const timeoutPromise = new Promise((_, rej) => setTimeout(() => rej(new Error('media download timeout')), timeoutMs))
       const buf = await Promise.race([dlPromise, timeoutPromise])
-      if (!buf || !buf.length) return false
+      if (!buf || !buf.length) { _mediaFailAt.set(key, Date.now()); return false }
       fs.mkdirSync(path.dirname(f), { recursive: true })
       const tmp = f + '.tmp.' + process.pid
       fs.writeFileSync(tmp, buf)
       fs.renameSync(tmp, f)
+      _mediaFailAt.delete(key)
       return true
     } catch (e) {
+      _mediaFailAt.set(key, Date.now())
       log('media re-download failed', key, e?.message)
       return false
     }

@@ -115,10 +115,14 @@ object StatusData {
     @Synchronized fun merge(fresh: List<GatewayClient.StatusItem>): List<GatewayClient.StatusItem> {
         val cutoff = System.currentTimeMillis() - 24L * 3600L * 1000L
         val map = LinkedHashMap<String, GatewayClient.StatusItem>()
-        // keep existing first, then overlay fresh (fresh wins)
-        for (s in load()) if (s.ts >= cutoff && isPlayable(s)) map[keyOf(s)] = s
+        // keep existing first, then overlay fresh (fresh wins); never keep own deleted statuses
+        for (s in load()) if (s.ts >= cutoff && !(s.mine && s.deleted) && isPlayable(s)) map[keyOf(s)] = s
         // SD1: a tombstoned id must not re-enter via the fresh list either (stale gateway copy).
         for (s in fresh) if (s.ts >= cutoff && !isDeleted(s.id)) {
+            if (s.mine && s.deleted) {
+                map.remove(keyOf(s))
+                continue
+            }
             // v146: a gateway tombstone (deleted on WhatsApp) arrives with
             // NO media fields — but the media itself was downloaded to
             // this device when the status arrived and the file survives

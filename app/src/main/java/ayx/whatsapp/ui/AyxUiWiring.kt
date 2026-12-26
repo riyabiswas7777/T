@@ -129,7 +129,11 @@ fun <T> AyxAnimatedScreen(
         // slot blur/dim/scale ke sath alpha 0 tak exit. Blur radius
         // graphicsLayer me read (draw phase, recomposition nahi).
         val exiting = slotState != targetState
-        val iosPushSlot = !disabled && exiting && style == AnimationStyle.IOS_PUSH
+        val iosPushSlot = !disabled && exiting && (
+            style == AnimationStyle.IOS_PUSH ||
+                style == AnimationStyle.WHISPER_PARALLAX ||
+                style == AnimationStyle.PARALLAX_DEPTH
+            )
         val exitBlur by animateFloatAsState(
             targetValue = if (iosPushSlot) 12f else 0f,
             animationSpec = tween(300, easing = AyxMotion.EaseOutStrong),
@@ -199,71 +203,161 @@ internal fun StatusPageTransition(itemKey: Any, direction: Int, content: @Compos
  * springy, strong ease-out curves elsewhere, short durations so
  * nothing feels laggy. Also drives the Animation Style preview.
  */
+internal enum class AyxAxis { NONE, X, Y }
+
+internal data class AyxAnimRecipe(
+    val axis: AyxAxis,
+    val enterFrac: Float,
+    val exitFrac: Float,
+    val enterScale: Float = 1f,
+    val exitScale: Float = 1f,
+    val fadeEnter: Boolean = true,
+    val fadeExit: Boolean = true,
+    val enterDelayMs: Int = 0,
+    val exitDurMs: Int = 0,
+    val ease: CubicBezierEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
+    val overlayCover: Boolean = false,
+)
+
+private val EASE_IOS = CubicBezierEasing(0.1878f, 0.0023f, 0.5399f, 0.9629f)
+private val EASE_SILK = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+private val EASE_VELVET = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+private val EASE_AIRY = CubicBezierEasing(0.25f, 0.9f, 0.3f, 1f)
+private val EASE_BALANCED = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+private val EASE_CALM = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
+
+internal fun ayxAnimRecipeFor(style: AnimationStyle): AyxAnimRecipe = when (style) {
+    // Classic 6
+    AnimationStyle.FADE_SLIDE -> AyxAnimRecipe(AyxAxis.Y, 0.14f, -0.10f, ease = AyxMotion.EaseOutStrong, exitDurMs = 160)
+    AnimationStyle.IOS_PUSH -> AyxAnimRecipe(AyxAxis.X, 1f, -0.30f, fadeEnter = false, fadeExit = true, ease = EASE_IOS, overlayCover = true)
+    AnimationStyle.IOS_SHEET -> AyxAnimRecipe(AyxAxis.Y, 1f, 0f, exitScale = 0.94f, fadeEnter = false, fadeExit = true, ease = EASE_IOS, overlayCover = true)
+    AnimationStyle.MATERIAL_SHARED_X -> AyxAnimRecipe(AyxAxis.X, 0.20f, -0.20f, ease = AyxMotion.EaseOutStrong, exitDurMs = 160)
+    AnimationStyle.MATERIAL_FADE_THROUGH -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, enterScale = 0.96f, enterDelayMs = 70, exitDurMs = 130, ease = AyxMotion.EaseOutStrong)
+    AnimationStyle.NONE -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, fadeEnter = false, fadeExit = false)
+    // Fluid
+    AnimationStyle.SILK_GLIDE -> AyxAnimRecipe(AyxAxis.Y, 0.08f, -0.05f, enterScale = 0.985f, ease = EASE_SILK, exitDurMs = 180)
+    AnimationStyle.VELVET_FLOW -> AyxAnimRecipe(AyxAxis.X, 0.14f, -0.10f, enterScale = 0.99f, ease = EASE_VELVET, exitDurMs = 200)
+    AnimationStyle.AIR_CUSHION -> AyxAnimRecipe(AyxAxis.Y, 0.10f, -0.06f, ease = EASE_AIRY, exitDurMs = 175)
+    AnimationStyle.CLOUD_DRIFT -> AyxAnimRecipe(AyxAxis.Y, 0.06f, -0.04f, enterScale = 0.98f, exitScale = 1.01f, ease = EASE_CALM, exitDurMs = 220)
+    AnimationStyle.DEW_SETTLE -> AyxAnimRecipe(AyxAxis.Y, 0.05f, 0f, enterScale = 0.97f, ease = EASE_SILK, exitDurMs = 155)
+    AnimationStyle.SATIN_SWEEP -> AyxAnimRecipe(AyxAxis.X, 0.28f, -0.14f, ease = EASE_SILK, exitDurMs = 185)
+    AnimationStyle.BREEZE_ARC -> AyxAnimRecipe(AyxAxis.X, 0.11f, -0.07f, enterScale = 0.99f, ease = EASE_AIRY, exitDurMs = 165)
+    AnimationStyle.MIST_RESOLVE -> AyxAnimRecipe(AyxAxis.Y, 0.07f, -0.03f, enterScale = 0.975f, enterDelayMs = 35, exitDurMs = 170, ease = EASE_CALM)
+    AnimationStyle.LUMEN_GLIDE -> AyxAnimRecipe(AyxAxis.X, 0.09f, -0.05f, ease = EASE_BALANCED, exitDurMs = 150)
+    // Slide
+    AnimationStyle.SOFT_PUSH -> AyxAnimRecipe(AyxAxis.X, 0.65f, -0.22f, ease = EASE_SILK, overlayCover = true)
+    AnimationStyle.WHISPER_PARALLAX -> AyxAnimRecipe(AyxAxis.X, 0.85f, -0.18f, fadeEnter = false, ease = EASE_CALM, overlayCover = true)
+    AnimationStyle.EDITORIAL_SLIDE -> AyxAnimRecipe(AyxAxis.X, 0.36f, -0.26f, ease = EASE_VELVET, exitDurMs = 220)
+    AnimationStyle.RIBBON_PASS -> AyxAnimRecipe(AyxAxis.X, 0.45f, -0.45f, ease = EASE_BALANCED, exitDurMs = 240)
+    AnimationStyle.CARD_DECK -> AyxAnimRecipe(AyxAxis.X, 1f, 0f, exitScale = 0.96f, fadeEnter = false, ease = EASE_VELVET, overlayCover = true)
+    AnimationStyle.GLIDE_LEFT -> AyxAnimRecipe(AyxAxis.X, 0.12f, -0.12f, ease = EASE_SILK, exitDurMs = 160)
+    AnimationStyle.PAN_SMOOTH -> AyxAnimRecipe(AyxAxis.X, 0.55f, -0.35f, fadeEnter = true, ease = EASE_AIRY, exitDurMs = 240)
+    AnimationStyle.COAST_SLIDE -> AyxAnimRecipe(AyxAxis.X, 0.32f, -0.16f, ease = EASE_VELVET, exitDurMs = 210)
+    // Sheet
+    AnimationStyle.SOFT_SHEET -> AyxAnimRecipe(AyxAxis.Y, 0.32f, 0f, exitScale = 0.97f, ease = EASE_SILK, overlayCover = true)
+    AnimationStyle.VELVET_DRAPE -> AyxAnimRecipe(AyxAxis.Y, 0.90f, 0f, exitScale = 0.95f, fadeEnter = false, ease = EASE_VELVET, overlayCover = true)
+    AnimationStyle.PEEK_RISE -> AyxAnimRecipe(AyxAxis.Y, 0.18f, 0f, ease = EASE_SILK, exitDurMs = 160)
+    AnimationStyle.FLOAT_PANEL -> AyxAnimRecipe(AyxAxis.Y, 0.42f, 0f, enterScale = 0.97f, exitScale = 0.95f, ease = EASE_CALM, overlayCover = true)
+    AnimationStyle.DROP_CURTAIN -> AyxAnimRecipe(AyxAxis.Y, -0.16f, 0.08f, ease = EASE_CALM, exitDurMs = 175)
+    AnimationStyle.CASCADE_RISE -> AyxAnimRecipe(AyxAxis.Y, 0.22f, -0.06f, enterScale = 0.965f, ease = EASE_SILK, exitDurMs = 180)
+    AnimationStyle.GLASS_DRAWER -> AyxAnimRecipe(AyxAxis.Y, 0.78f, 0f, exitScale = 0.93f, fadeEnter = false, ease = EASE_IOS, overlayCover = true)
+    AnimationStyle.PILLOW_LIFT -> AyxAnimRecipe(AyxAxis.Y, 0.25f, 0.05f, enterScale = 0.985f, ease = EASE_AIRY, exitDurMs = 170)
+    // Depth
+    AnimationStyle.SOFT_ZOOM -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, enterScale = 0.94f, exitScale = 1.03f, ease = EASE_SILK, exitDurMs = 165)
+    AnimationStyle.MICRO_ZOOM -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, enterScale = 0.97f, exitScale = 1.015f, ease = EASE_BALANCED, exitDurMs = 140)
+    AnimationStyle.VELVET_DEPTH -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, enterScale = 0.92f, exitScale = 0.96f, ease = EASE_VELVET, exitDurMs = 200)
+    AnimationStyle.APERTURE_PULL -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, enterScale = 1.04f, exitScale = 0.95f, ease = EASE_VELVET, exitDurMs = 210)
+    AnimationStyle.LENS_SETTLE -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, enterScale = 1.04f, exitScale = 0.98f, ease = EASE_SILK, exitDurMs = 175)
+    AnimationStyle.LAYER_TUCK -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, enterScale = 0.98f, exitScale = 0.95f, ease = EASE_CALM, exitDurMs = 190)
+    AnimationStyle.ZEN_RECEDE -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, enterScale = 0.95f, exitScale = 0.93f, enterDelayMs = 40, ease = EASE_CALM, exitDurMs = 190)
+    AnimationStyle.FOCUS_BLOOM -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, enterScale = 0.90f, exitScale = 1.02f, ease = EASE_AIRY, exitDurMs = 160)
+    AnimationStyle.PARALLAX_DEPTH -> AyxAnimRecipe(AyxAxis.X, 0.24f, -0.14f, enterScale = 0.98f, exitScale = 0.95f, ease = EASE_IOS, overlayCover = true)
+    AnimationStyle.STAGE_ZOOM -> AyxAnimRecipe(AyxAxis.Y, 0.05f, 0f, enterScale = 0.93f, exitScale = 0.96f, ease = EASE_BALANCED, exitDurMs = 190)
+    // Fade
+    AnimationStyle.PURE_CROSSFADE -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, ease = EASE_SILK, exitDurMs = 220)
+    AnimationStyle.SILK_DISSOLVE -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, ease = EASE_VELVET, exitDurMs = 280)
+    AnimationStyle.FROST_FADE -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, enterScale = 0.985f, exitScale = 0.985f, ease = EASE_CALM, exitDurMs = 220)
+    AnimationStyle.TWILIGHT_FADE -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, enterDelayMs = 30, ease = EASE_VELVET, exitDurMs = 210)
+    AnimationStyle.WHISPER_FADE -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, ease = EASE_AIRY, exitDurMs = 160)
+    AnimationStyle.HORIZON_FADE -> AyxAnimRecipe(AyxAxis.X, 0.04f, -0.04f, ease = EASE_SILK, exitDurMs = 180)
+    AnimationStyle.PILLOW_FADE -> AyxAnimRecipe(AyxAxis.Y, 0.04f, -0.02f, ease = EASE_AIRY, exitDurMs = 175)
+    AnimationStyle.MIRROR_FADE -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, enterDelayMs = 65, ease = EASE_BALANCED, exitDurMs = 130)
+    AnimationStyle.AURA_FADE -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, enterScale = 0.975f, exitScale = 1.015f, ease = EASE_CALM, exitDurMs = 200)
+    // Minimal
+    AnimationStyle.SNAP_FADE -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, ease = EASE_BALANCED, exitDurMs = 110)
+    AnimationStyle.QUICK_SLIDE -> AyxAnimRecipe(AyxAxis.X, 0.10f, -0.08f, ease = EASE_BALANCED, exitDurMs = 120)
+    AnimationStyle.MICRO_LIFT -> AyxAnimRecipe(AyxAxis.Y, 0.06f, -0.04f, ease = EASE_BALANCED, exitDurMs = 120)
+    AnimationStyle.SWIFT_PUSH -> AyxAnimRecipe(AyxAxis.X, 0.40f, -0.16f, ease = EASE_SILK, exitDurMs = 150)
+    AnimationStyle.FEATHER_CUT -> AyxAnimRecipe(AyxAxis.NONE, 0f, 0f, ease = EASE_AIRY, exitDurMs = 90)
+    AnimationStyle.CALM_STEP -> AyxAnimRecipe(AyxAxis.Y, 0.03f, 0f, ease = EASE_CALM, exitDurMs = 130)
+}
+
+/**
+ * Curated smooth & soft transitions (56 presets).
+ * Finite tweens only so outgoing heavy screens always dispose promptly with zero back-lag.
+ */
 internal fun ayxTransitionFor(style: AnimationStyle, backwards: Boolean = false): ContentTransform {
-    // iOS nav spec (GitHub reference implementations se pattern):
-    // push/pop ~350ms, cubic (0.1878,0.0023)-(0.5399,0.9629),
-    // outgoing parallax 30% + dim. Tween (spring nahi): spring ka
-    // long tail AnimatedContent ko der tak dono heavy screens
-    // compose rakhta tha = back lag + ghost. Tween fixed time par
-    // khatam, outgoing slot dispose pakka.
-    val iosEase = CubicBezierEasing(0.1878f, 0.0023f, 0.5399f, 0.9629f)
-    val ease = AyxMotion.EaseOutStrong
+    if (style == AnimationStyle.NONE || style.durationMs <= 0) {
+        return ContentTransform(EnterTransition.None, ExitTransition.None, 0f)
+    }
+    val rec = ayxAnimRecipeFor(style)
+    val dur = style.durationMs
+    val exitDur = if (rec.exitDurMs > 0) rec.exitDurMs else dur
     val dir = if (backwards) -1 else 1
     val z = if (backwards) -1f else 1f
-    val tx = when (style) {
-        // Kept original feel, direction-aware: back par ulta slide.
-        AnimationStyle.FADE_SLIDE ->
-            (slideInVertically(tween(240, easing = ease)) { dir * (it * 0.14f).toInt() } +
-                fadeIn(tween(240, easing = ease))) togetherWith
-                (fadeOut(tween(160, easing = ease)) +
-                    slideOutVertically(tween(160, easing = ease)) { -dir * (it * 0.10f).toInt() })
-        // iOS push/pop proper: forward naya page right se poora
-        // slide, purana 30% parallax + dim 0.55. Back par purana
-        // page right slide-out (upar), neeche wala -30% se wapas
-        // aata hua dim se normal — bilkul iOS pop.
-        AnimationStyle.IOS_PUSH -> if (!backwards) {
-            slideInHorizontally(tween(350, easing = iosEase)) { it } togetherWith
-                (slideOutHorizontally(tween(350, easing = iosEase)) { -(it * 0.30f).toInt() } +
-                    fadeOut(keyframes<Float> {
-                        durationMillis = 350
-                        0.55f at 210
-                        0f at 350
-                    }))
-        } else {
-            (slideInHorizontally(tween(350, easing = iosEase)) { -(it * 0.30f).toInt() } +
-                fadeIn(tween(350, easing = iosEase), initialAlpha = 0.55f)) togetherWith
-                slideOutHorizontally(tween(350, easing = iosEase)) { it }
+    val ease = rec.ease
+
+    if (rec.overlayCover && backwards) {
+        var enter: EnterTransition = when (rec.axis) {
+            AyxAxis.X -> slideInHorizontally(tween(dur, easing = ease)) { (rec.exitFrac * it).toInt() }
+            AyxAxis.Y -> slideInVertically(tween(dur, easing = ease)) { (rec.exitFrac * it).toInt() }
+            AyxAxis.NONE -> EnterTransition.None
         }
-        // iOS sheet: response ~0.5 damping ~0.85 feel, 380ms cap.
-        // Forward sheet neeche se, peeche wala scale 0.94 + dim.
-        // Back sheet neeche slide-out, peeche wala wapas normal.
-        AnimationStyle.IOS_SHEET -> if (!backwards) {
-            slideInVertically(tween(380, easing = iosEase)) { it } togetherWith
-                (scaleOut(tween(380, easing = iosEase), targetScale = 0.94f) +
-                    fadeOut(keyframes<Float> {
-                        durationMillis = 380
-                        0.65f at 230
-                        0f at 380
-                    }))
-        } else {
-            (scaleIn(tween(340, easing = iosEase), initialScale = 0.94f) +
-                fadeIn(tween(340, easing = iosEase), initialAlpha = 0.65f)) togetherWith
-                slideOutVertically(tween(340, easing = iosEase)) { it }
+        if (rec.exitScale != 1f) enter += scaleIn(tween(dur, easing = ease), initialScale = rec.exitScale)
+        if (rec.fadeExit) enter += fadeIn(tween(dur, easing = ease), initialAlpha = 0.58f)
+        if (enter == EnterTransition.None) enter = fadeIn(tween(dur, easing = ease))
+
+        var exit: ExitTransition = when (rec.axis) {
+            AyxAxis.X -> slideOutHorizontally(tween(dur, easing = ease)) { (rec.enterFrac * it).toInt() }
+            AyxAxis.Y -> slideOutVertically(tween(dur, easing = ease)) { (rec.enterFrac * it).toInt() }
+            AyxAxis.NONE -> ExitTransition.None
         }
-        // Material shared axis X: dono ek direction, fade sath.
-        AnimationStyle.MATERIAL_SHARED_X ->
-            (slideInHorizontally(tween(300, easing = ease)) { dir * (it * 0.20f).toInt() } +
-                fadeIn(tween(220, easing = ease))) togetherWith
-                (slideOutHorizontally(tween(300, easing = ease)) { -dir * (it * 0.20f).toInt() } +
-                    fadeOut(tween(160, easing = ease)))
-        // Material fade through: purana pehle out, naya soft scale in.
-        AnimationStyle.MATERIAL_FADE_THROUGH ->
-            (fadeIn(tween(210, delayMillis = 70, easing = ease)) +
-                scaleIn(tween(280, delayMillis = 70, easing = ease), initialScale = 0.96f)) togetherWith
-                fadeOut(tween(130, easing = ease))
-        AnimationStyle.NONE -> EnterTransition.None togetherWith ExitTransition.None
+        if (rec.enterScale != 1f) exit += scaleOut(tween(dur, easing = ease), targetScale = rec.enterScale)
+        if (rec.fadeEnter) exit += fadeOut(tween(dur, easing = ease))
+        if (exit == ExitTransition.None) exit = fadeOut(tween(dur, easing = ease))
+        return ContentTransform(enter, exit, z)
     }
-    return ContentTransform(tx.targetContentEnter, tx.initialContentExit, z, tx.sizeTransform)
+
+    var enter: EnterTransition = when (rec.axis) {
+        AyxAxis.X -> slideInHorizontally(tween(dur, delayMillis = rec.enterDelayMs, easing = ease)) { (dir * rec.enterFrac * it).toInt() }
+        AyxAxis.Y -> slideInVertically(tween(dur, delayMillis = rec.enterDelayMs, easing = ease)) { (dir * rec.enterFrac * it).toInt() }
+        AyxAxis.NONE -> EnterTransition.None
+    }
+    if (rec.enterScale != 1f) {
+        enter += scaleIn(tween(dur, delayMillis = rec.enterDelayMs, easing = ease), initialScale = rec.enterScale)
+    }
+    if (rec.fadeEnter || enter == EnterTransition.None) {
+        enter += fadeIn(tween(dur, delayMillis = rec.enterDelayMs, easing = ease))
+    }
+
+    var exit: ExitTransition = when (rec.axis) {
+        AyxAxis.X -> slideOutHorizontally(tween(exitDur, easing = ease)) { (dir * rec.exitFrac * it).toInt() }
+        AyxAxis.Y -> slideOutVertically(tween(exitDur, easing = ease)) { (dir * rec.exitFrac * it).toInt() }
+        AyxAxis.NONE -> ExitTransition.None
+    }
+    if (rec.exitScale != 1f) {
+        exit += scaleOut(tween(exitDur, easing = ease), targetScale = rec.exitScale)
+    }
+    if (rec.overlayCover && rec.fadeExit) {
+        exit += fadeOut(keyframes {
+            durationMillis = exitDur
+            0.58f at (exitDur * 0.6f).toInt().coerceAtLeast(1)
+            0f at exitDur
+        })
+    } else if (rec.fadeExit || exit == ExitTransition.None) {
+        exit += fadeOut(tween(exitDur, easing = ease))
+    }
+    return ContentTransform(enter, exit, z)
 }
 
 /**

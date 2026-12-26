@@ -719,19 +719,20 @@ half4 main(float2 p) {
     float hl = 1.0 - smoothstep(0.75, 0.98, lum);
     float amount = 1.0 + 0.42 * mix(0.3, 1.0, room * hl);
     col = clamp(mix(float3(lum), col, amount), float3(0.0), float3(1.0));
-    // Dark-safe adaptive tint: keep black backgrounds deep crystal obsidian without greywash,
-    // gently catch meniscus highlight along curved edge, and subtly dim very bright regions for legibility.
+    // Dark-safe adaptive glass body: lift pure AMOLED black enough that frosted
+    // glass pills read clearly as translucent glass instead of dead black,
+    // while keeping bright wallpapers vivid and subtly dimmed for crisp text.
     float lumT = dot(col, float3(0.2126, 0.7152, 0.0722));
     float e = smoothstep(0.42, 0.80, lumT);
-    float darkLift = 0.015 + 0.055 * slope;
-    col = mix(col, float3(1.0), darkLift * (1.0 - e));
+    float darkLift = 0.068 + 0.085 * slope;
+    col = mix(col, float3(0.92, 0.95, 1.0), darkLift * (1.0 - e));
     col = mix(col, float3(0.0), 0.08 * e);
     // Subtle two-lobe specular meniscus highlight inside the edge (no outer glow).
     float2 lightDir = float2(0.866, 0.5);
     float facing = dot(n, -lightDir);
     float lobe = pow(max(facing, 0.0), 4.0) + pow(max(-facing, 0.0), 4.0);
     float rim = smoothstep(3.0, 0.0, depth) * step(-0.5, -sd);
-    col += float3(rim * 0.34 * lobe);
+    col += float3(rim * 0.42 * lobe);
     col = clamp(col, float3(0.0), float3(1.0));
     return half4(half3(col), 1.0);
 }
@@ -875,31 +876,42 @@ fun Modifier.ayxLiquidGlassBackdrop(
         }
 }
 
-const val AYX_GLASS_TINT_ALPHA = 0.05f
-const val AYX_GLASS_TINT_ALPHA_NO_BACKDROP = 0.42f
+const val AYX_GLASS_TINT_ALPHA = 0.11f
+const val AYX_GLASS_TINT_ALPHA_NO_BACKDROP = 0.30f
 
 @Composable
 internal fun ayxLiquidBlurDp(blurOverrideDp: Int? = null): Float {
     if (blurOverrideDp != null) return blurOverrideDp.toFloat().coerceIn(0f, 10f)
     val rb = ChatStyle.roundedBoxBlurDp.value
-    return if (rb <= 0) 0f else minOf(rb.toFloat(), 5f)
+    return if (rb <= 0) 0f else minOf(rb.toFloat(), 6f)
 }
 
 @Composable
 internal fun ayxGlassTintAlpha(hasBackdrop: Boolean): Float {
     if (!hasBackdrop) return AYX_GLASS_TINT_ALPHA_NO_BACKDROP
-    if (Build.VERSION.SDK_INT < 33) return 0.26f
+    if (Build.VERSION.SDK_INT < 33) return 0.28f
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     return if (dark) AYX_GLASS_TINT_ALPHA else 0.22f
+}
+
+/** Subtle frosted glass body wash so glass pills stay visibly translucent on AMOLED black. */
+@Composable
+internal fun ayxLiquidGlassBodyColor(hasBackdrop: Boolean): Color {
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    return if (dark) {
+        Color(0xFFBAC6DC).copy(alpha = if (hasBackdrop) 0.10f else 0.18f)
+    } else {
+        Color.White.copy(alpha = if (hasBackdrop) 0.22f else 0.34f)
+    }
 }
 
 /** Plugin panel rim: 1dp stroke, vertical gradient white stops. */
 fun ayxLiquidGlassRim(): Brush = Brush.verticalGradient(
     // Kinara saaf dikhe taaki glass pehchana jaye, glow nahi.
-    0f to Color.White.copy(alpha = 0.42f),
-    0.25f to Color.White.copy(alpha = 0.16f),
-    0.7f to Color.White.copy(alpha = 0.07f),
-    1f to Color.White.copy(alpha = 0.24f),
+    0f to Color.White.copy(alpha = 0.48f),
+    0.25f to Color.White.copy(alpha = 0.20f),
+    0.7f to Color.White.copy(alpha = 0.10f),
+    1f to Color.White.copy(alpha = 0.28f),
 )
 
 /** Liquid glass specular sheen: upar tez safed chamak, beech saaf, niche halki. */
@@ -946,6 +958,7 @@ fun Modifier.ayxGlass(
                     alpha = ayxGlassTintAlpha(backdrop != null),
                 ),
             )
+            .background(ayxLiquidGlassBodyColor(backdrop != null))
             .background(ayxLiquidGlassSheen())
             .border(BorderStroke(0.9.dp, ayxLiquidGlassRim()), shape)
     }
@@ -1034,7 +1047,8 @@ fun Modifier.ayxDarkGlass(
         else if (backdrop != null) maxOf(ayxGlassTintAlpha(true), 0.50f)
         else maxOf(AYX_GLASS_TINT_ALPHA_NO_BACKDROP, 0.66f))
         else maxOf(ChatStyle.headerAlpha(), 0.72f)
-    val tint = Color(0xFF101318).copy(alpha = a)
+    val tint = if (liquid) Color(0xFF283042).copy(alpha = a.coerceAtMost(0.46f))
+        else Color(0xFF101318).copy(alpha = a)
     val withStatus = if (liquid && statusState != null)
         this.ayxStatusLiquidGlass(statusState, shape) else this
     return withStatus
@@ -1635,7 +1649,7 @@ fun AyxFloatingNaviBar(
                     ) else Modifier.ayxGlassBackdrop(backdrop, navBlurRadius, enabled = navBlurActive)
                 )
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = tintAlpha))
-                .then(if (liquidGlass) Modifier.background(ayxLiquidGlassSheen()) else Modifier)
+                .then(if (liquidGlass) Modifier.background(ayxLiquidGlassBodyColor(backdrop != null)).background(ayxLiquidGlassSheen()) else Modifier)
                 .then(
                     if (liquidGlass) Modifier.border(
                         BorderStroke(0.9.dp, ayxLiquidGlassRim()),
@@ -1754,7 +1768,7 @@ fun AyxFloatingNaviBar(
                     ) else Modifier.ayxGlassBackdrop(backdrop, navBlurRadius, enabled = navBlurActive)
                 )
                 .background(MaterialTheme.colorScheme.surface.copy(alpha = classicAlpha))
-                .then(if (liquidGlass) Modifier.background(ayxLiquidGlassSheen()) else Modifier)
+                .then(if (liquidGlass) Modifier.background(ayxLiquidGlassBodyColor(backdrop != null)).background(ayxLiquidGlassSheen()) else Modifier)
                 .border(
                     BorderStroke(
                         if (liquidGlass) 0.9.dp else 1.dp,
