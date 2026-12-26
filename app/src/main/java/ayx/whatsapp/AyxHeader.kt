@@ -8,6 +8,7 @@ import android.os.Build
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -34,7 +35,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DonutLarge
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.Home
@@ -719,20 +724,18 @@ half4 main(float2 p) {
     float hl = 1.0 - smoothstep(0.75, 0.98, lum);
     float amount = 1.0 + 0.42 * mix(0.3, 1.0, room * hl);
     col = clamp(mix(float3(lum), col, amount), float3(0.0), float3(1.0));
-    // Dark-safe adaptive glass body: lift pure AMOLED black enough that frosted
-    // glass pills read clearly as translucent glass instead of dead black,
-    // while keeping bright wallpapers vivid and subtly dimmed for crisp text.
+    // Clear dark obsidian glass with NO white/grey milky haze (Image 2 fix).
     float lumT = dot(col, float3(0.2126, 0.7152, 0.0722));
     float e = smoothstep(0.42, 0.80, lumT);
-    float darkLift = 0.068 + 0.085 * slope;
-    col = mix(col, float3(0.92, 0.95, 1.0), darkLift * (1.0 - e));
-    col = mix(col, float3(0.0), 0.08 * e);
-    // Subtle two-lobe specular meniscus highlight inside the edge (no outer glow).
+    float darkLift = 0.008 + 0.018 * slope;
+    col = mix(col, float3(1.0), darkLift * (1.0 - e));
+    col = mix(col, float3(0.0), 0.10 * e);
+    // Crisp restrained edge catchlight only (no hazy glow).
     float2 lightDir = float2(0.866, 0.5);
     float facing = dot(n, -lightDir);
     float lobe = pow(max(facing, 0.0), 4.0) + pow(max(-facing, 0.0), 4.0);
-    float rim = smoothstep(3.0, 0.0, depth) * step(-0.5, -sd);
-    col += float3(rim * 0.42 * lobe);
+    float rim = smoothstep(2.4, 0.0, depth) * step(-0.5, -sd);
+    col += float3(rim * 0.16 * lobe);
     col = clamp(col, float3(0.0), float3(1.0));
     return half4(half3(col), 1.0);
 }
@@ -876,42 +879,41 @@ fun Modifier.ayxLiquidGlassBackdrop(
         }
 }
 
-const val AYX_GLASS_TINT_ALPHA = 0.11f
-const val AYX_GLASS_TINT_ALPHA_NO_BACKDROP = 0.30f
+const val AYX_GLASS_TINT_ALPHA = 0.04f
+const val AYX_GLASS_TINT_ALPHA_NO_BACKDROP = 0.34f
 
 @Composable
 internal fun ayxLiquidBlurDp(blurOverrideDp: Int? = null): Float {
     if (blurOverrideDp != null) return blurOverrideDp.toFloat().coerceIn(0f, 10f)
     val rb = ChatStyle.roundedBoxBlurDp.value
-    return if (rb <= 0) 0f else minOf(rb.toFloat(), 6f)
+    return if (rb <= 0) 0f else minOf(rb.toFloat(), 5f)
 }
 
 @Composable
 internal fun ayxGlassTintAlpha(hasBackdrop: Boolean): Float {
     if (!hasBackdrop) return AYX_GLASS_TINT_ALPHA_NO_BACKDROP
-    if (Build.VERSION.SDK_INT < 33) return 0.28f
+    if (Build.VERSION.SDK_INT < 33) return 0.24f
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    return if (dark) AYX_GLASS_TINT_ALPHA else 0.22f
+    return if (dark) AYX_GLASS_TINT_ALPHA else 0.16f
 }
 
-/** Subtle frosted glass body wash so glass pills stay visibly translucent on AMOLED black. */
+/** Zero white/grey haze on dark themes so glass stays crystal clear with no glow. */
 @Composable
 internal fun ayxLiquidGlassBodyColor(hasBackdrop: Boolean): Color {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     return if (dark) {
-        Color(0xFFBAC6DC).copy(alpha = if (hasBackdrop) 0.10f else 0.18f)
+        Color.Transparent
     } else {
-        Color.White.copy(alpha = if (hasBackdrop) 0.22f else 0.34f)
+        Color.White.copy(alpha = if (hasBackdrop) 0.08f else 0.18f)
     }
 }
 
-/** Plugin panel rim: 1dp stroke, vertical gradient white stops. */
+/** Subtle restrained rim hairline: no bright glow ring. */
 fun ayxLiquidGlassRim(): Brush = Brush.verticalGradient(
-    // Kinara saaf dikhe taaki glass pehchana jaye, glow nahi.
-    0f to Color.White.copy(alpha = 0.48f),
-    0.25f to Color.White.copy(alpha = 0.20f),
-    0.7f to Color.White.copy(alpha = 0.10f),
-    1f to Color.White.copy(alpha = 0.28f),
+    0f to Color.White.copy(alpha = 0.24f),
+    0.25f to Color.White.copy(alpha = 0.10f),
+    0.7f to Color.White.copy(alpha = 0.05f),
+    1f to Color.White.copy(alpha = 0.14f),
 )
 
 /** Liquid glass specular sheen: upar tez safed chamak, beech saaf, niche halki. */
@@ -1047,7 +1049,7 @@ fun Modifier.ayxDarkGlass(
         else if (backdrop != null) maxOf(ayxGlassTintAlpha(true), 0.50f)
         else maxOf(AYX_GLASS_TINT_ALPHA_NO_BACKDROP, 0.66f))
         else maxOf(ChatStyle.headerAlpha(), 0.72f)
-    val tint = if (liquid) Color(0xFF283042).copy(alpha = a.coerceAtMost(0.46f))
+    val tint = if (liquid) Color(0xFF101318).copy(alpha = a.coerceAtMost(0.42f))
         else Color(0xFF101318).copy(alpha = a)
     val withStatus = if (liquid && statusState != null)
         this.ayxStatusLiquidGlass(statusState, shape) else this
@@ -1209,12 +1211,35 @@ fun AyxFloatingHeader(
     transparent: Boolean = false,
     homeChrome: Boolean = false,
     modifier: Modifier = Modifier,
-    // Style Blur preview reuses this exact header geometry without the
-    // real status-bar inset (the preview box has no status bar).
     applyInsets: Boolean = true,
     blurOverrideDp: Int? = null,
+    screenKind: String = "home",
 ) {
-    // Header Blur Off = clear glass, piche band nahi (black bug).
+    val roundBar = AyxUiPrefs.roundActiveFor(screenKind)
+    val effStyle = AyxUiPrefs.effectiveHeaderStyle(screenKind)
+    val corner = AyxUiPrefs.cornerDp.intValue.dp
+    if (roundBar) {
+        val barShape = RoundedCornerShape(corner)
+        val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+        val barBg = if (dark) Color(0xFF0E1014) else MaterialTheme.colorScheme.surfaceContainerHigh
+        Row(
+            modifier.ayxAppear(risePx = 0f, initialScale = 1f, removeLayerWhenDone = true)
+                .fillMaxWidth()
+                .then(if (applyInsets) Modifier.statusBarsPadding().displayCutoutPadding() else Modifier)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .clip(barShape)
+                .background(barBg)
+                .border(BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)), barShape)
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            leading()
+            Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) { center() }
+            Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { trailing() }
+        }
+        return
+    }
+    val forcePlain = effStyle == "default"
     Row(
         modifier.ayxAppear(risePx = 0f, initialScale = 1f, removeLayerWhenDone = true)
             .fillMaxWidth()
@@ -1223,7 +1248,17 @@ fun AyxFloatingHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading()
-        Box(Modifier.weight(1f).padding(horizontal = 8.dp)) { AyxGlassPill(Modifier.fillMaxWidth(), transparent, homeChrome, blurOverrideDp = blurOverrideDp) { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { center() } } }
+        if (forcePlain) {
+            Box(
+                Modifier.weight(1f).padding(horizontal = 8.dp).height(44.dp)
+                    .clip(RoundedCornerShape(corner))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f))
+                    .border(BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)), RoundedCornerShape(corner)),
+                contentAlignment = Alignment.Center,
+            ) { center() }
+        } else {
+            Box(Modifier.weight(1f).padding(horizontal = 8.dp)) { AyxGlassPill(Modifier.fillMaxWidth(), transparent, homeChrome, blurOverrideDp = blurOverrideDp) { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { center() } } }
+        }
         Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { trailing() }
     }
 }
@@ -1584,21 +1619,27 @@ fun AyxFloatingNaviBar(
     selectedTab: Int = chatsPage,
     compactProgress: () -> Float = { 0f },
     pagerPositionState: State<Float>? = null,
+    onNewChatClick: () -> Unit = {},
+    onStatusTextClick: () -> Unit = {},
+    onStatusCameraClick: () -> Unit = {},
+    statusMenuExpanded: Boolean = false,
+    onToggleStatusMenu: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    if (!AyxUiPrefs.showNavBar.value) return
     val navStyle by AyxNaviSettings.naviStyle
-    val liquidGlass by AyxNaviSettings.liquidGlass
+    val roundNav = AyxUiPrefs.useRoundNavBar()
+    val liquidGlass = AyxUiPrefs.useGlassNavBar()
+    val corner = AyxUiPrefs.cornerDp.intValue.dp
+    val embedAction = AyxUiPrefs.embedActionInNavBar()
     val navHaptics = LocalHapticFeedback.current
-    // Nav background glass hoga, lekin selected tap/lens
-    // ORIGINAL rahega (user order 2026-12-22) — selected rang
-    // glass me bhi purana primary hi, safed lens nahi.
     val selC = MaterialTheme.colorScheme.primary
     val dimC = MaterialTheme.colorScheme.onSurface.copy(alpha = if (liquidGlass) 0.55f else 0.74f)
     val pillAlpha = AyxNaviSettings.pillAlpha()
-    val backdrop = LocalAyxChromeBackdrop.current
+    val backdrop = if (roundNav) null else LocalAyxChromeBackdrop.current
     val navBlurRadius = ayxNavigationBlurRadiusDp()
     val navBlurSettingOn = ChatStyle.navigationBlurDp.value > 0
-    val navBlurActive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+    val navBlurActive = !roundNav && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop != null &&
         navBlurSettingOn &&
         navBlurRadius.value > 0f
@@ -1609,19 +1650,15 @@ fun AyxFloatingNaviBar(
     val motionMod = if (compactActive) {
         modifier.graphicsLayer {
             val p = compactProgress().coerceIn(0f, 1f)
-            val scale = 1f - p * 0.08f
+            val scale = 1f - p * 0.06f
             scaleX = scale
             scaleY = scale
-            translationY = p * 4f
+            translationY = p * 5f
         }
     } else modifier
-    // Real-time pager position (currentPage + offsetFraction) when the
-    // caller provides it. The indicator/icon scale read it in layout/draw
-    // phase, so a swipe moves the Navi in the same frame — no settled-page
-    // wait and no second spring chasing the pager. Settings previews have
-    // no pager, so they keep a spring between selected tabs.
     val navTabs = AyxNaviSettings.tabs()
     val lastTab = (navTabs.size - 1).coerceAtLeast(0)
+    val statusTabIdx = navTabs.indexOf("status")
     val fallbackPositionState = animateFloatAsState(
         targetValue = selectedTab.coerceIn(0, lastTab).toFloat(),
         animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium),
@@ -1630,6 +1667,154 @@ fun AyxFloatingNaviBar(
     val positionState: State<Float> = pagerPositionState ?: fallbackPositionState
     val nearestTab by remember(positionState, lastTab) {
         derivedStateOf { positionState.value.roundToInt().coerceIn(0, lastTab) }
+    }
+
+    if (roundNav) {
+        val activeIdx = nearestTab
+        val isStatusTab = activeIdx == statusTabIdx
+        val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+        val barShape = RoundedCornerShape(corner)
+        val barBg = if (dark) Color(0xFF0E1014) else MaterialTheme.colorScheme.surfaceContainerHigh
+        val tabW = when { navTabs.size <= 3 -> 72.dp; navTabs.size == 4 -> 62.dp; else -> 56.dp }
+        Column(
+            modifier = motionMod,
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            // Dual icon-only Status action buttons popping cleanly above the Round bar
+            AnimatedVisibility(
+                visible = embedAction && isStatusTab && statusMenuExpanded,
+                enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 2 },
+                exit = fadeOut(tween(110)) + slideOutVertically(tween(120)) { it / 2 },
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(end = 6.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(barBg)
+                            .border(BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)), CircleShape)
+                            .ayxPressClick(pressedScale = 0.90f, onClick = onStatusTextClick),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AyxIcon(Icons.Filled.Edit, "Text status", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
+                    }
+                    Box(
+                        Modifier
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF25D366))
+                            .ayxPressClick(pressedScale = 0.90f, onClick = onStatusCameraClick),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AyxIcon(Icons.Filled.CameraAlt, "Camera status", tint = Color.Black, modifier = Modifier.size(20.dp))
+                    }
+                }
+            }
+            Row(
+                Modifier
+                    .clip(barShape)
+                    .background(barBg)
+                    .border(BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)), barShape)
+                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(Modifier.width(tabW * navTabs.size).height(54.dp)) {
+                    Box(
+                        Modifier
+                            .offset {
+                                IntOffset(
+                                    x = (positionState.value.coerceIn(0f, lastTab.toFloat()) * tabW.toPx()).roundToInt(),
+                                    y = 0,
+                                )
+                            }
+                            .width(tabW)
+                            .fillMaxHeight()
+                            .padding(2.dp)
+                            .clip(RoundedCornerShape((corner - 4.dp).coerceAtLeast(8.dp)))
+                            .background(selC.copy(alpha = 0.18f)),
+                    )
+                    Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                        navTabs.forEachIndexed { idx, kind ->
+                            val label = when (kind) {
+                                "group" -> Lang.t("groups"); "community" -> Lang.t("community")
+                                "status" -> Lang.t("status"); "settings" -> Lang.t("settings"); else -> Lang.t("home")
+                            }
+                            val icon = when (kind) {
+                                "group" -> Icons.Filled.Group; "community" -> Icons.Filled.Groups
+                                "status" -> Icons.Filled.DonutLarge; "settings" -> Icons.Filled.Settings
+                                else -> Icons.Filled.Home
+                            }
+                            Column(
+                                Modifier
+                                    .width(tabW)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape((corner - 4.dp).coerceAtLeast(8.dp)))
+                                    .ayxPressClick(
+                                        pressedScale = 0.94f,
+                                        onClick = { if (kind == "settings") onOpenSettings() else onSelectPage(idx) },
+                                        onLongClick = if (kind == "status") {
+                                            { navHaptics.performHapticFeedback(HapticFeedbackType.LongPress); onStatusLongPress() }
+                                        } else null,
+                                    ),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                AyxIcon(
+                                    icon,
+                                    label,
+                                    tint = if (activeIdx == idx) selC else dimC,
+                                    modifier = Modifier.size(21.dp).graphicsLayer {
+                                        val prox = (1f - abs(positionState.value - idx)).coerceIn(0f, 1f)
+                                        val sc = 0.94f + 0.14f * prox
+                                        scaleX = sc; scaleY = sc
+                                    },
+                                )
+                                Text(
+                                    Lang.t(label),
+                                    color = if (activeIdx == idx) selC else dimC,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (activeIdx == idx) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (embedAction && activeIdx != navTabs.indexOf("settings")) {
+                    Box(
+                        Modifier
+                            .size(46.dp)
+                            .clip(RoundedCornerShape((corner - 6.dp).coerceAtLeast(10.dp)))
+                            .background(if (isStatusTab) Color(0xFF25D366) else selC)
+                            .ayxPressClick(
+                                pressedScale = 0.90f,
+                                onClick = {
+                                    if (isStatusTab) onToggleStatusMenu()
+                                    else onNewChatClick()
+                                },
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AyxIcon(
+                            when {
+                                isStatusTab && statusMenuExpanded -> Icons.Filled.Close
+                                isStatusTab -> Icons.Filled.CameraAlt
+                                else -> Icons.Filled.Add
+                            },
+                            if (isStatusTab) "Status actions" else "New chat",
+                            tint = if (isStatusTab) Color.Black else Color.White,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            }
+        }
+        return
     }
 
     if (navStyle == "new") {

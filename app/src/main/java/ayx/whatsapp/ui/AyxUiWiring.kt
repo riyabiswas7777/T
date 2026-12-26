@@ -129,28 +129,20 @@ fun <T> AyxAnimatedScreen(
         // slot blur/dim/scale ke sath alpha 0 tak exit. Blur radius
         // graphicsLayer me read (draw phase, recomposition nahi).
         val exiting = slotState != targetState
-        val iosPushSlot = !disabled && exiting && (
-            style == AnimationStyle.IOS_PUSH ||
-                style == AnimationStyle.WHISPER_PARALLAX ||
-                style == AnimationStyle.PARALLAX_DEPTH
-            )
-        val exitBlur by animateFloatAsState(
-            targetValue = if (iosPushSlot) 12f else 0f,
-            animationSpec = tween(300, easing = AyxMotion.EaseOutStrong),
-            label = "ayxExitBlur",
+        // Avoid expensive per-frame full-screen Gaussian blur on exiting screens
+        // during Back/push (was stalling mid-slide on 120Hz devices). Use lightweight
+        // hardware-composited dim/micro-scale instead (Material 3 / Voyager pattern).
+        val dimAlpha by animateFloatAsState(
+            targetValue = if (!disabled && exiting) 0.22f else 0f,
+            animationSpec = tween(180, easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f)),
+            label = "ayxExitDim",
         )
         Box(
             Modifier.fillMaxSize().clipToBounds()
                 .background(MaterialTheme.colorScheme.background)
                 .graphicsLayer {
-                    val r = exitBlur
-                    if (r > 0.1f) {
-                        val f = (r / 12f).coerceIn(0f, 1f)
-                        scaleX = 1f - 0.01f * f
-                        scaleY = 1f - 0.01f * f
-                        if (android.os.Build.VERSION.SDK_INT >= 31) {
-                            renderEffect = safeBlurEffect(r, r)
-                        }
+                    if (exiting && !disabled) {
+                        alpha = (1f - dimAlpha).coerceIn(0f, 1f)
                     }
                 }
         ) {
@@ -219,12 +211,12 @@ internal data class AyxAnimRecipe(
     val overlayCover: Boolean = false,
 )
 
-private val EASE_IOS = CubicBezierEasing(0.1878f, 0.0023f, 0.5399f, 0.9629f)
-private val EASE_SILK = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
-private val EASE_VELVET = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
-private val EASE_AIRY = CubicBezierEasing(0.25f, 0.9f, 0.3f, 1f)
-private val EASE_BALANCED = CubicBezierEasing(0.2f, 0f, 0f, 1f)
-private val EASE_CALM = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
+private val EASE_IOS = CubicBezierEasing(0.05f, 0.70f, 0.10f, 1.0f)
+private val EASE_SILK = CubicBezierEasing(0.20f, 0.00f, 0.00f, 1.0f)
+private val EASE_VELVET = CubicBezierEasing(0.16f, 1.00f, 0.30f, 1.0f)
+private val EASE_AIRY = CubicBezierEasing(0.22f, 0.90f, 0.25f, 1.0f)
+private val EASE_BALANCED = CubicBezierEasing(0.20f, 0.00f, 0.00f, 1.0f)
+private val EASE_CALM = CubicBezierEasing(0.32f, 0.72f, 0.00f, 1.0f)
 
 internal fun ayxAnimRecipeFor(style: AnimationStyle): AyxAnimRecipe = when (style) {
     // Classic 6
@@ -301,8 +293,9 @@ internal fun ayxTransitionFor(style: AnimationStyle, backwards: Boolean = false)
         return ContentTransform(EnterTransition.None, ExitTransition.None, 0f)
     }
     val rec = ayxAnimRecipeFor(style)
-    val dur = style.durationMs
-    val exitDur = if (rec.exitDurMs > 0) rec.exitDurMs else dur
+    val rawDur = style.durationMs
+    val dur = if (backwards) (rawDur * 0.76f).toInt().coerceIn(110, 240) else rawDur.coerceAtMost(290)
+    val exitDur = if (rec.exitDurMs > 0) minOf(rec.exitDurMs, dur) else (dur * 0.78f).toInt().coerceIn(90, 220)
     val dir = if (backwards) -1 else 1
     val z = if (backwards) -1f else 1f
     val ease = rec.ease

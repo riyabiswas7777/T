@@ -168,6 +168,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Group
@@ -848,7 +849,7 @@ open class MainActivity : FragmentActivity() {
         // Eagerly initialize Compose state holders on the Main thread before IO threads start
         // so background snapshot mutations can never lazily construct state in a newer snapshot.
         CrashReporter; ThemeStore; LookFeelStore; FontStore; UiStyleStore; ChatStyle; GlassBubblesStore
-        AyxHeaderSettings; AyxNaviSettings; EmojiStore; LyricsStyleStore; IconStyleSettings
+        AyxHeaderSettings; AyxNaviSettings; AyxUiPrefs; AyxEventToastPrefs; EmojiStore; LyricsStyleStore; IconStyleSettings
         ayx.whatsapp.ui.UiAnimationSettings; AccountStore; YouTubeMusicClient; ContactStore; StatusData
         StatusFlags; ChatFlags; SetName; GroupNameStore; GroupReadStore; TextAnimSettings
         MessageMotionSettings; IosSelectionSettings; MotionBlurSettings; PinnedStore; TranslateStore; ChatPhotos; AyxSync; AppNav
@@ -863,6 +864,8 @@ open class MainActivity : FragmentActivity() {
             GlassBubblesStore.init(applicationContext)
             AyxHeaderSettings.init(applicationContext)
             AyxNaviSettings.init(applicationContext)
+            AyxUiPrefs.init(applicationContext)
+            AyxEventToastPrefs.init(applicationContext)
             Lang.init(applicationContext)
             EmojiStore.init(applicationContext)
             LyricsStyleStore.init(applicationContext)
@@ -1851,6 +1854,30 @@ private fun normNumber(raw: String): String {
     return d
 }
 
+private fun loadContactsCache(ctx: Context): List<DeviceContact> = runCatching {
+    val f = File(ctx.filesDir, "wa_contacts_cache.json")
+    if (!f.isFile || f.length() == 0L) return emptyList()
+    val arr = org.json.JSONArray(f.readText())
+    buildList(arr.length()) {
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val n = o.optString("n")
+            val p = o.optString("p")
+            if (p.length >= 10) add(DeviceContact(n.ifBlank { p }, p))
+        }
+    }
+}.getOrDefault(emptyList())
+
+private fun saveContactsCache(ctx: Context, list: List<DeviceContact>) {
+    runCatching {
+        val arr = org.json.JSONArray()
+        for (c in list) arr.put(org.json.JSONObject().put("n", c.name).put("p", c.number))
+        val tmp = File(ctx.filesDir, "wa_contacts_cache.json.tmp")
+        tmp.writeText(arr.toString())
+        tmp.renameTo(File(ctx.filesDir, "wa_contacts_cache.json"))
+    }
+}
+
 private fun loadDeviceContacts(ctx: Context): List<DeviceContact> {
     val out = ArrayList<DeviceContact>()
     val seen = HashSet<String>()
@@ -2609,15 +2636,53 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
 
     var deviceContacts by remember { mutableStateOf<List<DeviceContact>>(emptyList()) }
     var contactsLoading by remember { mutableStateOf(false) }
-    fun doLoadContacts() {
-        contactsLoading = true
-        scope.launch {
+    var contactsRefining by remember { mutableStateOf(false) }
+    // Load cached contacts immediately on startup and preload silently if permission granted.
+    LaunchedEffect(Unit) {
+        val cached = withContext(Dispatchers.IO) { loadContactsCache(ctx) }
+        if (cached.isNotEmpty() && deviceContacts.isEmpty()) deviceContacts = cached
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
             val all = withContext(Dispatchers.IO) { loadDeviceContacts(ctx) }
-            ContactStore.putAllDevice(all.map { it.number to it.name })
-            val reg = GatewayClient.onWhatsApp(all.map { it.number })   // number -> lid?
-            ContactStore.putAllDevice(all.mapNotNull { c -> reg[c.number]?.takeIf { it.isNotBlank() }?.let { lid -> lid to c.name } })
-            deviceContacts = if (reg.isEmpty()) all else all.filter { reg.containsKey(it.number) }
+            if (all.isNotEmpty()) {
+                ContactStore.putAllDevice(all.map { it.number to it.name })
+                if (deviceContacts.isEmpty()) deviceContacts = all
+                withContext(Dispatchers.IO) { saveContactsCache(ctx, all) }
+            }
+        }
+    }
+    fun doLoadContacts() {
+        if (contactsLoading && deviceContacts.isEmpty()) return
+        contactsLoading = deviceContacts.isEmpty()
+        scope.launch {
+            // Step 1: show local device contacts immediately (<150ms), never block UI on /onwhatsapp.
+            val all = withContext(Dispatchers.IO) { loadDeviceContacts(ctx) }
+            if (all.isNotEmpty()) {
+                ContactStore.putAllDevice(all.map { it.number to it.name })
+                if (deviceContacts.isEmpty() || deviceContacts.size < 3) deviceContacts = all
+                withContext(Dispatchers.IO) { saveContactsCache(ctx, all) }
+            }
             contactsLoading = false
+            // Step 2: refine WhatsApp-registered list quietly in the background.
+            if (all.isNotEmpty() && !contactsRefining) {
+                contactsRefining = true
+                try {
+                    val reg = withContext(Dispatchers.IO) {
+                        runCatching { GatewayClient.onWhatsApp(all.map { it.number }) }.getOrDefault(emptyMap())
+                    }
+                    if (reg.isNotEmpty()) {
+                        ContactStore.putAllDevice(all.mapNotNull { c ->
+                            reg[c.number]?.takeIf { it.isNotBlank() }?.let { lid -> lid to c.name }
+                        })
+                        val filtered = all.filter { reg.containsKey(it.number) }
+                        if (filtered.isNotEmpty()) {
+                            deviceContacts = filtered
+                            withContext(Dispatchers.IO) { saveContactsCache(ctx, filtered) }
+                        }
+                    }
+                } finally {
+                    contactsRefining = false
+                }
+            }
         }
     }
     val contactsPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -2806,12 +2871,48 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     }
     var blockedJids by remember { mutableStateOf(blkPrefs.getStringSet("blocked", emptySet())!!.toSet()) }
     LaunchedEffect(openChat) { loadChatWp(openChat); NodeService.currentOpenChat = openChat; openChat?.let { NotificationHelper.cancel(ctx, it, AccountStore.activeId()) } }
+    val toastTypingAt = remember { HashMap<String, Long>() }
+    val toastOnlineAt = remember { HashMap<String, Long>() }
+    val toastSeenStatusIds = remember { HashSet<String>() }
+    val toastSeenDeletedIds = remember { HashSet<String>() }
+    var toastStatusSeeded by remember { mutableStateOf(false) }
+    var toastMsgSeeded by remember { mutableStateOf(false) }
+    fun maybeFirePresenceToast(jid: String, prev: GatewayClient.Presence?, next: GatewayClient.Presence) {
+        if (jid.endsWith("@g.us") || jid == "status@broadcast" || jid == AyxSync.AYX_ADMIN_SENDER) return
+        val now = System.currentTimeMillis()
+        val name = ContactStore.nameFor(jid)?.takeIf { it.isNotBlank() }
+            ?: jid.substringBefore("@").takeIf { it.isNotBlank() } ?: "Contact"
+        val isTypingNow = next.state == "composing" || next.state == "recording"
+        val wasTyping = prev?.state == "composing" || prev?.state == "recording"
+        if (isTypingNow && !wasTyping && AyxEventToastPrefs.typingEnabled.value &&
+            AyxEventToastPrefs.matches(AyxEventToastPrefs.typingAll.value, AyxEventToastPrefs.typingJids.value, jid)
+        ) {
+            if (now - (toastTypingAt[jid] ?: 0L) >= 20_000L) {
+                toastTypingAt[jid] = now
+                AyxToast.show(ctx, Lang.f("%s is %s…", name, if (next.state == "recording") "recording" else "typing"), Toast.LENGTH_SHORT)
+            }
+        }
+        if (next.online && prev?.online != true && AyxEventToastPrefs.onlineEnabled.value &&
+            AyxEventToastPrefs.matches(AyxEventToastPrefs.onlineAll.value, AyxEventToastPrefs.onlineJids.value, jid)
+        ) {
+            if (now - (toastOnlineAt[jid] ?: 0L) >= 45_000L) {
+                toastOnlineAt[jid] = now
+                AyxToast.show(ctx, Lang.f("%s is online", name), Toast.LENGTH_SHORT)
+            }
+        }
+    }
     LaunchedEffect(openChat) {
         chatPresence = null
         val c = openChat
         if (c != null && !c.endsWith("@g.us") && c != "status@broadcast" && c != AyxSync.AYX_ADMIN_SENDER) {
             delay(420L)   // let the open slide land before the first presence round-trip
-            while (openChat == c) { chatPresence = GatewayClient.getPresence(c); delay(2000) }
+            while (openChat == c) {
+                val prev = chatPresence
+                val next = GatewayClient.getPresence(c)
+                chatPresence = next
+                if (prev != null) maybeFirePresenceToast(c, prev, next)
+                delay(2000)
+            }
         }
     }
     // v278: chat-list presence rotation — runs only while the list is
@@ -2833,7 +2934,12 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 if (openChat != null) break
                 while ((homePagerScrolling || ayxBootQuiet()) && openChat == null) delay(120L)
                 if (openChat != null) break
-                runCatching { listPresence[jid] = GatewayClient.getPresence(jid) }
+                runCatching {
+                    val prev = listPresence[jid]
+                    val next = GatewayClient.getPresence(jid)
+                    listPresence[jid] = next
+                    if (prev != null) maybeFirePresenceToast(jid, prev, next)
+                }
                 delay(1500)
             }
             delay(5000)
@@ -3173,6 +3279,21 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             byId.values.sortedByDescending { it.ts }.take(2000)
                         } else freshMsgs
                         if (mergedMsgs != messages) {
+                            if (!toastMsgSeeded) {
+                                toastMsgSeeded = true
+                                for (m in mergedMsgs) if (m.deleted && m.id != null) toastSeenDeletedIds.add(m.id)
+                            } else if (AyxEventToastPrefs.deleteEnabled.value) {
+                                val newlyDel = mergedMsgs.firstOrNull { m ->
+                                    m.deleted && !m.fromMe && m.id != null && toastSeenDeletedIds.add(m.id) &&
+                                        AyxEventToastPrefs.matches(AyxEventToastPrefs.deleteAll.value, AyxEventToastPrefs.deleteJids.value, m.chat)
+                                }
+                                if (newlyDel != null) {
+                                    val sender = ContactStore.nameFor(newlyDel.sender ?: newlyDel.chat)?.takeIf { it.isNotBlank() }
+                                        ?: newlyDel.name.takeIf { it.isNotBlank() }
+                                        ?: newlyDel.chat.substringBefore("@")
+                                    AyxToast.show(ctx, Lang.f("%s deleted a message", sender), Toast.LENGTH_SHORT)
+                                }
+                            }
                             messages = mergedMsgs
                             ChatCache.seedMemoryFromGlobal(AccountStore.activeId(), mergedMsgs)
                         }
@@ -3188,6 +3309,21 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             if (freshStatuses.isNotEmpty()) StatusData.merge(freshStatuses) else StatusData.load()
                         }
                         if (mergedStatuses != statuses) {
+                            if (!toastStatusSeeded) {
+                                toastStatusSeeded = true
+                                for (st in mergedStatuses) st.id?.let { toastSeenStatusIds.add(it) }
+                            } else if (AyxEventToastPrefs.statusEnabled.value) {
+                                val newestSt = mergedStatuses.firstOrNull { st ->
+                                    !st.mine && !st.deleted && st.id != null && toastSeenStatusIds.add(st.id) &&
+                                        AyxEventToastPrefs.matches(AyxEventToastPrefs.statusAll.value, AyxEventToastPrefs.statusJids.value, st.sender)
+                                }
+                                if (newestSt != null) {
+                                    val nm = ContactStore.nameFor(newestSt.sender)?.takeIf { it.isNotBlank() }
+                                        ?: newestSt.name.takeIf { it.isNotBlank() }
+                                        ?: newestSt.sender.substringBefore("@")
+                                    AyxToast.show(ctx, Lang.f("%s posted a new status", nm), Toast.LENGTH_SHORT)
+                                }
+                            }
                             statuses = mergedStatuses
                             // Boot-quiet: status media downloads wait; the
                             // Status page load prefetches when opened.
@@ -4191,51 +4327,74 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         label = "homeChromeCompact",
     )
 
+    var statusFabMenuOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(chatsPage, screen, openChat) {
+        if (chatsPage != statusPageIdx || screen != "chats" || openChat != null) statusFabMenuOpen = false
+    }
     val fabBackdrop = if (!introVisible && isSessionActive && screen == "chats") homeBackdrop else null
     Scaffold(
         floatingActionButton = {
             AnimatedVisibility(
-                visible = isSessionActive && screen == "chats" && !settingsApproaching,
-                enter = fadeIn(tween(280, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))),
-                exit = fadeOut(tween(280, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))),
+                visible = isSessionActive && screen == "chats" && !settingsApproaching && !AyxUiPrefs.embedActionInNavBar(),
+                enter = fadeIn(tween(240, easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f))),
+                exit = fadeOut(tween(180, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f))),
             ) {
                 CompositionLocalProvider(LocalAyxChromeBackdrop provides fabBackdrop) {
+                val isStatusPg = chatsPage == statusPageIdx
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(bottom = 90.dp).graphicsLayer {
+                    modifier = Modifier.padding(bottom = if (AyxUiPrefs.showNavBar.value) 90.dp else 18.dp).graphicsLayer {
                         val p = scrollCompactState.value
-                        val fabScale = 1f - p * 0.06f
+                        val fabScale = 1f - p * 0.14f
                         scaleX = fabScale
                         scaleY = fabScale
-                        translationY = p * 3f
+                        // Smoothly tuck downward beside/toward the nav bar on scroll down.
+                        translationY = p * 34.dp.toPx()
                     }.then(if (openChat != null) Modifier.clearAndSetSemantics {} else Modifier),
                 ) {
+                    // Status tab: single icon toggle expands into 2 separate icon-only buttons (Text + Camera).
                     AnimatedVisibility(
-                        visible = chatsPage == statusPageIdx,
-                        enter = fadeIn(tween(180)) + scaleIn(tween(200), initialScale = 0.72f) + slideInVertically(tween(200)) { it / 2 },
-                        exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.72f) + slideOutVertically(tween(140)) { it / 2 },
+                        visible = isStatusPg && statusFabMenuOpen,
+                        enter = fadeIn(tween(160)) + scaleIn(tween(200), initialScale = 0.65f) + slideInVertically(tween(200)) { it / 2 },
+                        exit = fadeOut(tween(110)) + scaleOut(tween(120), targetScale = 0.65f) + slideOutVertically(tween(120)) { it / 2 },
                     ) {
-                        AyxDockFab(
-                            onClick = { ensureContacts(); textStatusDlg = true },
-                            contentDescription = Lang.t("Text status"),
-                            size = 46.dp,
-                            pressedScale = 0.90f,
-                        ) { AyxIcon(Icons.Filled.Edit, "text status", modifier = Modifier.size(20.dp)) }
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            AyxDockFab(
+                                onClick = { statusFabMenuOpen = false; ensureContacts(); textStatusDlg = true },
+                                contentDescription = Lang.t("Text status"),
+                                size = 46.dp,
+                                pressedScale = 0.90f,
+                            ) { AyxIcon(Icons.Filled.Edit, "text status", modifier = Modifier.size(20.dp)) }
+                            AyxDockFab(
+                                onClick = { statusFabMenuOpen = false; ensureContacts(); statusPickerOpen = true },
+                                contentDescription = Lang.t("Camera status"),
+                                size = 46.dp,
+                                accentTint = true,
+                                pressedScale = 0.90f,
+                            ) { AyxIcon(Icons.Filled.CameraAlt, "camera status", modifier = Modifier.size(20.dp)) }
+                        }
                     }
                     AyxDockFab(
                         onClick = {
-                            ensureContacts()
-                            if (chatsPage == statusPageIdx) statusPickerOpen = true
-                            else screen = "newchat"
+                            if (isStatusPg) {
+                                statusFabMenuOpen = !statusFabMenuOpen
+                            } else {
+                                ensureContacts()
+                                screen = "newchat"
+                            }
                         },
-                        contentDescription = if (chatsPage == statusPageIdx) Lang.t("Add status") else Lang.t("New chat"),
-                        accentTint = chatsPage == statusPageIdx,
+                        contentDescription = if (isStatusPg) Lang.t("Status options") else Lang.t("New chat"),
+                        accentTint = isStatusPg,
                     ) {
                         AyxIcon(
-                            Icons.Filled.Add,
-                            if (chatsPage == statusPageIdx) "add status" else "new chat",
-                            modifier = Modifier.size(27.dp),
+                            when {
+                                isStatusPg && statusFabMenuOpen -> Icons.Filled.Close
+                                isStatusPg -> Icons.Filled.CameraAlt
+                                else -> Icons.Filled.Add
+                            },
+                            if (isStatusPg) "status actions" else "new chat",
+                            modifier = Modifier.size(25.dp),
                         )
                     }
                 }
@@ -4440,6 +4599,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 ) {
                 AyxFloatingHeader(
                     homeChrome = true,
+                    screenKind = when (screen) {
+                        "newchat" -> "newchat"
+                        "settings" -> "settings"
+                        else -> "home"
+                    },
                     leading = {
                         // Fixed 44dp slot: avatar and back icon crossfade
                         // + scale on the SAME progress. No layout jump, no
@@ -4716,7 +4880,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     AyxGlassCircle(homeChrome = true, enabled = !settingsDominant, onClick = {
                                         newChatSearchMode = false; newChatSearchQuery = ""
                                     }) { AyxIcon(Icons.Filled.Close, "close") }
-                                } else {
+                                } else if (AyxUiPrefs.showHeaderSearch.value) {
                                     AyxGlassCircle(homeChrome = true, enabled = !settingsDominant, onClick = {
                                         newChatSearchMode = true
                                     }) { AyxIcon(Icons.Filled.Search, "search") }
@@ -4738,13 +4902,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                         }) { AyxIcon(Icons.Filled.Close, "close") }
                                     } else if (AyxNaviSettings.naviStyle.value == "new") {
                                         // In New Navi style, Settings moves into the bottom Navi bar and Search covers its right-end slot cleanly.
-                                        AyxGlassCircle(homeChrome = true, enabled = trailingEnabled, onClick = {
-                                            if (!settingsDominant) searchMode = true
-                                        }) { AyxIcon(Icons.Filled.Search, "search") }
+                                        if (AyxUiPrefs.showHeaderSearch.value) {
+                                            AyxGlassCircle(homeChrome = true, enabled = trailingEnabled, onClick = {
+                                                if (!settingsDominant) searchMode = true
+                                            }) { AyxIcon(Icons.Filled.Search, "search") }
+                                        }
                                     } else {
-                                        AyxGlassCircle(homeChrome = true, enabled = trailingEnabled, onClick = {
-                                            if (!settingsDominant) searchMode = true
-                                        }) { AyxIcon(Icons.Filled.Search, "search") }
+                                        if (AyxUiPrefs.showHeaderSearch.value) {
+                                            AyxGlassCircle(homeChrome = true, enabled = trailingEnabled, onClick = {
+                                                if (!settingsDominant) searchMode = true
+                                            }) { AyxIcon(Icons.Filled.Search, "search") }
+                                        }
                                         AyxGlassCircle(homeChrome = true, enabled = trailingEnabled, onClick = {
                                             if (!settingsDominant) { settingsPage = "home"; screen = "settings" }
                                         }) { AyxIcon(Icons.Filled.Settings, "settings") }
@@ -5453,14 +5621,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             // covers it frame by frame on open and reveals it frame by
             // frame on Back, visible every frame until covered.
             val showFloatingNavi = isSessionActive && screen == "chats" &&
-                !settingsApproaching
+                !settingsApproaching && AyxUiPrefs.showNavBar.value
             // Ghost fix: sirf fade, pager slide (280ms) ke barabar —
             // alag slide exit Settings/Status dono ke upar nav ghost
             // dikhata tha (user video).
             AnimatedVisibility(
                 visible = showFloatingNavi,
-                enter = fadeIn(tween(280, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))),
-                exit = fadeOut(tween(280, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))),
+                enter = fadeIn(tween(240, easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f))),
+                exit = fadeOut(tween(180, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f))),
                 modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp)
                     // Composed under the chat overlay: keep it out of
                     // the accessibility tree while a chat covers it.
@@ -5479,6 +5647,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         onStatusLongPress = { ytLoginOpen = true },
                         compactProgress = { if (screen == "chats" && !settingsApproaching) scrollCompactState.value else 0f },
                         pagerPositionState = homePagerPosition,
+                        onNewChatClick = { ensureContacts(); screen = "newchat" },
+                        onStatusTextClick = { statusFabMenuOpen = false; ensureContacts(); textStatusDlg = true },
+                        onStatusCameraClick = { statusFabMenuOpen = false; ensureContacts(); statusPickerOpen = true },
+                        statusMenuExpanded = statusFabMenuOpen,
+                        onToggleStatusMenu = { statusFabMenuOpen = !statusFabMenuOpen },
                     )
                     // Search icon header par hi hai (user order
                     // 2026-12-21): side wala gol button hata diya,
@@ -8288,7 +8461,54 @@ private fun ChatGlassHeader(
                     IconButton(onClick = onDeleteSel) { AyxIcon(Icons.Filled.Delete, "Delete", tint = AYX_RED) }
                 }
             } else {
-                if (AyxHeaderSettings.floating.value) {
+                if (AyxUiPrefs.roundActiveFor("chat")) {
+                    // Image 1 style: clean solid rounded header bar (no glass glow).
+                    val hdrCorner = AyxUiPrefs.cornerDp.intValue.dp
+                    val hdrShape = RoundedCornerShape(hdrCorner)
+                    val hdrBg = if (dark) Color(0xFF0E1014) else MaterialTheme.colorScheme.surfaceContainerHigh
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp)
+                            .clip(hdrShape)
+                            .background(hdrBg)
+                            .border(BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)), hdrShape)
+                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        IconButton(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = onBar) }
+                        Box(Modifier.clip(CircleShape).clickable { onAvatarClick() }) { Avatar(jid, name, dpCache, 38.dp, CircleShape) }
+                        Spacer(Modifier.width(10.dp))
+                        Column(Modifier.weight(1f).clickable { onInfo() }) {
+                            val pres = presence?.let { pr -> when (pr.state) { "composing" -> "typing..."; "recording" -> "recording..."; else -> if (pr.online) "online" else if (pr.lastSeen > 0) "last seen " + fmt(pr.lastSeen * 1000) else "" } } ?: ""
+                            val presColor = if (presence?.state == "composing" || presence?.state == "recording" || presence?.online == true) AYX_GREEN else onBar.copy(alpha = 0.70f)
+                            Text(name, maxLines = 1, fontWeight = FontWeight.Bold, color = onBar,
+                                style = MaterialTheme.typography.titleMedium, modifier = Modifier.basicMarquee())
+                            if (AyxUiPrefs.showHeaderSubtitle.value && pres.isNotEmpty()) {
+                                Text(pres, style = MaterialTheme.typography.labelSmall, color = presColor, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        Box {
+                            IconButton(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
+                            DropdownMenu(
+                                expanded = menu,
+                                onDismissRequest = { menu = false },
+                                shape = RoundedCornerShape(22.dp),
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+                                tonalElevation = 0.dp,
+                                shadowElevation = 0.dp,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
+                            ) {
+                                DropdownMenuItem(text = { Text(Lang.t("Info")) }, leadingIcon = { AyxIcon(Icons.Filled.Info, null, tint = IOS_BLUE) }, onClick = { menu = false; onInfo() })
+                                DropdownMenuItem(text = { Text(Lang.t("Search")) }, leadingIcon = { AyxIcon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.onSurface) }, onClick = { menu = false; onSearch() })
+                                DropdownMenuItem(text = { Text(Lang.t("Set name")) }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null, tint = MaterialTheme.colorScheme.onSurface) }, onClick = { menu = false; onEdit() })
+                                DropdownMenuItem(text = { Text(Lang.t("Change wallpaper")) }, leadingIcon = { AyxIcon(Icons.Filled.Wallpaper, null, tint = CAT_WALLPAPER) }, onClick = { menu = false; onWallpaper() })
+                                if (!isBlocked) DropdownMenuItem(text = { Text(Lang.t("Block contact"), color = AYX_RED) }, leadingIcon = { AyxIcon(Icons.Filled.Block, null, tint = AYX_RED) }, onClick = { menu = false; onBlock() })
+                                else DropdownMenuItem(text = { Text(Lang.t("Unblock contact"), color = AYX_GREEN) }, leadingIcon = { AyxIcon(Icons.Filled.CheckCircle, null, tint = AYX_GREEN) }, onClick = { menu = false; onUnblock() })
+                            }
+                        }
+                    }
+                } else if (AyxHeaderSettings.floating.value) {
                     // v310: floating glass chat header — back | avatar+name pill | menu.
                     AyxGlassCircle(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = onBar) }
                     Spacer(Modifier.width(8.dp))
@@ -10140,10 +10360,10 @@ private fun AlbumBubble(
 private fun settingsTitle(page: String): String = when (page) {
     "protection" -> "Application protection"; "general" -> "General"; "autoreply" -> "Auto-reply"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
     "apiconfig" -> "API configuration"; "imageai" -> "Image AI"; "aimemory" -> "AI Memory"; "voice" -> "AI Voice"; "font" -> "App font"; "emoji" -> "Emoji"
-    "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "language" -> "Language"; "styleblur" -> "Style Blur"; "bluranim" -> "Blur & Animation"; "animstyle" -> "Animation Style"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
+    "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "ui" -> "UI"; "language" -> "Language"; "styleblur" -> "Style Blur"; "bluranim" -> "Blur & Animation"; "animstyle" -> "Animation Style"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
 }
 // parent page for nested back (Wallpaper & Glass Bubbles under Chat Settings; Image AI / AI Memory / Voice under AI Assistant; Font / Emoji / Text Animation / Message Motion / Icon Style / Blur & Animation under Appearance)
-private fun settingsParent(page: String): String = when (page) { "protection" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; "animstyle" -> "bluranim"; "styleblur" -> "appearance"; "lookfeel" -> "appearance"; else -> "home" }
+private fun settingsParent(page: String): String = when (page) { "protection" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; "animstyle" -> "bluranim"; "styleblur" -> "appearance"; "lookfeel" -> "appearance"; "ui" -> "appearance"; else -> "home" }
 
 @Composable
 private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient.Settings, page: String, onPage: (String) -> Unit, wallpaperVersion: Int, topInset: Dp = 0.dp,
@@ -10173,7 +10393,8 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
             "chat" -> SettingsSubPage(topInset) { ChatSettings(onOpenWallpaper = { onPage("wallpaper") }, onOpenGlassBubbles = { onPage("glassbubbles") }, onOpenAppearance = { onPage("appearance") }) }
             "wallpaper" -> SettingsSubPage(topInset) { WallpaperSettings(ctx, wallpaperVersion, onPickWallpaper, onRemoveWallpaper) }
             "glassbubbles" -> SettingsSubPage(topInset) { GlassBubblesSettingsPage() }
-            "appearance" -> SettingsSubPage(topInset) { AppearanceSettings(onOpenTextAnim = { onPage("textanim") }, onOpenMsgMotion = { onPage("msgmotion") }, onOpenIconStyle = { onPage("iconstyle") }, onOpenBlurAnim = { onPage("bluranim") }, onOpenStyleBlur = { onPage("styleblur") }, onOpenFont = { onPage("font") }, onOpenEmoji = { onPage("emoji") }, onOpenLookFeel = { onPage("lookfeel") }) }
+            "appearance" -> SettingsSubPage(topInset) { AppearanceSettings(onOpenTextAnim = { onPage("textanim") }, onOpenMsgMotion = { onPage("msgmotion") }, onOpenIconStyle = { onPage("iconstyle") }, onOpenBlurAnim = { onPage("bluranim") }, onOpenStyleBlur = { onPage("styleblur") }, onOpenFont = { onPage("font") }, onOpenEmoji = { onPage("emoji") }, onOpenLookFeel = { onPage("lookfeel") }, onOpenUi = { onPage("ui") }) }
+            "ui" -> SettingsSubPage(topInset) { AyxUiSettingsScreen() }
             "language" -> SettingsSubPage(topInset) { LanguageSettingsPage() }
             "styleblur" -> SettingsSubPage(topInset) { StyleBlurSettingsPage() }
             "lookfeel" -> SettingsSubPage(topInset) { LookFeelScreen(onOpenFont = { onPage("font") }) }
@@ -11969,18 +12190,12 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         ActionRow(Icons.Filled.Lock, CAT_GENERAL, Lang.t("Application protection"), Lang.t("App passcode, fingerprint and face unlock"), openProtection)
     }
     SettingsGroup(Lang.t("Online & Privacy")) {
-        SettingRow(Icons.Filled.Bolt, CAT_GENERAL, Lang.t("Always online"), Lang.t("Keep showing online"), settings.alwaysOnline || draftAlwaysOnline) {
-            if (it) draftAlwaysOnline = true
-            else if (draftAlwaysOnline && !settings.alwaysOnline) draftAlwaysOnline = false
-            else onToggle(JSONObject().put("alwaysOnline", false))
+        SettingRow(Icons.Filled.Bolt, CAT_GENERAL, Lang.t("Always online"), Lang.t("Keep showing online"), settings.alwaysOnline) {
+            onToggle(JSONObject().put("alwaysOnline", it))
         }
-        // Always online audience (separate, Freeze/Single-tick jaisa):
-        // kisko online show karna hai, kisko nahi. Everyone = purana
-        // behaviour; selected = online sirf unhi ko dikhega.
         var showAlwaysOnlineFor by remember { mutableStateOf(false) }
-        if (settings.alwaysOnline || draftAlwaysOnline)
+        if (settings.alwaysOnline)
         ActionRow(Icons.Filled.Bolt, CAT_GENERAL, if (settings.alwaysOnlineAll) Lang.t("Always online for everyone") else Lang.f("Always online for %s selected", settings.alwaysOnlineJids.size), null) { showAlwaysOnlineFor = true }
-        if (draftAlwaysOnline && !settings.alwaysOnline) PendingSettingSaveButton { saveGateFeature = "always_online"; saveGateRequest++ }
         if (showAlwaysOnlineFor) AudiencePickerDialog(
             title = Lang.t("Always online for"),
             settingName = Lang.t("Always online"),
@@ -12004,13 +12219,12 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             },
         )
         var showFreezeGuide by remember { mutableStateOf(false) }
-        SettingRow(Icons.Filled.CloudOff, Color(0xFFFF7EB6), Lang.t("Freeze last seen"), Lang.t("Your last seen stays frozen and you never show online — everyone's last seen still shows to you"), settings.stayOffline || draftFreeze) {
-            if (it) { draftFreeze = true; showFreezeGuide = true }
-            else if (draftFreeze && !settings.stayOffline) draftFreeze = false
-            else onToggle(JSONObject().put("stayOffline", false))
+        SettingRow(Icons.Filled.CloudOff, Color(0xFFFF7EB6), Lang.t("Freeze last seen"), Lang.t("Your last seen stays frozen and you never show online — everyone's last seen still shows to you"), settings.stayOffline) {
+            if (it) showFreezeGuide = true
+            onToggle(JSONObject().put("stayOffline", it))
         }
         if (showFreezeGuide) FreezeLastSeenGuideDialog { showFreezeGuide = false }
-        if (settings.stayOffline || draftFreeze) {
+        if (settings.stayOffline) {
             var showFreezeFor by remember { mutableStateOf(false) }
             ActionRow(Icons.Filled.CloudOff, Color(0xFFFF7EB6), if (settings.freezeAll) Lang.t("Freeze for everyone") else Lang.f("Freeze for %s selected", settings.freezeJids.size), null) { showFreezeFor = true }
             if (showFreezeFor) AudiencePickerDialog(
@@ -12036,13 +12250,10 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
                 },
             )
         }
-        if (draftFreeze && !settings.stayOffline) PendingSettingSaveButton { saveGateFeature = "freeze"; saveGateRequest++ }
-        SettingRow(Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), Lang.t("Hide status view"), Lang.t("Don't show senders you saw their status"), settings.hideStatusRead || draftHideStatus) {
-            if (it) draftHideStatus = true
-            else if (draftHideStatus && !settings.hideStatusRead) draftHideStatus = false
-            else onToggle(JSONObject().put("hideStatusRead", false))
+        SettingRow(Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), Lang.t("Hide status view"), Lang.t("Don't show senders you saw their status"), settings.hideStatusRead) {
+            onToggle(JSONObject().put("hideStatusRead", it))
         }
-        if (settings.hideStatusRead || draftHideStatus) {
+        if (settings.hideStatusRead) {
             var showHideStatusFor by remember { mutableStateOf(false) }
             ActionRow(Icons.Filled.RemoveRedEye, Color(0xFF82AAFF), if (settings.hideStatusAll) Lang.t("Hide status for everyone") else Lang.f("Hide status for %s selected", settings.hideStatusJids.size), null) { showHideStatusFor = true }
             if (showHideStatusFor) AudiencePickerDialog(
@@ -12068,24 +12279,12 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
                 },
             )
         }
-        if (draftHideStatus && !settings.hideStatusRead) PendingSettingSaveButton { saveGateFeature = "hide_status"; saveGateRequest++ }
-        // Single tick mode: gateway stops every delivered/read receipt (even
-        // after opening/replying); my own outgoing ticks stay normal.
         LaunchedEffect(settings.oneTickMode) { ChatStyle.setOneTickMode(settings.oneTickMode) }
-        // Guide sirf tab, jab Single tick yahi Settings se ON karke
-        // picker me aaye — picker khulne ke 2s baad. Har picker open
-        // par nahi, aur ON tap par turant bhi nahi (owner 2026-12-17).
-        // Pending flag process-level hai (OneTickGuidePending) — purana
-        // remember flag Settings recompose/dispose par kho jata tha aur
-        // dialog kabhi show hi nahi hota tha.
-        SettingRow(Icons.Filled.Done, Color(0xFF4DD0C4), Lang.t("Single tick mode"), Lang.t("Everyone sees only one tick — no delivered or read ticks, even after you reply. You stay online as normal"), settings.oneTickMode || draftOneTick) {
-            // Draft only on ON: ChatStyle/gateway change after Save +
-            // verification (LaunchedEffect on settings.oneTickMode).
-            if (it) { draftOneTick = true; OneTickGuidePending.pending = true }
-            else if (draftOneTick && !settings.oneTickMode) { draftOneTick = false; OneTickGuidePending.pending = false }
-            else { OneTickGuidePending.pending = false; onToggle(JSONObject().put("oneTickMode", false)) }
+        SettingRow(Icons.Filled.Done, Color(0xFF4DD0C4), Lang.t("Single tick mode"), Lang.t("Everyone sees only one tick — no delivered or read ticks, even after you reply. You stay online as normal"), settings.oneTickMode) {
+            OneTickGuidePending.pending = it
+            onToggle(JSONObject().put("oneTickMode", it))
         }
-        if (settings.oneTickMode || draftOneTick) {
+        if (settings.oneTickMode) {
             var showOneTickFor by remember { mutableStateOf(false) }
             ActionRow(Icons.Filled.Done, Color(0xFF4DD0C4), if (settings.oneTickAll) Lang.t("Single tick for everyone") else Lang.f("Single tick for %s selected", settings.oneTickJids.size), null) { showOneTickFor = true }
             if (showOneTickFor) AudiencePickerDialog(
@@ -12116,7 +12315,123 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
                 },
             )
         }
-        if (draftOneTick && !settings.oneTickMode) PendingSettingSaveButton { saveGateFeature = "single_tick"; saveGateRequest++ }
+        // --- Event Toasts (directly below Single tick mode, separate contact picker + backend ad gate on Save) ---
+        UiDivider()
+        val tTypingOn by AyxEventToastPrefs.typingEnabled
+        val tTypingAll by AyxEventToastPrefs.typingAll
+        val tTypingJids by AyxEventToastPrefs.typingJids
+        var showTypingFor by remember { mutableStateOf(false) }
+        SettingRow(Icons.Filled.Edit, Color(0xFF82AAFF), Lang.t("Typing toast"), Lang.t("Show a toast when someone starts typing or recording"), tTypingOn) {
+            AyxEventToastPrefs.setTyping(it)
+        }
+        if (tTypingOn) {
+            ActionRow(Icons.Filled.Edit, Color(0xFF82AAFF), if (tTypingAll) Lang.t("Typing toast for everyone") else Lang.f("Typing toast for %s selected", tTypingJids.size), null) { showTypingFor = true }
+            if (showTypingFor) AudiencePickerDialog(
+                title = Lang.t("Typing toast for"),
+                settingName = Lang.t("Typing toast"),
+                accentColor = AYX_RED,
+                allLabel = Lang.t("Everyone"),
+                guideKey = "toast_typing",
+                feature = "toast_typing",
+                guideIcon = Icons.Filled.Edit,
+                guideColor = Color(0xFF82AAFF),
+                guideLines = listOf(
+                    Lang.t("Select contacts whose typing or recording alerts you want as a toast."),
+                    Lang.t("Leave empty for Everyone. Tap Save to verify and apply separate contacts."),
+                ),
+                initialAll = tTypingAll,
+                initialJids = tTypingJids,
+                onDismiss = { showTypingFor = false },
+                onSave = { all, jids -> showTypingFor = false; AyxEventToastPrefs.setTyping(true, all, jids) },
+            )
+        }
+
+        val tStatusOn by AyxEventToastPrefs.statusEnabled
+        val tStatusAll by AyxEventToastPrefs.statusAll
+        val tStatusJids by AyxEventToastPrefs.statusJids
+        var showStatusToastFor by remember { mutableStateOf(false) }
+        SettingRow(Icons.Filled.DonutLarge, Color(0xFF25D366), Lang.t("Status upload toast"), Lang.t("Show a toast when a contact posts a new status"), tStatusOn) {
+            AyxEventToastPrefs.setStatus(it)
+        }
+        if (tStatusOn) {
+            ActionRow(Icons.Filled.DonutLarge, Color(0xFF25D366), if (tStatusAll) Lang.t("Status toast for everyone") else Lang.f("Status toast for %s selected", tStatusJids.size), null) { showStatusToastFor = true }
+            if (showStatusToastFor) AudiencePickerDialog(
+                title = Lang.t("Status toast for"),
+                settingName = Lang.t("Status upload toast"),
+                accentColor = AYX_RED,
+                allLabel = Lang.t("Everyone"),
+                guideKey = "toast_status",
+                feature = "toast_status",
+                guideIcon = Icons.Filled.DonutLarge,
+                guideColor = Color(0xFF25D366),
+                guideLines = listOf(
+                    Lang.t("Select contacts whose new status uploads show a toast alert."),
+                    Lang.t("Leave empty for Everyone. Tap Save to verify and apply separate contacts."),
+                ),
+                initialAll = tStatusAll,
+                initialJids = tStatusJids,
+                onDismiss = { showStatusToastFor = false },
+                onSave = { all, jids -> showStatusToastFor = false; AyxEventToastPrefs.setStatus(true, all, jids) },
+            )
+        }
+
+        val tOnlineOn by AyxEventToastPrefs.onlineEnabled
+        val tOnlineAll by AyxEventToastPrefs.onlineAll
+        val tOnlineJids by AyxEventToastPrefs.onlineJids
+        var showOnlineToastFor by remember { mutableStateOf(false) }
+        SettingRow(Icons.Filled.Bolt, Color(0xFFFFB26B), Lang.t("Online toast"), Lang.t("Show a toast when a contact comes online"), tOnlineOn) {
+            AyxEventToastPrefs.setOnline(it)
+        }
+        if (tOnlineOn) {
+            ActionRow(Icons.Filled.Bolt, Color(0xFFFFB26B), if (tOnlineAll) Lang.t("Online toast for everyone") else Lang.f("Online toast for %s selected", tOnlineJids.size), null) { showOnlineToastFor = true }
+            if (showOnlineToastFor) AudiencePickerDialog(
+                title = Lang.t("Online toast for"),
+                settingName = Lang.t("Online toast"),
+                accentColor = AYX_RED,
+                allLabel = Lang.t("Everyone"),
+                guideKey = "toast_online",
+                feature = "toast_online",
+                guideIcon = Icons.Filled.Bolt,
+                guideColor = Color(0xFFFFB26B),
+                guideLines = listOf(
+                    Lang.t("Select contacts whose online status shows a toast alert."),
+                    Lang.t("Leave empty for Everyone. Tap Save to verify and apply separate contacts."),
+                ),
+                initialAll = tOnlineAll,
+                initialJids = tOnlineJids,
+                onDismiss = { showOnlineToastFor = false },
+                onSave = { all, jids -> showOnlineToastFor = false; AyxEventToastPrefs.setOnline(true, all, jids) },
+            )
+        }
+
+        val tDeleteOn by AyxEventToastPrefs.deleteEnabled
+        val tDeleteAll by AyxEventToastPrefs.deleteAll
+        val tDeleteJids by AyxEventToastPrefs.deleteJids
+        var showDeleteToastFor by remember { mutableStateOf(false) }
+        SettingRow(Icons.Filled.Delete, Color(0xFFFF5A5A), Lang.t("Deleted message toast"), Lang.t("Show a toast when someone deletes a message"), tDeleteOn) {
+            AyxEventToastPrefs.setDelete(it)
+        }
+        if (tDeleteOn) {
+            ActionRow(Icons.Filled.Delete, Color(0xFFFF5A5A), if (tDeleteAll) Lang.t("Delete toast for everyone") else Lang.f("Delete toast for %s selected", tDeleteJids.size), null) { showDeleteToastFor = true }
+            if (showDeleteToastFor) AudiencePickerDialog(
+                title = Lang.t("Delete toast for"),
+                settingName = Lang.t("Deleted message toast"),
+                accentColor = AYX_RED,
+                allLabel = Lang.t("Everyone"),
+                guideKey = "toast_delete",
+                feature = "toast_delete",
+                guideIcon = Icons.Filled.Delete,
+                guideColor = Color(0xFFFF5A5A),
+                guideLines = listOf(
+                    Lang.t("Select contacts whose deleted messages show a toast alert."),
+                    Lang.t("Leave empty for Everyone. Tap Save to verify and apply separate contacts."),
+                ),
+                initialAll = tDeleteAll,
+                initialJids = tDeleteJids,
+                onDismiss = { showDeleteToastFor = false },
+                onSave = { all, jids -> showDeleteToastFor = false; AyxEventToastPrefs.setDelete(true, all, jids) },
+            )
+        }
         // Settings Save button gate: ads website khulti hai sirf yaha
         // (Save tap) ya picker Save par — toggle/select par kabhi nahi.
         if (saveGateFeature.isNotEmpty()) AudienceAdGateHost(
@@ -14002,8 +14317,18 @@ private fun VoiceNoteStyleGrid() {
 }
 
 @Composable
-private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -> Unit, onOpenIconStyle: () -> Unit, onOpenBlurAnim: () -> Unit, onOpenStyleBlur: () -> Unit, onOpenFont: () -> Unit, onOpenEmoji: () -> Unit, onOpenLookFeel: () -> Unit) {
+private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -> Unit, onOpenIconStyle: () -> Unit, onOpenBlurAnim: () -> Unit, onOpenStyleBlur: () -> Unit, onOpenFont: () -> Unit, onOpenEmoji: () -> Unit, onOpenLookFeel: () -> Unit, onOpenUi: () -> Unit = {}) {
     val ctx = LocalContext.current
+    SettingsGroup(Lang.t("UI")) {
+        UiNavRow(
+            icon = Icons.Filled.Layers,
+            tint = Color(0xFF4DD0C4),
+            title = Lang.t("UI"),
+            desc = Lang.t("Round header & nav bar style, corner slider and visibility"),
+            value = if (AyxUiPrefs.roundUiEnabled.value) "Round ${AyxUiPrefs.cornerDp.intValue}dp" else AyxUiPrefs.navStyle.value.replaceFirstChar { it.uppercase() },
+            onClick = onOpenUi,
+        )
+    }
     // v271 (user): the old Accent Color page is gone — palettes on the
     // Look & feel page are the only accent now. Theme + palette live on
     // the Look & feel page (Orion-style cards); this row opens it.
@@ -15402,7 +15727,7 @@ private fun MessageMotionSettingsPage() {
 }
 
 @Composable
-private fun UiToggleRow(
+internal fun UiToggleRow(
     icon: ImageVector,
     tint: Color,
     title: String,
@@ -15477,7 +15802,7 @@ private fun UiNavRow(
 }
 
 @Composable
-private fun UiDivider() {
+internal fun UiDivider() {
     // v271 Orion: no hairlines between settings rows — rows are
     // separated by a 2dp gap of the section container behind them.
     Spacer(Modifier.height(2.dp))
@@ -16619,7 +16944,7 @@ private fun NewChatScreen(
     }
     Box(Modifier.fillMaxSize().padding(horizontal = 12.dp)) {
         when {
-            loading -> Box(Modifier.fillMaxSize().padding(top = topPadding), contentAlignment = Alignment.Center) {
+            loading && contacts.isEmpty() -> Box(Modifier.fillMaxSize().padding(top = topPadding), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     CircularProgressIndicator()
                     Spacer(Modifier.height(10.dp))
