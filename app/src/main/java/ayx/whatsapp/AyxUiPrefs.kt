@@ -47,7 +47,7 @@ object AyxUiPrefs {
     val xgramNavScroll = mutableStateOf("shrink")    // "shrink" | "collapse" | "hide"
     val xgramQuickSwitches = mutableStateOf(true)
     val showNavBar = mutableStateOf(true)
-    val roundBarAction = mutableStateOf(true)
+    val roundBarAction = mutableStateOf(false)
     val applyHome = mutableStateOf(true)
     val applyChat = mutableStateOf(true)
     val applySettings = mutableStateOf(true)
@@ -93,7 +93,7 @@ object AyxUiPrefs {
         xgramNavScroll.value = p.getString("xgramNavScroll", "shrink") ?: "shrink"
         xgramQuickSwitches.value = p.getBoolean("xgramQuickSwitches", true)
         showNavBar.value = p.getBoolean("showNavBar", true)
-        roundBarAction.value = p.getBoolean("roundBarAction", true)
+        roundBarAction.value = p.getBoolean("roundBarActionV2", false)
         applyHome.value = p.getBoolean("applyHome", true)
         applyChat.value = p.getBoolean("applyChat", true)
         applySettings.value = p.getBoolean("applySettings", true)
@@ -113,7 +113,7 @@ object AyxUiPrefs {
             ?.putString("xgramNavScroll", xgramNavScroll.value)
             ?.putBoolean("xgramQuickSwitches", xgramQuickSwitches.value)
             ?.putBoolean("showNavBar", showNavBar.value)
-            ?.putBoolean("roundBarAction", roundBarAction.value)
+            ?.putBoolean("roundBarActionV2", roundBarAction.value)
             ?.putBoolean("applyHome", applyHome.value)
             ?.putBoolean("applyChat", applyChat.value)
             ?.putBoolean("applySettings", applySettings.value)

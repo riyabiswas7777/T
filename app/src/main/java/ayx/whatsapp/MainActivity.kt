@@ -228,6 +228,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.RoundedCorner
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Tune
@@ -4110,17 +4111,37 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                         }
                                     } catch (e: Exception) { notify(Lang.t("send failed: ") + e.message) }
                                 }
-                            } else if (SarvamTts.isVvCommand(text)) {
-                                val speakText = SarvamTts.extractText(text)
+                            } else if (VoiceStudio.isVvCommand(text)) {
+                                val speakText = VoiceStudio.extractText(text)
                                 val ts = System.currentTimeMillis()
                                 vvLocal.add(GatewayClient.Msg(slotChat, "", true, text.trim(), ts))
                                 VvLocal.add(ctx, slotChat, text.trim(), ts)
                                 scope.launch {
+                                    VoiceStudio.init(ctx)
+                                    val model = VoiceStudio.selectedModel()
+                                    if (!VoiceStudio.isInstalled(ctx, model.id)) {
+                                        notify(Lang.t("Download ${model.name} in Settings → Voice Studio first"))
+                                        return@launch
+                                    }
                                     try {
-                                        notify(Lang.t("Voice bana raha hai..."))
-                                        GatewayClient.sendVoice(slotChat, speakText)
-                                        notify(Lang.t("Voice bheja gaya"))
-                                    } catch (e: Exception) { notify(Lang.t("VV error: ") + e.message) }
+                                        notify(Lang.t("Generating voice note on device…"))
+                                        val wav = VoiceStudio.synthesizeToWav(ctx, speakText, model.id).getOrThrow()
+                                        withContext(Dispatchers.IO) { ensureActiveGateway(ctx.applicationContext) }
+                                        val stream = withContext(Dispatchers.IO) { java.io.FileInputStream(wav) }
+                                        GatewayClient.sendMediaStream(
+                                            jid = slotChat,
+                                            input = stream,
+                                            type = "ptt",
+                                            filename = "voice_${System.currentTimeMillis()}.wav",
+                                            caption = "",
+                                            ptt = true,
+                                        )
+                                        runCatching { wav.delete() }
+                                        runCatching { messages = GatewayClient.getMessages() }
+                                        notify(Lang.t("Voice note sent"))
+                                    } catch (e: Exception) {
+                                        notify(Lang.t("Voice Studio error: ") + (e.message ?: "failed"))
+                                    }
                                 }
                             } else {
                                 val ts = System.currentTimeMillis()
@@ -4352,11 +4373,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 Column(
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(bottom = if (AyxUiPrefs.showNavBar.value) 74.dp else 18.dp).graphicsLayer {
+                    modifier = Modifier.padding(bottom = if (AyxUiPrefs.showNavBar.value) 72.dp else 18.dp).graphicsLayer {
                         val p = scrollCompactState.value
                         val navOn = AyxUiPrefs.showNavBar.value
                         // Smoothly dock down beside the floating nav bar while scrolling (XGram motion).
-                        translationY = if (navOn) p * 71.dp.toPx() else 0f
+                        translationY = if (navOn) p * 69.dp.toPx() else 0f
                     }.then(if (openChat != null) Modifier.clearAndSetSemantics {} else Modifier),
                 ) {
                     // Status tab: single button expands into 2 equal-sized icon-only buttons (Text + Camera).
@@ -5900,7 +5921,7 @@ private fun AyxDockFab(
     val showLabel = !label.isNullOrBlank() && expanded
     val hPad by animateDpAsState(
         targetValue = if (showLabel) 16.dp else 0.dp,
-        animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
         label = "fabHPad",
     )
     Box(
@@ -5912,7 +5933,7 @@ private fun AyxDockFab(
             .then(if (liquid) Modifier.ayxGlass(fabShape, headerGate = false) else Modifier.clip(fabShape).background(baseFill).border(1.dp, rimColor, fabShape))
             .then(if (liquid && accentTint) Modifier.background(AYX_GREEN.copy(alpha = 0.18f)) else Modifier)
             .clickable(interactionSource = src, indication = null, onClickLabel = contentDescription, onClick = onClick)
-            .padding(horizontal = hPad),
+            .padding(horizontal = hPad.coerceAtLeast(0.dp)),
         contentAlignment = Alignment.Center,
     ) {
         CompositionLocalProvider(LocalContentColor provides iconTint) {
@@ -10447,12 +10468,12 @@ private fun AlbumBubble(
 
 // sub-page title shown in the top app bar (single source of the back arrow)
 private fun settingsTitle(page: String): String = when (page) {
-    "protection" -> "Application protection"; "general" -> "General"; "autoreply" -> "Auto-reply"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
-    "apiconfig" -> "API configuration"; "imageai" -> "Image AI"; "aimemory" -> "AI Memory"; "voice" -> "AI Voice"; "font" -> "App font"; "emoji" -> "Emoji"
+    "protection" -> "Application protection"; "general" -> "General"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
+    "apiconfig" -> "API configuration"; "imageai" -> "Image AI"; "aimemory" -> "AI Memory"; "voice" -> "Voice Studio"; "font" -> "App font"; "emoji" -> "Emoji"
     "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "ui" -> "UI"; "language" -> "Language"; "styleblur" -> "Style Blur"; "bluranim" -> "Blur & Animation"; "animstyle" -> "Animation Style"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
 }
-// parent page for nested back (Wallpaper & Glass Bubbles under Chat Settings; Image AI / AI Memory / Voice under AI Assistant; Font / Emoji / Text Animation / Message Motion / Icon Style / Blur & Animation under Appearance)
-private fun settingsParent(page: String): String = when (page) { "protection" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; "animstyle" -> "bluranim"; "styleblur" -> "appearance"; "lookfeel" -> "appearance"; "ui" -> "appearance"; else -> "home" }
+// parent page for nested back (Wallpaper & Glass Bubbles under Chat Settings; Image AI / AI Memory under AI Assistant; Font / Emoji / Text Animation / Message Motion / Icon Style / Blur & Animation under Appearance; UI directly under Settings Home)
+private fun settingsParent(page: String): String = when (page) { "protection" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; "animstyle" -> "bluranim"; "styleblur" -> "appearance"; "lookfeel" -> "appearance"; else -> "home" }
 
 @Composable
 private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient.Settings, page: String, onPage: (String) -> Unit, wallpaperVersion: Int, topInset: Dp = 0.dp,
@@ -10472,17 +10493,16 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
             "protection" -> SettingsSubPage(topInset) { ProtectionSettings() }
             "font" -> SettingsSubPage(topInset) { FontSettings(ctx) }
             "emoji" -> SettingsSubPage(topInset) { EmojiSettings(ctx) }
-            "autoreply" -> SettingsSubPage(topInset) { AutoReplySection(settings, onToggle, onRules) }
             "broadcast" -> SettingsSubPage(topInset) { BroadcastScreen(ctx) }
             "apiconfig" -> SettingsSubPage(topInset) { AiApiSettings(settings, onApiSaved, onToggle) }
             "ai" -> SettingsSubPage(topInset) { AiSettings(settings, onToggle, messages, dpCache, onOpenApi = { onPage("apiconfig") }, onOpenImageAi = { onPage("imageai") }, onOpenMemory = { onPage("aimemory") }) }
             "imageai" -> SettingsSubPage(topInset) { ImageAiSettings(settings, onToggle, ctx) }
             "aimemory" -> AiMemoryScreen(topInset)   // has its OWN scroll — must NOT be wrapped in SettingsSubPage
-            "voice" -> VoicePickerScreen(settings, onToggle, ctx, topInset)
+            "voice" -> VoiceStudioScreen(ctx, topInset)
             "chat" -> SettingsSubPage(topInset) { ChatSettings(onOpenWallpaper = { onPage("wallpaper") }, onOpenGlassBubbles = { onPage("glassbubbles") }, onOpenAppearance = { onPage("appearance") }) }
             "wallpaper" -> SettingsSubPage(topInset) { WallpaperSettings(ctx, wallpaperVersion, onPickWallpaper, onRemoveWallpaper) }
             "glassbubbles" -> SettingsSubPage(topInset) { GlassBubblesSettingsPage() }
-            "appearance" -> SettingsSubPage(topInset) { AppearanceSettings(onOpenTextAnim = { onPage("textanim") }, onOpenMsgMotion = { onPage("msgmotion") }, onOpenIconStyle = { onPage("iconstyle") }, onOpenBlurAnim = { onPage("bluranim") }, onOpenStyleBlur = { onPage("styleblur") }, onOpenFont = { onPage("font") }, onOpenEmoji = { onPage("emoji") }, onOpenLookFeel = { onPage("lookfeel") }, onOpenUi = { onPage("ui") }) }
+            "appearance" -> SettingsSubPage(topInset) { AppearanceSettings(onOpenTextAnim = { onPage("textanim") }, onOpenMsgMotion = { onPage("msgmotion") }, onOpenIconStyle = { onPage("iconstyle") }, onOpenBlurAnim = { onPage("bluranim") }, onOpenStyleBlur = { onPage("styleblur") }, onOpenFont = { onPage("font") }, onOpenEmoji = { onPage("emoji") }, onOpenLookFeel = { onPage("lookfeel") }) }
             "ui" -> SettingsSubPage(topInset) { AyxUiSettingsScreen() }
             "language" -> SettingsSubPage(topInset) { LanguageSettingsPage() }
             "styleblur" -> SettingsSubPage(topInset) { StyleBlurSettingsPage() }
@@ -10545,12 +10565,12 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
         SettingsSearchEntry("general", "Run in background", "General · Auto-restart gateway after reboot", "background battery restart gateway", Icons.Filled.CloudOff, CAT_AI, highlight = "Run in background"),
         SettingsSearchEntry("general", "General", "Online, privacy and messages", "online privacy messages", Icons.Filled.Tune, CAT_GENERAL),
         SettingsSearchEntry("protection", "Application protection", "App passcode, fingerprint and face unlock", "passcode fingerprint lock pin", Icons.Filled.Lock, CAT_GENERAL),
-        SettingsSearchEntry("autoreply", "Auto-reply", "Keyword rules and automatic replies", "keyword rule auto reply", Icons.Filled.QuestionAnswer, CAT_AUTOREPLY),
+        SettingsSearchEntry("ui", "UI", "Round frame, theme palette, header & nav bar", "ui round frame xgram header navigation bar corner bubble", Icons.Filled.RoundedCorner, CAT_AUTOREPLY),
         SettingsSearchEntry("ai", "AI Assistant", "AI replies, groups and language", "ai reply gemini groq language", Icons.Filled.AutoAwesome, CAT_AI),
         SettingsSearchEntry("apiconfig", "AI API", "API keys and providers", "api key provider gemini groq openrouter", Icons.Filled.AutoAwesome, CAT_AI),
         SettingsSearchEntry("imageai", "Image AI", "AI image editing", "image edit ai photo", Icons.Filled.AutoAwesome, CAT_AI),
         SettingsSearchEntry("aimemory", "AI Memory", "What the AI remembers", "memory remember ai", Icons.Filled.AutoAwesome, CAT_AI),
-        SettingsSearchEntry("voice", "AI Voice", "Voice reply, voice notes & voice artists", "voice note tts artist", Icons.Filled.GraphicEq, Color(0xFF4DD0C4)),
+        SettingsSearchEntry("voice", "Voice Studio", "On-device Male & Female human voice models", "voice studio tts offline model male female priyamvada rohan sherpa piper", Icons.Filled.GraphicEq, Color(0xFF4DD0C4)),
         SettingsSearchEntry("chat", "Chat", "Wallpaper, bubble style and header", "wallpaper bubble header type box", Icons.Filled.Chat, CAT_WALLPAPER),
         SettingsSearchEntry("wallpaper", "Wallpaper", "Chat background", "wallpaper background photo", Icons.Filled.Wallpaper, CAT_WALLPAPER),
         SettingsSearchEntry("glassbubbles", "Glass Bubbles", "Bubble glass style", "glass bubble style", Icons.Filled.Chat, CAT_WALLPAPER),
@@ -10647,11 +10667,11 @@ private fun SettingsHome(
                 Column(Modifier.padding(vertical = 4.dp, horizontal = 12.dp)) {
                     SettingsHomeRow(Icons.Filled.Tune, CAT_GENERAL, Lang.t("General"), Lang.t("Online, privacy and messages")) { onOpen("general") }
                     UiDivider()
-                    SettingsHomeRow(Icons.Filled.QuestionAnswer, CAT_AUTOREPLY, Lang.t("Auto-reply"), Lang.t("Keyword rules and automatic replies")) { onOpen("autoreply") }
+                    SettingsHomeRow(Icons.Filled.RoundedCorner, CAT_AUTOREPLY, Lang.t("UI"), Lang.t("Round frame, theme palette, header & nav bar")) { onOpen("ui") }
                     UiDivider()
                     SettingsHomeRow(Icons.Filled.AutoAwesome, CAT_AI, Lang.t("AI Assistant"), Lang.t("AI replies, groups and language")) { onOpen("ai") }
                     UiDivider()
-                    SettingsHomeRow(Icons.Filled.GraphicEq, Color(0xFF4DD0C4), Lang.t("AI Voice"), Lang.t("Voice reply, voice notes & voice artists")) { onOpen("voice") }
+                    SettingsHomeRow(Icons.Filled.GraphicEq, Color(0xFF4DD0C4), Lang.t("Voice Studio"), Lang.t("On-device Male & Female human voices")) { onOpen("voice") }
                     UiDivider()
                     SettingsHomeRow(Icons.Filled.Chat, CAT_WALLPAPER, Lang.t("Chat"), Lang.t("Wallpaper, bubble style and header")) { onOpen("chat") }
                     UiDivider()
@@ -14406,18 +14426,8 @@ private fun VoiceNoteStyleGrid() {
 }
 
 @Composable
-private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -> Unit, onOpenIconStyle: () -> Unit, onOpenBlurAnim: () -> Unit, onOpenStyleBlur: () -> Unit, onOpenFont: () -> Unit, onOpenEmoji: () -> Unit, onOpenLookFeel: () -> Unit, onOpenUi: () -> Unit = {}) {
+private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -> Unit, onOpenIconStyle: () -> Unit, onOpenBlurAnim: () -> Unit, onOpenStyleBlur: () -> Unit, onOpenFont: () -> Unit, onOpenEmoji: () -> Unit, onOpenLookFeel: () -> Unit) {
     val ctx = LocalContext.current
-    SettingsGroup(Lang.t("UI")) {
-        UiNavRow(
-            icon = Icons.Filled.Layers,
-            tint = Color(0xFF4DD0C4),
-            title = Lang.t("UI"),
-            desc = Lang.t("Round header & nav bar style, corner slider and visibility"),
-            value = if (AyxUiPrefs.roundUiEnabled.value) "Round ${AyxUiPrefs.cornerDp.intValue}dp" else AyxUiPrefs.navStyle.value.replaceFirstChar { it.uppercase() },
-            onClick = onOpenUi,
-        )
-    }
     // v271 (user): the old Accent Color page is gone — palettes on the
     // Look & feel page are the only accent now. Theme + palette live on
     // the Look & feel page (Orion-style cards); this row opens it.

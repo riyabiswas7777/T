@@ -1703,9 +1703,10 @@ fun AyxFloatingNaviBar(
                 enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 2 },
                 exit = fadeOut(tween(110)) + slideOutVertically(tween(120)) { it / 2 },
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.padding(end = 6.dp),
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.padding(end = 8.dp),
                 ) {
                     Box(
                         Modifier
@@ -1824,7 +1825,7 @@ fun AyxFloatingNaviBar(
                                 else -> Icons.Filled.Add
                             },
                             if (isStatusTab) "Status actions" else "New chat",
-                            tint = if (isStatusTab) Color.Black else Color.White,
+                            tint = if (isStatusTab) Color.Black else MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.size(22.dp),
                         )
                     }

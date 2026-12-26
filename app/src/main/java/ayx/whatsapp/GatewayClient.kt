@@ -353,26 +353,6 @@ object GatewayClient {
     }
 
     fun mediaUrl(name: String) = "$base/media/$name"
-    fun ttsDemoUrl(voice: String): String =
-        "$base/ttsdemo?voice=" + java.net.URLEncoder.encode(voice, "UTF-8") +
-            "&text=" + java.net.URLEncoder.encode("Hi! Main aapka assistant hoon, aise reply karunga.", "UTF-8")
-
-    /** Streamed TTS of arbitrary text in the given voice — used to PREVIEW a voice status before posting. */
-    fun ttsPreviewUrl(text: String, voice: String): String =
-        "$base/ttsdemo?voice=" + java.net.URLEncoder.encode(voice, "UTF-8") +
-            "&text=" + java.net.URLEncoder.encode(text.ifBlank { " " }, "UTF-8") +
-            "&t=" + System.currentTimeMillis()
-
-    /** Check whether Groq TTS works with the current key (or needs terms acceptance). */
-    suspend fun voiceCheck(voice: String): JSONObject = withContext(Dispatchers.IO) {
-        try {
-            val c = (URL("$base/voicecheck?voice=" + java.net.URLEncoder.encode(voice, "UTF-8")).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"; connectTimeout = 4000; readTimeout = 40000
-                GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
-            }
-            readJson(c)
-        } catch (e: Exception) { JSONObject().put("ok", false).put("message", e.message ?: "error") }
-    }
 
     /**
      * C2: media send is now async server-side — /sendmedia accepts immediately
@@ -478,11 +458,7 @@ object GatewayClient {
         o.optString("id").ifBlank { null }
     }
 
-    // .vv: gateway does text→speech and sends it as a voice note (the ".vv" text is never sent)
-    suspend fun sendVoice(jid: String, text: String): Boolean = withContext(Dispatchers.IO) {
-        val o = post("/sendvoice", JSONObject().put("jid", jid).put("text", text))
-        if (o.optBoolean("ok", false)) true else throw RuntimeException(o.optString("error", "voice failed"))
-    }
+    // Legacy server-side TTS removed in favor of on-device Voice Studio (.vv synthesizes WAV locally).
 
     suspend fun setProfileName(name: String) = withContext(Dispatchers.IO) {
         val o = post("/profile/name", JSONObject().put("name", name))

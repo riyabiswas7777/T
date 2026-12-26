@@ -89,3 +89,9 @@
 # edge certificates rotate. Pinning would break the app on rotation, so the
 # standard Android CA trust store is used instead.
 # No blanket "-keep class ayx.whatsapp.**" — see header.
+
+# --- Voice Studio (sherpa-onnx JNI + Commons Compress tar.bz2 extraction) ---
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-dontwarn com.k2fsa.sherpa.onnx.**
+-keep class org.apache.commons.compress.** { *; }
+-dontwarn org.apache.commons.compress.**

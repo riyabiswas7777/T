@@ -2459,142 +2459,9 @@ async function generateImage(prompt) {
   } catch (e) { log('imggen err', e?.message); return null }
 }
 
-// ---- Text-to-speech (FREE, NO API KEY) ----
-// Microsoft Edge neural voices via a direct WebSocket (ws is already a Baileys dependency). Returns
-// OGG/Opus so WhatsApp plays it as a real voice note. No key, no extra install.
-function xmlEsc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&apos;') }
-async function edgeTtsOgg(text, voice) {
-  let WS
-  try { WS = require('ws') } catch (e) { return null }
-  return await new Promise((resolve) => {
-    let done = false, ws = null
-    const chunks = []
-    const finish = (v) => { if (!done) { done = true; try { ws && ws.close() } catch (_) {} resolve(v) } }
-    try {
-      const TRUSTED = '6A5AA1D4EAFF4E9FB37E23D68491D6F4'
-      const sec = Math.floor(Date.now() / 1000) + 11644473600
-      const ticks = BigInt(sec - (sec % 300)) * 10000000n
-      const gec = crypto.createHash('sha256').update(ticks.toString() + TRUSTED, 'ascii').digest('hex').toUpperCase()
-      const url = 'wss://speech.platform.bing.com/consumer/speech/synthesize/readaloud/edge/v1' +
-        '?TrustedClientToken=' + TRUSTED + '&Sec-MS-GEC=' + gec + '&Sec-MS-GEC-Version=1-130.0.2849.68'
-      ws = new WS(url, { headers: {
-        Origin: 'chrome-extension://jdiccldimpdaibmpdkjnbmckianbfold',
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0',
-      } })
-      const to = setTimeout(() => finish(chunks.length ? Buffer.concat(chunks) : null), 20000)
-      ws.on('open', () => {
-        try {
-          ws.send('X-Timestamp:' + new Date().toString() + '\r\nContent-Type:application/json; charset=utf-8\r\nPath:speech.config\r\n\r\n' +
-            '{"context":{"synthesis":{"audio":{"metadataoptions":{"sentenceBoundaryEnabled":"false","wordBoundaryEnabled":"false"},"outputFormat":"ogg-24khz-16bit-mono-opus"}}}}')
-          const reqId = crypto.randomUUID().replace(/-/g, '')
-          const ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'><voice name='" +
-            (voice || 'hi-IN-SwaraNeural') + "'>" + xmlEsc(text) + '</voice></speak>'
-          ws.send('X-RequestId:' + reqId + '\r\nContent-Type:application/ssml+xml\r\nX-Timestamp:' + new Date().toString() + 'Z\r\nPath:ssml\r\n\r\n' + ssml)
-        } catch (e) { clearTimeout(to); finish(null) }
-      })
-      ws.on('message', (data, isBinary) => {
-        try {
-          const buf = Buffer.isBuffer(data) ? data : Buffer.from(data)
-          const head = buf.slice(0, Math.min(buf.length, 130)).toString('utf8')
-          if (isBinary || head.includes('Path:audio')) {
-            if (buf.length > 2) { const hlen = buf.readUInt16BE(0); if (2 + hlen <= buf.length) chunks.push(buf.slice(2 + hlen)) }
-          } else if (head.includes('Path:turn.end')) { clearTimeout(to); finish(chunks.length ? Buffer.concat(chunks) : null) }
-        } catch (_) {}
-      })
-      ws.on('error', (e) => { clearTimeout(to); log('edge-tts ws err', e?.message); finish(chunks.length ? Buffer.concat(chunks) : null) })
-      ws.on('close', () => { clearTimeout(to); finish(chunks.length ? Buffer.concat(chunks) : null) })
-    } catch (e) { log('edge-tts err', e?.message); finish(null) }
-  })
-}
-
-// StreamElements TTS (free, NO API key) — Amazon Polly voices. Returns MP3. This is the reliable path.
-async function streamElementsTts(text, voice) {
-  try {
-    const v = (voice && /^[A-Za-z]+$/.test(voice)) ? voice : 'Aditi'
-    const url = (process.env.AYX_STREAMELEMENTS_TTS_URL || 'https://api.streamelements.com/kappa/v2/speech') + '?voice=' + encodeURIComponent(v) + '&text=' + encodeURIComponent(text.slice(0, 480))
-    const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 25000)
-    const res = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'Mozilla/5.0' } }); clearTimeout(to)
-    if (!res.ok) { log('se tts http', res.status); return null }
-    const buf = Buffer.from(await res.arrayBuffer())
-    return buf.length > 500 ? buf : null
-  } catch (e) { log('se tts err', e?.message); return null }
-}
-
-// Google Translate TTS fallback (free, no key) — MP3, short text only.
-async function googleTts(text) {
-  try {
-    const url = (process.env.AYX_GOOGLE_TTS_URL || 'https://translate.google.com/translate_tts') + '?ie=UTF-8&client=tw-ob&tl=hi&q=' + encodeURIComponent(text.slice(0, 190))
-    const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 15000)
-    const res = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'Mozilla/5.0' } }); clearTimeout(to)
-    if (!res.ok) return null
-    const buf = Buffer.from(await res.arrayBuffer())
-    return buf.length > 500 ? buf : null
-  } catch (e) { return null }
-}
-
-// Groq TTS — uses the SAME Groq key that already works on this device, so it's the most reliable source
-// of real, DIFFERENT, human voices. Tries PlayAI (needs 1-time terms) then Orpheus (fallback). Returns MP3.
-let _groqTtsErr = ''
-async function groqTtsTry(text, model, voice) {
-  try {
-    const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 30000)
-    const res = await fetch(apiBase() + '/audio/speech', {
-      method: 'POST', signal: ctrl.signal,
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + settings.aiApiKey },
-      body: JSON.stringify({ model, voice, input: text.slice(0, 900), response_format: 'wav' }),
-    })
-    clearTimeout(to)
-    if (!res.ok) { _groqTtsErr = (await res.text()).slice(0, 300) || ('HTTP ' + res.status); log('groq tts http', model, res.status, _groqTtsErr); return null }
-    const buf = Buffer.from(await res.arrayBuffer())
-    if (buf.length > 500) { _groqTtsErr = ''; return buf }
-    return null
-  } catch (e) { _groqTtsErr = e?.message || 'err'; log('groq tts err', model, e?.message); return null }
-}
-async function groqTts(text, voice) {
-  if (!settings.aiApiKey) { _groqTtsErr = 'no key'; return null }
-  const v = voice || 'Arista-PlayAI'
-  // 1) PlayAI (the main voices) — needs one-time terms acceptance on console.groq.com
-  let b = await groqTtsTry(text, settings.aiTtsModel || 'playai-tts', v)
-  if (b) return b
-  // 2) Orpheus fallback (different model — may not need terms)
-  const ov = /female|arista|celeste|deedee|gail|quinn|cheyenne|hannah/i.test(v) ? 'hannah' : 'troy'
-  b = await groqTtsTry(text, 'canopylabs/orpheus-v1-english', ov)
-  if (b) return b
-  return null
-}
-
-// Sarvam AI TTS — real HINDI / BANGLA (and other Indian) human voices. Needs a free Sarvam key.
-// bulbul:v3. output_audio_codec can be opus (WhatsApp's own voice codec), mp3, wav, ...
-let _sarvamErr = ''
-let _sarvamOpusOk = null   // null=unknown, true=Sarvam opus is OGG-wrapped (real voice note), false=use mp3
-// Valid Sarvam bulbul:v3 speakers (lowercase). Anything else falls back to a safe default.
-const SARVAM_V3 = ['ritu', 'roopa', 'priya', 'kavya', 'neha', 'shreya', 'pooja', 'rahul', 'amit', 'dev', 'varun', 'kabir', 'rohan', 'aditya']
-const SARVAM_MALE = /^(rahul|amit|dev|varun|kabir|rohan|aditya)$/
-async function sarvamTts(text, speaker, lang, codec) {
-  if (!settings.aiSarvamKey) { _sarvamErr = 'no key'; return null }
-  let sp = String(speaker || 'priya').toLowerCase()
-  if (!SARVAM_V3.includes(sp)) sp = 'priya'   // guard against stale v2 names
-  const body = { text: text.slice(0, 480), target_language_code: lang || 'hi-IN', speaker: sp, model: 'bulbul:v3', pace: 1.0, output_audio_codec: codec || 'mp3' }
-  const ctrl = new AbortController(); const to = setTimeout(() => ctrl.abort(), 30000)
-  try {
-    const res = await fetch(process.env.AYX_SARVAM_TTS_URL || 'https://api.sarvam.ai/text-to-speech', {
-      method: 'POST', signal: ctrl.signal,
-      headers: { 'Content-Type': 'application/json', 'api-subscription-key': settings.aiSarvamKey },
-      body: JSON.stringify(body),
-    })
-    clearTimeout(to)
-    if (!res.ok) { _sarvamErr = (await res.text()).slice(0, 240) || ('HTTP ' + res.status); log('sarvam http', res.status, _sarvamErr); return null }
-    const data = await res.json()
-    const b64 = data && data.audios && data.audios[0]
-    if (!b64) { _sarvamErr = 'empty response'; return null }
-    _sarvamErr = ''
-    return Buffer.from(b64, 'base64')
-  } catch (e) { clearTimeout(to); _sarvamErr = e?.message || 'err'; log('sarvam err', e?.message); return null }
-}
-// Decide the WhatsApp mime + ptt from the ACTUAL audio bytes (never trust the requested codec).
-// OGG/Opus = WhatsApp's own voice codec → real voice note (ptt:true, plays directly). Everything
-// else goes as a normal audio message (ptt:false) — sending non-opus as ptt makes WhatsApp say
-// "this audio is not available / something is wrong with the audio file".
+// Cloud TTS providers (Edge / StreamElements / Google / Groq / Sarvam) removed — replaced by
+// on-device Voice Studio (Sherpa-ONNX Piper VITS) in the Android app.
+// Audio format detection + WAV→OGG/Opus encoding helpers are kept for uploaded voice notes.
 function audioKind(buf) {
   if (!buf || buf.length < 4) return { mime: 'audio/mpeg', ptt: false }
   const h = buf.toString('latin1', 0, 4)
@@ -2623,85 +2490,8 @@ function finalizeVoice(buf) {
   }
   return mkAudio(buf)   // fallback: plain audio message (plays, just not a voice-note bubble)
 }
-// Sarvam → get a REAL WhatsApp voice note as reliably as possible.
-// 1) ask Sarvam for opus directly: it returns OGG/Opus (WhatsApp's own codec) → a true voice note
-//    with NO on-device encoder needed (opusscript's WASM can fail inside nodejs-mobile — this avoids it).
-// 2) else WAV → encode locally to OGG/Opus (needs opusscript).
-// 3) else mp3 → plays as a normal audio message.
-async function sarvamTtsSmart(text, speaker, lang) {
-  if (_sarvamOpusOk !== false) {
-    const o = await sarvamTts(text, speaker, lang, 'opus')
-    if (o && o.length > 40) {
-      if (o.toString('latin1', 0, 4) === 'OggS') { _sarvamOpusOk = true; return { buf: o, mime: 'audio/ogg; codecs=opus', ptt: true } }
-      // not OGG-wrapped (raw/opus or other) — try to finalize, else remember and drop to WAV
-      const fin = finalizeVoice(o)
-      if (fin && fin.ptt) return fin
-      _sarvamOpusOk = false
-    } else if (o === null) { /* request failed; keep trying opus next time */ }
-  }
-  const w = await sarvamTts(text, speaker, lang, 'wav')
-  if (w) return finalizeVoice(w)
-  const m = await sarvamTts(text, speaker, lang, 'mp3')
-  if (m) return mkAudio(m)
-  return null
-}
-// TTS language code from any text's native script. '' if romanized/unknown (can't tell hi vs bn).
-function ttsLangCode(text) {
-  const d = detectLang(text)
-  if (d === 'bangla-script') return 'bn-IN'
-  if (d === 'hindi-script') return 'hi-IN'
-  return ''
-}
 // rough spoken length (secs) so WhatsApp shows a sensible voice-note duration
 function estSeconds(text) { return Math.min(90, Math.max(1, Math.round(String(text || '').length / 13))) }
-
-// map an Edge neural voice to the closest StreamElements/Polly voice (used if Edge can't connect)
-function pollyFallback(voice) {
-  const v = String(voice || '')
-  if (v.startsWith('hi-') || v.startsWith('bn-')) return 'Aditi'
-  if (v.startsWith('en-IN')) return v.includes('Prabhat') ? 'Matthew' : 'Raveena'
-  if (v.startsWith('en-GB')) return v.includes('Ryan') ? 'Brian' : 'Amy'
-  return 'Joanna'
-}
-
-// Produce speech → { buf, mime, ptt } or null (caller sends TEXT). Every provider's audio goes
-// through finalizeVoice, which re-encodes WAV → real OGG/Opus so the reply sends as a proper
-// "recording" voice note that plays directly on the recipient's WhatsApp.
-// Sarvam is preferred whenever a key exists (clean Hindi/Bangla WAV → opus). Groq (WAV) also becomes
-// a real voice note via the encoder. langOverride ('hi-IN'/'bn-IN') forces the spoken language.
-async function synthVoice(text, voice, langOverride) {
-  if (!text) return null
-  if (customAI.active) {
-    try {
-      const data = await customAI.run('/audio/speech',
-        model => ({ model, input: text, voice: 'alloy', response_format: 'wav' }),
-        async res => Buffer.from(await res.arrayBuffer()))
-      return finalizeVoice(data)
-    } catch (_) { return null }
-  }
-  const v = voice || 'Arista-PlayAI'
-  // target language: explicit override → native script of the text → default Hindi (this user base)
-  const lang = langOverride || ttsLangCode(text) || 'hi-IN'
-  // Sarvam first (clean WAV → encoded to a real WhatsApp-native opus voice note)
-  if (settings.aiSarvamKey) {
-    const speaker = v.startsWith('sarvam:') ? (v.split(':')[2] || 'priya') : 'priya'
-    const r = await sarvamTtsSmart(text, speaker, lang)
-    if (r) return r
-    if (v.startsWith('sarvam:')) return null   // sarvam voice chosen but failed → text reply (no robot)
-    // else: fall through to other engines
-  }
-  if (/-PlayAI$/i.test(v) || /^(troy|hannah|austin)$/i.test(v)) {
-    const g = await groqTts(text, v); if (g) return finalizeVoice(g)   // Groq WAV → opus voice note
-  } else if (/Neural/i.test(v)) {
-    const ogg = await edgeTtsOgg(text, v); if (ogg && ogg.length > 500) return finalizeVoice(ogg)
-    const se = await streamElementsTts(text, pollyFallback(v)); if (se) return finalizeVoice(se)
-  } else if (!v.startsWith('sarvam:')) {
-    const se = await streamElementsTts(text, v); if (se) return finalizeVoice(se)
-  }
-  // last resort: Groq human voice (NOT Google). If this also fails, caller falls back to a text reply.
-  const g2 = await groqTts(text, /-PlayAI$/i.test(v) ? v : 'Arista-PlayAI'); if (g2) return finalizeVoice(g2)
-  return null
-}
 
 // I: delivery/read receipts can arrive BEFORE the entry exists in msgStore (media echo is stored only
 // after its download finishes) and a late echo merge used to reset status back to the clock icon.
@@ -3747,22 +3537,6 @@ async function handleMessagesBatch({ messages, type }) {
               try { await sock.sendMessage(from, { text: 'Send an image with /prompt in the caption — I will generate its detailed prompt.' }, q) } catch (e) {}
             }
 
-          } else if (settings.aiCommandsEnabled && lc.startsWith('/voice')) {
-            // /voice <text> → read the text aloud and send it back as a recording voice note
-            const say = cmd.slice(6).trim()
-            if (!say) {
-              try { await sock.sendMessage(from, { text: 'Use: /voice <text> — I will turn it into a voice note and send it.' }, q) } catch (e) {}
-            } else {
-              log('cmd /voice:', say.slice(0, 60))
-              const v = await synthVoice(say, settings.aiTtsVoice, ttsLangCode(say))   // auto Hindi/Bangla from the text's script
-              if (v && v.buf) {
-                try { await sock.sendMessage(from, { audio: v.buf, ptt: v.ptt !== false, mimetype: v.mime, seconds: estSeconds(say) }, q) }
-                catch (e) { log('voice cmd send err', e?.message) }
-              } else {
-                try { await sock.sendMessage(from, { text: "Couldn't make the voice — check your Sarvam/Groq key in AI Voice settings." }, q) } catch (e) {}
-              }
-            }
-
           } else if (mtype === 'image' && settings.aiReplyImage && settings.aiReplyEnabled) {
             // IMAGE → vision reply (own toggle, independent of the master text toggle)
             pushHistory(from, 'user', text ? text : '[image]')
@@ -3770,38 +3544,6 @@ async function handleMessagesBatch({ messages, type }) {
             if (vr) {
               try { await sock.sendMessage(from, { text: vr }, q); pushHistory(from, 'assistant', vr); log('ai image reply sent') }
               catch (e) { log('ai image reply err', e?.message) }
-            }
-          } else if (mtype === 'audio' && settings.aiReplyVoice && settings.aiReplyEnabled) {
-            // VOICE → transcribe then reply (own toggle; AI forced so master text toggle isn't required)
-            const tr = await transcribeMedia(entry.media.name)
-            if (tr) {
-              log('voice transcribed:', tr.slice(0, 60))
-              pushHistory(from, 'user', tr)
-              const spoken = detectLang(tr)   // '' | 'hindi-script' | 'bangla-script'
-              let reply = settings.autoReplyEnabled ? matchReply(tr) : null
-              // reply in the SAME language they SPOKE (auto Hindi↔Bangla switch)
-              if (!reply) reply = await aiReply(from, true, tr, spoken)
-              if (reply) {
-                pushHistory(from, 'assistant', reply)
-                let sent = false
-                // reply WITH a real recording voice note (TTS) when enabled; otherwise plain text
-                if (settings.aiVoiceNoteReply) {
-                  // auto language switch: speak in the reply's language (falls back to the spoken one)
-                  let langOverride = ttsLangCode(reply)
-                  if (!langOverride) { if (spoken === 'bangla-script') langOverride = 'bn-IN'; else if (spoken === 'hindi-script') langOverride = 'hi-IN' }
-                  const v = await synthVoice(reply, settings.aiTtsVoice, langOverride)
-                  if (v && v.buf) {
-                    // ptt:true → sent as a "recording" voice note (not a plain audio file)
-                    try { await sock.sendMessage(from, { audio: v.buf, ptt: v.ptt !== false, mimetype: v.mime, seconds: estSeconds(reply) }, q); sent = true; log('ai voice reply sent', v.mime) }
-                    catch (e) { log('voice send err', e?.message) }
-                  }
-                }
-                if (!sent) {
-                  // voice note OFF, or TTS failed → text fallback (keeps the reply working)
-                  try { await sock.sendMessage(from, { text: reply }, q); log('ai voice reply sent (text)') }
-                  catch (e) { log('ai voice reply err', e?.message) }
-                }
-              }
             }
           } else if (text) {
             // TEXT → keyword rule, then AI (master toggle)
@@ -5782,30 +5524,8 @@ app.post('/sendsticker', async (req, res) => {
   }
 })
 
-// .vv command: the app sends ONLY the text; the gateway makes the speech (Sarvam → OGG/Opus) and sends
-// it as a real voice note (ptt). The typed ".vv ..." text is never sent. Audio stays in memory — no temp file.
-app.post('/sendvoice', async (req, res) => {
-  try {
-    const jid = String(req.body?.jid || '')
-    const text = String(req.body?.text || '').trim()
-    if (!jid || !text) return res.status(400).json({ error: 'jid and text required' })
-    // B+: zombie-safe probe BEFORE the TTS call (kicks a reconnect + waits
-    // for it) — no point synthesizing speech for a dead socket. The .vv
-    // text itself is still never sent; audio stays in memory, no temp file.
-    if (!(await ensureLive())) {
-      if (status.needRelogin) return res.json({ ok: false, needRelogin: true, error: 'session expired — scan QR again' })
-      return res.json({ ok: false, queued: true, error: 'reconnecting — queued, will send automatically' })
-    }
-    if (!settings.aiSarvamKey) return res.status(400).json({ error: 'Sarvam key not set (Settings > AI Voice)' })
-    const v = await synthVoice(text, settings.aiTtsVoice)
-    if (!v || !v.buf) return res.status(502).json({ error: 'TTS failed: ' + String(_sarvamErr || 'unknown').slice(0, 200) })
-    await sendGapWait()
-    const r = await sock.sendMessage(jid, { audio: v.buf, ptt: v.ptt !== false, mimetype: v.mime, seconds: estSeconds(text) })
-    markSocketActive()
-    const vid = r?.key?.id || null
-    if (vid) storeRawSent(vid, r.key, r.message)  // A+: decrypt-retry + disk backup
-    res.json({ ok: true, id: vid, voiceNote: v.ptt === true })
-  } catch (e) { log('sendvoice error', e?.message); res.status(500).json({ error: e?.message || 'send failed' }) }
+app.post('/sendvoice', async (_req, res) => {
+  res.status(410).json({ ok: false, error: 'Use on-device Voice Studio (.vv) in Settings → Voice Studio' })
 })
 
 let _dpErr = null
@@ -7000,50 +6720,11 @@ app.get('/visiontest', async (req, res) => {
   try { res.json(await visionSelfTest()) }
   catch (e) { res.json({ ok: false, error: e?.message || 'test failed', report: [] }) }
 })
-// Voice check: tells the app whether Groq TTS works with the current key (or needs terms acceptance)
-app.get('/voicecheck', async (req, res) => {
-  try {
-    const voice = String(req.query.voice || settings.aiTtsVoice || 'Arista-PlayAI')
-    const opusEnc = !!(_opus && _opus.opusAvailable && _opus.opusAvailable())
-    // run the REAL pipeline so we can tell the user if a true voice note will be produced
-    const v = await synthVoice('Hello, this is a short voice test.', voice)
-    if (v && v.buf) {
-      const isVN = v.ptt === true && /ogg/i.test(v.mime || '')
-      return res.json({
-        ok: true, provider: customAI.active ? 'custom' : voice.startsWith('sarvam:') ? 'sarvam' : 'groq', voice,
-        opusEncoder: opusEnc, voiceNote: isVN, mime: v.mime, bytes: v.buf.length,
-        message: isVN
-          ? '✅ A real voice note will be made (OGG/Opus) — it plays directly on the recipient\'s WhatsApp. You can select this voice.'
-          : ('⚠️ Audio will be made, but as a normal audio file (not a voice-note recording). ' + (opusEnc ? "The provider didn't return WAV." : "The Opus encoder didn't load.")),
-      })
-    }
-    if (customAI.active) return res.json({ ok: false, message: 'None of the selected models could produce speech.' })
-    // failed → report the provider error
-    if (voice.startsWith('sarvam:')) {
-      const se = String(_sarvamErr || '')
-      if (se === 'no key') return res.json({ ok: false, reason: 'nokey', message: 'Add a Sarvam key on the Voice page and Save (free: sarvam.ai).' })
-      return res.json({ ok: false, reason: 'err', message: 'Sarvam TTS error:\n' + se.slice(0, 200) })
-    }
-    const e = String(_groqTtsErr || '')
-    if (e === 'no key') return res.json({ ok: false, reason: 'nokey', message: 'Add a Groq key in API configuration and Save.' })
-    if (/terms|accept|playground\?model|has not been accepted|model_terms/i.test(e)) {
-      return res.json({ ok: false, reason: 'terms', message: 'You need to accept the terms once:\nconsole.groq.com/playground?model=playai-tts\nTap "Accept"/"Agree" on that page, then Check again.' })
-    }
-    return res.json({ ok: false, reason: 'err', message: 'Voice TTS error:\n' + (e || _sarvamErr || 'unknown').slice(0, 200) })
-  } catch (e) { res.json({ ok: false, reason: 'err', message: e?.message || 'error' }) }
+app.get('/voicecheck', async (_req, res) => {
+  res.json({ ok: false, reason: 'removed', message: 'Cloud AI Voice removed — use on-device Voice Studio in Settings.' })
 })
-// Voice demo: synthesize a short sample in the chosen voice so the user can hear it before saving
-app.get('/ttsdemo', async (req, res) => {
-  try {
-    const voice = String(req.query.voice || 'hi-IN-SwaraNeural')
-    const text = String(req.query.text || 'Hi! This is how I will reply to your messages.')
-    // auto Hindi/Bangla from the text's script — so the status-voice preview matches exactly what gets posted
-    const v = await synthVoice(text, voice, ttsLangCode(text))
-    if (!v || !v.buf) { res.status(502).json({ ok: false, error: 'tts failed' }); return }
-    res.setHeader('Content-Type', v.mime.split(';')[0])
-    res.setHeader('Cache-Control', 'no-store')
-    res.send(v.buf)
-  } catch (e) { res.status(500).json({ ok: false, error: e?.message || 'tts error' }) }
+app.get('/ttsdemo', async (_req, res) => {
+  res.status(410).json({ ok: false, error: 'Cloud TTS removed — use on-device Voice Studio.' })
 })
 // AI Memory: list every contact the AI has talked to, newest first, with recent chat logs
 app.get('/aimemory', (req, res) => {
@@ -7414,37 +7095,8 @@ app.post('/onwhatsapp', async (req, res) => {
 
 // mark someone's status as seen so they get the "viewed" receipt (only called when Hide-status-view is OFF)
 // AI voice status: type text → synthesize speech → post as a voice note status
-app.post('/status/voice', async (req, res) => {
-  try {
-    if (!sock || !(await ensureLive())) return res.json({ ok: false, error: 'not connected' })   // G: zombie-safe
-    const _sgErr = statusGuardCheck()
-    if (_sgErr) return res.status(429).json({ ok: false, error: _sgErr })
-    const text = String((req.body && req.body.text) || '').trim()
-    if (!text) return res.json({ ok: false, error: 'no text' })
-    const v = await synthVoice(text, settings.aiTtsVoice, ttsLangCode(text))
-    if (!v || !v.buf) return res.json({ ok: false, error: 'Voice generation failed — check your Sarvam/Groq key in AI Voice settings.' })
-    const audience = String((req.body && req.body.audience) || 'all')
-    const selJids = Array.isArray(req.body && req.body.jids) ? req.body.jids : []
-    const jids = collectStatusAudience(audience, selJids)
-    const content = { audio: v.buf, mimetype: v.mime, ptt: v.ptt !== false, seconds: estSeconds(text) }
-    const r = await sendStatusWithUploadRetry(content, { statusJidList: jids, broadcast: true })
-    const id = (r && r.key && r.key.id) || null
-    // B3: keep raw so voice statuses can be forwarded too.
-    if (id) storeRawSent(id, r.key, r.message)   // A+: unified 2000 cap + disk backup
-    try {
-      fs.mkdirSync(MEDIA_DIR, { recursive: true })
-      const ext = (v.mime && v.mime.includes('ogg')) ? '.ogg' : (v.mime && v.mime.includes('mpeg') ? '.mp3' : '.wav')
-      const mediaName = 'own_' + (id || Date.now()) + ext
-      fs.writeFileSync(path.join(MEDIA_DIR, mediaName), v.buf)
-      const meJid = (sock && sock.user && sock.user.id) || 'me'
-      statuses = statuses.filter(x => !(x.mine && x.id === id))
-      statuses.unshift({ sender: meJid, name: 'My Status', mine: true, id, text: '', ts: Date.now(), mediaName, mediaType: 'audio' })
-      if (statuses.length > 120) statuses.length = 120
-      _dataRev++
-      saveStatusesDebounced()
-    } catch (_) {}
-    res.json({ ok: !!id, id, recipients: jids.length })
-  } catch (e) { res.json({ ok: false, error: (e && e.message) || 'failed' }) }
+app.post('/status/voice', async (_req, res) => {
+  res.json({ ok: false, error: 'Cloud AI Voice removed — use on-device Voice Studio.' })
 })
 app.post('/status/read', async (req, res) => {
   try {

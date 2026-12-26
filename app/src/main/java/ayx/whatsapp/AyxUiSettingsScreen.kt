@@ -333,7 +333,7 @@ fun AyxUiSettingsScreen() {
     SettingsGroup(Lang.t("Show / Hide")) {
         UiToggleRow(icon = Icons.Filled.ViewAgenda, tint = Color(0xFF82AAFF), title = Lang.t("Show navigation bar"), desc = Lang.t("Hide or show the bottom navigation bar"), checked = showNavBar, onChange = { AyxUiPrefs.setShowNavBar(it) })
         UiDivider()
-        UiToggleRow(icon = Icons.Filled.SmartButton, tint = Color(0xFF25D366), title = Lang.t("Button inside round bar"), desc = Lang.t("Place New Contact / Status action inside the rounded bar"), checked = roundBarAction, onChange = { AyxUiPrefs.setRoundBarAction(it) })
+        UiToggleRow(icon = Icons.Filled.SmartButton, tint = Color(0xFF25D366), title = Lang.t("Button inside round bar"), desc = Lang.t("Embed New Contact / Status button inside round bar (turns off scroll FAB)"), checked = roundBarAction, onChange = { AyxUiPrefs.setRoundBarAction(it) })
         UiDivider()
         UiToggleRow(icon = Icons.Filled.Subtitles, tint = Color(0xFFFFB26B), title = Lang.t("Header status / subtitle"), desc = Lang.t("Show online / last seen / member line in header"), checked = showSubtitle, onChange = { AyxUiPrefs.setShowHeaderSubtitle(it) })
         UiDivider()
