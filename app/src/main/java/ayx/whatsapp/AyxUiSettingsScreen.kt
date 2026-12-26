@@ -3,6 +3,7 @@ package ayx.whatsapp
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,47 +14,63 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DonutLarge
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.RoundedCorner
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartButton
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
 /**
  * Settings -> Appearance -> UI
- * Full customization for Round UI bar style (Image 1), corner roundness slider,
- * independent header & nav bar styles (Default / Glass / Round), screen placement
- * (Home / Chat / Settings / New Contact), and visibility toggles.
+ * Implements XGram M3E theme tokens + exact Image 1/2 solid-top header frame with
+ * rounded-top-corner content sheet, pinned bar pill, XGram 64x32 nav indicator,
+ * scroll behavior modes, bubble corner slider, and low-end device auto-lock.
  */
 @Composable
 fun AyxUiSettingsScreen() {
+    val locked by AyxUiPrefs.deviceLockedToDefault
+    val lockReason by AyxUiPrefs.deviceLockReason
     val roundOn by AyxUiPrefs.roundUiEnabled
     val cornerDp by AyxUiPrefs.cornerDp
+    val bubbleCornerDp by AyxUiPrefs.bubbleCornerDp
     val headerStyle by AyxUiPrefs.headerStyle
     val navStyle by AyxUiPrefs.navStyle
+    val xgramTheme by AyxUiPrefs.xgramTheme
+    val navScroll by AyxUiPrefs.xgramNavScroll
+    val quickSwitches by AyxUiPrefs.xgramQuickSwitches
     val showNavBar by AyxUiPrefs.showNavBar
     val roundBarAction by AyxUiPrefs.roundBarAction
     val applyHome by AyxUiPrefs.applyHome
@@ -62,76 +79,160 @@ fun AyxUiSettingsScreen() {
     val applyNewChat by AyxUiPrefs.applyNewChat
     val showSubtitle by AyxUiPrefs.showHeaderSubtitle
     val showSearch by AyxUiPrefs.showHeaderSearch
-    val glassSupported = AyxNaviSettings.glassSupported()
+    val glassSupported = AyxNaviSettings.glassSupported() && !locked
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
 
-    val previewRoundHdr = roundOn || headerStyle == "round"
-    val previewRoundNav = AyxUiPrefs.useRoundNavBar()
+    val pal = AyxUiPrefs.activePalette()
+    val frameBg = AyxUiPrefs.frameBg(dark)
+    val cardBg = AyxUiPrefs.cardBg(dark)
+    val previewRoundHdr = !locked && (roundOn || headerStyle == "round")
+    val previewRoundNav = !locked && AyxUiPrefs.useRoundNavBar()
     val previewCorner = cornerDp.dp
-    val previewBg = if (dark) Color(0xFF0E1014) else MaterialTheme.colorScheme.surfaceContainerHigh
+    val bCorner = bubbleCornerDp.dp
 
+    if (locked) {
+        SettingsGroup(Lang.t("Device Performance Lock")) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    Modifier.size(40.dp).clip(CircleShape).background(Color(0xFFFFB26B).copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AyxIcon(Icons.Filled.Lock, null, tint = Color(0xFFFFB26B), modifier = Modifier.size(20.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(Lang.t("Locked to Default UI"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Text(lockReason.ifBlank { Lang.t("Older / low-RAM device locked to Default UI for smooth speed.") }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+
+    // Live interactive preview matching Image 1 & Image 2 + XGram M3E nav bar
     SettingsGroup(Lang.t("Live Preview")) {
         Column(
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 8.dp, vertical = 10.dp)
-                .clip(RoundedCornerShape(22.dp))
-                .background(if (dark) Color(0xFF040507) else MaterialTheme.colorScheme.surfaceContainerLowest)
-                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), RoundedCornerShape(22.dp))
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .clip(RoundedCornerShape(24.dp))
+                .background(if (previewRoundHdr) frameBg else Color(0xFF0A0C10))
+                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f), RoundedCornerShape(24.dp)),
         ) {
-            // Preview header
+            // Solid top header bar (Image 1 & 2)
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(if (previewRoundHdr) previewCorner else 22.dp))
-                    .background(if (previewRoundHdr) previewBg else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (headerStyle == "glass") 0.25f else 0.85f))
-                    .border(BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = if (headerStyle == "glass" && !previewRoundHdr) 0.22f else 0.08f)), RoundedCornerShape(if (previewRoundHdr) previewCorner else 22.dp))
+                    .background(if (previewRoundHdr) frameBg else Color.Transparent)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.26f)))
+                AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.size(30.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)), contentAlignment = Alignment.Center) {
+                    Text("A", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
                 Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("WhatsAyX", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                    if (showSubtitle) {
-                        Text("online", style = MaterialTheme.typography.labelSmall, color = Color(0xFF25D366))
-                    }
+                    Text("WhatsAyX", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                    if (showSubtitle) Text("online", color = Color(0xFF25D366), fontSize = 10.sp)
                 }
                 if (showSearch) {
-                    AyxIcon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                    AyxIcon(Icons.Filled.Search, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
                 }
+                AyxIcon(Icons.Filled.MoreVert, null, tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(17.dp))
             }
-            // Mini chat bubbles
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Box(Modifier.fillMaxWidth(0.62f).height(20.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)))
-                Box(Modifier.align(Alignment.End).fillMaxWidth(0.50f).height(20.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)))
-            }
-            // Preview nav bar
-            if (showNavBar) {
+            // Pinned message bar inside solid black frame (Image 2)
+            if (previewRoundHdr) {
                 Row(
                     Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .clip(RoundedCornerShape(if (previewRoundNav) previewCorner else 24.dp))
-                        .background(if (previewRoundNav) previewBg else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (navStyle == "glass") 0.24f else 0.90f))
-                        .border(BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = if (navStyle == "glass" && !previewRoundNav) 0.22f else 0.08f)), RoundedCornerShape(if (previewRoundNav) previewCorner else 24.dp))
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, bottom = 8.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(cardBg)
+                        .border(0.8.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    AyxIcon(Icons.Filled.Home, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                    AyxIcon(Icons.Filled.DonutLarge, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                    AyxIcon(Icons.Filled.Settings, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-                    if (previewRoundNav && roundBarAction) {
+                    Box(Modifier.width(2.5.dp).height(20.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+                    Column(Modifier.weight(1f)) {
+                        Text("Pinned Message", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Rounded top sheet preview", color = Color.White.copy(alpha = 0.65f), fontSize = 9.sp)
+                    }
+                }
+            }
+            // Rounded-top-corner wallpaper/chat content sheet (Image 1 & 2!)
+            val sheetShape = RoundedCornerShape(
+                topStart = if (previewRoundHdr) previewCorner else 0.dp,
+                topEnd = if (previewRoundHdr) previewCorner else 0.dp,
+            )
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(sheetShape)
+                    .background(Brush.verticalGradient(listOf(Color(0xFF3E1C6B), Color(0xFF1A102B))))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.60f),
+                    modifier = Modifier.align(Alignment.CenterHorizontally),
+                ) {
+                    Text("26 December", color = Color.White, fontSize = 9.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp))
+                }
+                Box(
+                    Modifier
+                        .fillMaxWidth(0.60f)
+                        .clip(RoundedCornerShape(bCorner, bCorner, bCorner, (bCorner * 0.35f).coerceAtLeast(4.dp)))
+                        .background(cardBg.copy(alpha = 0.94f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text("New XGram round sheet!", color = Color.White, fontSize = 10.sp)
+                }
+                Box(
+                    Modifier
+                        .align(Alignment.End)
+                        .fillMaxWidth(0.56f)
+                        .clip(RoundedCornerShape(bCorner, bCorner, (bCorner * 0.35f).coerceAtLeast(4.dp), bCorner))
+                        .background(Color(0xFFE6E6EA))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                ) {
+                    Text("Clean edge-to-edge frame", color = Color(0xFF14161A), fontSize = 10.sp)
+                }
+                if (showNavBar) {
+                    Spacer(Modifier.height(2.dp))
+                    Row(
+                        Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .clip(RoundedCornerShape(if (previewRoundNav) previewCorner else 28.dp))
+                            .background(if (previewRoundNav) frameBg.copy(alpha = 0.96f) else cardBg.copy(alpha = if (navStyle == "glass") 0.36f else 0.92f))
+                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(if (previewRoundNav) previewCorner else 28.dp))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         Box(
                             Modifier
-                                .size(28.dp)
-                                .clip(RoundedCornerShape((previewCorner - 6.dp).coerceAtLeast(8.dp)))
-                                .background(MaterialTheme.colorScheme.primary),
-                            contentAlignment = Alignment.Center,
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f))
+                                .padding(horizontal = 12.dp, vertical = 4.dp),
                         ) {
-                            AyxIcon(Icons.Filled.Add, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            AyxIcon(Icons.Filled.Home, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                        }
+                        AyxIcon(Icons.Filled.DonutLarge, null, tint = Color.White.copy(alpha = 0.72f), modifier = Modifier.size(16.dp))
+                        AyxIcon(Icons.Filled.Settings, null, tint = Color.White.copy(alpha = 0.72f), modifier = Modifier.size(16.dp))
+                        if (previewRoundNav && roundBarAction) {
+                            Box(
+                                Modifier.size(24.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AyxIcon(Icons.Filled.Add, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                            }
                         }
                     }
                 }
@@ -139,107 +240,116 @@ fun AyxUiSettingsScreen() {
         }
     }
 
-    SettingsGroup(Lang.t("Round UI Style")) {
+    SettingsGroup(Lang.t("XGram Theme Palette")) {
+        LazyRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(XGRAM_PALETTES, key = { it.id }) { p ->
+                val sel = xgramTheme == p.id
+                Column(
+                    Modifier
+                        .width(78.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(if (sel) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent)
+                        .border(1.dp, if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f), RoundedCornerShape(18.dp))
+                        .clickable { AyxUiPrefs.setXgramTheme(p.id) }
+                        .padding(vertical = 8.dp, horizontal = 6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(
+                        Modifier.size(34.dp).clip(CircleShape).background(p.frame)
+                            .border(2.dp, p.chip, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (sel) AyxIcon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                        else Box(Modifier.size(12.dp).clip(CircleShape).background(p.card))
+                    }
+                    Text(p.name, style = MaterialTheme.typography.labelSmall, fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
+                }
+            }
+        }
+    }
+
+    SettingsGroup(Lang.t("Round Sheet & Chat Look")) {
         UiToggleRow(
             icon = Icons.Filled.RoundedCorner,
             tint = Color(0xFF4DD0C4),
-            title = Lang.t("Round bar style"),
-            desc = Lang.t("Clean rounded header and nav bar with embedded action button (replaces glass nav)"),
-            checked = roundOn,
-            onChange = { AyxUiPrefs.setRoundUiEnabled(it) },
+            title = Lang.t("XGram Round Frame UI"),
+            desc = Lang.t("Solid top frame + rounded content sheet (Image 1 & 2 style, replaces glass nav)"),
+            checked = roundOn && !locked,
+            onChange = { if (!locked) AyxUiPrefs.setRoundUiEnabled(it) },
         )
         UiDivider()
         Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text(Lang.t("Corner roundness"), style = MaterialTheme.typography.bodyLarge)
+                Text(Lang.t("Sheet top roundness"), style = MaterialTheme.typography.bodyLarge)
                 Text("${cornerDp}dp", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
             }
-            Slider(
-                value = cornerDp.toFloat(),
-                onValueChange = { AyxUiPrefs.setCornerDp(it.roundToInt()) },
-                valueRange = 0f..36f,
-                steps = 35,
-            )
+            Slider(value = cornerDp.toFloat(), onValueChange = { AyxUiPrefs.setCornerDp(it.roundToInt()) }, valueRange = 0f..36f, steps = 35, enabled = !locked)
+        }
+        UiDivider()
+        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(Lang.t("Chat bubble roundness"), style = MaterialTheme.typography.bodyLarge)
+                Text("${bubbleCornerDp}dp", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+            }
+            Slider(value = bubbleCornerDp.toFloat(), onValueChange = { AyxUiPrefs.setBubbleCornerDp(it.roundToInt()) }, valueRange = 8f..28f, steps = 19)
         }
     }
 
     SettingsGroup(Lang.t("Header & Navigation Bar")) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
             Text(Lang.t("Header style"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Text(Lang.t("Independent of navigation bar style"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = headerStyle == "default", onClick = { AyxUiPrefs.setHeaderStyle("default") }, label = { Text(Lang.t("Default")) })
-                FilterChip(selected = headerStyle == "glass", onClick = { AyxUiPrefs.setHeaderStyle("glass") }, enabled = glassSupported, label = { Text(Lang.t("Glass")) })
-                FilterChip(selected = headerStyle == "round", onClick = { AyxUiPrefs.setHeaderStyle("round") }, label = { Text(Lang.t("Round")) })
+                FilterChip(selected = headerStyle == "default" || locked, onClick = { AyxUiPrefs.setHeaderStyle("default") }, label = { Text(Lang.t("Default")) })
+                FilterChip(selected = !locked && headerStyle == "glass", onClick = { AyxUiPrefs.setHeaderStyle("glass") }, enabled = glassSupported, label = { Text(Lang.t("Glass")) })
+                FilterChip(selected = !locked && headerStyle == "round", onClick = { AyxUiPrefs.setHeaderStyle("round") }, enabled = !locked, label = { Text(Lang.t("Round")) })
             }
         }
         UiDivider()
         Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
             Text(Lang.t("Navigation bar style"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-            Text(Lang.t("Choose Default, Glass, or Round independently"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = navStyle == "default", onClick = { AyxUiPrefs.setNavStyle("default") }, label = { Text(Lang.t("Default")) })
-                FilterChip(selected = navStyle == "glass", onClick = { AyxUiPrefs.setNavStyle("glass") }, enabled = glassSupported && !roundOn, label = { Text(Lang.t("Glass")) })
-                FilterChip(selected = navStyle == "round", onClick = { AyxUiPrefs.setNavStyle("round") }, label = { Text(Lang.t("Round")) })
+                FilterChip(selected = navStyle == "default" || locked, onClick = { AyxUiPrefs.setNavStyle("default") }, label = { Text(Lang.t("Default")) })
+                FilterChip(selected = !locked && navStyle == "glass", onClick = { AyxUiPrefs.setNavStyle("glass") }, enabled = glassSupported && !roundOn, label = { Text(Lang.t("Glass")) })
+                FilterChip(selected = !locked && navStyle == "round", onClick = { AyxUiPrefs.setNavStyle("round") }, enabled = !locked, label = { Text(Lang.t("Round")) })
             }
-            if (roundOn) {
-                Text(
-                    Lang.t("Glass nav bar is replaced automatically while Round bar style is ON."),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 4.dp),
-                )
+        }
+        UiDivider()
+        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
+            Text(Lang.t("Navigation bar on scroll (XGram)"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = navScroll == "hide", onClick = { AyxUiPrefs.setXgramNavScroll("hide") }, label = { Text(Lang.t("Hide")) })
+                FilterChip(selected = navScroll == "shrink", onClick = { AyxUiPrefs.setXgramNavScroll("shrink") }, label = { Text(Lang.t("Shrink")) })
+                FilterChip(selected = navScroll == "collapse", onClick = { AyxUiPrefs.setXgramNavScroll("collapse") }, label = { Text(Lang.t("Compact")) })
             }
         }
     }
 
     SettingsGroup(Lang.t("Show / Hide")) {
-        UiToggleRow(
-            icon = Icons.Filled.ViewAgenda,
-            tint = Color(0xFF82AAFF),
-            title = Lang.t("Show navigation bar"),
-            desc = Lang.t("Hide or show the bottom navigation bar"),
-            checked = showNavBar,
-            onChange = { AyxUiPrefs.setShowNavBar(it) },
-        )
+        UiToggleRow(icon = Icons.Filled.ViewAgenda, tint = Color(0xFF82AAFF), title = Lang.t("Show navigation bar"), desc = Lang.t("Hide or show the bottom navigation bar"), checked = showNavBar, onChange = { AyxUiPrefs.setShowNavBar(it) })
         UiDivider()
-        UiToggleRow(
-            icon = Icons.Filled.SmartButton,
-            tint = Color(0xFF25D366),
-            title = Lang.t("Button inside round bar"),
-            desc = Lang.t("Put New Contact and Status actions inside the rounded bar"),
-            checked = roundBarAction,
-            onChange = { AyxUiPrefs.setRoundBarAction(it) },
-        )
+        UiToggleRow(icon = Icons.Filled.SmartButton, tint = Color(0xFF25D366), title = Lang.t("Button inside round bar"), desc = Lang.t("Place New Contact / Status action inside the rounded bar"), checked = roundBarAction, onChange = { AyxUiPrefs.setRoundBarAction(it) })
         UiDivider()
-        UiToggleRow(
-            icon = Icons.Filled.Subtitles,
-            tint = Color(0xFFFFB26B),
-            title = Lang.t("Header status / subtitle"),
-            desc = Lang.t("Show online / last seen line inside rounded chat header"),
-            checked = showSubtitle,
-            onChange = { AyxUiPrefs.setShowHeaderSubtitle(it) },
-        )
+        UiToggleRow(icon = Icons.Filled.Tune, tint = Color(0xFFA855F7), title = Lang.t("Settings Quick Switches"), desc = Lang.t("XGram-style quick toggles at the top of Settings"), checked = quickSwitches, onChange = { AyxUiPrefs.setXgramQuickSwitches(it) })
         UiDivider()
-        UiToggleRow(
-            icon = Icons.Filled.Search,
-            tint = Color(0xFFFF7EB6),
-            title = Lang.t("Header search icon"),
-            desc = Lang.t("Show search button on Home, Settings and New Contact headers"),
-            checked = showSearch,
-            onChange = { AyxUiPrefs.setShowHeaderSearch(it) },
-        )
+        UiToggleRow(icon = Icons.Filled.Subtitles, tint = Color(0xFFFFB26B), title = Lang.t("Header status / subtitle"), desc = Lang.t("Show online / last seen / member line in header"), checked = showSubtitle, onChange = { AyxUiPrefs.setShowHeaderSubtitle(it) })
+        UiDivider()
+        UiToggleRow(icon = Icons.Filled.Search, tint = Color(0xFFFF7EB6), title = Lang.t("Header search icon"), desc = Lang.t("Show search icon on Home, Settings and New Contact"), checked = showSearch, onChange = { AyxUiPrefs.setShowHeaderSearch(it) })
     }
 
-    SettingsGroup(Lang.t("Apply Round UI On")) {
-        UiToggleRow(icon = Icons.Filled.Home, tint = Color(0xFF4DD0C4), title = Lang.t("Home"), desc = Lang.t("Apply rounded header & bar on Home and Status"), checked = applyHome, onChange = { AyxUiPrefs.setApplyHome(it) })
+    SettingsGroup(Lang.t("Apply Round Frame On")) {
+        UiToggleRow(icon = Icons.Filled.Home, tint = Color(0xFF4DD0C4), title = Lang.t("Home"), desc = Lang.t("Solid top frame + rounded sheet on Home and Status"), checked = applyHome && !locked, onChange = { if (!locked) AyxUiPrefs.setApplyHome(it) })
         UiDivider()
-        UiToggleRow(icon = Icons.Filled.Chat, tint = Color(0xFF82AAFF), title = Lang.t("Chat screen"), desc = Lang.t("Use clean rounded header bar inside chats"), checked = applyChat, onChange = { AyxUiPrefs.setApplyChat(it) })
+        UiToggleRow(icon = Icons.Filled.Chat, tint = Color(0xFF82AAFF), title = Lang.t("Chat screen"), desc = Lang.t("Solid black header & pinned bar over rounded chat sheet"), checked = applyChat && !locked, onChange = { if (!locked) AyxUiPrefs.setApplyChat(it) })
         UiDivider()
-        UiToggleRow(icon = Icons.Filled.Settings, tint = Color(0xFFFFB26B), title = Lang.t("Settings"), desc = Lang.t("Use clean rounded header bar on Settings pages"), checked = applySettings, onChange = { AyxUiPrefs.setApplySettings(it) })
+        UiToggleRow(icon = Icons.Filled.Settings, tint = Color(0xFFFFB26B), title = Lang.t("Settings"), desc = Lang.t("Solid top frame + rounded sheet on Settings"), checked = applySettings && !locked, onChange = { if (!locked) AyxUiPrefs.setApplySettings(it) })
         UiDivider()
-        UiToggleRow(icon = Icons.Filled.PersonAdd, tint = Color(0xFF25D366), title = Lang.t("New Contact"), desc = Lang.t("Use clean rounded header bar on New Contact"), checked = applyNewChat, onChange = { AyxUiPrefs.setApplyNewChat(it) })
+        UiToggleRow(icon = Icons.Filled.PersonAdd, tint = Color(0xFF25D366), title = Lang.t("New Contact"), desc = Lang.t("Solid top frame + rounded sheet on New Contact"), checked = applyNewChat && !locked, onChange = { if (!locked) AyxUiPrefs.setApplyNewChat(it) })
     }
 }

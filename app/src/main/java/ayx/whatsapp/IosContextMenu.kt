@@ -75,6 +75,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -764,16 +765,19 @@ fun TelegramPinnedBar(
     val idx = activeIndex.coerceIn(0, pinned.lastIndex)
     val cur = pinned[idx]
     val onBar = MaterialTheme.colorScheme.onSurface
+    val roundFrame = AyxUiPrefs.roundActiveFor("chat")
+    val darkBar = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val fillAlpha = maxOf(ChatStyle.headerAlpha(), 0.72f)
-    val bgColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = fillAlpha)
-    val borderColor = onBar.copy(alpha = 0.10f)
+    val bgColor = if (roundFrame) AyxUiPrefs.cardBg(darkBar) else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = fillAlpha)
+    val borderColor = onBar.copy(alpha = if (roundFrame) 0.08f else 0.10f)
+    val barShape = RoundedCornerShape(if (roundFrame) 22.dp else 20.dp)
 
     Box(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(barShape)
             .background(bgColor)
-            .border(BorderStroke(0.85.dp, borderColor), RoundedCornerShape(20.dp))
+            .border(BorderStroke(0.85.dp, borderColor), barShape)
             .clickable { onJumpActive() }
             .padding(start = 13.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
     ) {

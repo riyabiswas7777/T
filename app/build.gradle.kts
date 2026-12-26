@@ -46,10 +46,9 @@ android {
             isMinifyEnabled = false
         }
         release {
-            // R8 ON for release. If the release APK misbehaves (missing classes at
-            // runtime), set this back to false and report — then tighten the keeps
-            // in proguard-rules.pro instead of shipping unshrunk.
+            // R8 + resource shrinking ON for smaller release APK.
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

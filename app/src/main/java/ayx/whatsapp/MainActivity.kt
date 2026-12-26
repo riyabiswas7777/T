@@ -5281,28 +5281,41 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     // header-background radius, same mask. No
                     // settings-only deep radius (user order: jo Home
                     // pe hai wahi har jagah).
+                    val roundSet = AyxUiPrefs.roundActiveFor("settings")
+                    val setCorner = AyxUiPrefs.cornerDp.intValue.dp
+                    val setDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                    val setTopH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 60.dp
                     Box(
-                        Modifier.fillMaxSize().ayxEdgeBlurs(
-                            topStripHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp,
-                            topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
-                            topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
-                            backdropState = if (!introVisible) homeBackdrop else null,
-                            backdropCaptureEnabled = !introVisible &&
-                                (ChatStyle.headerBackgroundBlurDp.value > 0 ||
-                                    ChatStyle.roundedBoxBlurDp.value > 0 ||
-                                    AyxNaviSettings.liquidGlass.value),
-                            backdropBackground = MaterialTheme.colorScheme.background,
-                            // While settings search covers this page,
-                            // the search screen records into the shared
-                            // backdrop instead (its own Home-style top
-                            // strip + pill frost); frozen here so the
-                            // two recorders never fight.
-                            freezeCapture = settingsSearchMode || screen != "settings" || slotPage != settingsPage,
-                        ),
+                        Modifier
+                            .fillMaxSize()
+                            .then(if (roundSet) Modifier.background(AyxUiPrefs.frameBg(setDark)) else Modifier)
+                            .ayxEdgeBlurs(
+                                topStripHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp,
+                                topEnabled = !roundSet && ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
+                                topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                                backdropState = if (!introVisible) homeBackdrop else null,
+                                backdropCaptureEnabled = !roundSet && !introVisible &&
+                                    (ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                                        ChatStyle.roundedBoxBlurDp.value > 0 ||
+                                        AyxNaviSettings.liquidGlass.value),
+                                backdropBackground = MaterialTheme.colorScheme.background,
+                                freezeCapture = settingsSearchMode || screen != "settings" || slotPage != settingsPage,
+                            ),
                     ) {
-                    Box(Modifier.fillMaxSize().padding(bottom = pad.calculateBottomPadding())) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (roundSet) Modifier
+                                    .padding(top = setTopH)
+                                    .clip(RoundedCornerShape(topStart = setCorner, topEnd = setCorner))
+                                    .background(if (setDark) AyxUiPrefs.activePalette().sheet else MaterialTheme.colorScheme.background)
+                                else Modifier
+                            )
+                            .padding(bottom = pad.calculateBottomPadding())
+                    ) {
                         SettingsScreen(status, settings, page = slotPage, onPage = { settingsPage = it }, wallpaperVersion = wallpaperVersion,
-                            topInset = pad.calculateTopPadding(),
+                            topInset = if (roundSet) 6.dp else pad.calculateTopPadding(),
                             settingsListState = homeSettingsListState,
                             onApiSaved = { settings = it },
                             onToggle = { patch -> scope.launch { runCatching { GatewayClient.patchSettings(patch) }.onSuccess { settings = it }.onFailure { notify(Lang.t("save failed: ") + (it.message ?: Lang.t("gateway busy"))) } } },
@@ -5318,32 +5331,53 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     }
                     }
                 }
-                slotScreen == "newchat" -> Box(
-                    Modifier.fillMaxSize().ayxEdgeBlurs(
-                        topStripHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp,
-                        topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
-                        topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
-                        backdropState = if (!introVisible) homeBackdrop else null,
-                        backdropCaptureEnabled = !introVisible &&
-                            (ChatStyle.headerBackgroundBlurDp.value > 0 ||
-                                ChatStyle.roundedBoxBlurDp.value > 0 ||
-                                AyxNaviSettings.liquidGlass.value),
-                        backdropBackground = MaterialTheme.colorScheme.background,
-                        freezeCapture = screen != "newchat",
-                    ),
-                ) {
-                    NewChatScreen(
-                        deviceContacts, contactsLoading, dpCache,
-                        onPickNumber = { num ->
-                            newChatSearchMode = false
-                            newChatSearchQuery = ""
-                            openChat = num + "@s.whatsapp.net"
-                            screen = "chats"
-                        },
-                        searchQuery = newChatSearchQuery,
-                        topPadding = pad.calculateTopPadding(),
-                        bottomPadding = pad.calculateBottomPadding() + 20.dp,
-                    )
+                slotScreen == "newchat" -> {
+                    val roundNew = AyxUiPrefs.roundActiveFor("newchat")
+                    val newCorner = AyxUiPrefs.cornerDp.intValue.dp
+                    val newDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                    val newTopH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 60.dp
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .then(if (roundNew) Modifier.background(AyxUiPrefs.frameBg(newDark)) else Modifier)
+                            .ayxEdgeBlurs(
+                                topStripHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp,
+                                topEnabled = !roundNew && ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
+                                topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                                backdropState = if (!introVisible) homeBackdrop else null,
+                                backdropCaptureEnabled = !roundNew && !introVisible &&
+                                    (ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                                        ChatStyle.roundedBoxBlurDp.value > 0 ||
+                                        AyxNaviSettings.liquidGlass.value),
+                                backdropBackground = MaterialTheme.colorScheme.background,
+                                freezeCapture = screen != "newchat",
+                            ),
+                    ) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .then(
+                                    if (roundNew) Modifier
+                                        .padding(top = newTopH)
+                                        .clip(RoundedCornerShape(topStart = newCorner, topEnd = newCorner))
+                                        .background(if (newDark) AyxUiPrefs.activePalette().sheet else MaterialTheme.colorScheme.background)
+                                    else Modifier
+                                )
+                        ) {
+                            NewChatScreen(
+                                deviceContacts, contactsLoading, dpCache,
+                                onPickNumber = { num ->
+                                    newChatSearchMode = false
+                                    newChatSearchQuery = ""
+                                    openChat = num + "@s.whatsapp.net"
+                                    screen = "chats"
+                                },
+                                searchQuery = newChatSearchQuery,
+                                topPadding = if (roundNew) 10.dp else pad.calculateTopPadding(),
+                                bottomPadding = pad.calculateBottomPadding() + 20.dp,
+                            )
+                        }
+                    }
                 }
                 slotScreen == "profile" -> Box(
                     Modifier.fillMaxSize().ayxEdgeBlurs(
@@ -5425,46 +5459,50 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     // and without it inside, the blurred strip/pill slice
                     // stayed semi-transparent and sharp chat
                     // names/messages/DPs bled through the header.
+                    val roundHome = AyxUiPrefs.roundActiveFor("home")
+                    val homeCorner = AyxUiPrefs.cornerDp.intValue.dp
+                    val homeDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                    val homeTopH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 60.dp
                     Box(
-                        Modifier.fillMaxSize().ayxEdgeBlurs(
-                            topStripHeight = homeTopBlurH,
-                            // top/bottom stay enabled while a chat covers
-                            // Home (capture frozen below): toggling them
-                            // off disposed the backdrop + layers, so the
-                            // header/Navi blur flickered out and back on
-                            // every chat open and Back (user video).
-                            topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
-                            topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
-                            bottomStripHeight = homeBotBlurH,
-                            bottomEnabled = ChatStyle.navigationBlurDp.value > 0 && !introVisible,
-                            bottomOverlayEnabled = !settingsApproaching,
-                            bottomMaxRadius = ayxNavigationBlurRadiusDp(),
-                            // Anchor = Navi label TEXT center line: new
-                            // capsule 62dp at nav+12, label center
-                            // nav+31.5, capsule bottom edge 19.5 below
-                            // it; classic 58dp, label center nav+29,
-                            // bottom edge 17 below it. Strip = nav+98.
-                            bottomCenterFromBottom = if (activeNaviStyle == "new") {
-                                homeBotBlurH - 66.5.dp
-                            } else {
-                                homeBotBlurH - 69.dp
-                            },
-                            bottomBoxEdgeOffset = if (activeNaviStyle == "new") 19.5.dp else 17.dp,
-                            backdropState = if (!introVisible) homeBackdrop else null,
-                            backdropCaptureEnabled = !introVisible &&
-                                (ChatStyle.headerBackgroundBlurDp.value > 0 ||
-                                    ChatStyle.roundedBoxBlurDp.value > 0 ||
-                                    ChatStyle.navigationBlurDp.value > 0 ||
-                                    AyxNaviSettings.liquidGlass.value),
-                            backdropBackground = MaterialTheme.colorScheme.background,
-                            // Frozen from the FIRST open frame (derived
-                            // synchronously, not via LaunchedEffect) and
-                            // through the Back slide: last recorded
-                            // layers draw as-is, identical pixels.
-                            freezeCapture = homeCaptureFrozen || openChat != null || settingsSearchMode || screen == "settings" || slotScreen != "chats",
-                        ),
+                        Modifier
+                            .fillMaxSize()
+                            .then(if (roundHome) Modifier.background(AyxUiPrefs.frameBg(homeDark)) else Modifier)
+                            .ayxEdgeBlurs(
+                                topStripHeight = homeTopBlurH,
+                                topEnabled = !roundHome && ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
+                                topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                                bottomStripHeight = homeBotBlurH,
+                                bottomEnabled = !roundHome && ChatStyle.navigationBlurDp.value > 0 && !introVisible,
+                                bottomOverlayEnabled = !settingsApproaching,
+                                bottomMaxRadius = ayxNavigationBlurRadiusDp(),
+                                bottomCenterFromBottom = if (activeNaviStyle == "new") {
+                                    homeBotBlurH - 66.5.dp
+                                } else {
+                                    homeBotBlurH - 69.dp
+                                },
+                                bottomBoxEdgeOffset = if (activeNaviStyle == "new") 19.5.dp else 17.dp,
+                                backdropState = if (!introVisible) homeBackdrop else null,
+                                backdropCaptureEnabled = !roundHome && !introVisible &&
+                                    (ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                                        ChatStyle.roundedBoxBlurDp.value > 0 ||
+                                        ChatStyle.navigationBlurDp.value > 0 ||
+                                        AyxNaviSettings.liquidGlass.value),
+                                backdropBackground = MaterialTheme.colorScheme.background,
+                                freezeCapture = homeCaptureFrozen || openChat != null || settingsSearchMode || screen == "settings" || slotScreen != "chats",
+                            ),
                     ) {
-                    ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = pad.calculateTopPadding(),
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .then(
+                                if (roundHome) Modifier
+                                    .padding(top = homeTopH)
+                                    .clip(RoundedCornerShape(topStart = homeCorner, topEnd = homeCorner))
+                                    .background(if (homeDark) AyxUiPrefs.activePalette().sheet else MaterialTheme.colorScheme.background)
+                                else Modifier
+                            )
+                    ) {
+                    ChatsWithStatus(homeRows, allStatuses, dpCache, searchQuery, chatsPage, topInset = if (roundHome) 6.dp else pad.calculateTopPadding(),
                     ayxSnippet = ayxSnippet,
                     navStyle = activeNaviStyle,
                     settingsStatus = status,
@@ -5555,6 +5593,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             } else openChat = jid
                         } else openChat = jid
                     })
+                    }
                     }
                 }
             }
@@ -7297,38 +7336,39 @@ private fun ChatDetail(
         if (newest.ts > prev) scrollChatToBottom()
     }
 
-    Box(Modifier.fillMaxSize()) {
+    val roundChat = AyxUiPrefs.roundActiveFor("chat")
+    val chatDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val chatSheetCorner = AyxUiPrefs.cornerDp.intValue.dp
+    val roundSheetTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 62.dp + (if (hasPinnedMsgs) 60.dp else 0.dp)
+    Box(Modifier.fillMaxSize().then(if (roundChat) Modifier.background(AyxUiPrefs.frameBg(chatDark)) else Modifier)) {
       Box(
-          Modifier.fillMaxSize().ayxEdgeBlurs(
-              topStripHeight = topClear,
-              topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
-              topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
-              // Header text center line: chat header Column top
-              // padding 8 + Row vertical padding 5 + 44dp pill/2 = 35.
-              // (topClear grows with the pinned bar; the pill doesn't.)
-              topCenterFromTop = WindowInsets.statusBars.asPaddingValues()
-                  .calculateTopPadding() + 35.dp,
-              // Composer: same bottom gradient as the Navi bar —
-              // alpha 0 at the message text center line, light at the
-              // card bottom edge, deep to the screen bottom.
-              // No blur under/behind the type box in chat (user
-              // order): composer area stays clear. Header blur above
-              // is untouched.
-              bottomStripHeight = 0.dp,
-              bottomEnabled = false,
-              bottomMaxRadius = ayxNavigationBlurRadiusDp(),
-              bottomCenterFromBottom = composerBottomInset + 38.dp,
-              bottomBoxEdgeOffset = 32.dp,
-              backdropState = LocalAyxChromeBackdrop.current,
-              // Capture also feeds the rounded username box, which must
-              // keep working when Header Background Blur is Off.
-              backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 ||
-                  ChatStyle.roundedBoxBlurDp.value > 0 ||
-                  ChatStyle.navigationBlurDp.value > 0 ||
-                  // v338: composer ke + / send icon glass ke liye.
-                  AyxNaviSettings.liquidGlass.value,
-              backdropBackground = MaterialTheme.colorScheme.background,
-          ).then(if (menuBlur > 0.dp) Modifier.safeBlur(menuBlur) else Modifier),
+          Modifier
+              .fillMaxSize()
+              .then(
+                  if (roundChat) Modifier
+                      .padding(top = roundSheetTop)
+                      .clip(RoundedCornerShape(topStart = chatSheetCorner, topEnd = chatSheetCorner))
+                      .background(if (chatDark) AyxUiPrefs.activePalette().sheet else MaterialTheme.colorScheme.background)
+                  else Modifier
+              )
+              .ayxEdgeBlurs(
+                  topStripHeight = topClear,
+                  topEnabled = !roundChat && ChatStyle.headerBackgroundBlurDp.value > 0,
+                  topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
+                  topCenterFromTop = WindowInsets.statusBars.asPaddingValues()
+                      .calculateTopPadding() + 35.dp,
+                  bottomStripHeight = 0.dp,
+                  bottomEnabled = false,
+                  bottomMaxRadius = ayxNavigationBlurRadiusDp(),
+                  bottomCenterFromBottom = composerBottomInset + 38.dp,
+                  bottomBoxEdgeOffset = 32.dp,
+                  backdropState = LocalAyxChromeBackdrop.current,
+                  backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                      ChatStyle.roundedBoxBlurDp.value > 0 ||
+                      ChatStyle.navigationBlurDp.value > 0 ||
+                      AyxNaviSettings.liquidGlass.value,
+                  backdropBackground = MaterialTheme.colorScheme.background,
+              ).then(if (menuBlur > 0.dp) Modifier.safeBlur(menuBlur) else Modifier),
       ) {
         wallpaper?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         // full-bleed column; only bottom (nav bar + keyboard) is inset, top stays under the floating header
@@ -7391,7 +7431,7 @@ private fun ChatDetail(
             }
         }
         LazyColumn(state = listState, reverseLayout = true, modifier = Modifier.fillMaxSize().motionBlur(listState).padding(horizontal = 8.dp),
-            contentPadding = PaddingValues(top = if (searchOpen) 8.dp else topClear, bottom = 80.dp + extraDrawerPad + extraReplyPad),
+            contentPadding = PaddingValues(top = if (searchOpen || roundChat) 10.dp else topClear, bottom = 80.dp + extraDrawerPad + extraReplyPad),
             verticalArrangement = Arrangement.spacedBy(3.dp)) {
             item(key = "_pad", contentType = "spacer") { Spacer(Modifier.height(6.dp)) }
             // S4: uploading media (video/photo) — WhatsApp-style progress bubble.
@@ -8437,8 +8477,15 @@ private fun ChatGlassHeader(
         if (activePinIdx >= pinned.size) activePinIdx = 0
     }
 
-    // ONE header strip + optional Telegram-style Pinned Message bar directly beneath it
-    Column(Modifier.fillMaxWidth().ayxHeaderOffBand().statusBarsPadding().padding(start = 4.dp, end = 8.dp, top = 8.dp, bottom = 6.dp)) {
+    val roundChatHdr = AyxUiPrefs.roundActiveFor("chat")
+    // Image 1 & 2: edge-to-edge solid dark top frame wrapping status bar, header, and pinned bar.
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .then(if (roundChatHdr) Modifier.background(AyxUiPrefs.frameBg(dark)) else Modifier.ayxHeaderOffBand())
+            .statusBarsPadding()
+            .padding(start = 4.dp, end = 8.dp, top = if (roundChatHdr) 4.dp else 8.dp, bottom = if (roundChatHdr) 8.dp else 6.dp)
+    ) {
     Box(Modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 2.dp, end = 2.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             if (selCount > 0) {
@@ -8462,18 +8509,11 @@ private fun ChatGlassHeader(
                 }
             } else {
                 if (AyxUiPrefs.roundActiveFor("chat")) {
-                    // Image 1 style: clean solid rounded header bar (no glass glow).
-                    val hdrCorner = AyxUiPrefs.cornerDp.intValue.dp
-                    val hdrShape = RoundedCornerShape(hdrCorner)
-                    val hdrBg = if (dark) Color(0xFF0E1014) else MaterialTheme.colorScheme.surfaceContainerHigh
+                    // Exact Image 1 & 2 edge-to-edge header inside solid black frame.
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 6.dp)
-                            .clip(hdrShape)
-                            .background(hdrBg)
-                            .border(BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)), hdrShape)
-                            .padding(horizontal = 4.dp, vertical = 4.dp),
+                            .padding(horizontal = 2.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         IconButton(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = onBar) }
@@ -9424,9 +9464,11 @@ private fun styleSpec(fromMe: Boolean, dark: Boolean, recvGrey: Color, recvText:
         "iostail" ->
             if (fromMe) Triple(IOS_BLUE, Color.White, RoundedCornerShape(18.dp, 18.dp, 2.dp, 18.dp))
             else Triple(recvGrey, recvText, RoundedCornerShape(18.dp, 18.dp, 18.dp, 2.dp))
-        else ->
-            if (fromMe) Triple(IOS_BLUE, Color.White, RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp))
-            else Triple(recvGrey, recvText, RoundedCornerShape(18.dp, 18.dp, 18.dp, 5.dp))
+        else -> {
+            val bc = AyxUiPrefs.bubbleCornerDp.intValue.dp
+            if (fromMe) Triple(IOS_BLUE, Color.White, RoundedCornerShape(bc, bc, 5.dp, bc))
+            else Triple(recvGrey, recvText, RoundedCornerShape(bc, bc, bc, 5.dp))
+        }
     }
 }
 
@@ -10530,7 +10572,7 @@ private fun SettingsHome(
         state = listState,
         modifier = Modifier.fillMaxSize().clipToBounds().motionBlur(listState),
         contentPadding = PaddingValues(
-            top = maxOf(contentPadding.calculateTopPadding(), WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 80.dp) + 4.dp,
+            top = if (AyxUiPrefs.roundActiveFor("settings")) 8.dp else maxOf(contentPadding.calculateTopPadding(), WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 80.dp) + 4.dp,
             bottom = contentPadding.calculateBottomPadding().coerceAtLeast(16.dp),
             start = 16.dp,
             end = 16.dp,
@@ -10551,6 +10593,39 @@ private fun SettingsHome(
         }
         item(key = "status") {
             Box { StatusCard(status) }
+        }
+        if (AyxUiPrefs.xgramQuickSwitches.value && !AyxUiPrefs.deviceLockedToDefault.value) {
+            item(key = "xgram_quick") {
+                val rOn by AyxUiPrefs.roundUiEnabled
+                val mOn by MotionBlurSettings.enabled
+                val gOn by AyxNaviSettings.liquidGlass
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        Triple(Icons.Filled.Layers, Lang.t("Round UI"), rOn to { AyxUiPrefs.setRoundUiEnabled(!rOn) }),
+                        Triple(Icons.Filled.BlurOn, Lang.t("Motion Blur"), mOn to { MotionBlurSettings.setEnabled(!mOn) }),
+                        Triple(Icons.Filled.AutoAwesome, Lang.t("Glass"), gOn to { if (AyxNaviSettings.glassSupported()) AyxNaviSettings.setLiquidGlass(!gOn) }),
+                    ).forEach { (ico, lbl, pair) ->
+                        val (active, onTap) = pair
+                        Surface(
+                            shape = RoundedCornerShape(22.dp),
+                            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(22.dp)).clickable { onTap() },
+                        ) {
+                            Column(
+                                Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                AyxIcon(ico, lbl, tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                                Text(lbl, style = MaterialTheme.typography.labelSmall, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1, color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
         }
         item(key = "rows") {
             Spacer(Modifier.height(2.dp))
@@ -10986,7 +11061,7 @@ private fun SettingsSubPage(topInset: Dp = 0.dp, content: @Composable ColumnScop
     // topInset kabhi isse chhota aa jaye (insets consumed) to bhi pehla
     // card pill ke peeche overlap nahi hoga; scroll par content pill ke
     // neeche blur hoke guzrega, Home chat list jaisa hi.
-    val headerClear = maxOf(topInset, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 60.dp)
+    val headerClear = if (AyxUiPrefs.roundActiveFor("settings")) 10.dp else maxOf(topInset, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 60.dp)
     Column(Modifier.fillMaxSize().clipToBounds().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Spacer(Modifier.height(headerClear + 20.dp))
         content()

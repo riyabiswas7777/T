@@ -1219,22 +1219,19 @@ fun AyxFloatingHeader(
     val effStyle = AyxUiPrefs.effectiveHeaderStyle(screenKind)
     val corner = AyxUiPrefs.cornerDp.intValue.dp
     if (roundBar) {
-        val barShape = RoundedCornerShape(corner)
+        // Exact Image 1 & 2 top frame: solid edge-to-edge bar above rounded content sheet.
         val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-        val barBg = if (dark) Color(0xFF0E1014) else MaterialTheme.colorScheme.surfaceContainerHigh
+        val barBg = AyxUiPrefs.frameBg(dark)
         Row(
             modifier.ayxAppear(risePx = 0f, initialScale = 1f, removeLayerWhenDone = true)
                 .fillMaxWidth()
-                .then(if (applyInsets) Modifier.statusBarsPadding().displayCutoutPadding() else Modifier)
-                .padding(horizontal = 10.dp, vertical = 6.dp)
-                .clip(barShape)
                 .background(barBg)
-                .border(BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)), barShape)
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .then(if (applyInsets) Modifier.statusBarsPadding().displayCutoutPadding() else Modifier)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             leading()
-            Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) { center() }
+            Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) { center() }
             Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { trailing() }
         }
         return
@@ -1646,14 +1643,28 @@ fun AyxFloatingNaviBar(
     // Drop the compact graphicsLayer at rest, like the header: a permanent
     // layer can cache the first sharp/empty backdrop draw. The compact
     // animation itself is unchanged while scrolling.
+    val navScrollMode = AyxUiPrefs.xgramNavScroll.value
     val compactActive by remember { derivedStateOf { compactProgress() > 0.001f } }
     val motionMod = if (compactActive) {
         modifier.graphicsLayer {
             val p = compactProgress().coerceIn(0f, 1f)
-            val scale = 1f - p * 0.06f
-            scaleX = scale
-            scaleY = scale
-            translationY = p * 5f
+            when (navScrollMode) {
+                "hide" -> {
+                    translationY = p * 96.dp.toPx()
+                    alpha = (1f - p * 1.15f).coerceIn(0f, 1f)
+                }
+                "collapse" -> {
+                    val sc = 1f - p * 0.22f
+                    scaleX = sc; scaleY = sc
+                    translationY = p * 14.dp.toPx()
+                    alpha = 1f - p * 0.14f
+                }
+                else -> { // "shrink"
+                    val sc = 1f - p * 0.09f
+                    scaleX = sc; scaleY = sc
+                    translationY = p * 6.dp.toPx()
+                }
+            }
         }
     } else modifier
     val navTabs = AyxNaviSettings.tabs()
@@ -1661,7 +1672,7 @@ fun AyxFloatingNaviBar(
     val statusTabIdx = navTabs.indexOf("status")
     val fallbackPositionState = animateFloatAsState(
         targetValue = selectedTab.coerceIn(0, lastTab).toFloat(),
-        animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium),
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f),
         label = "naviPillSlide",
     )
     val positionState: State<Float> = pagerPositionState ?: fallbackPositionState
@@ -1670,18 +1681,18 @@ fun AyxFloatingNaviBar(
     }
 
     if (roundNav) {
+        // XGram M3E navigation pill: 64dp height, 64x32dp tonal active indicator pill + optional embedded action.
         val activeIdx = nearestTab
         val isStatusTab = activeIdx == statusTabIdx
         val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-        val barShape = RoundedCornerShape(corner)
-        val barBg = if (dark) Color(0xFF0E1014) else MaterialTheme.colorScheme.surfaceContainerHigh
-        val tabW = when { navTabs.size <= 3 -> 72.dp; navTabs.size == 4 -> 62.dp; else -> 56.dp }
+        val barShape = RoundedCornerShape(corner.coerceAtLeast(24.dp))
+        val barBg = AyxUiPrefs.frameBg(dark)
+        val tabW = when { navTabs.size <= 3 -> 74.dp; navTabs.size == 4 -> 64.dp; else -> 56.dp }
         Column(
             modifier = motionMod,
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Dual icon-only Status action buttons popping cleanly above the Round bar
             AnimatedVisibility(
                 visible = embedAction && isStatusTab && statusMenuExpanded,
                 enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { it / 2 },
@@ -1695,7 +1706,7 @@ fun AyxFloatingNaviBar(
                         Modifier
                             .size(44.dp)
                             .clip(CircleShape)
-                            .background(barBg)
+                            .background(AyxUiPrefs.cardBg(dark))
                             .border(BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)), CircleShape)
                             .ayxPressClick(pressedScale = 0.90f, onClick = onStatusTextClick),
                         contentAlignment = Alignment.Center,
@@ -1719,24 +1730,24 @@ fun AyxFloatingNaviBar(
                     .clip(barShape)
                     .background(barBg)
                     .border(BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)), barShape)
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Box(Modifier.width(tabW * navTabs.size).height(54.dp)) {
+                Box(Modifier.width(tabW * navTabs.size).height(56.dp)) {
+                    // XGram 64x32dp tonal active pill indicator positioned at top behind icon.
                     Box(
                         Modifier
                             .offset {
                                 IntOffset(
-                                    x = (positionState.value.coerceIn(0f, lastTab.toFloat()) * tabW.toPx()).roundToInt(),
-                                    y = 0,
+                                    x = (positionState.value.coerceIn(0f, lastTab.toFloat()) * tabW.toPx() + (tabW.toPx() - 56.dp.toPx()) * 0.5f).roundToInt(),
+                                    y = 3.dp.toPx().roundToInt(),
                                 )
                             }
-                            .width(tabW)
-                            .fillMaxHeight()
-                            .padding(2.dp)
-                            .clip(RoundedCornerShape((corner - 4.dp).coerceAtLeast(8.dp)))
-                            .background(selC.copy(alpha = 0.18f)),
+                            .width(56.dp)
+                            .height(30.dp)
+                            .clip(CircleShape)
+                            .background(selC.copy(alpha = 0.22f)),
                     )
                     Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                         navTabs.forEachIndexed { idx, kind ->
@@ -1753,7 +1764,7 @@ fun AyxFloatingNaviBar(
                                 Modifier
                                     .width(tabW)
                                     .fillMaxHeight()
-                                    .clip(RoundedCornerShape((corner - 4.dp).coerceAtLeast(8.dp)))
+                                    .clip(RoundedCornerShape(18.dp))
                                     .ayxPressClick(
                                         pressedScale = 0.94f,
                                         onClick = { if (kind == "settings") onOpenSettings() else onSelectPage(idx) },
@@ -1770,10 +1781,11 @@ fun AyxFloatingNaviBar(
                                     tint = if (activeIdx == idx) selC else dimC,
                                     modifier = Modifier.size(21.dp).graphicsLayer {
                                         val prox = (1f - abs(positionState.value - idx)).coerceIn(0f, 1f)
-                                        val sc = 0.94f + 0.14f * prox
+                                        val sc = 0.96f + 0.12f * prox
                                         scaleX = sc; scaleY = sc
                                     },
                                 )
+                                Spacer(Modifier.height(3.dp))
                                 Text(
                                     Lang.t(label),
                                     color = if (activeIdx == idx) selC else dimC,
@@ -1789,7 +1801,7 @@ fun AyxFloatingNaviBar(
                     Box(
                         Modifier
                             .size(46.dp)
-                            .clip(RoundedCornerShape((corner - 6.dp).coerceAtLeast(10.dp)))
+                            .clip(CircleShape)
                             .background(if (isStatusTab) Color(0xFF25D366) else selC)
                             .ayxPressClick(
                                 pressedScale = 0.90f,

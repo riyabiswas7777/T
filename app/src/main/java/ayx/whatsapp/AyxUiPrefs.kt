@@ -1,23 +1,51 @@
 package ayx.whatsapp
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
+
+data class XgramPalette(
+    val id: String,
+    val name: String,
+    val frame: Color,     // Status bar, solid header frame, pure-black backdrop
+    val sheet: Color,     // Content sheet surface (Home / Settings / New Contact)
+    val card: Color,      // Elevated row / pinned bar surface
+    val chip: Color,      // Pill / indicator / subtle track surface
+)
+
+val XGRAM_PALETTES: List<XgramPalette> = listOf(
+    XgramPalette("default", "Default", Color(0xFF000000), Color(0xFF0A0B0E), Color(0xFF14161B), Color(0xFF1E222A)),
+    XgramPalette("pure_black", "Pure Black", Color(0xFF000000), Color(0xFF000000), Color(0xFF12141A), Color(0xFF1C1F28)),
+    XgramPalette("night_blue", "Night Blue", Color(0xFF0B1220), Color(0xFF0E1729), Color(0xFF162235), Color(0xFF1E2E47)),
+    XgramPalette("ocean", "Ocean", Color(0xFF051216), Color(0xFF081A20), Color(0xFF0E2429), Color(0xFF16363E)),
+    XgramPalette("violet", "Violet", Color(0xFF0E0A17), Color(0xFF130E20), Color(0xFF1B162C), Color(0xFF26203D)),
+    XgramPalette("emerald", "Emerald", Color(0xFF06120D), Color(0xFF091A13), Color(0xFF10241B), Color(0xFF183528)),
+)
 
 /**
- * Appearance -> UI customization store.
- * Controls Round UI style independently across Home, Chat, Settings, and New Contact,
- * corner roundness slider, independent header & nav bar styles (default/glass/round),
- * nav bar visibility, and embedded round-bar action button.
+ * Appearance -> UI customization store (Image 1/2 rounded-sheet frame + XGram M3E style).
+ * Automatically locks older/low-RAM devices (< Android 10 or < 4 GB RAM) to Default UI
+ * for guaranteed smooth performance; mid/high devices get full freedom.
  */
 object AyxUiPrefs {
     private const val PREF = "ayx_ui_prefs_v1"
 
+    /** True when the device is old / low-RAM and locked to Default UI. */
+    val deviceLockedToDefault = mutableStateOf(false)
+    val deviceLockReason = mutableStateOf("")
+
     val roundUiEnabled = mutableStateOf(false)
-    val cornerDp = mutableIntStateOf(24)          // 0..36dp
-    val headerStyle = mutableStateOf("default")   // "default" | "glass" | "round"
-    val navStyle = mutableStateOf("default")      // "default" | "glass" | "round"
+    val cornerDp = mutableIntStateOf(26)             // 0..36dp top curve of content sheet (Image 1/2)
+    val bubbleCornerDp = mutableIntStateOf(18)       // 8..28dp XGram bubble corner radius
+    val headerStyle = mutableStateOf("default")      // "default" | "glass" | "round"
+    val navStyle = mutableStateOf("default")         // "default" | "glass" | "round"
+    val xgramTheme = mutableStateOf("pure_black")    // XGRAM_PALETTES id
+    val xgramNavScroll = mutableStateOf("hide")      // "hide" | "shrink" | "collapse"
+    val xgramQuickSwitches = mutableStateOf(true)
     val showNavBar = mutableStateOf(true)
     val roundBarAction = mutableStateOf(true)
     val applyHome = mutableStateOf(true)
@@ -29,14 +57,41 @@ object AyxUiPrefs {
 
     private var prefs: SharedPreferences? = null
 
+    fun detectLowEnd(ctx: Context): Pair<Boolean, String> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return true to "Android ${Build.VERSION.RELEASE} detected — locked to Default UI for smooth speed."
+        }
+        val am = runCatching { ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager }.getOrNull()
+        if (am != null) {
+            if (am.isLowRamDevice) {
+                return true to "Low-RAM device detected — locked to Default UI for smooth speed."
+            }
+            val mi = ActivityManager.MemoryInfo()
+            runCatching { am.getMemoryInfo(mi) }
+            val fourGb = 3_600L * 1024L * 1024L // tolerate kernel-reserved RAM on 4 GB phones
+            if (mi.totalMem in 1L until fourGb) {
+                val gb = "%.1f".format(mi.totalMem / (1024.0 * 1024.0 * 1024.0))
+                return true to "${gb} GB RAM detected — locked to Default UI for smooth speed."
+            }
+        }
+        return false to ""
+    }
+
     fun init(ctx: Context) {
         if (prefs != null) return
         val p = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
         prefs = p
-        roundUiEnabled.value = p.getBoolean("roundUiEnabled", false)
-        cornerDp.intValue = p.getInt("cornerDp", 24).coerceIn(0, 36)
-        headerStyle.value = p.getString("headerStyle", "default") ?: "default"
-        navStyle.value = p.getString("navStyle", "default") ?: "default"
+        val (locked, reason) = detectLowEnd(ctx)
+        deviceLockedToDefault.value = locked
+        deviceLockReason.value = reason
+        roundUiEnabled.value = if (locked) false else p.getBoolean("roundUiEnabled", false)
+        cornerDp.intValue = p.getInt("cornerDp", 26).coerceIn(0, 36)
+        bubbleCornerDp.intValue = p.getInt("bubbleCornerDp", 18).coerceIn(8, 28)
+        headerStyle.value = if (locked) "default" else (p.getString("headerStyle", "default") ?: "default")
+        navStyle.value = if (locked) "default" else (p.getString("navStyle", "default") ?: "default")
+        xgramTheme.value = p.getString("xgramTheme", "pure_black") ?: "pure_black"
+        xgramNavScroll.value = p.getString("xgramNavScroll", "hide") ?: "hide"
+        xgramQuickSwitches.value = p.getBoolean("xgramQuickSwitches", true)
         showNavBar.value = p.getBoolean("showNavBar", true)
         roundBarAction.value = p.getBoolean("roundBarAction", true)
         applyHome.value = p.getBoolean("applyHome", true)
@@ -51,8 +106,12 @@ object AyxUiPrefs {
         prefs?.edit()
             ?.putBoolean("roundUiEnabled", roundUiEnabled.value)
             ?.putInt("cornerDp", cornerDp.intValue)
+            ?.putInt("bubbleCornerDp", bubbleCornerDp.intValue)
             ?.putString("headerStyle", headerStyle.value)
             ?.putString("navStyle", navStyle.value)
+            ?.putString("xgramTheme", xgramTheme.value)
+            ?.putString("xgramNavScroll", xgramNavScroll.value)
+            ?.putBoolean("xgramQuickSwitches", xgramQuickSwitches.value)
             ?.putBoolean("showNavBar", showNavBar.value)
             ?.putBoolean("roundBarAction", roundBarAction.value)
             ?.putBoolean("applyHome", applyHome.value)
@@ -64,10 +123,23 @@ object AyxUiPrefs {
             ?.apply()
     }
 
-    fun setRoundUiEnabled(v: Boolean) { roundUiEnabled.value = v; save() }
+    fun setRoundUiEnabled(v: Boolean) {
+        if (deviceLockedToDefault.value) return
+        roundUiEnabled.value = v; save()
+    }
     fun setCornerDp(v: Int) { cornerDp.intValue = v.coerceIn(0, 36); save() }
-    fun setHeaderStyle(v: String) { headerStyle.value = v; save() }
-    fun setNavStyle(v: String) { navStyle.value = v; save() }
+    fun setBubbleCornerDp(v: Int) { bubbleCornerDp.intValue = v.coerceIn(8, 28); save() }
+    fun setHeaderStyle(v: String) {
+        if (deviceLockedToDefault.value && v != "default") return
+        headerStyle.value = v; save()
+    }
+    fun setNavStyle(v: String) {
+        if (deviceLockedToDefault.value && v != "default") return
+        navStyle.value = v; save()
+    }
+    fun setXgramTheme(v: String) { xgramTheme.value = v; save() }
+    fun setXgramNavScroll(v: String) { xgramNavScroll.value = v; save() }
+    fun setXgramQuickSwitches(v: Boolean) { xgramQuickSwitches.value = v; save() }
     fun setShowNavBar(v: Boolean) { showNavBar.value = v; save() }
     fun setRoundBarAction(v: Boolean) { roundBarAction.value = v; save() }
     fun setApplyHome(v: Boolean) { applyHome.value = v; save() }
@@ -77,8 +149,21 @@ object AyxUiPrefs {
     fun setShowHeaderSubtitle(v: Boolean) { showHeaderSubtitle.value = v; save() }
     fun setShowHeaderSearch(v: Boolean) { showHeaderSearch.value = v; save() }
 
-    /** True when the Round UI bar applies on the given screen ("home"|"chat"|"settings"|"newchat"). */
+    fun activePalette(): XgramPalette =
+        XGRAM_PALETTES.firstOrNull { it.id == xgramTheme.value } ?: XGRAM_PALETTES[1]
+
+    /** Solid edge-to-edge frame behind status bar, header, and pinned bar (Image 1/2). */
+    fun frameBg(dark: Boolean): Color = if (dark) activePalette().frame else Color(0xFFF3F4F8)
+
+    /** Elevated card/pinned-bar fill matching XGram M3E surface hierarchy. */
+    fun cardBg(dark: Boolean): Color = if (dark) activePalette().card else Color(0xFFFFFFFF)
+
+    /** Chip / active pill / track surface matching XGram M3E surface hierarchy. */
+    fun chipBg(dark: Boolean): Color = if (dark) activePalette().chip else Color(0xFFE6EAF2)
+
+    /** True when the Image 1/2 solid-header + rounded-top-sheet UI applies to [screenKind]. */
     fun roundActiveFor(screenKind: String): Boolean {
+        if (deviceLockedToDefault.value) return false
         val enabledHere = when (screenKind) {
             "home" -> applyHome.value
             "chat" -> applyChat.value
@@ -92,6 +177,7 @@ object AyxUiPrefs {
 
     /** Effective header style for a screen: "round" | "glass" | "default". */
     fun effectiveHeaderStyle(screenKind: String): String {
+        if (deviceLockedToDefault.value) return "default"
         if (roundActiveFor(screenKind)) return "round"
         return when (headerStyle.value) {
             "glass" -> if (AyxNaviSettings.glassSupported()) "glass" else "default"
@@ -100,13 +186,15 @@ object AyxUiPrefs {
         }
     }
 
-    /** True when the bottom navigation bar renders in Round style (disabling glass nav). */
-    fun useRoundNavBar(): Boolean =
-        (roundUiEnabled.value && applyHome.value) || navStyle.value == "round"
+    /** True when the bottom navigation bar renders in XGram Round style (disabling glass nav). */
+    fun useRoundNavBar(): Boolean {
+        if (deviceLockedToDefault.value) return false
+        return (roundUiEnabled.value && applyHome.value) || navStyle.value == "round"
+    }
 
-    /** True when the bottom navigation bar should render glass (never when Round is active). */
+    /** True when the bottom navigation bar should render glass (never when Round or low-RAM locked). */
     fun useGlassNavBar(): Boolean {
-        if (useRoundNavBar()) return false
+        if (deviceLockedToDefault.value || useRoundNavBar()) return false
         if (!AyxNaviSettings.glassSupported()) return false
         return when (navStyle.value) {
             "glass" -> true
@@ -123,7 +211,7 @@ object AyxUiPrefs {
 /**
  * General -> Event Toasts store (Typing, Status upload, Online, Deleted message),
  * each with independent Everyone vs Selected-contacts filtering.
- * Persistence is local; backend ad-watch unlock gates audience edits via AudienceAdGateHost.
+ * Backend ad-watch unlock gates audience edits via AudienceAdGateHost.
  */
 object AyxEventToastPrefs {
     private const val PREF = "ayx_event_toasts_v1"
