@@ -7465,38 +7465,34 @@ private fun ChatDetail(
                             recordAudioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                             return@awaitEachGesture
                         }
-                        var liftedEarly = false
-                        val startWait = android.os.SystemClock.uptimeMillis()
-                        while (android.os.SystemClock.uptimeMillis() - startWait < 140L) {
-                            val rem = 140L - (android.os.SystemClock.uptimeMillis() - startWait)
-                            val ev = kotlinx.coroutines.withTimeoutOrNull(rem.coerceAtLeast(1L)) { awaitPointerEvent() }
-                            if (ev != null && ev.changes.all { !it.pressed }) {
-                                liftedEarly = true
-                                break
+                        var stillPressed = true
+                        var startedRec = false
+                        val isAppend = voiceStagedDraft || voiceRecorder.hasDraft
+                        val armJob = transScope.launch {
+                            kotlinx.coroutines.delay(145L)
+                            if (stillPressed) {
+                                stickerPickerOpen = false
+                                keyboardController?.hide()
+                                chatFocusManager.clearFocus()
+                                if (voiceRecorder.start(append = isAppend)) {
+                                    startedRec = true
+                                    msgHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    recordingAudio = true
+                                    voiceStagedDraft = false
+                                } else {
+                                    AyxToast.show(ctx, Lang.t("Could not start microphone"), Toast.LENGTH_SHORT)
+                                }
                             }
                         }
-                        if (liftedEarly) {
-                            AyxToast.show(
-                                ctx,
-                                Lang.t(if (voiceStagedDraft) "Hold mic to add more, or tap Send" else "Hold mic to record voice note"),
-                                Toast.LENGTH_SHORT,
-                            )
-                            return@awaitEachGesture
-                        }
-                        val isAppend = voiceStagedDraft || voiceRecorder.hasDraft
-                        stickerPickerOpen = false
-                        keyboardController?.hide()
-                        chatFocusManager.clearFocus()
-                        if (voiceRecorder.start(append = isAppend)) {
-                            msgHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            recordingAudio = true
-                            voiceStagedDraft = false
-                            try {
-                                while (true) {
-                                    val ev = awaitPointerEvent()
-                                    if (ev.changes.all { !it.pressed }) break
-                                }
-                            } finally {
+                        try {
+                            while (true) {
+                                val ev = awaitPointerEvent()
+                                if (ev.changes.all { !it.pressed }) break
+                            }
+                        } finally {
+                            stillPressed = false
+                            armJob.cancel()
+                            if (startedRec) {
                                 recordingAudio = false
                                 transScope.launch {
                                     val hasOk = voiceRecorder.pauseSegment()
@@ -7511,9 +7507,13 @@ private fun ChatDetail(
                                         AyxToast.show(ctx, Lang.t("Recording too short"), Toast.LENGTH_SHORT)
                                     }
                                 }
+                            } else {
+                                AyxToast.show(
+                                    ctx,
+                                    Lang.t(if (voiceStagedDraft) "Hold mic to add more, or tap Send" else "Hold mic to record voice note"),
+                                    Toast.LENGTH_SHORT,
+                                )
                             }
-                        } else {
-                            AyxToast.show(ctx, Lang.t("Could not start microphone"), Toast.LENGTH_SHORT)
                         }
                     }
                 }
@@ -17260,28 +17260,6 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
         videoTrimOpen = false
         videoPlaying = true   // editor autoplays (WhatsApp-style); the trim-window loop below pauses at vTrimEnd
     }
-    // Video preview loop: loop continuously inside the trim window (sync song start too).
-    LaunchedEffect(videoPlaying) {
-        while (videoPlaying) {
-            videoPos = runCatching { exoPlayer?.currentPosition ?: 0L }.getOrDefault(videoPos)
-            // While the user is scrubbing a trim handle, the seek target sits ON
-            // (or past) the window end — enforcing the end-stop mid-drag paused
-            // the preview and yanked it back to the start, which is exactly why
-            // end-handle drags felt broken. The loop applies only when not scrubbing.
-            if (!trimScrubbing && vTrimEnd > 0L && videoPos >= vTrimEnd) {
-                runCatching {
-                    exoPlayer?.seekTo(vTrimStart)
-                    if (exoPlayer?.playWhenReady != true) exoPlayer?.play()
-                }
-                videoPos = vTrimStart
-                if (playing && song != null) {
-                    runCatching { player.seekTo(trimStart.toInt()) }
-                    previewPos = trimStart
-                }
-            }
-            delay(90)
-        }
-    }
     var musicOpen by remember { mutableStateOf(false) }
     val editorBlur by animateDpAsState(if (musicOpen) 18.dp else 0.dp, label = "editorblur")   // blur editor behind the music sheet
     val player = remember { MediaPlayer() }
@@ -17334,6 +17312,28 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                 true
             }
             player.prepareAsync()
+        }
+    }
+    // Video preview loop: loop continuously inside the trim window (sync song start too).
+    LaunchedEffect(videoPlaying) {
+        while (videoPlaying) {
+            videoPos = runCatching { exoPlayer?.currentPosition ?: 0L }.getOrDefault(videoPos)
+            // While the user is scrubbing a trim handle, the seek target sits ON
+            // (or past) the window end — enforcing the end-stop mid-drag paused
+            // the preview and yanked it back to the start, which is exactly why
+            // end-handle drags felt broken. The loop applies only when not scrubbing.
+            if (!trimScrubbing && vTrimEnd > 0L && videoPos >= vTrimEnd) {
+                runCatching {
+                    exoPlayer?.seekTo(vTrimStart)
+                    if (exoPlayer?.playWhenReady != true) exoPlayer?.play()
+                }
+                videoPos = vTrimStart
+                if (playing && song != null) {
+                    runCatching { player.seekTo(trimStart.toInt()) }
+                    previewPos = trimStart
+                }
+            }
+            delay(90)
         }
     }
     DisposableEffect(Unit) { onDispose { runCatching { player.release() }; runCatching { exoPlayer?.release() } } }
