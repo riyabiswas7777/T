@@ -2544,7 +2544,16 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         if (uri != null) {
             scope.launch {
                 val added = StickerStore.addCustomFromUri(ctx, uri.toString())
-                notify(if (added != null) Lang.t("Sticker saved") else Lang.t("Could not convert image to sticker"))
+                notify(if (added) Lang.t("Sticker saved") else Lang.t("Could not convert image to sticker"))
+            }
+        }
+    }
+    val telegramStickerZipPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            notify(Lang.t("Importing sticker zip…"))
+            scope.launch {
+                val res = TelegramStickerImporter.importFromZipUri(ctx, uri) { /* silent bg */ }
+                notify(res.message)
             }
         }
     }
@@ -4155,6 +4164,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         onPickChatPhoto = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                         onPickChatVideo = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
                         onAddCustomSticker = { customStickerPicker.launch("image/*") },
+                        onPickTelegramZip = { telegramStickerZipPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
                         onSendStickerWebP = { bytes, isAnim, quotedId ->
                             val sjid = slotChat
                             scope.launch {
@@ -6742,6 +6752,7 @@ private fun ChatDetail(
     onPickChatPhoto: () -> Unit,
     onPickChatVideo: () -> Unit,
     onAddCustomSticker: () -> Unit = {},
+    onPickTelegramZip: () -> Unit = {},
     onSendStickerWebP: (ByteArray, Boolean, String?) -> Unit = { _, _, _ -> },
     onSendVoiceNote: (RecordedVoiceNote) -> Unit = {},
     onCamera: () -> Unit,
@@ -8146,6 +8157,7 @@ private fun ChatDetail(
                     scrollChatToBottom()
                 },
                 onAddCustom = onAddCustomSticker,
+                onPickTelegramZip = onPickTelegramZip,
                 onClose = { stickerPickerOpen = false },
                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
             )
@@ -10650,6 +10662,7 @@ private fun SettingsHome(
         }
     }
 
+    val cardsMode = AyxUiPrefs.settingsHomeLayout.value == "cards"
     // Hoisted LazyListState preserves scroll offset when returning from any sub-page.
     LazyColumn(
         state = listState,
@@ -10660,34 +10673,45 @@ private fun SettingsHome(
             start = 16.dp,
             end = 16.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(if (cardsMode) 8.dp else 2.dp),
     ) {
         // Header search icon handles search — no duplicate search pill above General.
-        // XGram Material 3 Expressive segmented settings rows (2dp gap, 24dp outer corners, scalloped icon badges).
-        itemsIndexed(items, key = { _, it -> "xrow_${it.page}" }) { idx, item ->
-            val rSrc = remember { MutableInteractionSource() }
-            val rShape = xgramSegmentedRowShape(idx, items.size)
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(rShape)
-                    .background(rowBg)
-                    .ayxPress(rSrc, 0.988f)
-                    .clickable(interactionSource = rSrc, indication = androidx.compose.foundation.LocalIndication.current) { onOpen(item.page) }
-                    .padding(horizontal = 16.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                XgramSettingsIconBadge(icon = item.icon, badgeShape = item.badgeShape, tone = item.tone, size = 44.dp)
-                Spacer(Modifier.width(16.dp))
-                Text(
-                    Lang.t(item.title),
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+        if (cardsMode) {
+            item(key = "xgram_cards_grid") {
+                XgramSettingsCardsGrid(
+                    listState = listState,
+                    showFeedback = showFeedback,
+                    langName = langName,
+                    onOpen = onOpen,
                 )
+            }
+        } else {
+            // XGram Material 3 Expressive segmented settings rows (2dp gap, 24dp outer corners, scalloped icon badges).
+            itemsIndexed(items, key = { _, it -> "xrow_${it.page}" }) { idx, item ->
+                val rSrc = remember { MutableInteractionSource() }
+                val rShape = xgramSegmentedRowShape(idx, items.size)
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(rShape)
+                        .background(rowBg)
+                        .ayxPress(rSrc, 0.988f)
+                        .clickable(interactionSource = rSrc, indication = androidx.compose.foundation.LocalIndication.current) { onOpen(item.page) }
+                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    XgramSettingsIconBadge(icon = item.icon, badgeShape = item.badgeShape, tone = item.tone, size = 44.dp)
+                    Spacer(Modifier.width(16.dp))
+                    Text(
+                        Lang.t(item.title),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
             }
         }
         // Bottom section matching XGram's "Account" group — live gateway connection status.
@@ -11083,10 +11107,13 @@ private fun PulseDot(color: Color) {
 
 @Composable
 private fun IconChip(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color) {
-    // v271 Orion row icon: 44dp box, 24dp icon.
-    Box(Modifier.size(44.dp).clip(uiShapeFor(12)).background(tint.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
-        AyxIcon(icon, null, tint = tint, modifier = Modifier.size(24.dp))
-    }
+    // Unified XGram M3E scalloped/polygon icon badge across all Settings pages (Image 4 style).
+    XgramSettingsIconBadge(
+        icon = icon,
+        badgeShape = xgramShapeForKey(icon.name),
+        tone = xgramToneForKey(icon.name),
+        size = 44.dp,
+    )
 }
 
 @Composable
@@ -14411,6 +14438,12 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             onClick = onOpenLookFeel,
         )
     }
+    // Image 5: Settings page layout toggle (List | Cards) & XGram Loading shapes (8 morphing sets).
+    SettingsGroup(Lang.t("Settings & Loading")) {
+        XgramSettingsHomeLayoutPicker()
+        UiDivider()
+        XgramLoadingShapesPicker()
+    }
     SettingsGroup(Lang.t(Lang.t("effects"))) {
         UiNavRow(
             icon = Icons.Filled.BlurOn,
@@ -15813,13 +15846,12 @@ internal fun UiToggleRow(
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier.size(44.dp).clip(uiShapeFor(12))
-                .background(tint.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            AyxIcon(icon, null, tint = tint, modifier = Modifier.size(24.dp))
-        }
+        XgramSettingsIconBadge(
+            icon = icon,
+            badgeShape = xgramShapeForKey(icon.name),
+            tone = xgramToneForKey(icon.name),
+            size = 44.dp,
+        )
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(Lang.t(title), style = MaterialTheme.typography.bodyLarge)
@@ -15847,13 +15879,12 @@ private fun UiNavRow(
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier.size(44.dp).clip(uiShapeFor(12))
-                .background(tint.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            AyxIcon(icon, null, tint = tint, modifier = Modifier.size(24.dp))
-        }
+        XgramSettingsIconBadge(
+            icon = icon,
+            badgeShape = xgramShapeForKey(icon.name),
+            tone = xgramToneForKey(icon.name),
+            size = 44.dp,
+        )
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(Lang.t(title), style = MaterialTheme.typography.bodyLarge)

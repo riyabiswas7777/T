@@ -54,6 +54,8 @@ object AyxUiPrefs {
     val applyNewChat = mutableStateOf(true)
     val showHeaderSubtitle = mutableStateOf(true)
     val showHeaderSearch = mutableStateOf(true)
+    val settingsHomeLayout = mutableStateOf("list")  // "list" | "cards" (Image 5/6)
+    val loadingShapes = mutableIntStateOf(0)         // 0..7 XGram Loading shapes (Image 5)
 
     private var prefs: SharedPreferences? = null
 
@@ -100,6 +102,8 @@ object AyxUiPrefs {
         applyNewChat.value = p.getBoolean("applyNewChat", true)
         showHeaderSubtitle.value = p.getBoolean("showHeaderSubtitle", true)
         showHeaderSearch.value = p.getBoolean("showHeaderSearch", true)
+        settingsHomeLayout.value = p.getString("settingsHomeLayout", "list") ?: "list"
+        loadingShapes.intValue = p.getInt("loadingShapes", 0).coerceIn(0, 7)
     }
 
     private fun save() {
@@ -120,6 +124,8 @@ object AyxUiPrefs {
             ?.putBoolean("applyNewChat", applyNewChat.value)
             ?.putBoolean("showHeaderSubtitle", showHeaderSubtitle.value)
             ?.putBoolean("showHeaderSearch", showHeaderSearch.value)
+            ?.putString("settingsHomeLayout", settingsHomeLayout.value)
+            ?.putInt("loadingShapes", loadingShapes.intValue)
             ?.apply()
     }
 
@@ -148,6 +154,8 @@ object AyxUiPrefs {
     fun setApplyNewChat(v: Boolean) { applyNewChat.value = v; save() }
     fun setShowHeaderSubtitle(v: Boolean) { showHeaderSubtitle.value = v; save() }
     fun setShowHeaderSearch(v: Boolean) { showHeaderSearch.value = v; save() }
+    fun setSettingsHomeLayout(v: String) { settingsHomeLayout.value = if (v == "cards") "cards" else "list"; save() }
+    fun setLoadingShapes(v: Int) { loadingShapes.intValue = v.coerceIn(0, 7); save() }
 
     fun activePalette(): XgramPalette =
         XGRAM_PALETTES.firstOrNull { it.id == xgramTheme.value } ?: XGRAM_PALETTES[1]

@@ -27,12 +27,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.EmojiEmotions
-import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -71,12 +72,12 @@ import java.io.FileInputStream
 import java.security.MessageDigest
 
 // ---------------------------------------------------------------------------
-// Sticker Models: Official WhatsApp Synced + Custom + Animated Mascots
+// Sticker Models: Bundled Animated WebP Packs + WhatsApp Saved + Telegram Imported + Custom
 // ---------------------------------------------------------------------------
 
 data class WaSavedSticker(
-    val key: String,       // mediaName or file hash
-    val fileName: String,  // local file in files/stickers/fav/ or StatusMediaCache
+    val key: String,
+    val fileName: String,
     val isFav: Boolean,
     val mediaName: String? = null,
 )
@@ -86,8 +87,14 @@ data class CustomStickerItem(
     val filePath: String,
 )
 
+data class BundledStickerPack(
+    val id: String,
+    val name: String,
+    val files: List<String>, // relative asset file names inside assets/stickers/<id>/
+)
+
 // ---------------------------------------------------------------------------
-// Persistent Disk Store: Mascot Packs + Favorites + Recents + Custom
+// Persistent Disk Store: Bundled Packs + Favorites + Recents + Custom + TG Imported
 // ---------------------------------------------------------------------------
 
 object StickerStore {
@@ -95,14 +102,16 @@ object StickerStore {
     private const val KEY_RECENTS = "recents"
     private const val KEY_FAVS = "favorites"
     private const val KEY_CUSTOM = "custom_items"
-    private const val MAX_RECENTS = 24
-    private const val MAX_CUSTOM = 24
+    private const val MAX_RECENTS = 28
+    private const val MAX_CUSTOM = 36
 
     val version = mutableIntStateOf(0)
 
     private val hashCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val failedMedia = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private const val FAILED_TTL_MS = 5L * 60L * 1000L
+
+    @Volatile private var cachedBundled: List<BundledStickerPack>? = null
 
     fun isMediaFailed(name: String): Boolean {
         val t = failedMedia[name] ?: return false
@@ -115,19 +124,66 @@ object StickerStore {
     fun markMediaFailed(name: String) { failedMedia[name] = System.currentTimeMillis() }
     fun clearMediaFailed(name: String) { failedMedia.remove(name) }
 
-    private fun rootDir(ctx: Context): File = File(ctx.filesDir, "stickers").apply { if (!exists()) mkdirs() }
-    private fun packDir(ctx: Context): File {
-        // Purge broken ANMF=0x05 packs_v2 cache automatically once
-        val oldDir = File(rootDir(ctx), "packs_v2")
-        if (oldDir.exists()) runCatching { oldDir.deleteRecursively() }
-        return File(rootDir(ctx), "packs_v3").apply { if (!exists()) mkdirs() }
+    private fun rootDir(ctx: Context): File = File(ctx.filesDir, "stickers").apply {
+        if (!exists()) mkdirs()
+        // Auto-purge removed legacy default mascot caches once.
+        for (old in listOf("packs_v2", "packs_v3")) {
+            val d = File(this, old)
+            if (d.exists()) runCatching { d.deleteRecursively() }
+        }
     }
+    private fun bundledDir(ctx: Context, packId: String): File = File(rootDir(ctx), "bundled/$packId").apply { if (!exists()) mkdirs() }
     private fun favDir(ctx: Context): File = File(rootDir(ctx), "fav").apply { if (!exists()) mkdirs() }
     private fun customDir(ctx: Context): File = File(rootDir(ctx), "custom").apply { if (!exists()) mkdirs() }
 
-    fun mascotFile(ctx: Context, id: String): File = File(packDir(ctx), "$id.webp")
+    /** Reads assets/stickers/packs.json (cached in memory). */
+    fun bundledPacks(ctx: Context): List<BundledStickerPack> {
+        cachedBundled?.let { return it }
+        val loaded = runCatching {
+            val raw = ctx.assets.open("stickers/packs.json").bufferedReader().use { it.readText() }
+            val arr = JSONObject(raw).optJSONArray("packs") ?: return@runCatching emptyList()
+            val out = ArrayList<BundledStickerPack>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val id = o.optString("id")
+                if (id.isBlank()) continue
+                val name = o.optString("name", id)
+                val fArr = o.optJSONArray("files") ?: continue
+                val files = ArrayList<String>(fArr.length())
+                for (j in 0 until fArr.length()) {
+                    val fn = fArr.optString(j)
+                    if (fn.isNotBlank()) files.add(fn)
+                }
+                if (files.isNotEmpty()) out.add(BundledStickerPack(id, name, files))
+            }
+            out
+        }.getOrDefault(emptyList())
+        cachedBundled = loaded
+        return loaded
+    }
 
-    /** Returns fast cached SHA-1 hex digest of a local sticker file's bytes for deduplication. */
+    fun bundledFile(ctx: Context, packId: String, fileName: String): File =
+        File(bundledDir(ctx, packId), fileName)
+
+    /** Lazily extracts a single bundled asset sticker to internal storage for instant playback. */
+    suspend fun ensureBundledStickerFile(ctx: Context, packId: String, fileName: String): File? =
+        withContext(Dispatchers.IO) {
+            val dest = bundledFile(ctx, packId, fileName)
+            if (dest.isFile && dest.length() > 64L) return@withContext dest
+            runCatching {
+                val tmp = File(dest.parentFile, "${dest.name}.tmp")
+                ctx.assets.open("stickers/$packId/$fileName").use { inp ->
+                    tmp.outputStream().use { inp.copyTo(it) }
+                }
+                if (tmp.length() > 64L) {
+                    tmp.renameTo(dest)
+                } else {
+                    tmp.delete()
+                }
+            }
+            if (dest.isFile && dest.length() > 64L) dest else null
+        }
+
     fun fileSha1Hex(f: File): String? {
         if (!f.isFile || f.length() == 0L) return null
         val cacheKey = "${f.absolutePath}:${f.length()}:${f.lastModified()}"
@@ -149,23 +205,6 @@ object StickerStore {
         return h
     }
 
-    /** Generates & caches an animated mascot WebP sticker on disk. */
-    suspend fun ensureMascotStickerFile(ctx: Context, spec: MascotStickerSpec): File? = withContext(Dispatchers.Default) {
-        val f = mascotFile(ctx, spec.id)
-        if (f.isFile && f.length() > 64L) return@withContext f
-        val bytes = renderMascotStickerWebP(spec) ?: return@withContext null
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val tmp = File(packDir(ctx), f.name + ".tmp")
-                tmp.writeBytes(bytes)
-                tmp.renameTo(f)
-            }
-        }
-        if (f.isFile && f.length() > 64L) f else null
-    }
-
-    // ---- Favorites (Starred WhatsApp stickers) ----
-
     private fun sha1Hex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-1").digest(bytes).joinToString("") { "%02x".format(it) }.take(16)
 
@@ -178,6 +217,8 @@ object StickerStore {
         ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE).edit().putString(key, arr.toString()).apply()
         version.intValue++
     }
+
+    // ---- Favorites ----
 
     fun favoriteList(ctx: Context): List<WaSavedSticker> {
         val arr = readJsonArr(ctx, KEY_FAVS)
@@ -296,17 +337,14 @@ object StickerStore {
         writeJsonArr(ctx, KEY_CUSTOM, out)
     }
 
-    // ---- Recents ("pack:<id>" | "file:<path>") ----
+    // ---- Recents ("bundle:<pack>:<file>" | "file:<path>") ----
 
     private fun tokenContentHash(ctx: Context, token: String): String? = when {
-        token.startsWith("pack:") -> {
-            val id = token.removePrefix("pack:")
-            fileSha1Hex(mascotFile(ctx, id)) ?: token
+        token.startsWith("bundle:") -> {
+            val parts = token.removePrefix("bundle:").split(":", limit = 2)
+            if (parts.size == 2) fileSha1Hex(bundledFile(ctx, parts[0], parts[1])) ?: token else token
         }
-        token.startsWith("file:") -> {
-            val f = File(token.removePrefix("file:"))
-            fileSha1Hex(f) ?: token
-        }
+        token.startsWith("file:") -> fileSha1Hex(File(token.removePrefix("file:"))) ?: token
         else -> token
     }
 
@@ -316,7 +354,8 @@ object StickerStore {
         val seenHashes = HashSet<String>()
         for (i in 0 until arr.length()) {
             val t = arr.optString(i)
-            if (t.isBlank() || t.startsWith("noto:")) continue
+            // Automatically drop removed legacy mascot/noto tokens
+            if (t.isBlank() || t.startsWith("noto:") || t.startsWith("pack:")) continue
             if (t.startsWith("file:")) {
                 val f = File(t.removePrefix("file:"))
                 if (!f.isFile || f.length() == 0L) continue
@@ -328,14 +367,14 @@ object StickerStore {
     }
 
     fun recordRecent(ctx: Context, token: String) {
-        if (token.isBlank() || token.startsWith("noto:")) return
+        if (token.isBlank() || token.startsWith("noto:") || token.startsWith("pack:")) return
         val newHash = tokenContentHash(ctx, token)
         val arr = readJsonArr(ctx, KEY_RECENTS)
         val out = JSONArray().apply { put(token) }
         val seenHashes = HashSet<String>().apply { if (newHash != null) add(newHash) }
         for (i in 0 until arr.length()) {
             val t = arr.optString(i)
-            if (t.isBlank() || t == token || t.startsWith("noto:")) continue
+            if (t.isBlank() || t == token || t.startsWith("noto:") || t.startsWith("pack:")) continue
             val h = tokenContentHash(ctx, t) ?: t
             if (seenHashes.add(h) && out.length() < MAX_RECENTS) out.put(t)
         }
@@ -355,7 +394,7 @@ private fun isWebpFile(f: File): Boolean = runCatching {
 }.getOrDefault(false)
 
 // ---------------------------------------------------------------------------
-// WhatsApp / WhatsApp Web Style Sticker Picker Drawer
+// WhatsApp Sticker Picker Drawer (Bundled Video Packs + WA Saved + TG Import + Custom)
 // ---------------------------------------------------------------------------
 
 @Composable
@@ -364,6 +403,7 @@ fun StickerPickerDrawer(
     globalStickerMessages: List<GatewayClient.Msg> = emptyList(),
     onSendWebP: (bytes: ByteArray, isAnimated: Boolean, recentToken: String?) -> Unit,
     onAddCustom: () -> Unit,
+    onPickTelegramZip: () -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -377,15 +417,14 @@ fun StickerPickerDrawer(
     val recentTokens = remember(storeVer) { StickerStore.recentTokens(ctx) }
     val favs = remember(storeVer) { StickerStore.favoriteList(ctx) }
     val customItems = remember(storeVer) { StickerStore.customList(ctx) }
+    val bundled = remember { StickerStore.bundledPacks(ctx) }
+    val imported = remember(storeVer) { TelegramStickerImporter.listImportedPacks(ctx) }
 
     var downloadRev by remember { mutableIntStateOf(0) }
     var retryTick by remember { mutableIntStateOf(0) }
+    var showTgDialog by remember { mutableStateOf(false) }
     val failedNames = remember { mutableStateMapOf<String, Boolean>() }
 
-    // Collect ALL unique WhatsApp stickers (deduplicated by content SHA-1 hash so
-    // sending/receiving the same sticker multiple times never shows repeats).
-    // Note: keep downloadRev out of the download-launcher key so completing one
-    // batch never restarts downloading dead/404 stickers in a tight loop.
     val waChatStickers = remember(chatMessages, globalStickerMessages, favs, storeVer, downloadRev) {
         val seenNames = HashSet<String>()
         val seenHashes = HashSet<String>()
@@ -411,7 +450,6 @@ fun StickerPickerDrawer(
             }
             list.add(WaSavedSticker(key = mn, fileName = f.absolutePath, isFav = false, mediaName = mn))
         }
-        // Fallback scan of StatusMediaCache for any unique WebP stickers from other/archived history
         StatusMediaCache.dir(ctx).listFiles()
             ?.filter { !it.name.endsWith(".tmp") && isWebpFile(it) }
             ?.sortedByDescending { it.lastModified() }
@@ -426,8 +464,6 @@ fun StickerPickerDrawer(
         list
     }
 
-    // Concurrent bounded sticker downloads with fast timeout + per-item failure tracking.
-    // Prevents infinite spinners on expired/404 WhatsApp stickers and updates tiles as each arrives.
     val missingMediaNames = remember(waChatStickers, retryTick) {
         waChatStickers
             .mapNotNull { item ->
@@ -476,9 +512,7 @@ fun StickerPickerDrawer(
                                 }
                             }
                             StickerStore.markMediaFailed(mn)
-                            withContext(Dispatchers.Main) {
-                                failedNames[mn] = true
-                            }
+                            withContext(Dispatchers.Main) { failedNames[mn] = true }
                         }
                     }
                 }.awaitAll()
@@ -486,9 +520,16 @@ fun StickerPickerDrawer(
         }
     }
 
-    // Default to WhatsApp tab when user has WA stickers, else Mochi mascot pack
-    var tab by remember {
-        mutableIntStateOf(if (recentTokens.isNotEmpty()) 0 else if (waChatStickers.isNotEmpty()) 1 else 2)
+    // Tab keys: "recent", "wa", "b:<id>", "tg:<id>", "custom"
+    var activeTab by remember {
+        mutableStateOf(
+            when {
+                bundled.isNotEmpty() -> "b:${bundled.first().id}"
+                recentTokens.isNotEmpty() -> "recent"
+                waChatStickers.isNotEmpty() -> "wa"
+                else -> "custom"
+            },
+        )
     }
     var busyKey by remember { mutableStateOf<String?>(null) }
 
@@ -523,15 +564,16 @@ fun StickerPickerDrawer(
         }
     }
 
-    fun sendMascotSticker(spec: MascotStickerSpec) {
+    fun sendBundledSticker(packId: String, fileName: String) {
+        val key = "$packId:$fileName"
         if (busyKey != null) return
-        busyKey = spec.id
+        busyKey = key
         scope.launch {
             try {
-                val f = StickerStore.ensureMascotStickerFile(ctx, spec) ?: return@launch
+                val f = StickerStore.ensureBundledStickerFile(ctx, packId, fileName) ?: return@launch
                 val bytes = withContext(Dispatchers.IO) { runCatching { f.readBytes() }.getOrNull() } ?: return@launch
                 val anim = countAnimatedWebPFrames(bytes) > 1
-                onSendWebP(bytes, anim, "pack:${spec.id}")
+                onSendWebP(bytes, anim, "bundle:$packId:$fileName")
             } finally {
                 busyKey = null
             }
@@ -541,7 +583,7 @@ fun StickerPickerDrawer(
     Column(
         modifier
             .fillMaxWidth()
-            .height(316.dp)
+            .height(322.dp)
             .clip(drawerShape)
             .then(
                 if (liquid) Modifier
@@ -554,15 +596,13 @@ fun StickerPickerDrawer(
                 else Modifier
                     .background(
                         if (dark) Color(0xFF12151B).copy(alpha = 0.96f)
-                        else MaterialTheme.colorScheme.surfaceContainerHigh
+                        else MaterialTheme.colorScheme.surfaceContainerHigh,
                     )
-                    .border(BorderStroke(0.7.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)), drawerShape)
-            )
+                    .border(BorderStroke(0.7.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)), drawerShape),
+            ),
     ) {
         Row(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             LazyRow(
@@ -570,51 +610,32 @@ fun StickerPickerDrawer(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                items(
-                    listOf(
-                        Triple(0, Icons.Filled.Schedule, "Recent"),
-                        Triple(1, Icons.Filled.Star, "WhatsApp"),
-                        Triple(2, Icons.Filled.EmojiEmotions, "Mochi"),
-                        Triple(3, Icons.Filled.Favorite, "Paws"),
-                        Triple(4, Icons.Filled.Add, "Custom"),
-                    ),
-                    key = { it.first },
-                ) { (idx, icon, label) ->
-                    val selected = tab == idx
-                    Row(
-                        Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(
-                                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
-                                else Color.Transparent
-                            )
-                            .clickable { tab = idx }
-                            .padding(horizontal = 11.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        AyxIcon(
-                            icon,
-                            label,
-                            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            Lang.t(label),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                item(key = "_t_recent") {
+                    StickerTabPill("Recent", Icons.Filled.Schedule, activeTab == "recent") { activeTab = "recent" }
                 }
+                item(key = "_t_wa") {
+                    StickerTabPill("WhatsApp", Icons.Filled.Star, activeTab == "wa") { activeTab = "wa" }
+                }
+                items(bundled, key = { "b:${it.id}" }) { pack ->
+                    StickerTabPill(pack.name, Icons.Filled.Movie, activeTab == "b:${pack.id}") { activeTab = "b:${pack.id}" }
+                }
+                items(imported, key = { "tg:${it.id}" }) { pack ->
+                    StickerTabPill(pack.name, Icons.Filled.Download, activeTab == "tg:${pack.id}") { activeTab = "tg:${pack.id}" }
+                }
+                item(key = "_t_custom") {
+                    StickerTabPill("Custom", Icons.Filled.Add, activeTab == "custom") { activeTab = "custom" }
+                }
+            }
+            IconButton(onClick = { showTgDialog = true }, modifier = Modifier.size(34.dp)) {
+                AyxIcon(Icons.Filled.Download, Lang.t("Import Telegram Stickers"), tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
             }
             IconButton(onClick = onClose, modifier = Modifier.size(34.dp)) {
                 AyxIcon(Icons.Filled.Close, Lang.t("Close"), modifier = Modifier.size(18.dp))
             }
         }
 
-        when (tab) {
-            0 -> {
+        when {
+            activeTab == "recent" -> {
                 if (recentTokens.isEmpty()) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -632,10 +653,12 @@ fun StickerPickerDrawer(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(recentTokens, key = { it }) { tok ->
-                            if (tok.startsWith("pack:")) {
-                                val spec = AyxMascotCatalog.byId(tok.removePrefix("pack:"))
-                                if (spec != null) {
-                                    MascotStickerCell(spec, sending = busyKey == spec.id) { sendMascotSticker(spec) }
+                            if (tok.startsWith("bundle:")) {
+                                val parts = tok.removePrefix("bundle:").split(":", limit = 2)
+                                if (parts.size == 2) {
+                                    BundledStickerCell(parts[0], parts[1], sending = busyKey == "${parts[0]}:${parts[1]}") {
+                                        sendBundledSticker(parts[0], parts[1])
+                                    }
                                 }
                             } else if (tok.startsWith("file:")) {
                                 val path = tok.removePrefix("file:")
@@ -649,16 +672,12 @@ fun StickerPickerDrawer(
                 }
             }
 
-            1 -> {
+            activeTab == "wa" -> {
                 if (waChatStickers.isEmpty()) {
                     Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             AyxIcon(Icons.Filled.EmojiEmotions, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f), modifier = Modifier.size(38.dp))
-                            Text(
-                                Lang.t("Tap or long-press any WhatsApp sticker to save it here"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Text(Lang.t("Tap or long-press any WhatsApp sticker to save it here"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 } else {
@@ -701,17 +720,70 @@ fun StickerPickerDrawer(
                 }
             }
 
-            2, 3 -> {
-                val list = if (tab == 2) AyxMascotCatalog.mochi else AyxMascotCatalog.paws
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(4),
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(list, key = { it.id }) { spec ->
-                        MascotStickerCell(spec, sending = busyKey == spec.id) { sendMascotSticker(spec) }
+            activeTab.startsWith("b:") -> {
+                val packId = activeTab.removePrefix("b:")
+                val pack = bundled.firstOrNull { it.id == packId }
+                if (pack != null) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(pack.files, key = { "${pack.id}:$it" }) { fn ->
+                            BundledStickerCell(pack.id, fn, sending = busyKey == "${pack.id}:$fn") {
+                                sendBundledSticker(pack.id, fn)
+                            }
+                        }
+                    }
+                }
+            }
+
+            activeTab.startsWith("tg:") -> {
+                val packId = activeTab.removePrefix("tg:")
+                val pack = imported.firstOrNull { it.id == packId }
+                if (pack != null) {
+                    Column(Modifier.fillMaxSize()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "${pack.name} · ${pack.files.size}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Row(
+                                Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        TelegramStickerImporter.deletePack(ctx, pack.id)
+                                        activeTab = if (bundled.isNotEmpty()) "b:${bundled.first().id}" else "custom"
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                AyxIcon(Icons.Filled.DeleteOutline, "Delete", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
+                                Text(Lang.t("Delete"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(4),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(pack.files, key = { it }) { path ->
+                                val f = File(path)
+                                FileStickerCell(f, downloadRev = storeVer, sending = busyKey == path) {
+                                    sendFileSticker(f, "file:${f.absolutePath}")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -735,8 +807,24 @@ fun StickerPickerDrawer(
                             contentAlignment = Alignment.Center,
                         ) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                AyxIcon(Icons.Filled.Add, "Create", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(26.dp))
+                                AyxIcon(Icons.Filled.Add, "Create", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
                                 Text(Lang.t("Create"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    item(key = "_import_tg") {
+                        Box(
+                            Modifier
+                                .size(74.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.secondary.copy(alpha = 0.14f))
+                                .border(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.38f), RoundedCornerShape(16.dp))
+                                .clickable { showTgDialog = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                AyxIcon(Icons.Filled.Download, "TG Pack", tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(24.dp))
+                                Text(Lang.t("TG / Zip"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -751,7 +839,7 @@ fun StickerPickerDrawer(
                         ) {
                             AnimatedStickerImage(file = f, modifier = Modifier.fillMaxSize().padding(4.dp))
                             if (busyKey == cs.filePath) {
-                                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                                XgramLoadingIndicatorView(size = 22.dp)
                             }
                             Box(
                                 Modifier
@@ -770,6 +858,53 @@ fun StickerPickerDrawer(
                 }
             }
         }
+    }
+
+    if (showTgDialog) {
+        TelegramStickerImportDialog(
+            onPickZip = onPickTelegramZip,
+            onImported = { res ->
+                val newest = TelegramStickerImporter.listImportedPacks(ctx).lastOrNull()
+                if (newest != null) activeTab = "tg:${newest.id}"
+                AyxToast.show(ctx, res.message, android.widget.Toast.LENGTH_LONG)
+            },
+            onDismiss = { showTgDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun StickerTabPill(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                else Color.Transparent,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        AyxIcon(
+            icon,
+            label,
+            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            Lang.t(label),
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
     }
 }
 
@@ -803,7 +938,7 @@ private fun FileStickerCell(
     Box(
         Modifier
             .size(74.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .background(if (showRetry) MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f) else Color.Transparent)
             .clickable(enabled = !sending, onClick = if (showRetry) onRetry else onClick),
         contentAlignment = Alignment.Center,
@@ -812,7 +947,7 @@ private fun FileStickerCell(
             AnimatedStickerImage(
                 file = readyFile,
                 fallbackBitmap = thumb,
-                modifier = Modifier.fillMaxSize().padding(4.dp),
+                modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)).padding(2.dp),
             )
         } else if (showRetry) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -820,7 +955,7 @@ private fun FileStickerCell(
                 Text(Lang.t("Retry"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f))
             }
         } else {
-            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 1.8.dp)
+            XgramLoadingIndicatorView(size = 20.dp)
         }
         if (isFav) {
             Box(
@@ -836,46 +971,43 @@ private fun FileStickerCell(
             }
         }
         if (sending) {
-            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+            XgramLoadingIndicatorView(size = 24.dp)
         }
     }
 }
 
 @Composable
-private fun MascotStickerCell(
-    spec: MascotStickerSpec,
+private fun BundledStickerCell(
+    packId: String,
+    fileName: String,
     sending: Boolean,
     onClick: () -> Unit,
 ) {
     val ctx = LocalContext.current
-    var file by remember(spec.id) {
-        val f = StickerStore.mascotFile(ctx, spec.id)
+    var file by remember(packId, fileName) {
+        val f = StickerStore.bundledFile(ctx, packId, fileName)
         mutableStateOf<File?>(if (f.isFile && f.length() > 64L) f else null)
     }
-    LaunchedEffect(spec.id) {
+    LaunchedEffect(packId, fileName) {
         if (file == null) {
-            file = StickerStore.ensureMascotStickerFile(ctx, spec)
+            file = StickerStore.ensureBundledStickerFile(ctx, packId, fileName)
         }
     }
     val f = file
     Box(
         Modifier
             .size(74.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .clickable(enabled = !sending && f != null, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         if (f != null && f.isFile && f.length() > 64L) {
-            AnimatedStickerImage(file = f, modifier = Modifier.fillMaxSize().padding(3.dp))
+            AnimatedStickerImage(file = f, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)).padding(2.dp))
         } else {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 1.8.dp)
-                Spacer(Modifier.height(3.dp))
-                Text(spec.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+            XgramLoadingIndicatorView(size = 20.dp)
         }
         if (sending) {
-            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+            XgramLoadingIndicatorView(size = 24.dp)
         }
     }
 }

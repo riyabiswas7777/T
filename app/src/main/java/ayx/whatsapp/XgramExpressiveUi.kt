@@ -145,6 +145,19 @@ fun xgramSegmentedRowShape(index: Int, count: Int): Shape = when {
     else -> RoundedCornerShape(6.dp)
 }
 
+/** Deterministic XGram M3E badge shape across all Settings sub-pages (Image 4 style). */
+fun xgramShapeForKey(key: String): XgramBadgeShape {
+    val all = XgramBadgeShape.values()
+    val h = (key.hashCode() and 0x7FFFFFFF)
+    return all[h % all.size]
+}
+
+/** Deterministic XGram M3E monochrome container tone (0=dark charcoal, 1=white, 2=slate). */
+fun xgramToneForKey(key: String): Int {
+    val h = (key.hashCode() and 0x7FFFFFFF)
+    return (h / 7) % 3
+}
+
 /**
  * XGram Settings row icon badge matching the monochrome Expressive container alternation
  * (0 = dark charcoal / primary off, 1 = crisp white / high contrast, 2 = soft slate).

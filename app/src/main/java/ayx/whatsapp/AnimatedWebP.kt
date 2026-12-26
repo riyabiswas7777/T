@@ -88,7 +88,7 @@ private fun writeChunk(out: ByteArrayOutputStream, tag: String, data: ByteArray)
 private fun tagAt(b: ByteArray, off: Int): String =
     String(b, off, 4, Charsets.US_ASCII)
 
-private fun extractFrameChunk(webp: ByteArray): ByteArray? {
+internal fun extractFrameChunk(webp: ByteArray): ByteArray? {
     if (webp.size < 12) return null
     if (tagAt(webp, 0) != "RIFF" || tagAt(webp, 8) != "WEBP") return null
     var off = 12
