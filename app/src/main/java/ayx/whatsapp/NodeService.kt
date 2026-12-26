@@ -330,7 +330,10 @@ class NodeService : Service() {
             if (!alt.isNullOrBlank()) readPrefs.getLong(alt, 0L) else 0L,
         )
         if (readMarker >= ts) return
-        if (skipOpenChat && chat == currentOpenChat) return
+        if (skipOpenChat && chat == currentOpenChat) {
+            AyxSoundEffects.playReceived(applicationContext)
+            return
+        }
         SetName.init(applicationContext)
         GroupNameStore.init(applicationContext)
         ContactStore.ensureDeviceContactsLoaded(applicationContext)

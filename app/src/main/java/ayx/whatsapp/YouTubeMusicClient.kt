@@ -50,7 +50,7 @@ object YouTubeMusicClient {
     private const val MAX_CACHED_FILES = 12
     private const val MAX_CACHE_BYTES = 90L * 1024L * 1024L
     private const val TRENDING_TTL_MS = 10L * 60L * 1000L
-    private const val LIBRARY_TTL_MS = 5L * 60L * 1000L
+    private const val LIBRARY_TTL_MS = 15L * 1000L
     private const val VISITOR_TTL_MS = 25L * 60L * 1000L
     private const val CHUNK_SIZE_BYTES = 512 * 1024
 
@@ -544,7 +544,7 @@ object YouTubeMusicClient {
     }
 
     /**
-     * Loads the signed-in user's Liked Songs from YT Music (FEmusic_liked_videos).
+     * Loads the signed-in user's Liked Songs from YT Music (VLLM newest-liked-first + FEmusic_liked_videos fallback).
      */
     suspend fun getLikedSongs(ctx: Context, forceRefresh: Boolean = false): Pair<List<GatewayClient.Song>, String> =
         withContext(Dispatchers.IO) {
@@ -559,18 +559,29 @@ object YouTubeMusicClient {
                 if (!forceRefresh && cachedLikedSongs.isNotEmpty() && recheck - likedFetchedAt < LIBRARY_TTL_MS) {
                     return@withLock cachedLikedSongs to ""
                 }
-                val res = runCatching { browsePagedSongs("FEmusic_liked_videos", maxPages = 200) }
-                val primaryList = res.getOrDefault(emptyList())
-                val finalList = if (primaryList.isNotEmpty()) {
-                    primaryList
-                } else {
-                    runCatching { browsePagedSongs("VLLM", maxPages = 200) }.getOrDefault(emptyList())
+                // VLLM (VL + LM) is the real-time Liked Music auto-playlist ordered
+                // newest-liked FIRST (even for older-release songs), whereas
+                // FEmusic_liked_videos is a library shelf that often returns only page 1
+                // or a sticky non-recent sort. Use VLLM primary + FEmusic_liked_videos supplement.
+                val vllmRes = runCatching { browsePagedSongs("VLLM", maxPages = 200) }
+                val shelfRes = runCatching { browsePagedSongs("FEmusic_liked_videos", maxPages = 200, preferRecentlyAdded = true) }
+                val vllmList = vllmRes.getOrDefault(emptyList())
+                val shelfList = shelfRes.getOrDefault(emptyList())
+                val finalList = when {
+                    vllmList.isNotEmpty() && shelfList.isNotEmpty() -> {
+                        val merged = LinkedHashMap<String, GatewayClient.Song>(vllmList.size + 16)
+                        vllmList.forEach { if (it.videoId.isNotBlank()) merged.putIfAbsent(it.videoId, it) }
+                        shelfList.forEach { if (it.videoId.isNotBlank()) merged.putIfAbsent(it.videoId, it) }
+                        merged.values.toList()
+                    }
+                    vllmList.isNotEmpty() -> vllmList
+                    else -> shelfList
                 }
                 if (finalList.isNotEmpty()) {
                     cachedLikedSongs = finalList
                     likedFetchedAt = System.currentTimeMillis()
                     finalList to ""
-                } else if (res.isSuccess) {
+                } else if (vllmRes.isSuccess || shelfRes.isSuccess) {
                     // Server ne khali list di = asal me koi liked nahi
                     // (ya sab remove ho gaye). Purana cache saaf karo,
                     // warna TTL ke andar remove kiya gaana wapas dikhta tha.
@@ -578,7 +589,8 @@ object YouTubeMusicClient {
                     likedFetchedAt = System.currentTimeMillis()
                     emptyList<GatewayClient.Song>() to ""
                 } else {
-                    val err = res.exceptionOrNull()?.message ?: Lang.t("Could not load Liked songs")
+                    val err = (vllmRes.exceptionOrNull() ?: shelfRes.exceptionOrNull())?.message
+                        ?: Lang.t("Could not load Liked songs")
                     Log.w(Lang.t("YTM"), Lang.f("liked failed: %s", err))
                     cachedLikedSongs to if (cachedLikedSongs.isEmpty()) err else ""
                 }
@@ -702,7 +714,7 @@ object YouTubeMusicClient {
         }
     }
 
-    private suspend fun browseJson(browseId: String?, continuation: String? = null): JSONObject {
+    private suspend fun browseJson(browseId: String?, continuation: String? = null, params: String? = null): JSONObject {
         var lastErr: Exception? = null
         for (useVisitor in listOf(true, false)) {
             try {
@@ -713,6 +725,7 @@ object YouTubeMusicClient {
                         put("continuation", continuation)
                     } else if (!browseId.isNullOrBlank()) {
                         put("browseId", browseId)
+                        if (!params.isNullOrBlank()) put("params", params)
                     }
                 }
                 val endpoint = "https://music.youtube.com/youtubei/v1/browse?prettyPrint=false"
@@ -725,10 +738,61 @@ object YouTubeMusicClient {
         throw lastErr ?: IllegalStateException("browse failed")
     }
 
-    private suspend fun browsePagedSongs(browseId: String, maxPages: Int = 25): List<GatewayClient.Song> {
+    /** If a sort dropdown exposes an unselected "Recently added" option, return its continuation or (browseId, params). */
+    private fun findRecentlyAddedSort(node: Any?): Pair<String?, String?>? {
+        when (node) {
+            is JSONObject -> {
+                val item = node.optJSONObject("musicMultiSelectMenuItemRenderer")
+                    ?: node.optJSONObject("menuNavigationItemRenderer")
+                    ?: node.optJSONObject("sortFilterSubMenuItemRenderer")
+                if (item != null) {
+                    val label = (
+                        item.optString("title").takeIf { it.isNotBlank() }
+                            ?: runsText(item.optJSONObject("title")?.optJSONArray("runs"))
+                            ?: runsText(item.optJSONObject("text")?.optJSONArray("runs"))
+                    ).lowercase(Locale.US)
+                    val selected = item.optBoolean("selected", false)
+                    if (!selected && ("recently added" in label || "newest" in label)) {
+                        val cont = item.optJSONObject("continuation")?.optJSONObject("reloadContinuationData")?.optString("continuation")
+                            ?: item.optJSONObject("selectedCommand")?.optJSONObject("continuationCommand")?.optString("token")
+                        if (!cont.isNullOrBlank()) return cont to null
+                        val be = item.optJSONObject("navigationEndpoint")?.optJSONObject("browseEndpoint")
+                            ?: item.optJSONObject("command")?.optJSONObject("browseEndpoint")
+                        val p = be?.optString("params")?.takeIf { it.isNotBlank() }
+                        if (p != null) return null to p
+                    }
+                }
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val found = findRecentlyAddedSort(node.opt(keys.next()))
+                    if (found != null) return found
+                }
+            }
+            is JSONArray -> {
+                for (i in 0 until node.length()) {
+                    val found = findRecentlyAddedSort(node.opt(i))
+                    if (found != null) return found
+                }
+            }
+        }
+        return null
+    }
+
+    private suspend fun browsePagedSongs(browseId: String, maxPages: Int = 25, preferRecentlyAdded: Boolean = false): List<GatewayClient.Song> {
         val collected = LinkedHashMap<String, GatewayClient.Song>()
         val seenTokens = HashSet<String>()
-        val root = browseJson(browseId, null)
+        var root = browseJson(browseId, null)
+        if (preferRecentlyAdded) {
+            val sortHint = findRecentlyAddedSort(root)
+            if (sortHint != null) {
+                val resorted = when {
+                    !sortHint.first.isNullOrBlank() -> runCatching { browseJson(null, sortHint.first) }.getOrNull()
+                    !sortHint.second.isNullOrBlank() -> runCatching { browseJson(browseId, null, sortHint.second) }.getOrNull()
+                    else -> null
+                }
+                if (resorted != null) root = resorted
+            }
+        }
         val firstBatch = ArrayList<GatewayClient.Song>()
         val targetNode: Any = root.optJSONObject("contents")
             ?.optJSONObject("twoColumnBrowseResultsRenderer")
@@ -1955,9 +2019,12 @@ object YouTubeMusicClient {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
+            useCaches = false
             connectTimeout = 12_000
             readTimeout = 15_000
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            setRequestProperty("Cache-Control", "no-cache, no-store, max-age=0")
+            setRequestProperty("Pragma", "no-cache")
             headers.forEach { (k, v) -> setRequestProperty(k, v) }
         }
         return try {

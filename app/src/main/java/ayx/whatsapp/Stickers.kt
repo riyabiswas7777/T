@@ -489,7 +489,13 @@ fun StickerPickerDrawer(
             .height(316.dp)
             .clip(drawerShape)
             .then(
-                if (liquid) Modifier.ayxGlass(drawerShape, headerGate = false, cornerDp = 24.dp)
+                if (liquid) Modifier
+                    .background(
+                        if (dark) Color(0xFF0A0D14).copy(alpha = 0.88f)
+                        else Color(0xFFF3F6FB).copy(alpha = 0.90f),
+                        drawerShape,
+                    )
+                    .ayxGlass(drawerShape, headerGate = false, cornerDp = 24.dp, blurOverrideDp = 28)
                 else Modifier
                     .background(
                         if (dark) Color(0xFF12151B).copy(alpha = 0.96f)

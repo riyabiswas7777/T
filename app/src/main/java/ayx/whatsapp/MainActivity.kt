@@ -862,6 +862,7 @@ open class MainActivity : FragmentActivity() {
             Lang.init(applicationContext)
             EmojiStore.init(applicationContext)
             LyricsStyleStore.init(applicationContext)
+            AyxSoundEffects.preload(applicationContext)
             IconStyleSettings.init(applicationContext)
             ayx.whatsapp.ui.UiAnimationSettings.init(applicationContext)
             AccountStore.init(applicationContext)
@@ -952,6 +953,7 @@ open class MainActivity : FragmentActivity() {
                     // v271 Orion ThemeReveal — washes the new theme in from
                     // the tap point on theme / palette changes.
                     AyxThemeRevealOverlay()
+                    AyxDateTimePickerHost()
                     // Glass mode me saare toast glass pill me.
                     AyxGlassToastHost(Modifier.align(Alignment.BottomCenter))
                     // v147: the update dialog wins over the crash dialog —
@@ -4032,6 +4034,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     withContext(Dispatchers.IO) { ensureActiveGateway(ctx.applicationContext) }
                                     val b64 = withContext(Dispatchers.Default) { Base64.encodeToString(bytes, Base64.NO_WRAP) }
                                     val cid = GatewayClient.newClientMsgId()
+                                    AyxSoundEffects.playSend(ctx)
                                     val sentId = GatewayClient.sendSticker(sjid, b64, clientMsgId = cid, quotedId = quotedId, isAnimated = isAnim)
                                     if (sentId != null) {
                                         withContext(Dispatchers.IO) {
@@ -6499,6 +6502,7 @@ private fun ChatDetail(
     var stickerPickerOpen by remember(chat) { mutableStateOf(false) }
     val voiceRecorder = remember(chat) { ChatVoiceRecorder(ctx) }
     var recordingAudio by remember(chat) { mutableStateOf(false) }
+    var voiceStagedDraft by remember(chat) { mutableStateOf(false) }
     var recElapsedMs by remember(chat) { mutableStateOf(0L) }
     val recLevels = remember { mutableStateListOf<Float>() }
     var pendingVoiceAfterPerm by remember(chat) { mutableStateOf(false) }
@@ -6510,8 +6514,7 @@ private fun ChatDetail(
             stickerPickerOpen = false
             keyboardController?.hide()
             chatFocusManager.clearFocus()
-            if (voiceRecorder.start()) recordingAudio = true
-            else AyxToast.show(ctx, Lang.t("Could not start microphone"), Toast.LENGTH_SHORT)
+            AyxToast.show(ctx, Lang.t("Mic ready — hold mic button to record"), Toast.LENGTH_SHORT)
         } else {
             pendingVoiceAfterPerm = false
             if (!granted) AyxToast.show(ctx, Lang.t("Microphone permission needed"), Toast.LENGTH_SHORT)
@@ -6519,7 +6522,9 @@ private fun ChatDetail(
     }
     LaunchedEffect(recordingAudio) {
         if (!recordingAudio) return@LaunchedEffect
-        recLevels.clear()
+        if (!voiceRecorder.hasDraft && !voiceStagedDraft && recElapsedMs == 0L) {
+            recLevels.clear()
+        }
         while (recordingAudio) {
             recElapsedMs = voiceRecorder.elapsedMs()
             recLevels.add(voiceRecorder.sampleLevel())
@@ -6530,6 +6535,8 @@ private fun ChatDetail(
     DisposableEffect(chat) {
         onDispose {
             recordingAudio = false
+            voiceStagedDraft = false
+            recElapsedMs = 0L
             voiceRecorder.cancel()
         }
     }
@@ -7355,9 +7362,12 @@ private fun ChatDetail(
             }
         }
         // ===== Composer: ONE rounded floating card (Claude-style). The attachment preview lives INSIDE it and the box grows as you type =====
-        BackHandler(enabled = stickerPickerOpen || recordingAudio) {
-            if (recordingAudio) {
+        BackHandler(enabled = stickerPickerOpen || recordingAudio || voiceStagedDraft) {
+            if (recordingAudio || voiceStagedDraft) {
                 recordingAudio = false
+                voiceStagedDraft = false
+                recElapsedMs = 0L
+                recLevels.clear()
                 voiceRecorder.cancel()
             } else {
                 stickerPickerOpen = false
@@ -7387,6 +7397,7 @@ private fun ChatDetail(
                     DropdownMenuItem(text = { Text(Lang.t("Photos & Videos")) }, leadingIcon = { AyxIcon(Icons.Filled.Image, null) }, onClick = { attachMenu = false; onPickChatPhoto() })
                     DropdownMenuItem(text = { Text(Lang.t("Videos")) }, leadingIcon = { AyxIcon(Icons.Filled.VideoFile, null) }, onClick = { attachMenu = false; onPickChatVideo() })
                     DropdownMenuItem(text = { Text(Lang.t("Files")) }, leadingIcon = { AyxIcon(Icons.Filled.AttachFile, null) }, onClick = { attachMenu = false; onAttach() })
+                    DropdownMenuItem(text = { Text(Lang.t("Scheduled messages")) }, leadingIcon = { AyxIcon(Icons.Filled.Schedule, null) }, onClick = { attachMenu = false; showScheduledList = true })
                 }
             }
         }
@@ -7413,7 +7424,12 @@ private fun ChatDetail(
         val sendButton: @Composable () -> Unit = {
             val doSend: () -> Unit = {
                 // Text Animation: fire the send-burst BEFORE the text is cleared below.
-                if (TextAnimSettings.enabled.value && (input.isNotBlank() || pendingMedia != null || pendingBatch.isNotEmpty())) textAnimBus.fireSend()
+                if (TextAnimSettings.enabled.value && (input.isNotBlank() || pendingMedia != null || pendingBatch.isNotEmpty())) {
+                    textAnimBus.fireSend()
+                }
+                if (input.isNotBlank() || pendingMedia != null || pendingBatch.isNotEmpty()) {
+                    AyxSoundEffects.playSend(ctx)
+                }
                 if (pendingBatch.isNotEmpty()) {
                     onSendBatch(input.trim()); input = ""; replyTo = null   // whole batch + caption, one album
                 } else if (pendingMedia != null) {
@@ -7427,27 +7443,84 @@ private fun ChatDetail(
                 // latest message so the sent bubble is visible.
                 scrollChatToBottom()
             }
-            // v339 mic: empty box tap = record voice note (ptt).
-            val startVoice: () -> Unit = {
-                if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                    stickerPickerOpen = false
-                    keyboardController?.hide()
-                    chatFocusManager.clearFocus()
-                    if (voiceRecorder.start()) recordingAudio = true
-                    else AyxToast.show(ctx, Lang.t("Could not start microphone"), Toast.LENGTH_SHORT)
-                } else {
-                    pendingVoiceAfterPerm = true
-                    recordAudioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            // Persistent hold-to-record Mic button when empty or appending onto a staged voice draft;
+            // long-press Send schedules text messages cleanly without colliding with voice hold-to-record.
+            val holdMicModifier = Modifier
+                .size(46.dp)
+                .pointerInput(canSend, voiceStagedDraft) {
+                    androidx.compose.foundation.gestures.awaitEachGesture {
+                        androidx.compose.foundation.gestures.awaitFirstDown(requireUnconsumed = false)
+                        if (!canSend) {
+                            while (true) {
+                                if (awaitPointerEvent().changes.all { !it.pressed }) break
+                            }
+                            AyxToast.show(ctx, Lang.t("Cannot send in this chat right now"), Toast.LENGTH_SHORT)
+                            return@awaitEachGesture
+                        }
+                        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                            while (true) {
+                                if (awaitPointerEvent().changes.all { !it.pressed }) break
+                            }
+                            pendingVoiceAfterPerm = true
+                            recordAudioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            return@awaitEachGesture
+                        }
+                        var liftedEarly = false
+                        val startWait = android.os.SystemClock.uptimeMillis()
+                        while (android.os.SystemClock.uptimeMillis() - startWait < 140L) {
+                            val rem = 140L - (android.os.SystemClock.uptimeMillis() - startWait)
+                            val ev = kotlinx.coroutines.withTimeoutOrNull(rem.coerceAtLeast(1L)) { awaitPointerEvent() }
+                            if (ev != null && ev.changes.all { !it.pressed }) {
+                                liftedEarly = true
+                                break
+                            }
+                        }
+                        if (liftedEarly) {
+                            AyxToast.show(
+                                ctx,
+                                Lang.t(if (voiceStagedDraft) "Hold mic to add more, or tap Send" else "Hold mic to record voice note"),
+                                Toast.LENGTH_SHORT,
+                            )
+                            return@awaitEachGesture
+                        }
+                        val isAppend = voiceStagedDraft || voiceRecorder.hasDraft
+                        stickerPickerOpen = false
+                        keyboardController?.hide()
+                        chatFocusManager.clearFocus()
+                        if (voiceRecorder.start(append = isAppend)) {
+                            msgHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            recordingAudio = true
+                            voiceStagedDraft = false
+                            try {
+                                while (true) {
+                                    val ev = awaitPointerEvent()
+                                    if (ev.changes.all { !it.pressed }) break
+                                }
+                            } finally {
+                                recordingAudio = false
+                                transScope.launch {
+                                    val hasOk = voiceRecorder.pauseSegment()
+                                    recElapsedMs = voiceRecorder.elapsedMs()
+                                    if (hasOk && recElapsedMs >= 300L) {
+                                        voiceStagedDraft = true
+                                    } else {
+                                        voiceRecorder.cancel()
+                                        voiceStagedDraft = false
+                                        recElapsedMs = 0L
+                                        recLevels.clear()
+                                        AyxToast.show(ctx, Lang.t("Recording too short"), Toast.LENGTH_SHORT)
+                                    }
+                                }
+                            }
+                        } else {
+                            AyxToast.show(ctx, Lang.t("Could not start microphone"), Toast.LENGTH_SHORT)
+                        }
+                    }
                 }
-            }
-            // Schedule (2026-12-23): LONG-PRESS send = pick date/time.
-            // A transparent overlay takes tap (normal send / mic,
-            // unchanged) and long-press; the button below keeps its
-            // exact remote look. Long-press on an empty box opens the
-            // scheduled list.
             Box(Modifier.size(46.dp)) {
-                FilledIconButton(onClick = { if (hasSendPayload) doSend() else startVoice() }, enabled = canSend,
-                    modifier = Modifier.size(46.dp).ayxLiquidGlassButton(CircleShape, MaterialTheme.colorScheme.primary)
+                val activeAccent = if (recordingAudio) Color(0xFFFF3B30) else MaterialTheme.colorScheme.primary
+                FilledIconButton(onClick = { if (hasSendPayload && canSend) doSend() }, enabled = canSend,
+                    modifier = Modifier.size(46.dp).ayxLiquidGlassButton(CircleShape, activeAccent)
                         .onGloballyPositioned { lc ->
                             textAnimBus.sendTargetWindow = lc.positionInWindow() + Offset(lc.size.width / 2f, lc.size.height / 2f)
                         },
@@ -7456,34 +7529,39 @@ private fun ChatDetail(
                         contentColor = Color.White,
                         disabledContainerColor = Color.Transparent,
                         disabledContentColor = Color.White.copy(alpha = 0.5f),
-                    ) else IconButtonDefaults.filledIconButtonColors()) {
+                    ) else IconButtonDefaults.filledIconButtonColors(
+                        containerColor = if (recordingAudio) Color(0xFFFF3B30) else MaterialTheme.colorScheme.primary,
+                    )) {
                     AyxIcon(
                         if (hasSendPayload) Icons.AutoMirrored.Filled.Send else Icons.Filled.Mic,
-                        if (hasSendPayload) "send" else Lang.t("Record voice message"),
+                        if (hasSendPayload) "send" else Lang.t("Hold to record voice message"),
                         modifier = Modifier.size(22.dp),
                     )
                 }
-                Box(Modifier.matchParentSize().combinedClickable(
-                    interactionSource = remember { MutableInteractionSource() }, indication = null,
-                    onClick = { if (canSend) { if (hasSendPayload) doSend() else startVoice() } },
-                    onLongClick = {
-                        when {
-                            pendingMedia != null || pendingBatch.isNotEmpty() ->
-                                AyxToast.show(ctx, Lang.t("Scheduling works for text messages. Send media now, or clear it and schedule text."), Toast.LENGTH_LONG)
-                            input.isBlank() -> showScheduledList = true
-                            !canSend -> AyxToast.show(ctx, Lang.t("Cannot send in this chat right now"), Toast.LENGTH_SHORT)
-                            else -> {
-                                val text = input.trim()
-                                val quoted = replyTo?.id ?: ""
-                                pickScheduleDateTime(ctx) { at ->
-                                    ScheduledSend.scheduleMessage(ctx, chat, text, quoted, at)
-                                    input = ""; replyTo = null
-                                    AyxToast.show(ctx, Lang.f("Scheduled for %s", ScheduledSend.formatAt(at)), Toast.LENGTH_LONG)
+                if (hasSendPayload) {
+                    Box(Modifier.matchParentSize().combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() }, indication = null,
+                        onClick = { if (canSend) doSend() },
+                        onLongClick = {
+                            when {
+                                pendingMedia != null || pendingBatch.isNotEmpty() ->
+                                    AyxToast.show(ctx, Lang.t("Scheduling works for text messages. Send media now, or clear it and schedule text."), Toast.LENGTH_LONG)
+                                !canSend -> AyxToast.show(ctx, Lang.t("Cannot send in this chat right now"), Toast.LENGTH_SHORT)
+                                else -> {
+                                    val text = input.trim()
+                                    val quoted = replyTo?.id ?: ""
+                                    pickScheduleDateTime(ctx) { at ->
+                                        ScheduledSend.scheduleMessage(ctx, chat, text, quoted, at)
+                                        input = ""; replyTo = null
+                                        AyxToast.show(ctx, Lang.f("Scheduled for %s", ScheduledSend.formatAt(at)), Toast.LENGTH_LONG)
+                                    }
                                 }
                             }
-                        }
-                    },
-                ))
+                        },
+                    ))
+                } else {
+                    Box(holdMicModifier)
+                }
             }
         }
         // Composer text size: default bodyLarge is 16sp - user asked for a bigger type box (+3sp).
@@ -7617,76 +7695,7 @@ private fun ChatDetail(
                         .background(Color.Black.copy(alpha = 0.55f), CircleShape)) { AyxIcon(Icons.Filled.Close, "remove", tint = Color.White, modifier = Modifier.size(16.dp)) }
                 }
             }
-            if (recordingAudio) {
-                val recSec = (recElapsedMs / 1000L).toInt().coerceAtLeast(0)
-                val pulseInf = rememberInfiniteTransition(label = "recPulse")
-                val dotAlpha by pulseInf.animateFloat(
-                    initialValue = 0.35f, targetValue = 1f,
-                    animationSpec = infiniteRepeatable(tween(520), RepeatMode.Reverse),
-                    label = "recDotAlpha",
-                )
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    IconButton(
-                        onClick = {
-                            recordingAudio = false
-                            voiceRecorder.cancel()
-                        },
-                        modifier = Modifier.size(44.dp).ayxLiquidGlassButton(CircleShape),
-                    ) {
-                        AyxIcon(Icons.Filled.DeleteOutline, Lang.t("Cancel"), tint = Color(0xFFFF5252), modifier = Modifier.size(22.dp))
-                    }
-                    Box(
-                        Modifier.size(9.dp).clip(CircleShape)
-                            .background(Color(0xFFFF3B30).copy(alpha = dotAlpha))
-                    )
-                    Text(
-                        "%d:%02d".format(recSec / 60, recSec % 60),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Row(
-                        Modifier.weight(1f).height(26.dp).padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        val bars = if (recLevels.isEmpty()) listOf(0.2f) else recLevels.takeLast(24)
-                        bars.forEach { lv ->
-                            Box(
-                                Modifier.weight(1f, fill = false)
-                                    .width(3.dp)
-                                    .height((6f + 20f * lv).dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.85f))
-                            )
-                        }
-                    }
-                    FilledIconButton(
-                        onClick = {
-                            recordingAudio = false
-                            transScope.launch {
-                                val vn = voiceRecorder.stop()
-                                if (vn == null) {
-                                    AyxToast.show(ctx, Lang.t("Recording too short"), Toast.LENGTH_SHORT)
-                                } else {
-                                    onSendVoiceNote(vn)
-                                    scrollChatToBottom()
-                                }
-                            }
-                        },
-                        modifier = Modifier.size(46.dp).ayxLiquidGlassButton(CircleShape, AYX_GREEN),
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else AYX_GREEN,
-                            contentColor = Color.White,
-                        ),
-                    ) {
-                        AyxIcon(Icons.AutoMirrored.Filled.Send, Lang.t("Send"), tint = Color.White, modifier = Modifier.size(22.dp))
-                    }
-                }
-            } else if (expanded) {
+            if (expanded && !recordingAudio && !voiceStagedDraft) {
                 // expanded (Claude-style): attachment on top → text → [+] [sticker] ........ [send/mic]
                 textField(Modifier.fillMaxWidth())
                 Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 8.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -7720,14 +7729,98 @@ private fun ChatDetail(
                     sendButton()
                 }
             } else {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    plusButton(); stickerButton(); textField(Modifier.weight(1f)); sendButton()
+                // Single-row layout keeps sendButton/Mic mounted in place across idle <-> hold-recording <-> staged draft!
+                val recSec = (recElapsedMs / 1000L).toInt().coerceAtLeast(0)
+                val pulseInf = rememberInfiniteTransition(label = "recPulse")
+                val dotAlpha by pulseInf.animateFloat(
+                    initialValue = 0.35f, targetValue = 1f,
+                    animationSpec = infiniteRepeatable(tween(520), RepeatMode.Reverse),
+                    label = "recDotAlpha",
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (recordingAudio || voiceStagedDraft) {
+                        IconButton(
+                            onClick = {
+                                recordingAudio = false
+                                voiceStagedDraft = false
+                                recElapsedMs = 0L
+                                recLevels.clear()
+                                voiceRecorder.cancel()
+                            },
+                            modifier = Modifier.size(44.dp).ayxLiquidGlassButton(CircleShape),
+                        ) {
+                            AyxIcon(Icons.Filled.DeleteOutline, Lang.t("Cancel"), tint = Color(0xFFFF5252), modifier = Modifier.size(22.dp))
+                        }
+                        Box(
+                            Modifier.size(9.dp).clip(CircleShape)
+                                .background(
+                                    if (recordingAudio) Color(0xFFFF3B30).copy(alpha = dotAlpha)
+                                    else Color(0xFFF5A623),
+                                )
+                        )
+                        Text(
+                            "%d:%02d".format(recSec / 60, recSec % 60),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 4.dp),
+                        )
+                        Row(
+                            Modifier.weight(1f).height(26.dp).padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            val bars = if (recLevels.isEmpty()) listOf(0.2f) else recLevels.takeLast(24)
+                            bars.forEach { lv ->
+                                Box(
+                                    Modifier.weight(1f, fill = false)
+                                        .width(3.dp)
+                                        .height((6f + 20f * lv).dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background((if (recordingAudio) Color(0xFFFF3B30) else MaterialTheme.colorScheme.primary).copy(alpha = 0.88f))
+                                )
+                            }
+                        }
+                    } else {
+                        plusButton()
+                        stickerButton()
+                        textField(Modifier.weight(1f))
+                    }
+                    sendButton()
+                    if (voiceStagedDraft && !recordingAudio) {
+                        FilledIconButton(
+                            onClick = {
+                                voiceStagedDraft = false
+                                transScope.launch {
+                                    val vn = voiceRecorder.stop()
+                                    recElapsedMs = 0L
+                                    recLevels.clear()
+                                    if (vn == null) {
+                                        AyxToast.show(ctx, Lang.t("Recording too short"), Toast.LENGTH_SHORT)
+                                    } else {
+                                        AyxSoundEffects.playSend(ctx)
+                                        onSendVoiceNote(vn)
+                                        scrollChatToBottom()
+                                    }
+                                }
+                            },
+                            modifier = Modifier.size(46.dp).ayxLiquidGlassButton(CircleShape, AYX_GREEN),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = if (AyxNaviSettings.liquidGlass.value) Color.Transparent else AYX_GREEN,
+                                contentColor = Color.White,
+                            ),
+                        ) {
+                            AyxIcon(Icons.AutoMirrored.Filled.Send, Lang.t("Send"), tint = Color.White, modifier = Modifier.size(22.dp))
+                        }
+                    }
                 }
             }
         }
         AnimatedVisibility(
-            visible = stickerPickerOpen && !composerReadOnly && !recordingAudio,
+            visible = stickerPickerOpen && !composerReadOnly && !recordingAudio && !voiceStagedDraft,
             enter = fadeIn(tween(150)) + expandVertically(tween(200)),
             exit = fadeOut(tween(120)) + shrinkVertically(tween(180)),
         ) {
@@ -7757,22 +7850,16 @@ private fun ChatDetail(
  * a little (WorkManager fallback still fires it).
  */
 private fun pickScheduleDateTime(ctx: Context, onPick: (Long) -> Unit) {
-    val cal = java.util.Calendar.getInstance()
-    android.app.DatePickerDialog(ctx, { _, y, mo, d ->
-        android.app.TimePickerDialog(ctx, { _, h, min ->
-            val at = java.util.Calendar.getInstance().apply {
-                set(y, mo, d, h, min, 0); set(java.util.Calendar.MILLISECOND, 0)
-            }.timeInMillis
-            if (at <= System.currentTimeMillis() + 30_000L) {
-                AyxToast.show(ctx, Lang.t("Pick a future date and time"), Toast.LENGTH_LONG)
-            } else {
-                if (!ScheduledSend.canExact(ctx)) {
-                    AyxToast.show(ctx, Lang.t("Exact alarm permission is off, so it may send a few minutes late. Allow \"Alarms & reminders\" for WhatsAyX in system settings for exact timing."), Toast.LENGTH_LONG)
-                }
-                onPick(at)
-            }
-        }, cal.get(java.util.Calendar.HOUR_OF_DAY), cal.get(java.util.Calendar.MINUTE), false).show()
-    }, cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH), cal.get(java.util.Calendar.DAY_OF_MONTH)).show()
+    AyxPickerRequests.pickDateTime(
+        initialMillis = System.currentTimeMillis() + 5 * 60_000L,
+        title = "Schedule",
+        minFutureMs = 30_000L,
+    ) { at ->
+        if (!ScheduledSend.canExact(ctx)) {
+            AyxToast.show(ctx, Lang.t("Exact alarm permission is off, so it may send a few minutes late. Allow \"Alarms & reminders\" for WhatsAyX in system settings for exact timing."), Toast.LENGTH_LONG)
+        }
+        onPick(at)
+    }
 }
 
 /** Pending scheduled messages/statuses with cancel (long-press send on an empty box). */
@@ -9597,9 +9684,14 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                                             try {
                                                 java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).parse(flowDate)?.let { cal.time = it }
                                             } catch (_: Exception) {}
-                                            android.app.DatePickerDialog(ctx, { _, y, mo, d ->
+                                            AyxPickerRequests.pickDate(
+                                                year = cal.get(java.util.Calendar.YEAR),
+                                                month0 = cal.get(java.util.Calendar.MONTH),
+                                                day = cal.get(java.util.Calendar.DAY_OF_MONTH),
+                                                title = flowDateLabel(),
+                                            ) { y, mo, d ->
                                                 flowDate = String.format("%04d-%02d-%02d", y, mo + 1, d)
-                                            }, cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH), cal.get(java.util.Calendar.DAY_OF_MONTH)).show()
+                                            }
                                         })
                                     }
                                     Spacer(Modifier.height(24.dp))
@@ -10511,11 +10603,13 @@ private fun StatusCard(status: GatewayClient.Status) {
     // Save queued while the gateway boots (extraction after an update):
     // patchSettings waits/retries, so say so instead of looking dead.
     val saveWaiting = GatewayClient.saveWaiting.collectAsState().value
+    val is403Repeat = !connected && liveStatus.registered && (liveStatus.lastError?.contains("403 x") == true)
     val subtitle = when {
         saveWaiting && !liveStatus.reachable -> "Engine starting… · save queued"
         liveStatus.needRelogin -> "Scan the QR again to link"
         liveStatus.hasQr -> "Engine up · waiting for QR scan"
         graceReconnect -> "Engine up · connected · linked yes"
+        is403Repeat -> "Connection Failure (403) · tap Reconnect or Relink"
         else -> "Engine " + (if (liveStatus.reachable) "up" else "down") + " · " + liveStatus.connection + " · linked " + (if (liveStatus.registered) "yes" else "no")
     }
     val dot = when { connected -> OK_GREEN; liveStatus.needRelogin -> ERR_RED; liveStatus.hasQr -> WARN_AMBER; liveStatus.connection == "connecting" -> WARN_AMBER; else -> ERR_RED }
@@ -10537,9 +10631,9 @@ private fun StatusCard(status: GatewayClient.Status) {
             // → "Unlink / reset"); the status poll then flips the app to
             // the link/QR screen on its own. No "Reconnect" here: retrying
             // a dead session is exactly what kept it stuck.
-            if (!connected && liveStatus.needRelogin && liveStatus.reachable) {
-                Spacer(Modifier.width(8.dp))
-                Button(
+            if (!connected && (liveStatus.needRelogin || is403Repeat) && liveStatus.reachable) {
+                Spacer(Modifier.width(6.dp))
+                TextButton(
                     onClick = {
                         relinking = true
                         scope.launch {
@@ -10552,9 +10646,9 @@ private fun StatusCard(status: GatewayClient.Status) {
                         }
                     },
                     enabled = !relinking,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    Text(if (relinking) "..." else Lang.t("Relink"), style = MaterialTheme.typography.bodySmall)
+                    Text(if (relinking) "..." else Lang.t("Relink"), style = MaterialTheme.typography.bodySmall, color = ERR_RED)
                 }
             }
             // v223: Manual reconnect button when stuck in "Reconnecting..."
@@ -17030,223 +17124,15 @@ internal fun LinkText(text: String, color: Color, onPhoneClick: ((String) -> Uni
  */
 @Composable
 private fun StyledLyricLine(text: String, lineStart: Long, posMs: Long, style: Int, scale: Float, modifier: Modifier = Modifier, lineEndMs: Long = 0L) {
-    val posAnim = remember(lineStart, text) { Animatable(posMs.toFloat()) }
-    LaunchedEffect(posMs) {
-        // v276: 170 ms → 60 ms. The smoothing made the lyric clock trail
-        // the audio by up to ~170 ms; with the 450 ms reveal on top, lines
-        // read ~420 ms late. 60 ms still glides between 90 ms polls.
-        if (posAnim.value != posMs.toFloat()) posAnim.animateTo(posMs.toFloat(), tween(durationMillis = 60, easing = LinearOutSlowInEasing))
-    }
-    val dPos = posAnim.value
-    val lyricColor = Color(LyricsStyleStore.activeColorArgb())
-    val words = text.trim().uppercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-    if (words.isEmpty()) return
-    // v276: 450 ms → 200 ms entrance. The line now finishes revealing
-    // ~200 ms after its sung moment, which the +200 ms lookahead at the
-    // active-line pick cancels out — fully readable right on the beat.
-    // The bake (MediaTools) uses the same 200 ms window, so preview ==
-    // posted stays true.
-    val ph = ((dPos - lineStart) / 200f).coerceIn(0f, 1f)
-    if (style == LyricsStyleStore.LETTERS) {
-        // Letters: visible character count = progress through the
-        // line's window (lineStart → lineEndMs) × the line's letter
-        // count (letters only — word gaps are the FlowRow spacing, no
-        // spaces are inserted into the words). The count only ever
-        // grows within the line, the full line is the settled state,
-        // and the next line takes over at its own start — exactly how
-        // the other styles hand over. At least the first letter shows
-        // once the line has started, so the line never blinks blank.
-        val totalChars = words.sumOf { it.length }.coerceAtLeast(1)
-        val win = (lineEndMs - lineStart).coerceAtLeast(1L)
-        val prog = ((posMs - lineStart).toFloat() / win.toFloat()).coerceIn(0f, 1f)
-        // v177 (user): the count used to FLOOR — so the last letter
-        // needed prog == 1.0 exactly, which never displays: at
-        // posMs == lineEndMs the NEXT line has already taken over.
-        // Every line therefore never showed complete. Ceil (the same
-        // trick the Reveal branch uses for words) lands the final
-        // letter inside the last slot instead of past the handover.
-        var visible = kotlin.math.ceil(prog * totalChars).toInt().coerceAtMost(totalChars)
-        if (posMs >= lineStart && visible < 1) visible = 1
-        if (visible <= 0) return
-        var left = visible
-        var gi = 0   // this letter's index across the whole line
-        FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)) {
-            for (w in words) {
-                if (left <= 0) break
-                val take = minOf(left, w.length); left -= take
-                Row {
-                    for (j in 0 until take) {
-                        // v173: the letter ENTERS with Text Motion's
-                        // glide instead of appearing flat — the same
-                        // backOut rise + fade (TextAnimEasing curve 3)
-                        // plus a slight scale and a fading blur trail,
-                        // run over ~300 ms from the letter's own sung
-                        // moment (its slot in the line window) on the
-                        // SMOOTHED position, so the entry interpolates
-                        // between player polls. WHICH letters are
-                        // visible still comes from the real position
-                        // above — only the entry motion is new, and it
-                        // is preview-only: the bake keeps drawing the
-                        // settled full line (MediaTools, style 9).
-                        // v177: the glide used to start at the NEXT
-                        // letter's slot ((gi + 1) / totalChars) — a full
-                        // slot late, so the last letter's glide never
-                        // started before the handover either. It now
-                        // starts at the letter's OWN slot (gi /
-                        // totalChars), the moment it becomes visible.
-                        val appearAt = lineStart + gi.toFloat() / totalChars.toFloat() * win.toFloat()
-                        val ap = ((dPos - appearAt) / 300f).coerceIn(0f, 1f)
-                        val e = TextAnimEasing.apply(3, ap)
-                        Text(w[j].toString(), color = lyricColor, fontSize = (LyricsStyleStore.LYRIC_BASE_SP * scale).sp, fontWeight = FontWeight.Black, lineHeight = (LyricsStyleStore.LYRIC_LINE_SP * scale).sp,
-                            modifier = Modifier.graphicsLayer {
-                                alpha = ap
-                                translationY = (1f - e) * 44f
-                                scaleX = 0.82f + 0.18f * e
-                                scaleY = 0.82f + 0.18f * e
-                            }.safeBlur(((1f - ap) * 2.5f).dp))
-                        gi++
-                    }
-                }
-            }
-        }
-        return
-    }
-    if (style == LyricsStyleStore.TEXT_MOTION) {
-        // Text Motion: per-CHARACTER glide-in on TextAnim's own easing
-        // family (TextAnimEasing curve 3 = backOut, the overshoot curve
-        // behind Settings → Appearance → Text Animation). Each letter
-        // rides up into place with a small bounce + fade, staggered
-        // across the same ~450 ms entrance window the word styles use.
-        // The stagger is normalized by the character count (same trick
-        // as the BLUR fix below), so the last character lands exactly
-        // at ph = 1 — the line always settles complete and sharp.
-        val totalChars = words.sumOf { it.length }.coerceAtLeast(1)
-        val cStep = 0.03f
-        var ci = 0
-        FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)) {
-            words.forEach { w ->
-                Row {
-                    for (ch in w) {
-                        val cp = (ph * (1f + (totalChars - 1) * cStep) - ci * cStep).coerceIn(0f, 1f)
-                        ci++
-                        val e = TextAnimEasing.apply(3, cp)
-                        Text(ch.toString(), color = lyricColor, fontSize = (LyricsStyleStore.LYRIC_BASE_SP * scale).sp, fontWeight = FontWeight.Black, lineHeight = (LyricsStyleStore.LYRIC_LINE_SP * scale).sp,
-                            modifier = Modifier.graphicsLayer {
-                                alpha = cp
-                                translationY = (1f - e) * 52f
-                            }.safeBlur(((1f - cp) * 2.5f).dp))   // v173: motion-blur trail while the letter glides; 0 once settled
-                    }
-                }
-            }
-        }
-        return
-    }
-    // Candy styles (Alight Motion XML): pastel blue #90B3FD, elastic
-    // bounce, letter spread. Rang user ne colour pick kiya ho to wahi,
-    // warna XML wala pastel blue.
-    if (style == LyricsStyleStore.CANDY_POP || style == LyricsStyleStore.CANDY_LETTERS || style == LyricsStyleStore.CANDY_BOUNCE) {
-        val candyColor = if (LyricsStyleStore.colorArgb.value != 0) lyricColor else Color(0xFF90B3FD)
-        fun elastic(t: Float): Float {
-            if (t <= 0f) return 0f; if (t >= 1f) return 1f
-            val c4 = (2.0 * Math.PI) / 3.0
-            return (Math.pow(2.0, -10.0 * t) * kotlin.math.sin((t * 10.0 - 0.75) * c4) + 1.0).toFloat()
-        }
-        if (style == LyricsStyleStore.CANDY_LETTERS) {
-            val totalChars = words.sumOf { it.length }.coerceAtLeast(1)
-            var ci = 0
-            FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)) {
-                words.forEach { w ->
-                    Row {
-                        for (ch in w) {
-                            val cp = (ph * (1f + (totalChars - 1) * 0.04f) - ci * 0.04f).coerceIn(0f, 1f); ci++
-                            val e = elastic(cp)
-                            Text(ch.toString(), color = candyColor, fontSize = (LyricsStyleStore.LYRIC_BASE_SP * scale).sp, fontWeight = FontWeight.Black, lineHeight = (LyricsStyleStore.LYRIC_LINE_SP * scale).sp,
-                                modifier = Modifier.graphicsLayer {
-                                    alpha = (cp * 2f).coerceIn(0f, 1f)
-                                    scaleX = 0.3f + 0.7f * e; scaleY = 0.3f + 0.7f * e
-                                    translationY = (1f - e) * 30f
-                                })
-                        }
-                    }
-                }
-            }
-            return
-        }
-        val lineE = elastic(ph)
-        FlowRow(
-            modifier.graphicsLayer {
-                if (style == LyricsStyleStore.CANDY_BOUNCE) {
-                    scaleX = 0.7f + 0.3f * lineE; scaleY = 0.7f + 0.3f * lineE
-                    alpha = (ph * 2f).coerceIn(0f, 1f)
-                }
-            },
-            horizontalArrangement = Arrangement.spacedBy(if (style == LyricsStyleStore.CANDY_BOUNCE) (7f + 10f * (1f - ph)).dp else 7.dp, Alignment.CenterHorizontally),
-        ) {
-            words.forEachIndexed { i, w ->
-                val wp = (ph * (1f + (words.size - 1) * 0.07f) - i * 0.07f).coerceIn(0f, 1f)
-                val e = elastic(wp)
-                Text(w, color = candyColor, fontSize = (LyricsStyleStore.LYRIC_BASE_SP * scale).sp, fontWeight = FontWeight.Black, lineHeight = (LyricsStyleStore.LYRIC_LINE_SP * scale).sp,
-                    modifier = if (style == LyricsStyleStore.CANDY_POP) Modifier.graphicsLayer {
-                        alpha = (wp * 2f).coerceIn(0f, 1f)
-                        scaleX = 0.3f + 0.7f * e; scaleY = 0.3f + 0.7f * e
-                        translationY = (1f - e) * 36f
-                    } else Modifier)
-            }
-        }
-        return
-    }
-    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally)) {
-        words.forEachIndexed { i, w ->
-            val wp = if (style == LyricsStyleStore.PLAIN) 1f else (ph * 1.3f - i * 0.055f).coerceIn(0f, 1f)
-            val ease = 1f - (1f - wp) * (1f - wp) * (1f - wp)
-            val m = when (style) {
-                LyricsStyleStore.FADE -> Modifier.graphicsLayer { alpha = wp }
-                LyricsStyleStore.SLIDE -> Modifier.graphicsLayer { alpha = wp; translationY = (1f - ease) * 64f }
-                LyricsStyleStore.POP -> Modifier.graphicsLayer {
-                    alpha = (wp * 1.6f).coerceIn(0f, 1f)
-                    val sc = if (wp <= 0f) 0.55f else {
-                        val x = wp.toDouble(); val c = 1.70158
-                        (0.55 + 0.45 * (1.0 + (c + 1.0) * (x - 1.0).pow(3.0) + c * (x - 1.0).pow(2.0))).toFloat().coerceIn(0.3f, 1.25f)
-                    }
-                    scaleX = sc; scaleY = sc
-                }
-                LyricsStyleStore.BLUR -> {
-                    // The stagger must COMPLETE. The shared wp formula
-                    // (ph * 1.3f - i * 0.055f) can never reach 1 for the
-                    // tail words of a long line — ph caps at 1 while the
-                    // per-word subtraction keeps growing with i — so on
-                    // long lines (the wrapped two-row chorus lines at
-                    // the end of a song are the worst) those words kept
-                    // a permanent blur + fade that never cleared: the
-                    // user's "last lines complete blur" screenshot.
-                    // bwp is the same stagger NORMALIZED by the word
-                    // count: identical step and window, but the last
-                    // word lands exactly at ph = 1, so the ACTIVE line
-                    // always ends fully sharp (blur 0, alpha 1) at
-                    // every position, the final lines included.
-                    val bwp = (ph * (1f + (words.size - 1) * 0.055f) - i * 0.055f).coerceIn(0f, 1f)
-                    // v173 motion blur: bwp rides the SMOOTHED ph (see
-                    // the header — ph is derived from the Animatable-
-                    // chased position, not the raw poll), so the radius
-                    // interpolates continuously across the entrance
-                    // instead of stepping with each ~90 ms poll. The
-                    // radius + alpha run on easeOutCubic of bwp (the
-                    // melt decelerates as it sharpens into place), and
-                    // a 3% settle-scale gives the word a motion trail.
-                    // Settled state is unchanged: blur 0, alpha 1, scale 1.
-                    val be = 1f - (1f - bwp) * (1f - bwp) * (1f - bwp)
-                    Modifier.graphicsLayer {
-                        alpha = be
-                        scaleX = 0.97f + 0.03f * be
-                        scaleY = 0.97f + 0.03f * be
-                    }.safeBlur(((1f - be) * 9f).dp)
-                }
-                LyricsStyleStore.ROTATE -> Modifier.graphicsLayer { alpha = wp; rotationZ = (1f - ease) * -8f; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 1f) }
-                else -> Modifier
-            }
-            Text(w, color = lyricColor, fontSize = (LyricsStyleStore.LYRIC_BASE_SP * scale).sp, fontWeight = FontWeight.Black, lineHeight = (LyricsStyleStore.LYRIC_LINE_SP * scale).sp, modifier = m)
-        }
-    }
+    RenderKineticLyricLine(
+        text = text,
+        lineStart = lineStart,
+        posMs = posMs,
+        style = style,
+        scale = scale,
+        modifier = modifier,
+        lineEndMs = lineEndMs,
+    )
 }
 
 /**
@@ -17374,15 +17260,25 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
         videoTrimOpen = false
         videoPlaying = true   // editor autoplays (WhatsApp-style); the trim-window loop below pauses at vTrimEnd
     }
-    // Video preview loop: play inside the trim window, then stop at its end.
+    // Video preview loop: loop continuously inside the trim window (sync song start too).
     LaunchedEffect(videoPlaying) {
         while (videoPlaying) {
             videoPos = runCatching { exoPlayer?.currentPosition ?: 0L }.getOrDefault(videoPos)
             // While the user is scrubbing a trim handle, the seek target sits ON
             // (or past) the window end — enforcing the end-stop mid-drag paused
             // the preview and yanked it back to the start, which is exactly why
-            // end-handle drags felt broken. The stop applies only when not scrubbing.
-            if (!trimScrubbing && vTrimEnd > 0L && videoPos >= vTrimEnd) { runCatching { exoPlayer?.pause(); exoPlayer?.seekTo(vTrimStart) }; videoPlaying = false; videoPos = vTrimStart }
+            // end-handle drags felt broken. The loop applies only when not scrubbing.
+            if (!trimScrubbing && vTrimEnd > 0L && videoPos >= vTrimEnd) {
+                runCatching {
+                    exoPlayer?.seekTo(vTrimStart)
+                    if (exoPlayer?.playWhenReady != true) exoPlayer?.play()
+                }
+                videoPos = vTrimStart
+                if (playing && song != null) {
+                    runCatching { player.seekTo(trimStart.toInt()) }
+                    previewPos = trimStart
+                }
+            }
             delay(90)
         }
     }
@@ -17390,16 +17286,56 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
     val editorBlur by animateDpAsState(if (musicOpen) 18.dp else 0.dp, label = "editorblur")   // blur editor behind the music sheet
     val player = remember { MediaPlayer() }
     var playing by remember { mutableStateOf(false) }
-    // Song-preview prepare guard: a play press prepares ASYNC (remote
-    // URL), and its OnPreparedListener starts playback whenever it
-    // lands — including after the AudioTrimmer has opened over the
-    // editor (one more double-play path). The generation stamps each
-    // prepare; a new press / song removal / the trimmer opening bumps
-    // it, so a stale listener lands as a no-op. songPreviewPending
-    // remembers that a start was in flight, so the trimmer-close
-    // resume can redo it instead of losing the press.
+    var preparedSongUrl by remember { mutableStateOf<String?>(null) }
+    var pendingSongAutoStart by remember { mutableStateOf(false) }
     var songPreviewGen by remember { mutableStateOf(0) }
     var songPreviewPending by remember { mutableStateOf(false) }
+    fun startSongSynced(sg: GatewayClient.Song, seekMs: Long, restartVideo: Boolean) {
+        runCatching {
+            val canQuickResume = !restartVideo && preparedSongUrl == sg.url && runCatching { player.duration }.getOrDefault(0) > 0
+            if (canQuickResume) {
+                songPreviewPending = false
+                player.seekTo(seekMs.toInt())
+                player.start()
+                playing = true
+                previewPos = seekMs
+                return
+            }
+            preparedSongUrl = null
+            player.reset()
+            player.setDataSource(sg.url)
+            val gen = ++songPreviewGen
+            songPreviewPending = true
+            player.setOnPreparedListener {
+                if (gen == songPreviewGen) {
+                    preparedSongUrl = sg.url
+                    songPreviewPending = false
+                    it.seekTo(seekMs.toInt())
+                    it.start()
+                    playing = true
+                    previewPos = seekMs
+                    if (restartVideo && mediaType == "video") {
+                        runCatching {
+                            exoPlayer?.seekTo(vTrimStart)
+                            exoPlayer?.play()
+                        }
+                        videoPos = vTrimStart
+                        videoPlaying = true
+                    }
+                }
+            }
+            player.setOnCompletionListener { playing = false }
+            player.setOnErrorListener { _, _, _ ->
+                if (gen == songPreviewGen) {
+                    songPreviewPending = false
+                    preparedSongUrl = null
+                }
+                playing = false
+                true
+            }
+            player.prepareAsync()
+        }
+    }
     DisposableEffect(Unit) { onDispose { runCatching { player.release() }; runCatching { exoPlayer?.release() } } }
     // Pause the song preview when the app goes to background (user leaves WhatsAyX mid-preview).
     PauseOnBackground(player) { playing = false }
@@ -17487,21 +17423,20 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
             trimPausedVideo = exoPlayer?.playWhenReady == true
             if (trimPausedVideo) runCatching { exoPlayer?.pause() }
         } else {
-            if (trimPausedVideo) {
+            val sg = song
+            if (pendingSongAutoStart && !musicOpen && sg != null) {
+                pendingSongAutoStart = false
                 trimPausedVideo = false
-                if (!musicOpen) runCatching { exoPlayer?.play() }
-            }
-            if (trimPausedSong) {
                 trimPausedSong = false
-                val sg = song
-                if (!musicOpen && sg != null) runCatching {
-                    player.reset(); player.setDataSource(sg.url)
-                    val gen = ++songPreviewGen
-                    songPreviewPending = true
-                    player.setOnPreparedListener { if (gen == songPreviewGen) { songPreviewPending = false; it.seekTo(trimStart.toInt()); it.start(); playing = true } }
-                    player.setOnCompletionListener { playing = false }
-                    player.setOnErrorListener { _, _, _ -> if (gen == songPreviewGen) songPreviewPending = false; playing = false; true }
-                    player.prepareAsync()
+                startSongSynced(sg, trimStart, restartVideo = mediaType == "video")
+            } else {
+                if (trimPausedVideo) {
+                    trimPausedVideo = false
+                    if (!musicOpen) runCatching { exoPlayer?.play() }
+                }
+                if (trimPausedSong) {
+                    trimPausedSong = false
+                    if (!musicOpen && sg != null) startSongSynced(sg, trimStart, restartVideo = false)
                 }
             }
         }
@@ -17816,12 +17751,13 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                             // L: Crop moved to the header (icon); "Edit image with AI" removed for now.
                         }
                         else {
-                            // Video preview (plays inside the trim window) — ExoPlayer.
+                            // Video preview (plays inside the trim window in loop) — ExoPlayer.
                             key(curUri) {
                                 ExoVideoPlayer(
                                     uri = curUri,
                                     modifier = Modifier.fillMaxSize(),
                                     autoPlay = true,
+                                    looping = true,
                                     muted = videoMuted,
                                     onPlayer = { exoPlayer = it; runCatching { it.seekTo(vTrimStart) } },
                                     onReady = { mediaRendered = true },   // v161: gates the backdrop captures
@@ -17831,15 +17767,9 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                         videoPlaying = false
                                         runCatching { AyxToast.show(ctx, Lang.t("Video preview failed — try re-selecting the video"), Toast.LENGTH_LONG) }
                                     },
-                                    // E1: on natural completion, reset to trim start
-                                    // so replay always works (no stuck end screen).
-                                    // Pause BEFORE the seek: with playWhenReady left
-                                    // true, a seek out of STATE_ENDED silently resumes
-                                    // playback — state said paused while the video
-                                    // looped on past the trim window.
                                     onCompletion = {
-                                        runCatching { exoPlayer?.pause(); exoPlayer?.seekTo(vTrimStart) }
-                                        videoPlaying = false
+                                        runCatching { exoPlayer?.seekTo(vTrimStart); exoPlayer?.play() }
+                                        videoPlaying = true
                                         videoPos = vTrimStart
                                     },
                                 )
@@ -17874,8 +17804,18 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                 val pl = exoPlayer
                                 if (!imeUp && pl != null) {
                                     runCatching {
-                                        if (pl.playWhenReady) { pl.pause(); videoPlaying = false; centerFlash = true }
-                                        else {
+                                        if (pl.playWhenReady) {
+                                            pl.pause()
+                                            videoPlaying = false
+                                            centerFlash = true
+                                            // Pause song in lockstep when video is paused by tap.
+                                            songPreviewGen++
+                                            songPreviewPending = false
+                                            if (playing) {
+                                                runCatching { player.pause() }
+                                                playing = false
+                                            }
+                                        } else {
                                             // Recover a player that never prepared (or was reset):
                                             // reload + prepare instead of flipping UI state blindly.
                                             if (pl.playbackState == androidx.media3.common.Player.STATE_IDLE) {
@@ -17885,6 +17825,12 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                             if (pl.currentPosition < vTrimStart || (vTrimEnd > 0L && pl.currentPosition >= vTrimEnd)) pl.seekTo(vTrimStart)
                                             pl.play()
                                             videoPlaying = true
+                                            val sg = song
+                                            if (sg != null) {
+                                                val mapped = (trimStart + (pl.currentPosition - vTrimStart).coerceAtLeast(0L))
+                                                    .coerceIn(trimStart, maxOf(trimStart, trimEnd - 150L))
+                                                startSongSynced(sg, mapped, restartVideo = false)
+                                            }
                                         }
                                     }
                                 }
@@ -18257,15 +18203,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                 } else {
                                     IconButton(onClick = {
                                         if (playing) { runCatching { player.pause() }; playing = false }
-                                        else runCatching {
-                                            player.reset(); player.setDataSource(sg.url)
-                                            val gen = ++songPreviewGen
-                                            songPreviewPending = true
-                                            player.setOnPreparedListener { if (gen == songPreviewGen) { songPreviewPending = false; it.seekTo(trimStart.toInt()); it.start(); playing = true } }
-                                            player.setOnCompletionListener { playing = false }
-                                            player.setOnErrorListener { _, _, _ -> if (gen == songPreviewGen) songPreviewPending = false; playing = false; true }
-                                            player.prepareAsync()
-                                        }
+                                        else startSongSynced(sg, trimStart, restartVideo = mediaType == "video")
                                     }) { AyxIcon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, "play", tint = Color.White) }
                                     Column(Modifier.weight(1f)) {
                                         Text("♪ " + sg.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -18275,6 +18213,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                     IconButton(onClick = { musicOpen = true }) { AyxIcon(Icons.Filled.Refresh, "Replace song", tint = Color.White) }
                                     IconButton(onClick = {
                                         runCatching { player.reset() }; playing = false
+                                        preparedSongUrl = null
                                         songPreviewGen++; songPreviewPending = false   // a pending prepare of the removed song must never start
                                         song = null; songLyrics = emptyList(); translatedLyrics = null; translatedActive = false
                                         trimStart = 0L; trimEnd = 15000L; previewPos = 0L; showTranslateRow = false
@@ -18446,6 +18385,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                 translatedLyrics = cached; translatedActive = cached != null
                 showTranslateRow = false; songToTrim = null
                 previewPos = st
+                pendingSongAutoStart = true
             },
             onCancel = { songToTrim = null; musicOpen = true },
         )
@@ -18781,14 +18721,42 @@ private fun LyricsStyleChooserDialog(
                     }
 
                     Spacer(Modifier.height(14.dp))
-                    Text(Lang.t("Animation style"), color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    var selectedCat by remember { mutableStateOf("All") }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(Lang.t("Alight Motion & Kinetic Styles"), color = Color.White, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                        Text("${LyricsStyleStore.OPTIONS.size} presets", color = AYX_GREEN, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                    }
                     Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        LyricsStyleStore.CATEGORIES.forEach { cat ->
+                            val activeCat = selectedCat == cat
+                            Box(
+                                Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(if (activeCat) AYX_GREEN.copy(alpha = 0.22f) else Color.White.copy(alpha = 0.07f))
+                                    .border(1.dp, if (activeCat) AYX_GREEN.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.12f), RoundedCornerShape(14.dp))
+                                    .clickable { selectedCat = cat }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                            ) {
+                                Text(cat, color = if (activeCat) AYX_GREEN else Color.White.copy(alpha = 0.76f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+
+                    val filteredOptions = remember(selectedCat) {
+                        if (selectedCat == "All") LyricsStyleStore.OPTIONS
+                        else LyricsStyleStore.OPTIONS.filter { it.category == selectedCat }
+                    }
 
                     Column(
                         Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        LyricsStyleStore.OPTIONS.chunked(2).forEach { pair ->
+                        filteredOptions.chunked(2).forEach { pair ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 pair.forEach { opt ->
                                     val sel = activeStyle == opt.id
@@ -18814,7 +18782,17 @@ private fun LyricsStyleChooserDialog(
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.weight(1f),
                                                 )
+                                                Spacer(Modifier.width(4.dp))
+                                                Box(
+                                                    Modifier
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(if (sel) AYX_GREEN.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.10f))
+                                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                                ) {
+                                                    Text(opt.badge, color = if (sel) AYX_GREEN else Color.White.copy(alpha = 0.72f), fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                                }
                                                 if (sel) {
+                                                    Spacer(Modifier.width(4.dp))
                                                     Box(
                                                         Modifier.size(18.dp).clip(CircleShape).background(AYX_GREEN),
                                                         contentAlignment = Alignment.Center,
@@ -20788,11 +20766,9 @@ private fun StatusUserPage(
             delay(80)
         }
     }
-    var videoEnded by remember(currentKey, reloadKey) { mutableStateOf(false) }
-    LaunchedEffect(paused, videoEnded, exoPlayer, videoReady) {
+    LaunchedEffect(paused, exoPlayer, videoReady) {
         val pl = exoPlayer ?: return@LaunchedEffect
         if (paused) pl.pause()
-        else if (videoEnded) navigateItem(true)
         else if (videoReady) pl.play()
     }
     LaunchedEffect(muted, exoPlayer) { exoPlayer?.let { runCatching { it.volume = if (muted) 0f else 1f } } }
@@ -20899,10 +20875,11 @@ private fun StatusUserPage(
                                                 headers = buildMap { GatewayAuth.token()?.let { put("X-Api-Token", it) } },
                                                 modifier = Modifier.fillMaxSize(),
                                                 autoPlay = false,
+                                                looping = true,
                                                 onPlayer = { exoPlayer = it },
                                                 onReady = { videoReady = true; videoError = false },
                                                 onFirstFrame = { firstFrameReady = true },
-                                                onCompletion = { videoEnded = true },
+                                                onCompletion = {},
                                                 onError = { videoError = true },
                                             )
                                         }
@@ -21881,7 +21858,8 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                 ytDefaultLoading = false
             }
             if (ytLoggedIn) {
-                loadYtLibrary(force = ytRefreshSeq > 0)
+                // Force fresh sync whenever picker opens or ytRefreshSeq ticks so newly liked/re-liked songs on YT Music show immediately.
+                loadYtLibrary(force = true)
             } else {
                 ytLikedSongs = emptyList()
                 ytHistorySongs = emptyList()
@@ -21894,6 +21872,25 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
         }
     }
 
+    // Auto-sync YT Music library whenever returning from YouTube Music app while this sheet is open.
+    val pickerLifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    DisposableEffect(pickerLifecycleOwner, provider, ytLoggedIn) {
+        var leftApp = false
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE -> leftApp = true
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    if (leftApp && provider == MusicProviders.YTMUSIC && ytLoggedIn) {
+                        leftApp = false
+                        ytRefreshSeq++
+                    }
+                }
+                else -> {}
+            }
+        }
+        pickerLifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { pickerLifecycleOwner.lifecycle.removeObserver(obs) }
+    }
     LaunchedEffect(selectedYtPlaylist?.id, ytRefreshSeq) {
         val pl = selectedYtPlaylist
         if (pl == null) {
@@ -22325,6 +22322,14 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
+                                if (ytLoggedIn) {
+                                    IconButton(
+                                        onClick = { scope.launch { loadYtLibrary(force = true) } },
+                                        modifier = Modifier.size(30.dp),
+                                    ) {
+                                        AyxIcon(Icons.Filled.Refresh, Lang.t("Sync YT Music"), tint = AYX_GREEN, modifier = Modifier.size(18.dp))
+                                    }
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
                                     color = if (ytLoggedIn) AYX_GREEN.copy(alpha = 0.14f) else IOS_BLUE.copy(alpha = 0.14f),

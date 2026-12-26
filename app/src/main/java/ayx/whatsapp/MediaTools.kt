@@ -821,40 +821,105 @@ object MediaTools {
             return bmp
         }
 
-        // whole-line styles: Pop / Slide / Type / Fade
+        // Whole-line & Alight Motion styles (IDs 2..59) rendered accurately per frame
         val ease = 1f - (1f - p) * (1f - p)
-        var alpha = 1f; var sc = 1f; var dy = 0f; var charFrac = 1f
+        val sCurve = if (p < 0.5f) 16f * p * p * p * p * p else 1f - Math.pow((-2f * p + 2f).toDouble(), 3.2).toFloat() / 2f
+        val backOut = run {
+            val x = (p - 1f)
+            (1f + 2.70158f * x * x * x + 1.70158f * x * x).coerceIn(0f, 1.32f)
+        }
+        var alpha = 1f
+        var sc = 1f
+        var scX = 1f
+        var scY = 1f
+        var dx = 0f
+        var dy = 0f
+        var rotDeg = 0f
+        var charFrac = 1f
         when (animStyle) {
             2 -> { alpha = ease; sc = 0.72f + 0.28f * ease }
             3 -> { alpha = ease; dy = (1f - ease) * baseSize * 1.1f }
             4 -> { charFrac = p }
-            5 -> { alpha = ease }
-            6 -> { alpha = ease }   // Blur: softness via the white shadowLayer below (sharpens as the phase completes — and the phase always completes within its 420 ms window, so the baked line ends sharp exactly like the fixed editor renderer)
-            7 -> { alpha = ease }   // Rotate: tilt applied at draw time below
-            8 -> { }   // Text Motion: baked as its SETTLED end-state. The per-character glide is a live-preview motion (StyledLyricLine, TextAnimEasing); a baked frame has no per-character timeline, so the full line is drawn at once, sharp — the same end-state the preview settles into.
-            9 -> { }   // Letters: baked settled, same as Text Motion — the letter-by-letter build is a live-preview motion driven by the line window; a frame render draws the full line.
-            10, 11, 12 -> { alpha = (p * 2f).coerceIn(0f, 1f); sc = 0.7f + 0.3f * ease }   // Candy: elastic preview ka settled bake, pastel rang niche
+            5, 6 -> { alpha = ease }
+            7, 17 -> { alpha = sCurve; rotDeg = (1f - backOut) * -24f; sc = 0.7f + 0.3f * sCurve }
+            8, 9, 20, 21, 29, 49, 50 -> { alpha = ease }
+            10, 11, 12 -> { alpha = (p * 2f).coerceIn(0f, 1f); sc = 0.7f + 0.3f * ease }
+            13 -> { alpha = sCurve; dy = (1f - sCurve) * baseSize * 0.9f; sc = 0.85f + 0.15f * backOut }
+            14, 48 -> { alpha = (p * 2f).coerceIn(0f, 1f); sc = 1.85f - 0.85f * sCurve }
+            15 -> { alpha = sCurve; dx = (1f - sCurve) * w * 0.14f }
+            16 -> { alpha = (p * 2f).coerceIn(0f, 1f); scX = (0.5f + 0.5f * backOut).coerceIn(0.4f, 1.3f); scY = (1.35f - 0.35f * backOut).coerceIn(0.75f, 1.4f) }
+            18, 53 -> { alpha = sCurve; scY = 0.2f + 0.8f * sCurve }
+            19 -> { alpha = sCurve; scX = 0.2f + 0.8f * sCurve }
+            22 -> { alpha = (p * 2f).coerceIn(0f, 1f); rotDeg = ((1f - p) * kotlin.math.sin(p * 11f) * 16f) }
+            23, 33 -> { alpha = sCurve }
+            24, 25 -> { alpha = (0.55f + 0.45f * p); dx = if (p < 0.85f) kotlin.math.sin(p * 40f) * (1f - p) * 14f else 0f }
+            26, 27, 45 -> { alpha = sCurve }
+            28, 39, 57 -> { alpha = sCurve; dx = (1f - sCurve) * 24f }
+            30 -> { alpha = (p * 2f).coerceIn(0f, 1f); scX = 1.5f - 0.5f * ease; scY = 0.78f + 0.22f * ease }
+            31 -> { alpha = sCurve; rotDeg = (1f - sCurve) * 32f }
+            32, 52 -> { alpha = (p * 2.2f).coerceIn(0f, 1f); dy = -(1f - ease) * baseSize * 1.1f }
+            34, 40, 43, 56, 59 -> { alpha = sCurve; dy = (1f - sCurve) * baseSize * 0.9f }
+            35, 58 -> { alpha = ease; sc = 1.24f - 0.24f * ease }
+            36, 54 -> { alpha = if (p < 0.7f && ((p * 10f).toInt() % 2 == 0)) 0.35f else 1f }
+            37 -> { charFrac = p }
+            38 -> { charFrac = p }
+            41 -> { alpha = sCurve; scX = 1.28f - 0.28f * sCurve }
+            42, 55 -> { alpha = sCurve; sc = 1f + kotlin.math.sin(p * Math.PI).toFloat() * 0.14f }
+            44 -> { alpha = (p * 1.8f).coerceIn(0f, 1f); sc = 0.72f + 0.28f * backOut }
+            46, 47 -> { alpha = sCurve; rotDeg = (1f - sCurve) * -8f }
+            51 -> { alpha = sCurve; dy = (1f - sCurve) * baseSize * 0.8f; rotDeg = (1f - sCurve) * 10f }
+        }
+        val basePaintColor = when {
+            animStyle in 10..12 && LyricsStyleStore.colorArgb.value == 0 -> 0xFF90B3FD.toInt()
+            animStyle == 25 && LyricsStyleStore.colorArgb.value == 0 -> 0xFF39F6E8.toInt()
+            animStyle == 46 && LyricsStyleStore.colorArgb.value == 0 -> 0xFFFF79C6.toInt()
+            animStyle == 45 && LyricsStyleStore.colorArgb.value == 0 -> 0xFFF7D16C.toInt()
+            else -> lyricColor
         }
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            // v169 (user): the active line is COLORED (the picked lyric
-            // colour — v173: LyricsStyleStore, Default = LYRIC_ACCENT;
-            // the editor preview matches) and carries NO black shadow.
-            // (Was: white text over a 10f black shadowLayer.)
-            color = if (animStyle in 10..12 && LyricsStyleStore.colorArgb.value == 0) 0xFF90B3FD.toInt() else lyricColor; textSize = baseSize * sc; textAlign = Paint.Align.CENTER
-            typeface = font ?: android.graphics.Typeface.DEFAULT_BOLD
+            color = basePaintColor
+            textSize = baseSize * sc
+            textAlign = Paint.Align.CENTER
+            typeface = if (animStyle == 38) android.graphics.Typeface.MONOSPACE else (font ?: android.graphics.Typeface.DEFAULT_BOLD)
             this.alpha = (255 * alpha).toInt().coerceIn(0, 255)
         }
-        // Blur (6): while the line is still entering, a wide white glow
-        // shadow makes the text read as out-of-focus; it sharpens into
-        // clean shadowless text as the phase completes.
-        if (animStyle == 6 && p < 0.98f) paint.setShadowLayer(((1f - p) * 26f).coerceAtLeast(1f), 0f, 0f, android.graphics.Color.argb((225 * alpha).toInt().coerceIn(0, 255), 255, 255, 255))
-        val showTxt = if (animStyle == 4) lyric.take((lyric.length * charFrac).toInt().coerceIn(0, lyric.length)) else lyric
+        if ((animStyle == 6 || animStyle == 13 || animStyle == 15 || animStyle == 35 || animStyle == 58) && p < 0.98f) {
+            paint.setShadowLayer(((1f - p) * 24f).coerceAtLeast(1f), 0f, 0f, android.graphics.Color.argb((220 * alpha).toInt().coerceIn(0, 255), 255, 255, 255))
+        } else if (animStyle == 26 || animStyle == 46) {
+            paint.setShadowLayer(22f, 0f, 0f, basePaintColor)
+        } else if (animStyle == 45) {
+            paint.shader = android.graphics.LinearGradient(
+                cx - maxW * 0.5f, y, cx + maxW * 0.5f, y,
+                intArrayOf(basePaintColor, android.graphics.Color.WHITE, basePaintColor),
+                floatArrayOf(0f, p.coerceIn(0.05f, 0.95f), 1f),
+                android.graphics.Shader.TileMode.CLAMP,
+            )
+        }
+        val showTxt = if (animStyle == 4 || animStyle == 37 || animStyle == 38) lyric.take((lyric.length * charFrac).toInt().coerceIn(0, lyric.length)) else lyric
         if (showTxt.isNotBlank()) {
             val lines = wrapText(showTxt, paint, maxW)
-            if (animStyle == 7) { canvas.save(); canvas.rotate((1f - ease) * -6f, cx, y) }
+            if (animStyle == 43 || animStyle == 44) {
+                val pillH = lines.takeLast(3).size * paint.textSize * 1.32f + paint.textSize * 0.45f
+                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.argb((190 * alpha).toInt().coerceIn(0, 255), 10, 13, 20) }
+                canvas.drawRoundRect(cx - maxW * 0.48f, y - paint.textSize + dy, cx + maxW * 0.48f, y - paint.textSize + dy + pillH, 24f, 24f, bgPaint)
+            }
+            if ((animStyle == 23 || animStyle == 33) && p < 0.98f) {
+                val sep = (1f - sCurve) * 14f + 2f
+                val c1 = Paint(paint).apply { color = 0xFF00F0FF.toInt(); this.alpha = (180 * alpha).toInt().coerceIn(0, 255) }
+                val c2 = Paint(paint).apply { color = 0xFFFF2A85.toInt(); this.alpha = (180 * alpha).toInt().coerceIn(0, 255) }
+                var y1 = y + dy
+                for (ln in lines.takeLast(3)) {
+                    canvas.drawText(ln, cx - sep, y1, c1)
+                    canvas.drawText(ln, cx + sep, y1, c2)
+                    y1 += paint.textSize * 1.3f
+                }
+            }
+            canvas.save()
+            if (rotDeg != 0f) canvas.rotate(rotDeg, cx + dx, y + dy)
+            if (scX != 1f || scY != 1f) canvas.scale(scX, scY, cx + dx, y + dy)
             var yy = y + dy
-            for (line in lines.takeLast(3)) { canvas.drawText(line, cx, yy, paint); yy += paint.textSize * 1.3f }
-            if (animStyle == 7) canvas.restore()
+            for (line in lines.takeLast(3)) { canvas.drawText(line, cx + dx, yy, paint); yy += paint.textSize * 1.3f }
+            canvas.restore()
         }
         return bmp
     }

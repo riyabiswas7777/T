@@ -42,6 +42,8 @@ class ChatVoiceRecorder(private val ctx: Context) {
     private var pcmFile: File? = null
     private var baseStamp: Long = 0L
     private var startedAtMs: Long = 0L
+    private var accumulatedMs: Long = 0L
+    private var hasSegmented: Boolean = false
     private var sampleRate: Int = 48_000
     private var totalSamples: Long = 0L
 
@@ -57,31 +59,44 @@ class ChatVoiceRecorder(private val ctx: Context) {
     private var mediaCodec: MediaCodec? = null
 
     val active: Boolean get() = running && audioRecord != null
+    val hasDraft: Boolean
+        get() = !active && pcmFile?.let { it.isFile && it.length() > 64L } == true && (accumulatedMs > 0L || totalSamples > 0L)
 
     @SuppressLint("MissingPermission")
-    fun start(): Boolean {
+    fun start(append: Boolean = false): Boolean {
         if (active) return true
-        cleanupPartial()
-
         val dir = File(ctx.cacheDir, "voice_notes").apply { mkdirs() }
-        val stamp = System.currentTimeMillis()
-        val rawPcm = File(dir, "vn_$stamp.pcm")
+        val appending = append && pcmFile?.isFile == true && accumulatedMs > 0L
+        val rawPcm: File
+        val stamp: Long
+        var rate: Int
+        if (appending) {
+            rawPcm = pcmFile!!
+            stamp = baseStamp
+            rate = sampleRate
+            hasSegmented = true
+        } else {
+            cleanupPartial()
+            stamp = System.currentTimeMillis()
+            rawPcm = File(dir, "vn_$stamp.pcm")
+            rate = 48_000
+            if (AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT) <= 0) {
+                rate = 16_000
+            }
+            accumulatedMs = 0L
+            hasSegmented = false
+            totalSamples = 0L
+            synchronized(samplesLock) {
+                samples.clear()
+                opusPackets.clear()
+            }
+        }
 
-        // Prefer 48 kHz mono (exact native Opus sample rate required by WhatsApp).
-        var rate = 48_000
-        var minBuf = AudioRecord.getMinBufferSize(
+        val minBuf = AudioRecord.getMinBufferSize(
             rate,
             AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT,
         )
-        if (minBuf <= 0) {
-            rate = 16_000
-            minBuf = AudioRecord.getMinBufferSize(
-                rate,
-                AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT,
-            )
-        }
         if (minBuf <= 0) return false
 
         val chunkBytes = (rate / 50) * 2 // 20 ms mono 16-bit PCM (1920 bytes @ 48 kHz)
@@ -102,7 +117,9 @@ class ChatVoiceRecorder(private val ctx: Context) {
             return false
         }
 
-        val codec = if (rate == 48_000 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        // For single-segment recording we can stream into MediaCodec in real time;
+        // once paused/appended we close live codec and batch-encode the full combined PCM on send.
+        val codec = if (!appending && rate == 48_000 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching {
                 MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS).apply {
                     val fmt = MediaFormat.createAudioFormat(
@@ -121,7 +138,7 @@ class ChatVoiceRecorder(private val ctx: Context) {
             null
         }
 
-        val pcmOut = runCatching { FileOutputStream(rawPcm) }.getOrNull()
+        val pcmOut = runCatching { FileOutputStream(rawPcm, appending) }.getOrNull()
         if (pcmOut == null) {
             runCatching { codec?.stop(); codec?.release() }
             runCatching { ar.release() }
@@ -132,7 +149,7 @@ class ChatVoiceRecorder(private val ctx: Context) {
             runCatching { pcmOut.close() }
             runCatching { codec?.stop(); codec?.release() }
             runCatching { ar.release() }
-            rawPcm.delete()
+            if (!appending) rawPcm.delete()
             return false
         }
 
@@ -141,13 +158,8 @@ class ChatVoiceRecorder(private val ctx: Context) {
         pcmFile = rawPcm
         baseStamp = stamp
         sampleRate = rate
-        totalSamples = 0L
         startedAtMs = System.currentTimeMillis()
         liveLevel = 0.08f
-        synchronized(samplesLock) {
-            samples.clear()
-            opusPackets.clear()
-        }
         running = true
 
         val thread = Thread({
@@ -209,29 +221,109 @@ class ChatVoiceRecorder(private val ctx: Context) {
 
     fun sampleLevel(): Float = if (running) liveLevel else 0.08f
 
-    fun elapsedMs(): Long =
-        if (startedAtMs > 0L) (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L) else 0L
+    fun elapsedMs(): Long {
+        val seg = if (startedAtMs > 0L) (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L) else 0L
+        return (accumulatedMs + seg).coerceAtLeast(0L)
+    }
+
+    /** Stops active mic capture while preserving PCM segments + waveform so a subsequent hold appends onto this draft. */
+    suspend fun pauseSegment(): Boolean = withContext(Dispatchers.IO) {
+        val ar = audioRecord
+        val thread = recThread
+        if (ar != null) {
+            val segMs = if (startedAtMs > 0L) (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L) else 0L
+            running = false
+            recThread = null
+            audioRecord = null
+            runCatching { thread?.join(1200) }
+            runCatching { ar.stop() }
+            runCatching { ar.release() }
+            accumulatedMs += segMs
+        }
+        startedAtMs = 0L
+        hasSegmented = true
+        // Discard partial streaming codec state; combined rawPcm will be encoded seamlessly on stop().
+        val mc = mediaCodec
+        mediaCodec = null
+        if (mc != null) {
+            runCatching { mc.stop() }
+            runCatching { mc.release() }
+        }
+        synchronized(samplesLock) { opusPackets.clear() }
+        hasDraft
+    }
+
+    private fun batchEncodePcmToOpus(rawPcm: File, rate: Int): List<ByteArray> {
+        if (rate != 48_000 || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return emptyList()
+        val pkts = ArrayList<ByteArray>(512)
+        val chunkBytes = 1920
+        val mc = runCatching {
+            MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS).apply {
+                val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48_000, 1).apply {
+                    setInteger(MediaFormat.KEY_BIT_RATE, 32_000)
+                    setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, maxOf(chunkBytes * 4, 8192))
+                }
+                configure(fmt, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                start()
+            }
+        }.getOrNull() ?: return emptyList()
+        try {
+            val buf = ByteArray(chunkBytes * 2)
+            val info = MediaCodec.BufferInfo()
+            var ptsSamples = 0L
+            synchronized(samplesLock) { opusPackets.clear() }
+            FileInputStream(rawPcm).use { inp ->
+                while (true) {
+                    val r = inp.read(buf)
+                    if (r <= 0) break
+                    val even = r and 0x7FFFFFFE
+                    if (even <= 0) continue
+                    val ptsUs = (ptsSamples * 1_000_000L) / rate
+                    feedPcmToCodec(mc, buf, even, ptsUs)
+                    drainCodecPackets(mc, info, endOfStream = false)
+                    ptsSamples += (even / 2L)
+                }
+            }
+            val endPtsUs = (ptsSamples * 1_000_000L) / rate
+            val inIdx = mc.dequeueInputBuffer(30_000L)
+            if (inIdx >= 0) {
+                mc.queueInputBuffer(inIdx, 0, 0, endPtsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+            }
+            drainCodecPackets(mc, info, endOfStream = true)
+            synchronized(samplesLock) {
+                pkts.addAll(opusPackets)
+                opusPackets.clear()
+            }
+        } catch (_: Throwable) {
+            pkts.clear()
+        } finally {
+            runCatching { mc.stop() }
+            runCatching { mc.release() }
+        }
+        return pkts
+    }
 
     suspend fun stop(): RecordedVoiceNote? = withContext(Dispatchers.IO) {
-        val ar = audioRecord ?: return@withContext null
+        val ar = audioRecord
         val thread = recThread
-        val rawPcm = pcmFile
+        val rawPcm = pcmFile ?: return@withContext null
         val stamp = baseStamp
         val rate = sampleRate
         val wallDurMs = elapsedMs()
         val capturedSamples = totalSamples
 
-        running = false
-        recThread = null
-        audioRecord = null
-
-        runCatching { thread?.join(1500) }
-        runCatching { ar.stop() }
-        runCatching { ar.release() }
+        if (ar != null) {
+            running = false
+            recThread = null
+            audioRecord = null
+            runCatching { thread?.join(1500) }
+            runCatching { ar.stop() }
+            runCatching { ar.release() }
+        }
 
         val mc = mediaCodec
         mediaCodec = null
-        if (mc != null) {
+        if (mc != null && !hasSegmented) {
             runCatching {
                 val endPtsUs = (capturedSamples * 1_000_000L) / rate.coerceAtLeast(1)
                 val inIdx = mc.dequeueInputBuffer(30_000L)
@@ -242,25 +334,36 @@ class ChatVoiceRecorder(private val ctx: Context) {
             }
             runCatching { mc.stop() }
             runCatching { mc.release() }
+        } else if (mc != null) {
+            runCatching { mc.stop() }
+            runCatching { mc.release() }
         }
 
         val waveList: List<Int>
-        val pkts: List<ByteArray>
+        var pkts: List<ByteArray>
         synchronized(samplesLock) {
             waveList = samples.toList()
-            pkts = opusPackets.toList()
+            pkts = if (hasSegmented) emptyList() else opusPackets.toList()
             samples.clear()
             opusPackets.clear()
         }
 
         pcmFile = null
         startedAtMs = 0L
+        accumulatedMs = 0L
+        val useSegmented = hasSegmented
+        hasSegmented = false
 
         val pcmDurMs = if (rate > 0) (capturedSamples * 1000L) / rate else 0L
         val durMs = maxOf(wallDurMs, pcmDurMs)
-        if (rawPcm == null || !rawPcm.isFile || rawPcm.length() <= 64L || durMs < 400L) {
-            runCatching { rawPcm?.delete() }
+        if (!rawPcm.isFile || rawPcm.length() <= 64L || durMs < 350L) {
+            runCatching { rawPcm.delete() }
             return@withContext null
+        }
+
+        if (pkts.size < 2 || useSegmented) {
+            val encoded = batchEncodePcmToOpus(rawPcm, rate)
+            if (encoded.size >= 2) pkts = encoded
         }
 
         val dir = rawPcm.parentFile ?: File(ctx.cacheDir, "voice_notes").apply { mkdirs() }
@@ -319,6 +422,9 @@ class ChatVoiceRecorder(private val ctx: Context) {
         mediaCodec = null
         pcmFile = null
         startedAtMs = 0L
+        accumulatedMs = 0L
+        hasSegmented = false
+        totalSamples = 0L
         runCatching { thread?.join(600) }
         runCatching { ar?.stop() }
         runCatching { ar?.release() }

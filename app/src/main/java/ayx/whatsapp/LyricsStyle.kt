@@ -5,73 +5,75 @@ import android.content.SharedPreferences
 import androidx.compose.runtime.mutableStateOf
 
 /**
- * Lyrics display style for the status editor — picked from the chooser
- * that opens on double-tap of the editor preview (or via the song panel's
- * "Lyrics style" button), and used BOTH by the editor's live preview and
- * by the send-time render (MediaTools.photosToVideo / drawComposite), so
- * what you see in the editor is what a photo status bakes in.
- *
- * The ids ARE the MediaTools.drawComposite style codes:
- *   0 Plain, 1 Reveal (the default), 2 Pop, 3 Slide Up, 5 Fade,
- *   6 Blur and 7 Rotate — the last two carry over the appear channels of
- *   Settings → Appearance → Text Animation (blur / rotate) to lyrics.
- *   8 Text Motion (added later, additive): a per-CHARACTER glide-in on
- *   TextAnim's own easing family — the photo bake draws its settled
- *   end-state (full line, sharp), since a frame render has no live
- *   per-character timeline.
- *   9 Letters (v169, additive): the current line's LETTERS appear one
- *   by one WITH the singing — visible character count = progress
- *   through the line's own window (line start → next line start; the
- *   last line runs to the trim end) × line length, so "Hello" builds
- *   H → HE → HEL → HELL → HELLO with no spaces inserted. Display-side
- *   math only (the synced (timeMs, line) list is untouched); the photo
- *   bake again draws the settled end-state (full line).
- *
- * Scope, honestly: this only decides how an already-synced line is DRAWN.
- * The lyrics fetch / parse / sync / cache pipeline (the LYRICS LOCK) is
- * not touched by this file. Video statuses never carried lyrics in the
- * posted file and still don't — for them the style is preview-only,
- * exactly as lyrics themselves are today.
- *
- * Persisted in SharedPreferences ("ayx_lyrics_style") so the editor
- * reopens on the last-used style, like the other settings stores.
+ * Lyrics display style store for the status editor & photo status bake.
+ * Holds 54+ kinetic & Alight Motion styles (zero plain/static presets).
  */
 object LyricsStyleStore {
-    const val PLAIN = 0
     const val REVEAL = 1
     const val POP = 2
     const val SLIDE = 3
+    const val TYPEWRITER = 4
     const val FADE = 5
     const val BLUR = 6
     const val ROTATE = 7
     const val TEXT_MOTION = 8
     const val LETTERS = 9
-    // Candy styles (Alight Motion XML "text animation candy style",
-    // user Drive file 2026-12-21): BubbleBobble bubble font, pastel
-    // blue #90B3FD, elastic bounce in/out, letter-spacing spread,
-    // fade. Font app me nahi hai, isliye heavy rounded look ke liye
-    // FontWeight.Black + pastel rang + elastic motion wahi rakha hai.
     const val CANDY_POP = 10
     const val CANDY_LETTERS = 11
     const val CANDY_BOUNCE = 12
 
-    /**
-     * THE shared lyric size definition (editor preview ⇄ photo bake).
-     * The editor draws every style at [LYRIC_BASE_SP] sp (line height
-     * [LYRIC_LINE_SP] sp) times the pinch lyricScale (0.5–2.5×) on a
-     * full-screen-width preview, so a lyric's on-screen size is the
-     * FRACTION [baseFractionOfWidth] of the frame width. The send-time
-     * bake (MediaTools.drawComposite) takes the same fraction of its
-     * canvas width — the posted status then shows the SAME relative
-     * size the editor preview showed, locked at any lyricScale.
-     * (The bake previously keyed size off canvas HEIGHT — 0.052·h for
-     * whole-line styles, 0.056·h for Reveal — which inflated lyrics
-     * ~1.4–1.9× over the preview, worst on tall aspect canvases.)
-     */
+    // 13..59: Alight Motion & Kinetic Typography presets
+    const val AM_S_CURVE_SNAP = 13
+    const val AM_VELOCITY_SLAM = 14
+    const val AM_MOTION_BLUR_WHIP = 15
+    const val AM_ELASTIC_OVERSHOOT = 16
+    const val AM_NULL_SPIN_WHIP = 17
+    const val AM_CARD_FLIP_3D = 18
+    const val AM_SWIVEL_DOOR_3D = 19
+    const val AM_DOMINO_TUMBLER = 20
+    const val AM_WAVE_RIBBON = 21
+    const val AM_PENDULUM_DROP = 22
+    const val AM_CHROMATIC_SPLIT = 23
+    const val AM_VHS_TRACKING = 24
+    const val AM_CYBER_GLITCH = 25
+    const val AM_NEON_BLOOM = 26
+    const val AM_LASER_WIPE = 27
+    const val AM_MIRROR_ECHO = 28
+    const val AM_SHUTTER_OPEN = 29
+    const val AM_RUBBER_BAND = 30
+    const val AM_SPIRAL_VORTEX = 31
+    const val AM_STOMP_IMPACT = 32
+    const val AM_PRISM_SHIFT = 33
+    const val AM_LIQUID_RISE = 34
+    const val AM_SMOKE_DISSOLVE = 35
+    const val AM_SPARKLE_STROBE = 36
+    const val AM_TYPEMATRIX_DECODE = 37
+    const val AM_TERMINAL_CURSOR = 38
+    const val AM_SPLIT_CURTAINS = 39
+    const val AM_STAIRCASE_LIFT = 40
+    const val AM_ACCORDION_SPREAD = 41
+    const val AM_SHOCKWAVE_RING = 42
+    const val AM_FILM_SUBTITLE = 43
+    const val AM_FROSTED_PILL_POP = 44
+    const val AM_GOLD_FOIL_GLIDE = 45
+    const val AM_VAPORWAVE_HORIZON = 46
+    const val AM_ITALIC_WHIP = 47
+    const val AM_KINETIC_ZOOM_OUT = 48
+    const val AM_ORBIT_CAROUSEL = 49
+    const val AM_ACOUSTIC_EQ = 50
+    const val AM_MAGNETIC_PULL = 51
+    const val AM_DROP_RICOCHET = 52
+    const val AM_ORIGAMI_FOLD = 53
+    const val AM_HALOGEN_FLICKER = 54
+    const val AM_HEARTBEAT_PULSE = 55
+    const val AM_SPEED_RAMP_ROLL = 56
+    const val AM_GHOST_WIPE = 57
+    const val AM_INK_BLEED = 58
+    const val AM_GRAVITY_FLOAT = 59
+
     const val LYRIC_BASE_SP = 27f
     const val LYRIC_LINE_SP = 31f
 
-    /** Editor base text height as a fraction of the (full-screen) preview width, on THIS device. */
     fun baseFractionOfWidth(ctx: Context): Float {
         val dm = ctx.resources.displayMetrics
         if (dm.widthPixels <= 0) return 0f
@@ -79,22 +81,75 @@ object LyricsStyleStore {
         return basePx / dm.widthPixels.toFloat()
     }
 
-    data class Option(val id: Int, val label: String, val desc: String)
-
-    // Slide Up / Pop / Rotate / Fade / Plain user order par hataye
-    // (2026-12-21), unki jagah Candy style aaye. Purana saved style
-    // in ids par ho to init() default Reveal par gira deta hai.
-    val OPTIONS = listOf(
-        Option(REVEAL, "Default · Reveal", "Words appear one by one — newest word highlights in accent"),
-        Option(BLUR, "Blur", "Each line melts cleanly from a soft blur"),
-        Option(TEXT_MOTION, "Text Motion", "Letters glide in one by one with bounce"),
-        Option(LETTERS, "Letters", "Letters reveal as sung — H, HE, HEL, HELLO"),
-        Option(CANDY_POP, "Candy Pop", "Pastel candy words elastic bounce in"),
-        Option(CANDY_LETTERS, "Candy Letters", "Candy letters spring in one by one"),
-        Option(CANDY_BOUNCE, "Candy Bounce", "Whole candy line bounces with letter spread"),
+    data class Option(
+        val id: Int,
+        val label: String,
+        val desc: String,
+        val category: String = "Alight Motion",
+        val badge: String = "AM",
     )
 
-    val style = mutableStateOf(REVEAL)
+    val CATEGORIES = listOf("All", "Alight Motion", "3D & Physics", "Glitch & RGB", "Kinetic Type", "Candy & Glow")
+
+    // Zero plain/static styles: every option carries genuine kinetic, 3D, physics, glow, or AM graph motion.
+    val OPTIONS = listOf(
+        Option(AM_S_CURVE_SNAP, "AM S-Curve Snap", "Tight Alight Motion speed-graph whip snap with blur settle", "Alight Motion", "S-Curve"),
+        Option(REVEAL, "AM Word Reveal", "Words ignite sequentially with accent highlight pulse", "Kinetic Type", "Karaoke"),
+        Option(BLUR, "AM Motion Melt", "Smooth motion-blur trail melting into crisp focus", "Alight Motion", "Blur"),
+        Option(TEXT_MOTION, "AM Text Motion", "Per-character spring glide + velocity stagger", "Kinetic Type", "Chars"),
+        Option(LETTERS, "AM Letter Trace", "Characters stamp live onto the beat one by one", "Kinetic Type", "Sync"),
+        Option(CANDY_POP, "Candy Elastic Pop", "Pastel words bounce in on 1.7 overshoot spring", "Candy & Glow", "Candy"),
+        Option(CANDY_LETTERS, "Candy Char Spring", "Pastel letters pop vertically char-by-char", "Candy & Glow", "Candy"),
+        Option(CANDY_BOUNCE, "Candy Tracking Wave", "Pastel bounce with expanding tracking settle", "Candy & Glow", "Candy"),
+        Option(AM_VELOCITY_SLAM, "AM Velocity Slam", "Heavy Z-punch drop zooming fast from 1.9x to lock", "Alight Motion", "Slam"),
+        Option(AM_MOTION_BLUR_WHIP, "AM Whip Pan Blur", "Horizontal speed whip across screen with directional blur", "Alight Motion", "Whip"),
+        Option(AM_ELASTIC_OVERSHOOT, "AM Squash & Stretch", "Stretches along X/Y then springs cleanly into shape", "3D & Physics", "Elastic"),
+        Option(AM_NULL_SPIN_WHIP, "AM Null Pivot Spin", "Anchored -40° rotational whip + overshoot scale", "Alight Motion", "Spin"),
+        Option(AM_CARD_FLIP_3D, "3D Pitch Card Flip", "Perspective X-axis 3D card tumble word by word", "3D & Physics", "3D X"),
+        Option(AM_SWIVEL_DOOR_3D, "3D Swivel Gate", "Y-axis 3D door swing opening cleanly into view", "3D & Physics", "3D Y"),
+        Option(AM_DOMINO_TUMBLER, "3D Domino Cascade", "Sequential per-character 3D domino pitch rotation", "3D & Physics", "Domino"),
+        Option(AM_WAVE_RIBBON, "Ribbon Sine Wave", "Continuous liquid sine undulation across characters", "Kinetic Type", "Wave"),
+        Option(AM_PENDULUM_DROP, "AM Pendulum Swing", "Top-pivoted damped harmonic pendulum oscillation", "3D & Physics", "Swing"),
+        Option(AM_CHROMATIC_SPLIT, "Chromatic RGB Split", "Cyan & magenta channel separation snapping together", "Glitch & RGB", "RGB"),
+        Option(AM_VHS_TRACKING, "VHS Tape Jitter", "Analog horizontal scan-line tear & tracking settle", "Glitch & RGB", "VHS"),
+        Option(AM_CYBER_GLITCH, "Cyber Slice Glitch", "High-energy jitter slices + electric cyan micro-flash", "Glitch & RGB", "Glitch"),
+        Option(AM_NEON_BLOOM, "Neon Halo Bloom", "Radiant glow swell pulsing around sharp strokes", "Candy & Glow", "Neon"),
+        Option(AM_LASER_WIPE, "Laser Beam Sweep", "Knife-edge gradient sweep flashing bright across line", "Candy & Glow", "Laser"),
+        Option(AM_MIRROR_ECHO, "Mirror Ghost Echo", "Dual translucent shadow trails converging onto center", "Alight Motion", "Echo"),
+        Option(AM_SHUTTER_OPEN, "Aperture Shutter Zip", "Vertical scaleY camera shutter snap per character", "Alight Motion", "Shutter"),
+        Option(AM_RUBBER_BAND, "Rubber Band Pull", "Wide horizontal stretch snapping tightly onto baseline", "3D & Physics", "Stretch"),
+        Option(AM_SPIRAL_VORTEX, "Spiral Vortex Lock", "Orbiting spiral sweep converging with rotation settle", "3D & Physics", "Vortex"),
+        Option(AM_STOMP_IMPACT, "Beat Stomp Impact", "Heavy vertical drop followed by micro beat tremor", "3D & Physics", "Stomp"),
+        Option(AM_PRISM_SHIFT, "Prism Dispersion", "Spectral RGB dispersion halo tightening into clean text", "Glitch & RGB", "Prism"),
+        Option(AM_LIQUID_RISE, "Liquid Mercury Rise", "Viscous upward wave rise with glassy blur trail", "Candy & Glow", "Liquid"),
+        Option(AM_SMOKE_DISSOLVE, "Smoke Blur Burn", "Expanded misty cloud condensing sharply per word", "Alight Motion", "Smoke"),
+        Option(AM_SPARKLE_STROBE, "Strobe Beat Flash", "Double-beat luminance flash + crisp scale lock", "Candy & Glow", "Strobe"),
+        Option(AM_TYPEMATRIX_DECODE, "Matrix Cipher Decode", "Scrambling glyphs resolving letter-by-letter to lyrics", "Kinetic Type", "Decode"),
+        Option(AM_TERMINAL_CURSOR, "Kinetic Terminal", "Snap cadence + glowing vertical cursor pulse", "Kinetic Type", "Code"),
+        Option(AM_SPLIT_CURTAINS, "Split Stage Curtains", "Odd & even words fly inward from opposing edges", "Alight Motion", "Split"),
+        Option(AM_STAIRCASE_LIFT, "Staircase Iso Lift", "Diagonal ascending step animation across words", "Kinetic Type", "Steps"),
+        Option(AM_ACCORDION_SPREAD, "Accordion Tracking", "Wide letter/word expansion snapping tight cleanly", "Alight Motion", "Track"),
+        Option(AM_SHOCKWAVE_RING, "Sonic Shockwave", "Blast pop with expanding ghost shockwave wave", "3D & Physics", "Wave"),
+        Option(AM_FILM_SUBTITLE, "Cinema Glass Pill", "Sleek dark cinema frosted capsule + smooth rise", "Candy & Glow", "Cinema"),
+        Option(AM_FROSTED_PILL_POP, "Glass Word Capsules", "Individual translucent pill badges popping per word", "Candy & Glow", "Glass"),
+        Option(AM_GOLD_FOIL_GLIDE, "Gold Foil Shimmer", "Warm metallic specular sheen sweeping every frame", "Candy & Glow", "Gold"),
+        Option(AM_VAPORWAVE_HORIZON, "Vaporwave Retro", "Neon slant horizon drift with pastel cyan bloom", "Glitch & RGB", "Retro"),
+        Option(AM_ITALIC_WHIP, "Kinetic Skew Whip", "Fast slanted speed-ramp skew straightening upright", "Alight Motion", "Skew"),
+        Option(AM_KINETIC_ZOOM_OUT, "Hyper Zoom Crash", "Dramatic wide zoom crash shrinking onto target beat", "Alight Motion", "Zoom"),
+        Option(AM_ORBIT_CAROUSEL, "3D Orbit Carousel", "Curved arc swing sweeping inward around depth axis", "3D & Physics", "Orbit"),
+        Option(AM_ACOUSTIC_EQ, "Acoustic EQ Bounce", "Music equalizer vertical bounce pulsing per glyph", "Kinetic Type", "EQ"),
+        Option(AM_MAGNETIC_PULL, "Magnetic Assembly", "Scattered words pulled explosively to center lock", "3D & Physics", "Magnet"),
+        Option(AM_DROP_RICOCHET, "Gravity Ricochet", "Fast fall hitting floor + lively physics rebound", "3D & Physics", "Bounce"),
+        Option(AM_ORIGAMI_FOLD, "Origami 3D Unfold", "Dual-axis angular paper fold opening per word", "3D & Physics", "3D Fold"),
+        Option(AM_HALOGEN_FLICKER, "Halogen Ignition", "Fluorescent flicker startup igniting bright neon", "Glitch & RGB", "Flicker"),
+        Option(AM_HEARTBEAT_PULSE, "Heartbeat Thump", "Double lub-dub rhythmic thump pulse on every word", "3D & Physics", "Pulse"),
+        Option(AM_SPEED_RAMP_ROLL, "Speed Ramp Roll", "Alight Motion rapid baseline roll-up with tight brake", "Alight Motion", "Ramp"),
+        Option(AM_GHOST_WIPE, "Twin Ghost Merge", "Opposing translucent silhouettes locking at center", "Alight Motion", "Ghost"),
+        Option(AM_INK_BLEED, "Cinema Ink Bloom", "Soft ink-drop scale expansion + crisp edge lock", "Candy & Glow", "Ink"),
+        Option(AM_GRAVITY_FLOAT, "Zero-G Drift", "Weightless anti-gravity levitation with gentle tilt", "3D & Physics", "Float"),
+    )
+
+    val style = mutableStateOf(AM_S_CURVE_SNAP)
 
     private var prefs: SharedPreferences? = null
 
@@ -102,35 +157,21 @@ object LyricsStyleStore {
         if (prefs != null) return
         val p = ctx.getSharedPreferences("ayx_lyrics_style", Context.MODE_PRIVATE)
         prefs = p
-        val saved = p.getInt("style", REVEAL)
-        style.value = if (OPTIONS.any { it.id == saved }) saved else REVEAL
+        val saved = p.getInt("style", AM_S_CURVE_SNAP)
+        style.value = if (OPTIONS.any { it.id == saved }) saved else AM_S_CURVE_SNAP
         colorArgb.value = p.getInt("color", 0)
     }
 
     fun setStyle(v: Int) {
-        style.value = if (OPTIONS.any { it.id == v }) v else REVEAL
-        prefs?.edit()?.putInt("style", v)?.apply()
+        val next = if (OPTIONS.any { it.id == v }) v else AM_S_CURVE_SNAP
+        style.value = next
+        prefs?.edit()?.putInt("style", next)?.apply()
     }
 
-    /**
-     * Lyrics colour (v173) — picked from the colour row inside the
-     * double-tap "Lyrics style" dialog, stored next to the style in the
-     * same prefs. 0 = Default: the lyric accent #FF4848 (the v169
-     * colour); any other value is a picked ARGB that tints the lyrics
-     * text in BOTH the editor preview (StyledLyricLine / the Reveal
-     * renderer) and the photo bake (MediaTools.drawComposite reads
-     * [activeColorArgb] exactly like it reads [baseFractionOfWidth]),
-     * so preview and posted status agree. The colour mechanism the user
-     * remembered (a colour choice on the double-tap dialog) did not
-     * exist in the editor — the accent was a hardcoded constant on both
-     * sides — so this state is the rebuild, deliberately minimal:
-     * Default + a fixed palette, no per-post override.
-     */
     val colorArgb = mutableStateOf(0)
 
     data class ColorOption(val label: String, val argb: Int)
 
-    /** The dialog's colour row: Default first, then the palette. */
     val COLOR_OPTIONS = listOf(
         ColorOption("Default", 0),
         ColorOption("White", 0xFFFFFFFF.toInt()),
@@ -144,7 +185,6 @@ object LyricsStyleStore {
         ColorOption("Blue", 0xFF0A84FF.toInt()),
     )
 
-    /** The ARGB lyrics render in right now — the accent when unpicked. */
     fun activeColorArgb(): Int = if (colorArgb.value != 0) colorArgb.value else 0xFFFF4848.toInt()
 
     fun setColor(v: Int) {
@@ -154,5 +194,5 @@ object LyricsStyleStore {
 
     fun colorLabel(argb: Int): String = COLOR_OPTIONS.firstOrNull { it.argb == argb }?.label ?: "Custom"
 
-    fun label(id: Int): String = OPTIONS.firstOrNull { it.id == id }?.label ?: "Default · Reveal"
+    fun label(id: Int): String = OPTIONS.firstOrNull { it.id == id }?.label ?: "AM S-Curve Snap"
 }

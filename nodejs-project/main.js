@@ -25,6 +25,7 @@ const {
   proto,
   useMultiFileAuthState,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   DisconnectReason,
   BufferJSON,
   generateWAMessage,
@@ -3039,6 +3040,7 @@ function handleConnUpdate(u) {
     currentQr = null; pairingCode = null; pairingNumber = null
     log('CONNECTED as', status.me)
     _retry = 0
+    _consecutive403 = 0
     presenceSubscribed.clear()   // re-subscribe presence on the fresh socket
     // Keep lastSeen across reconnects (freeze-last-seen: while we stay
     // 'unavailable' the server may not re-send contacts' last seen, so
@@ -3092,21 +3094,46 @@ function handleConnUpdate(u) {
     pairingCode = null
     pairingNumber = null
     if (code != null && (code === DisconnectReason.loggedOut || code === DisconnectReason.multideviceMismatch)) {
+      _consecutive403 = 0
       status.registered = false
       status.needRelogin = true
       if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
+      try { sock?.ws?.terminate?.() } catch (_) {}
       return
     }
-    if (code === 405) {
+    if (code === 405 || code === 403) {
       _baileysVersionCache = null
       _baileysVersionCacheAt = 0
       try { fs.unlinkSync(WA_VER_FILE) } catch (_) {}
+    }
+    if (code === 403) {
+      _consecutive403++
+      status.lastError = _consecutive403 >= 3
+        ? ('Connection Failure (403 x' + _consecutive403 + ')')
+        : 'Connection Failure (403)'
+      // Stale WhatsApp edge routingInfo can cause repeated 403 rejections; drop it cleanly after 2 consecutive 403s
+      if (_consecutive403 >= 2 && state?.creds && state.creds.routingInfo !== undefined) {
+        try { delete state.creds.routingInfo; persistCreds({ routingInfo: undefined }) } catch (_) {}
+      }
+    } else {
+      _consecutive403 = 0
+    }
+    // Tear down any lingering half-closed WebSocket so wsReadyState does not sit in 2 (isClosing) while waiting to reconnect.
+    const closingSock = sock
+    if (closingSock) {
+      setTimeout(() => { try { if (sock === closingSock) closingSock.ws?.terminate?.() } catch (_) {} }, 250)
     }
     _retry = Math.min(_retry + 1, 8)
     // Timeouts also occur while offline. Only an explicit logout or revocation invalidates the login.
     let wait = Math.min(3000 * Math.pow(1.8, _retry - 1), 60000)
     if (code === DisconnectReason.restartRequired) wait = 0
     else if (code === DisconnectReason.connectionReplaced) wait = 20000
+    else if (code === 403) {
+      wait = _consecutive403 === 1 ? 4000
+        : _consecutive403 === 2 ? 15000
+        : _consecutive403 === 3 ? 45000
+        : Math.min(120000 * Math.pow(1.5, Math.min(_consecutive403 - 4, 4)), 300000)
+    }
     else if ((code === 428 || code === 408) && _retry <= 2) wait = 3000
     if (wait > 0) wait = Math.round(wait * (1 + Math.random() * 0.25))  // anti-ban jitter
     scheduleReconnect(wait)
@@ -3114,6 +3141,7 @@ function handleConnUpdate(u) {
 }
 
 let _retry = 0
+let _consecutive403 = 0
 let _reconnTimer = null
 // v298: manual /reconnect in flight until this timestamp — the watchdog stays out while it runs.
 let _manualReconnectUntil = 0
@@ -4219,18 +4247,28 @@ async function getBaileysVersionFast() {
     let ver = null
     // Hard cap each fetch: a hung version lookup must never hang socket
     // start (login/QR dead while HTTP stays up).
-    const capped = (p) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 3000))])
-    // Parallel race, 3s hard cap — QR/socket start kabhi version lookup
+    const capped = (p) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000))])
+    // Parallel race, 5s hard cap — QR/socket start kabhi version lookup
     // pe atke nahi. Floor fallback turant.
-    try {
-      ver = await Promise.any([
-        capped(fetchWaRevFromUrl('https://web.whatsapp.com/sw.js')),
-        capped(fetchWaRevFromUrl('https://wppconnect.io/whatsapp-versions/')),
-        capped(fetchLatestBaileysVersion()).then((v) => {
+    const candidates = [
+      capped(fetchWaRevFromUrl('https://web.whatsapp.com/sw.js')),
+      capped(fetchWaRevFromUrl('https://web.whatsapp.com/')),
+      capped(fetchWaRevFromUrl('https://wppconnect.io/whatsapp-versions/')),
+      capped(fetchLatestBaileysVersion()).then((v) => {
+        if (v && Array.isArray(v.version) && v.version[2] >= WA_VER_FLOOR[2]) return v.version
+        throw new Error('stale version')
+      }),
+    ]
+    if (typeof fetchLatestWaWebVersion === 'function') {
+      candidates.unshift(
+        capped(fetchLatestWaWebVersion({})).then((v) => {
           if (v && Array.isArray(v.version) && v.version[2] >= WA_VER_FLOOR[2]) return v.version
-          throw new Error('stale version')
-        }),
-      ])
+          throw new Error('stale wa web version')
+        })
+      )
+    }
+    try {
+      ver = await Promise.any(candidates)
     } catch (_) { ver = null }
     if (!ver) ver = WA_VER_FLOOR
     _baileysVersionCache = ver
@@ -4270,10 +4308,23 @@ function detachSocket() {
   return old
 }
 
+async function forceCloseSocket(s) {
+  if (!s) return
+  try { await Promise.race([s.end(undefined), new Promise(r => setTimeout(r, 1200))]) } catch (_) {}
+  try {
+    const ws = s.ws
+    if (ws) {
+      if (typeof ws.terminate === 'function') ws.terminate()
+      else if (typeof ws.close === 'function') ws.close()
+      if (ws.socket && typeof ws.socket.destroy === 'function') ws.socket.destroy()
+    }
+  } catch (_) {}
+}
+
 async function _startSocketInner() {
   if (!state || status.needRelogin || resettingAuth) return
   const old = detachSocket()
-  try { await old?.end(undefined) } catch (_) {}
+  await forceCloseSocket(old)
   const version = await getBaileysVersionFast()
   if (resettingAuth || status.needRelogin) return
   // An interrupted phone-code request leaves a provisional me. Baileys uses
@@ -4699,6 +4750,8 @@ app.post('/reconnect', async (req, res) => {
     // A refresh tap can arrive just after the QR was accepted.
     if (req.body?.refreshQrOnly && (isPaired() || !currentQr)) return res.json({ ok: false })
     log('manual reconnect requested')
+    _retry = 0
+    _consecutive403 = 0
     _manualReconnectUntil = Date.now() + 20000  // v298: watchdog stays out while this runs
     if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
     await startSocket()
@@ -4743,7 +4796,7 @@ app.post('/import-auth', async (req, res) => {
       if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
       if (_startSocketFlight) await _startSocketFlight.catch(() => {})
       const old = detachSocket()
-      try { await old?.end(undefined) } catch (_) {}
+      await forceCloseSocket(old)
       try { fs.renameSync(AUTH_DIR, AUTH_DIR + '-bak-' + Date.now()) } catch (_) {}
       fs.mkdirSync(AUTH_DIR, { recursive: true })
       for (const [name, content] of Object.entries(files)) {
@@ -6571,7 +6624,7 @@ async function resetLogin(clearLocalData) {
     if (_startSocketFlight) await _startSocketFlight.catch(() => {})
     const old = detachSocket()
     try { await old?.logout() } catch (_) {}
-    try { await old?.end(undefined) } catch (_) {}
+    await forceCloseSocket(old)
     // Auth backup rename, delete nahi — stale-session recovery me
     // purana login wapas la sakte hain, chats/messages untouched.
     try { fs.renameSync(AUTH_DIR, AUTH_DIR + '-bak-' + Date.now()) } catch (_) { fs.rmSync(AUTH_DIR, { recursive: true, force: true }) }
@@ -7670,6 +7723,7 @@ app.get('/diag', (req, res) => {
     idleSec: Math.round((now - _lastSocketActivity) / 1000),
     lastUpsert: _diagLastUpsert ? { agoSec: Math.round((now - _diagLastUpsert.at) / 1000), type: _diagLastUpsert.type, n: _diagLastUpsert.n } : null,
     lastClose: _diagLastClose ? { code: _diagLastClose.code, msg: _diagLastClose.msg, agoSec: Math.round((now - _diagLastClose.at) / 1000) } : null,
+    consecutive403: _consecutive403, waVersion: _baileysVersionCache,
     dpErr: _dpErr, privacyErr: _privacyErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, chats: chatMap.size, msgChats: _msgChatsDistinct, derivedChats: _derivedChatsLast, lastChunk: _lastChunk ? { chats: _lastChunk.chats, messages: _lastChunk.messages, contacts: _lastChunk.contacts, added: _lastChunk.added, skipped: _lastChunk.skipped, chatRows: _lastChunk.chatRows, syncType: _lastChunk.syncType, progress: _lastChunk.progress, agoSec: Math.round((now - _lastChunk.at) / 1000) } : null, historyChunks: _historyChunks, historySyncDone: !!_historySyncCompleteAt, initialSyncDone, personalChats: [...chatMap.keys()].filter(j => String(j).endsWith('@s.whatsapp.net')).length, groupChats: [...chatMap.keys()].filter(j => String(j).endsWith('@g.us')).length, personalDerived: _personalDerivedLast, contacts: contacts.size, groupFetch: _groupFetchDiag, appState: _appStateDiag, dpPrefetch: _dpPrefetch, dpCached: [...dpCache.values()].filter(v => v && v.url).length, syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total }, statuses: statuses.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
     presence: {
       known: presences.size, subscribed: presenceSubscribed.size, subOk: _presenceSubCount,

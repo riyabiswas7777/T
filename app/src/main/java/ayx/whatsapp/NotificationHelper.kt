@@ -6,6 +6,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.media.AudioAttributes
+import android.net.Uri
 import android.os.Build
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.app.NotificationCompat
@@ -30,6 +32,7 @@ private fun appIconBitmap(c: android.content.Context): Bitmap? = runCatching {
 
 object AppNav {
     val pendingOpenChat = mutableStateOf<String?>(null)
+    @Volatile var activeForegroundChat: String? = null
     // v291: the account a tapped notification belongs to. When it is not
     // the active account, MainActivity switches to it in-process first;
     // the pending chat then opens once the new account is registered.
@@ -59,7 +62,9 @@ private fun initialAvatarBitmap(name: String): Bitmap {
 }
 
 object NotificationHelper {
-    const val CHANNEL = "messages"
+    // New channel id so Android O+ picks up custom notification bar sound cleanly instead of keeping old channel sound immutable.
+    const val CHANNEL = "messages_v2"
+    const val LEGACY_CHANNEL = "messages"
     const val KEY_REPLY = "key_reply"
     const val EXTRA_JID = "jid"
     // v291: which account a notification belongs to ("1" or "2"). The
@@ -125,11 +130,21 @@ object NotificationHelper {
             .build()
     }
 
+    fun customSoundUri(ctx: Context): Uri =
+        Uri.parse("android.resource://${ctx.packageName}/${R.raw.ayx_notification_sound}")
+
     fun ensureChannel(ctx: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val mgr = ctx.getSystemService(NotificationManager::class.java)
+            runCatching { mgr.deleteNotificationChannel(LEGACY_CHANNEL) }
             if (mgr.getNotificationChannel(CHANNEL) == null) {
-                mgr.createNotificationChannel(NotificationChannel(CHANNEL, "Messages", NotificationManager.IMPORTANCE_HIGH))
+                val ch = NotificationChannel(CHANNEL, "Messages", NotificationManager.IMPORTANCE_HIGH)
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                ch.setSound(customSoundUri(ctx), attrs)
+                mgr.createNotificationChannel(ch)
             }
         }
     }
@@ -236,7 +251,10 @@ object NotificationHelper {
             .setContentIntent(openPending)
             .addAction(replyAction)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .apply { if (accountLabel != null) setSubText(accountLabel) }
+            .apply {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) setSound(customSoundUri(ctx))
+                if (accountLabel != null) setSubText(accountLabel)
+            }
             .build()
         try { NotificationManagerCompat.from(ctx).notify(id, n) } catch (_: SecurityException) {}
     }
