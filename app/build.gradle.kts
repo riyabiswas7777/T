@@ -87,9 +87,10 @@ android {
 
 
     packaging {
-        // Extract libnode.so to the filesystem (safer for the embedded runtime).
+        // Compress native .so libraries inside the APK (extractNativeLibs=true at install):
+        // keeps downloadable APK size ~68-73 MB instead of 132 MB while System.loadLibrary works identically.
         jniLibs {
-            useLegacyPackaging = false
+            useLegacyPackaging = true
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"

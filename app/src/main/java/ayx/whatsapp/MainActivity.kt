@@ -4114,19 +4114,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             } else if (VoiceStudio.isVvCommand(text)) {
                                 val speakText = VoiceStudio.extractText(text)
                                 val ts = System.currentTimeMillis()
-                                vvLocal.add(GatewayClient.Msg(slotChat, "", true, text.trim(), ts))
-                                VvLocal.add(ctx, slotChat, text.trim(), ts)
+                                val rawCmd = text.trim()
                                 scope.launch {
                                     VoiceStudio.init(ctx)
-                                    val model = VoiceStudio.selectedModel()
-                                    if (!VoiceStudio.isInstalled(ctx, model.id)) {
-                                        notify(Lang.t("Download ${model.name} in Settings → Voice Studio first"))
-                                        return@launch
-                                    }
+                                    val voice = VoiceStudio.selectedVoice()
                                     try {
-                                        notify(Lang.t("Generating voice note on device…"))
-                                        val wav = VoiceStudio.synthesizeToWav(ctx, speakText, model.id).getOrThrow()
+                                        notify(Lang.t("Generating voice note…"))
+                                        val wav = VoiceStudio.synthesizeToWav(ctx, speakText, voice.id).getOrThrow()
+                                        vvLocal.add(GatewayClient.Msg(slotChat, "", true, rawCmd, ts))
+                                        VvLocal.add(ctx, slotChat, rawCmd, ts)
                                         withContext(Dispatchers.IO) { ensureActiveGateway(ctx.applicationContext) }
+                                        val estSec = ((wav.length() - 44L).coerceAtLeast(48000L) / 48000L).toInt().coerceIn(1, 90)
                                         val stream = withContext(Dispatchers.IO) { java.io.FileInputStream(wav) }
                                         GatewayClient.sendMediaStream(
                                             jid = slotChat,
@@ -4135,12 +4133,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                             filename = "voice_${System.currentTimeMillis()}.wav",
                                             caption = "",
                                             ptt = true,
+                                            seconds = estSec,
                                         )
                                         runCatching { wav.delete() }
                                         runCatching { messages = GatewayClient.getMessages() }
                                         notify(Lang.t("Voice note sent"))
                                     } catch (e: Exception) {
-                                        notify(Lang.t("Voice Studio error: ") + (e.message ?: "failed"))
+                                        notify(Lang.t("Voice Studio: ") + (e.message ?: "failed"))
                                     }
                                 }
                             } else {
@@ -4339,99 +4338,33 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         }
     }
 
-    val activeScrollBusy by remember {
+    val isStatusFabPage by remember(statusPageIdx) {
+        derivedStateOf { homePagerPosition.floatValue.roundToInt() == statusPageIdx }
+    }
+    val activeScrollBusy by remember(statusPageIdx) {
         derivedStateOf {
             isSessionActive && openChat == null && screen == "chats" &&
                 AyxNaviSettings.scrollMotion.value && !LookFeelStore.disableAnimations.value &&
-                ((chatsPage == 0 && homeChatListState.isScrollInProgress) ||
-                 (chatsPage == statusPageIdx && homeStatusListState.isScrollInProgress))
+                ((!isStatusFabPage && homeChatListState.isScrollInProgress) ||
+                 (isStatusFabPage && homeStatusListState.isScrollInProgress))
         }
     }
     val scrollCompactState = animateFloatAsState(
         targetValue = if (activeScrollBusy) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
         label = "homeChromeCompact",
     )
 
     var statusFabMenuOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(chatsPage, screen, openChat, activeScrollBusy) {
-        if (chatsPage != statusPageIdx || screen != "chats" || openChat != null || activeScrollBusy) {
+    LaunchedEffect(isStatusFabPage, screen, openChat, activeScrollBusy) {
+        if (!isStatusFabPage || screen != "chats" || openChat != null || activeScrollBusy) {
             statusFabMenuOpen = false
         }
     }
     val fabBackdrop = if (!introVisible && isSessionActive && screen == "chats") homeBackdrop else null
     Scaffold(
-        floatingActionButton = {
-            AnimatedVisibility(
-                visible = isSessionActive && screen == "chats" && !settingsApproaching && !AyxUiPrefs.embedActionInNavBar(),
-                enter = fadeIn(tween(240, easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f))),
-                exit = fadeOut(tween(180, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f))),
-            ) {
-                CompositionLocalProvider(LocalAyxChromeBackdrop provides fabBackdrop) {
-                val isStatusPg = chatsPage == statusPageIdx
-                val fabCollapsed = activeScrollBusy || (isStatusPg && statusFabMenuOpen)
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(bottom = if (AyxUiPrefs.showNavBar.value) 72.dp else 18.dp).graphicsLayer {
-                        val p = scrollCompactState.value
-                        val navOn = AyxUiPrefs.showNavBar.value
-                        // Smoothly dock down beside the floating nav bar while scrolling (XGram motion).
-                        translationY = if (navOn) p * 69.dp.toPx() else 0f
-                    }.then(if (openChat != null) Modifier.clearAndSetSemantics {} else Modifier),
-                ) {
-                    // Status tab: single button expands into 2 equal-sized icon-only buttons (Text + Camera).
-                    AnimatedVisibility(
-                        visible = isStatusPg && statusFabMenuOpen,
-                        enter = fadeIn(tween(150)) + scaleIn(tween(180), initialScale = 0.70f) + slideInVertically(tween(180)) { it / 2 },
-                        exit = fadeOut(tween(110)) + scaleOut(tween(120), targetScale = 0.70f) + slideOutVertically(tween(120)) { it / 2 },
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            AyxDockFab(
-                                onClick = { statusFabMenuOpen = false; ensureContacts(); textStatusDlg = true },
-                                contentDescription = Lang.t("Text status"),
-                                size = 50.dp,
-                                pressedScale = 0.90f,
-                            ) { AyxIcon(Icons.Filled.Edit, "text status", modifier = Modifier.size(22.dp)) }
-                            AyxDockFab(
-                                onClick = { statusFabMenuOpen = false; ensureContacts(); statusPickerOpen = true },
-                                contentDescription = Lang.t("Camera status"),
-                                size = 50.dp,
-                                accentTint = true,
-                                pressedScale = 0.90f,
-                            ) { AyxIcon(Icons.Filled.CameraAlt, "camera status", modifier = Modifier.size(22.dp)) }
-                        }
-                    }
-                    AyxDockFab(
-                        onClick = {
-                            if (isStatusPg) {
-                                statusFabMenuOpen = !statusFabMenuOpen
-                            } else {
-                                ensureContacts()
-                                screen = "newchat"
-                            }
-                        },
-                        size = 50.dp,
-                        contentDescription = if (isStatusPg) Lang.t("Status options") else Lang.t("New chat"),
-                        accentTint = isStatusPg,
-                        label = if (isStatusPg) Lang.t("Status") else Lang.t("New chat"),
-                        expanded = !fabCollapsed && !LookFeelStore.disableAnimations.value,
-                    ) {
-                        AyxIcon(
-                            when {
-                                isStatusPg && statusFabMenuOpen -> Icons.Filled.Close
-                                isStatusPg -> Icons.Filled.CameraAlt
-                                else -> Icons.Filled.Add
-                            },
-                            if (isStatusPg) "status actions" else "new chat",
-                            modifier = Modifier.size(22.dp),
-                        )
-                    }
-                }
-                }
-            }
-        },
-        bottomBar = {},   // Home/Status nav is a FLOATING rounded glass bar overlaid on the content (see below)
+        floatingActionButton = {},
+        bottomBar = {},   // Home/Status nav + XGram-paired FAB are rendered together at bottom (see below)
         topBar = {
             // v307 (ROOT CAUSE of the "separated header" the user kept
             // reporting): the v8.30 bar's ONLY container was this sheet,
@@ -5357,7 +5290,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             onSaveName = { n -> scope.launch { runCatching { GatewayClient.setProfileName(n) }.onSuccess { persistProfileMeta(name = n); notify(Lang.t("name updated")) }.onFailure { notify(Lang.f("name: %s", it.message)) } } },
                             dpCache = dpCache,
                             messages = messages,
-                            onOpenAyxChat = { openChat = AyxSync.AYX_ADMIN_SENDER; settingsPage = "home"; screen = "chats" })
+                            onOpenAyxChat = { openChat = AyxSync.AYX_ADMIN_SENDER; settingsPage = "home"; screen = "chats" },
+                            onOpenSearch = { settingsSearchMode = true })
                     }
                     }
                 }
@@ -5540,6 +5474,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         settingsPage = sub
                         screen = "settings"
                     },
+                    onOpenSettingsSearch = { settingsSearchMode = true },
                     listPresence = listPresence,
                     beyondViewport = if (bootQuietDone) 1 else 0,
                     paused = openChat != null,
@@ -5691,41 +5626,153 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             // frame on Back, visible every frame until covered.
             val showFloatingNavi = isSessionActive && screen == "chats" &&
                 !settingsApproaching && AyxUiPrefs.showNavBar.value
-            // Ghost fix: sirf fade, pager slide (280ms) ke barabar —
-            // alag slide exit Settings/Status dono ke upar nav ghost
-            // dikhata tha (user video).
-            AnimatedVisibility(
-                visible = showFloatingNavi,
-                enter = fadeIn(tween(240, easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f))),
-                exit = fadeOut(tween(180, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f))),
-                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp)
-                    // Composed under the chat overlay: keep it out of
-                    // the accessibility tree while a chat covers it.
+            val showFloatingFab = isSessionActive && screen == "chats" &&
+                !settingsApproaching && !AyxUiPrefs.embedActionInNavBar()
+            var navBarWidthPx by remember { mutableIntStateOf(0) }
+            val fabDensity = LocalDensity.current
+            BoxWithConstraints(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 12.dp)
                     .then(if (openChat != null) Modifier.clearAndSetSemantics {} else Modifier),
             ) {
-                CompositionLocalProvider(LocalAyxChromeBackdrop provides (if (!introVisible) homeBackdrop else null)) {
-                  AyxFloatingNaviBar(
-                        chatsPage = chatsPage,
-                        selectedTab = chatsPage.coerceIn(0, settingsPageIdx),
-                        onSelectPage = { p -> chatsPage = p; screen = "chats" },
-                        onOpenSettings = {
-                            preSettingsTab = chatsPage.coerceIn(0, 1)
-                            chatsPage = settingsPageIdx
-                            screen = "chats"
+                val containerW = maxWidth
+                val fabSize = 50.dp
+                val fabGap = 10.dp
+                val navW = if (navBarWidthPx > 0) with(fabDensity) { navBarWidthPx.toDp() } else 254.dp
+                val navScrollMode = AyxUiPrefs.xgramNavScroll.value
+                val fitScale = ((containerW - 16.dp) / (navW + fabGap + fabSize)).coerceIn(0.80f, 1f)
+                // Nav bar centered at rest; shifts left just enough to pair cleanly with the 50dp FAB (10dp gap).
+                AnimatedVisibility(
+                    visible = showFloatingNavi,
+                    enter = fadeIn(tween(180, easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f))),
+                    exit = fadeOut(tween(140, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f))),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .graphicsLayer {
+                            val p = if (screen == "chats" && !settingsApproaching) scrollCompactState.value else 0f
+                            if (navScrollMode == "hide") {
+                                translationY = p * 96.dp.toPx()
+                                alpha = (1f - p * 1.15f).coerceIn(0f, 1f)
+                            } else if (showFloatingFab) {
+                                val pairScale = 1f - p * (1f - fitScale)
+                                scaleX = pairScale
+                                scaleY = 1f - p * (if (navScrollMode == "collapse") 0.10f else 0.03f)
+                                translationX = -p * ((fabSize + fabGap) * 0.5f * fitScale).toPx()
+                                if (navScrollMode == "collapse") translationY = p * 4.dp.toPx()
+                            } else {
+                                val sc = 1f - p * (if (navScrollMode == "collapse") 0.14f else 0.05f)
+                                scaleX = sc; scaleY = sc
+                                if (navScrollMode == "collapse") alpha = 1f - p * 0.10f
+                            }
                         },
-                        onStatusLongPress = { ytLoginOpen = true },
-                        compactProgress = { if (screen == "chats" && !settingsApproaching) scrollCompactState.value else 0f },
-                        pagerPositionState = homePagerPosition,
-                        onNewChatClick = { ensureContacts(); screen = "newchat" },
-                        onStatusTextClick = { statusFabMenuOpen = false; ensureContacts(); textStatusDlg = true },
-                        onStatusCameraClick = { statusFabMenuOpen = false; ensureContacts(); statusPickerOpen = true },
-                        statusMenuExpanded = statusFabMenuOpen,
-                        onToggleStatusMenu = { statusFabMenuOpen = !statusFabMenuOpen },
-                    )
-                    // Search icon header par hi hai (user order
-                    // 2026-12-21): side wala gol button hata diya,
-                    // header search circle glass style me hoga jab
-                    // Liquid Glass ON ho, same 44dp size.
+                ) {
+                    CompositionLocalProvider(LocalAyxChromeBackdrop provides (if (!introVisible) homeBackdrop else null)) {
+                        AyxFloatingNaviBar(
+                            chatsPage = chatsPage,
+                            selectedTab = chatsPage.coerceIn(0, settingsPageIdx),
+                            onSelectPage = { p -> chatsPage = p; screen = "chats" },
+                            onOpenSettings = {
+                                preSettingsTab = chatsPage.coerceIn(0, 1)
+                                chatsPage = settingsPageIdx
+                                screen = "chats"
+                            },
+                            onStatusLongPress = { ytLoginOpen = true },
+                            compactProgress = { if (screen == "chats" && !settingsApproaching) scrollCompactState.value else 0f },
+                            pagerPositionState = homePagerPosition,
+                            onNewChatClick = { ensureContacts(); screen = "newchat" },
+                            onStatusTextClick = { statusFabMenuOpen = false; ensureContacts(); textStatusDlg = true },
+                            onStatusCameraClick = { statusFabMenuOpen = false; ensureContacts(); statusPickerOpen = true },
+                            statusMenuExpanded = statusFabMenuOpen,
+                            onToggleStatusMenu = { statusFabMenuOpen = !statusFabMenuOpen },
+                            externalMotion = true,
+                            modifier = Modifier.onGloballyPositioned {
+                                if (it.size.width > 0 && it.size.width != navBarWidthPx) navBarWidthPx = it.size.width
+                            },
+                        )
+                    }
+                }
+                // Floating XGram FAB anchored at BottomEnd inside the same container as the nav bar:
+                // - At rest: extended pill 10dp above the nav bar right side.
+                // - On scroll: collapses smoothly to a constant 50dp circle and docks exactly 10dp right of the nav bar
+                //   for ANY tab count (3 tabs hugs tight; adding Group/Community shifts it outward automatically).
+                AnimatedVisibility(
+                    visible = showFloatingFab,
+                    enter = fadeIn(tween(180, easing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f))),
+                    exit = fadeOut(tween(140, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f))),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .graphicsLayer {
+                            val p = scrollCompactState.value
+                            val navOn = AyxUiPrefs.showNavBar.value
+                            val restEnd = 16.dp
+                            val dockedEnd = if (navOn && navScrollMode != "hide") {
+                                ((containerW - (navW + fabGap + fabSize) * fitScale) * 0.5f).coerceAtLeast(8.dp)
+                            } else 16.dp
+                            val endPad = restEnd + (dockedEnd - restEnd) * p
+                            translationX = -endPad.toPx()
+                            val restY = if (navOn) -74.dp else -6.dp
+                            val dockedY = -7.dp
+                            translationY = (restY + (dockedY - restY) * p).toPx()
+                        },
+                ) {
+                    CompositionLocalProvider(LocalAyxChromeBackdrop provides fabBackdrop) {
+                        val isStatusPg = isStatusFabPage
+                        val fabCollapsed = activeScrollBusy || (isStatusPg && statusFabMenuOpen)
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            AnimatedVisibility(
+                                visible = isStatusPg && statusFabMenuOpen,
+                                enter = fadeIn(tween(110)) + scaleIn(tween(130), initialScale = 0.75f) + slideInVertically(tween(130)) { it / 2 },
+                                exit = fadeOut(tween(80)) + scaleOut(tween(90), targetScale = 0.75f) + slideOutVertically(tween(90)) { it / 2 },
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    AyxDockFab(
+                                        onClick = { statusFabMenuOpen = false; ensureContacts(); textStatusDlg = true },
+                                        contentDescription = Lang.t("Text status"),
+                                        size = fabSize,
+                                        pressedScale = 0.90f,
+                                    ) { AyxIcon(Icons.Filled.Edit, "text status", modifier = Modifier.size(22.dp)) }
+                                    AyxDockFab(
+                                        onClick = { statusFabMenuOpen = false; ensureContacts(); statusPickerOpen = true },
+                                        contentDescription = Lang.t("Camera status"),
+                                        size = fabSize,
+                                        accentTint = true,
+                                        pressedScale = 0.90f,
+                                    ) { AyxIcon(Icons.Filled.CameraAlt, "camera status", modifier = Modifier.size(22.dp)) }
+                                }
+                            }
+                            AyxDockFab(
+                                onClick = {
+                                    if (isStatusPg) {
+                                        statusFabMenuOpen = !statusFabMenuOpen
+                                    } else {
+                                        ensureContacts()
+                                        screen = "newchat"
+                                    }
+                                },
+                                size = fabSize,
+                                contentDescription = if (isStatusPg) Lang.t("Status options") else Lang.t("New chat"),
+                                accentTint = isStatusPg,
+                                label = if (isStatusPg) Lang.t("Status") else Lang.t("New chat"),
+                                expanded = !fabCollapsed && !LookFeelStore.disableAnimations.value,
+                            ) {
+                                AyxIcon(
+                                    when {
+                                        isStatusPg && statusFabMenuOpen -> Icons.Filled.Close
+                                        isStatusPg -> Icons.Filled.CameraAlt
+                                        else -> Icons.Filled.Add
+                                    },
+                                    if (isStatusPg) "status actions" else "new chat",
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        }
+                    }
                 }
             }
             if (ytLoginOpen) {
@@ -5921,7 +5968,7 @@ private fun AyxDockFab(
     val showLabel = !label.isNullOrBlank() && expanded
     val hPad by animateDpAsState(
         targetValue = if (showLabel) 16.dp else 0.dp,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        animationSpec = tween(120, easing = FastOutSlowInEasing),
         label = "fabHPad",
     )
     Box(
@@ -5941,8 +5988,8 @@ private fun AyxDockFab(
                 content()
                 AnimatedVisibility(
                     visible = showLabel,
-                    enter = fadeIn(tween(150)) + expandHorizontally(tween(200), expandFrom = Alignment.Start),
-                    exit = fadeOut(tween(110)) + shrinkHorizontally(tween(160), shrinkTowards = Alignment.Start),
+                    enter = fadeIn(tween(90)) + expandHorizontally(tween(120), expandFrom = Alignment.Start),
+                    exit = fadeOut(tween(70)) + shrinkHorizontally(tween(100), shrinkTowards = Alignment.Start),
                 ) {
                     Text(
                         label.orEmpty(),
@@ -7493,38 +7540,10 @@ private fun ChatDetail(
             contentPadding = PaddingValues(top = if (searchOpen || roundChat) 10.dp else topClear, bottom = 80.dp + extraDrawerPad + extraReplyPad),
             verticalArrangement = Arrangement.spacedBy(3.dp)) {
             item(key = "_pad", contentType = "spacer") { Spacer(Modifier.height(6.dp)) }
-            // S4: uploading media (video/photo) — WhatsApp-style progress bubble.
+            // S4: uploading media (video/photo/audio) — XGram wavy progress ring + real thumbnail preview.
             items(uploading, key = { it.ts }, contentType = { "uploading" }) { up ->
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                    if (up.type == "audio") {
-                        Row(
-                            Modifier.clip(RoundedCornerShape(18.dp))
-                                .background(IOS_BLUE.copy(alpha = 0.85f))
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            CircularProgressIndicator(color = Color.White, modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                            AyxIcon(Icons.Filled.Mic, "voice", tint = Color.White, modifier = Modifier.size(18.dp))
-                            Text(Lang.t("Sending voice note…"), color = Color.White, style = MaterialTheme.typography.labelMedium)
-                        }
-                    } else {
-                        Box(Modifier.width(200.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
-                            Box(Modifier.fillMaxWidth().height(140.dp).background(Color.Black.copy(alpha = 0.7f)), contentAlignment = Alignment.Center) {
-                                AyxIcon(
-                                    if (up.type == "video") Icons.Filled.Videocam else Icons.Filled.Image,
-                                    "uploading", tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(40.dp)
-                                )
-                            }
-                            Box(Modifier.fillMaxWidth().height(140.dp).background(Color.Black.copy(alpha = 0.4f)), contentAlignment = Alignment.Center) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    CircularProgressIndicator(color = Color.White, modifier = Modifier.size(36.dp), strokeWidth = 3.dp)
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(Lang.t("Uploading…"), color = Color.White, style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
-                        }
-                    }
+                    XgramMediaUploadBubble(uri = up.uri, mediaType = up.type)
                 }
             }
             // STABLE keys (never the list index): index-based keys made
@@ -10482,6 +10501,7 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
     onPickWallpaper: () -> Unit, onRemoveWallpaper: () -> Unit, onPickPhoto: () -> Unit,
     dpCache: MutableMap<String, ImageBitmap?>, messages: List<GatewayClient.Msg>,
     onOpenAyxChat: () -> Unit = {},
+    onOpenSearch: () -> Unit = {},
     settingsListState: LazyListState = rememberLazyListState()) {
     LaunchedEffect(page) { AyxSync.refreshConfigAsync(ctx) }
     // back arrow + title live in the top app bar; sub-pages have no second arrow
@@ -10513,11 +10533,11 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
             "msgmotion" -> SettingsSubPage(topInset) { MessageMotionSettingsPage() }
             "iconstyle" -> SettingsSubPage(topInset) { IconStyleSettingsPage() }
             "feedback" -> if (!AyxSync.feedbackUnavailable.value && AyxSync.feedbackEnabled(ctx)) SettingsSubPage(topInset) { FeedbackTicketScreen(onTicketCreated = onOpenAyxChat, onOpenExistingChat = onOpenAyxChat) }
-                else SettingsHome(status, contentPadding = PaddingValues(top = topInset + 20.dp, bottom = 24.dp), listState = settingsListState) { onPage(it) }
+                else SettingsHome(status, contentPadding = PaddingValues(top = topInset + 20.dp, bottom = 24.dp), listState = settingsListState, onOpenSearch = onOpenSearch) { onPage(it) }
             "about" -> SettingsSubPage(topInset) { AboutSettings(ctx, onLogout) }
             "sync" -> SettingsSubPage(topInset) { DriveBackupSection() }
             "support" -> SettingsSubPage(topInset) { SupportSettings(ctx) }
-            else -> SettingsHome(status, contentPadding = PaddingValues(top = topInset + 20.dp, bottom = 24.dp), listState = settingsListState) { onPage(it) }
+            else -> SettingsHome(status, contentPadding = PaddingValues(top = topInset + 20.dp, bottom = 24.dp), listState = settingsListState, onOpenSearch = onOpenSearch) { onPage(it) }
     }
 }
 
@@ -10627,77 +10647,124 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
     }
 }
 
+private data class XgramSettingsItem(
+    val page: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val badgeShape: XgramBadgeShape,
+    val tone: Int,
+    val title: String,
+    val desc: String,
+)
+
 @Composable
 private fun SettingsHome(
     status: GatewayClient.Status,
     contentPadding: androidx.compose.foundation.layout.PaddingValues = androidx.compose.foundation.layout.PaddingValues(0.dp),
     listState: LazyListState = rememberLazyListState(),
+    onOpenSearch: () -> Unit = {},
     onOpen: (String) -> Unit,
 ) {
+    val ctx = LocalContext.current
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val rowBg = if (dark) Color(0xFF141518) else MaterialTheme.colorScheme.surfaceContainer
+    val showFeedback = AyxSync.configVersion.value >= 0 && !AyxSync.feedbackUnavailable.value && AyxSync.feedbackEnabled(ctx)
+    val langName = Lang.languages.firstOrNull { it.first == Lang.code.value }?.second ?: "English"
+
+    // Exact XGram M3E Settings list: original WhatsAyX names, XGram scalloped icon badges,
+    // 2dp segmented gaps, no profile photo in header.
+    val items = remember(showFeedback, langName) {
+        buildList {
+            add(XgramSettingsItem("general", Icons.Filled.Tune, XgramBadgeShape.CLOVER_4, 0, "General", "Online, privacy and messages"))
+            add(XgramSettingsItem("ui", Icons.Filled.RoundedCorner, XgramBadgeShape.COOKIE_6, 1, "UI", "Round frame, theme palette, header & nav bar"))
+            add(XgramSettingsItem("ai", Icons.Filled.AutoAwesome, XgramBadgeShape.COOKIE_12, 2, "AI Assistant", "AI replies, groups and language"))
+            add(XgramSettingsItem("voice", Icons.Filled.GraphicEq, XgramBadgeShape.FLOWER, 1, "Voice Studio", "Global on-device Male & Female voices"))
+            add(XgramSettingsItem("chat", Icons.Filled.Chat, XgramBadgeShape.PENTAGON, 0, "Chat", "Wallpaper, bubble style and header"))
+            add(XgramSettingsItem("appearance", Icons.Filled.Palette, XgramBadgeShape.COOKIE_9, 2, "Appearance", "Theme, palette and font"))
+            add(XgramSettingsItem("language", Icons.Filled.Language, XgramBadgeShape.SUNNY, 1, "Language", langName))
+            add(XgramSettingsItem("sync", Icons.Filled.Sync, XgramBadgeShape.COOKIE_4, 2, "Sync", "Drive backup of API keys & prompts"))
+            add(XgramSettingsItem("broadcast", Icons.Filled.Share, XgramBadgeShape.SOFT_BURST, 0, "Broadcast", "Send bulk messages via JSON with timer"))
+            if (showFeedback) {
+                add(XgramSettingsItem("feedback", Icons.Filled.BugReport, XgramBadgeShape.CLOVER_4, 2, "Feedback", "Upload screenshot and report an issue to AyX"))
+            }
+            add(XgramSettingsItem("about", Icons.Filled.Info, XgramBadgeShape.COOKIE_6, 1, "About", "App information and reset"))
+            add(XgramSettingsItem("support", Icons.Filled.Favorite, XgramBadgeShape.COOKIE_12, 0, "Support Development", "Donate via UPI or crypto to support AyX"))
+        }
+    }
+
     // Hoisted LazyListState preserves scroll offset when returning from any sub-page.
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize().clipToBounds().motionBlur(listState),
         contentPadding = PaddingValues(
-            top = if (AyxUiPrefs.roundActiveFor("settings")) 8.dp else maxOf(contentPadding.calculateTopPadding(), WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 80.dp) + 4.dp,
-            bottom = contentPadding.calculateBottomPadding().coerceAtLeast(16.dp),
+            top = if (AyxUiPrefs.roundActiveFor("settings")) 10.dp else maxOf(contentPadding.calculateTopPadding(), WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 72.dp) + 4.dp,
+            bottom = contentPadding.calculateBottomPadding().coerceAtLeast(24.dp),
             start = 16.dp,
             end = 16.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        item(key = "hdr") {
-            Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 16.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(72.dp).clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)), contentAlignment = Alignment.Center) {
-                    AyxIcon(Icons.Filled.Settings, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(36.dp))
-                }
-                Spacer(Modifier.width(16.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(Lang.t("Settings"), style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
-                    Text(Lang.t("Everything about AyX, in one place"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+        // XGram search pill at top (no profile photo, clean centered "Settings" lives in the header bar).
+        item(key = "xgram_search_pill") {
+            val sSrc = remember { MutableInteractionSource() }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp)
+                    .clip(CircleShape)
+                    .background(rowBg)
+                    .ayxPress(sSrc, 0.985f)
+                    .clickable(interactionSource = sSrc, indication = androidx.compose.foundation.LocalIndication.current, onClick = onOpenSearch)
+                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                AyxIcon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(21.dp))
+                Text(
+                    Lang.t("Search settings"),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
+        }
+        // XGram Material 3 Expressive segmented settings rows (2dp gap, 24dp outer corners, scalloped icon badges).
+        itemsIndexed(items, key = { _, it -> "xrow_${it.page}" }) { idx, item ->
+            val rSrc = remember { MutableInteractionSource() }
+            val rShape = xgramSegmentedRowShape(idx, items.size)
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(rShape)
+                    .background(rowBg)
+                    .ayxPress(rSrc, 0.988f)
+                    .clickable(interactionSource = rSrc, indication = androidx.compose.foundation.LocalIndication.current) { onOpen(item.page) }
+                    .padding(horizontal = 16.dp, vertical = 11.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                XgramSettingsIconBadge(icon = item.icon, badgeShape = item.badgeShape, tone = item.tone, size = 44.dp)
+                Spacer(Modifier.width(16.dp))
+                Text(
+                    Lang.t(item.title),
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+        // Bottom section matching XGram's "Account" group — live gateway connection status.
+        item(key = "status_hdr") {
+            Text(
+                Lang.t("Connection"),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(start = 8.dp, top = 18.dp, bottom = 8.dp),
+            )
         }
         item(key = "status") {
-            Box { StatusCard(status) }
-        }
-        item(key = "rows") {
-            Spacer(Modifier.height(2.dp))
-            StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(vertical = 4.dp, horizontal = 12.dp)) {
-                    SettingsHomeRow(Icons.Filled.Tune, CAT_GENERAL, Lang.t("General"), Lang.t("Online, privacy and messages")) { onOpen("general") }
-                    UiDivider()
-                    SettingsHomeRow(Icons.Filled.RoundedCorner, CAT_AUTOREPLY, Lang.t("UI"), Lang.t("Round frame, theme palette, header & nav bar")) { onOpen("ui") }
-                    UiDivider()
-                    SettingsHomeRow(Icons.Filled.AutoAwesome, CAT_AI, Lang.t("AI Assistant"), Lang.t("AI replies, groups and language")) { onOpen("ai") }
-                    UiDivider()
-                    SettingsHomeRow(Icons.Filled.GraphicEq, Color(0xFF4DD0C4), Lang.t("Voice Studio"), Lang.t("On-device Male & Female human voices")) { onOpen("voice") }
-                    UiDivider()
-                    SettingsHomeRow(Icons.Filled.Chat, CAT_WALLPAPER, Lang.t("Chat"), Lang.t("Wallpaper, bubble style and header")) { onOpen("chat") }
-                    UiDivider()
-                    SettingsHomeRow(Icons.Filled.Palette, CAT_APPEARANCE, Lang.t("Appearance"), Lang.t("Theme, palette and font")) { onOpen("appearance") }
-                    UiDivider()
-                    // Language (Raju order 2026-12-22 raat): Appearance ke
-                    // theek niche alag setting row — selector bahar nahi,
-                    // tap karne par andar khulta hai.
-                    SettingsHomeRow(
-                        Icons.Filled.Language, Color(0xFF4DD07A), "language",
-                        Lang.languages.firstOrNull { it.first == Lang.code.value }?.second ?: "English",
-                    ) { onOpen("language") }
-                    UiDivider()
-                    SettingsHomeRow(Icons.Filled.Sync, CAT_AI, Lang.t("Sync"), Lang.t("Drive backup of API keys & prompts")) { onOpen("sync") }
-                    UiDivider()
-                    SettingsHomeRow(Icons.Filled.Share, CAT_AUTOREPLY, Lang.t("Broadcast"), Lang.t("Send bulk messages via JSON with timer")) { onOpen("broadcast") }
-                    UiDivider()
-                    if (AyxSync.configVersion.value >= 0 && !AyxSync.feedbackUnavailable.value && AyxSync.feedbackEnabled(androidx.compose.ui.platform.LocalContext.current)) {
-                        SettingsHomeRow(Icons.Filled.BugReport, CAT_SUPPORT, Lang.t("Feedback"), Lang.t("Upload screenshot and report an issue to AyX")) { onOpen("feedback") }
-                        UiDivider()
-                    }
-                    SettingsHomeRow(Icons.Filled.Info, CAT_ABOUT, Lang.t("About"), Lang.t("App information and reset")) { onOpen("about") }
-                    UiDivider()
-                    SettingsHomeRow(Icons.Filled.Favorite, CAT_SUPPORT, Lang.t("Support Development"), Lang.t("Donate via UPI or crypto to support AyX")) { onOpen("support") }
-                }
-            }
+            Box(Modifier.clip(RoundedCornerShape(24.dp))) { StatusCard(status) }
         }
     }
 }
@@ -12921,52 +12988,7 @@ Rules:
 }
 
 // v289: parseBroadcastJson + buildBroadcastItems moved to BroadcastService.kt.
-
-@Composable
-private fun AutoReplySection(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit, onRules: (List<GatewayClient.Rule>) -> Unit) {
-    var match by remember { mutableStateOf("") }
-    var reply by remember { mutableStateOf("") }
-    var mode by remember { mutableStateOf("contains") }
-    SettingsGroup(Lang.t("Automatic replies")) {
-        SettingRow(Icons.Filled.QuestionAnswer, CAT_AUTOREPLY, Lang.t("Auto-reply enabled"), Lang.t("Reply automatically to incoming messages"), settings.autoReplyEnabled) { onToggle(JSONObject().put("autoReplyEnabled", it)) }
-    }
-    Text(Lang.t("RULES"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
-    if (settings.rules.isEmpty()) {
-        EmptyState(Icons.Filled.QuestionAnswer, Lang.t("No auto-reply rules"), Lang.t("Create a keyword rule to automatically respond to messages."))
-    } else {
-        settings.rules.forEachIndexed { i, r ->
-            StyledSurface(shape = uiShapeFor(16), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(14.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(r.match, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, false))
-                            Spacer(Modifier.width(8.dp))
-                            Surface(shape = uiShapeFor(8), color = CAT_AUTOREPLY.copy(alpha = 0.18f)) {
-                                Text(r.mode, style = MaterialTheme.typography.labelSmall, color = CAT_AUTOREPLY, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
-                            }
-                        }
-                        Text("→ " + r.reply, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    IconButton(onClick = { onRules(settings.rules.toMutableList().also { it.removeAt(i) }) }) { AyxIcon(Icons.Filled.Delete, "delete", tint = ERR_RED) }
-                }
-            }
-        }
-    }
-    StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(Lang.t("New rule"), style = MaterialTheme.typography.titleSmall)
-            OutlinedTextField(match, { match = it }, label = { Text(Lang.t("If message contains…")) }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(reply, { reply = it }, label = { Text(Lang.t("Reply with…")) }, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("contains", "exact", "starts").forEach { md ->
-                    FilterChip(selected = mode == md, onClick = { mode = md }, label = { Text(Lang.t(md)) })
-                }
-            }
-            Button(onClick = { if (match.isNotBlank() && reply.isNotBlank()) { onRules(settings.rules + GatewayClient.Rule(match.trim(), reply.trim(), mode)); match = ""; reply = "" } },
-                enabled = match.isNotBlank() && reply.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text(Lang.t("Add rule")) }
-        }
-    }
-}
+// AutoReplySection removed per Settings reorganization.
 
 @Composable
 private fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit, messages: List<GatewayClient.Msg>, dpCache: MutableMap<String, ImageBitmap?>, onOpenApi: () -> Unit, onOpenImageAi: () -> Unit, onOpenMemory: () -> Unit) {
@@ -17087,7 +17109,7 @@ private fun NewChatScreen(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, pickerOpen: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}, listPresence: Map<String, GatewayClient.Presence> = emptyMap(), beyondViewport: Int = 1, paused: Boolean = false, onPagerScrollingChange: (Boolean) -> Unit = {}, onPagerPositionChange: (Float) -> Unit = {}, onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}, statusListState: LazyListState = rememberLazyListState(), settingsListState: LazyListState = rememberLazyListState(), navStyle: String = "classic", settingsStatus: GatewayClient.Status = GatewayClient.Status(), onOpenSettingsPage: (String) -> Unit = {}) {
+private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.StatusItem>, dpCache: MutableMap<String, ImageBitmap?>, query: String, page: Int, topInset: androidx.compose.ui.unit.Dp, ayxSnippet: String, onPageChange: (Int) -> Unit, onLoadStatuses: () -> Unit, onOpenStatus: (GatewayClient.StatusItem) -> Unit, onToggleStatusReveal: () -> Unit, onToggleChatReveal: () -> Unit, onDelete: (String) -> Unit, onOpen: (String) -> Unit, chatListState: LazyListState, clearedUnread: Map<String, Long> = emptyMap(), updateBlur: Boolean = false, pickerOpen: Boolean = false, searchMode: Boolean = false, onSearchQuery: (String) -> Unit = {}, listPresence: Map<String, GatewayClient.Presence> = emptyMap(), beyondViewport: Int = 1, paused: Boolean = false, onPagerScrollingChange: (Boolean) -> Unit = {}, onPagerPositionChange: (Float) -> Unit = {}, onOpenMyStatusSheet: () -> Unit = {}, onAddStatus: () -> Unit = {}, statusListState: LazyListState = rememberLazyListState(), settingsListState: LazyListState = rememberLazyListState(), navStyle: String = "classic", settingsStatus: GatewayClient.Status = GatewayClient.Status(), onOpenSettingsPage: (String) -> Unit = {}, onOpenSettingsSearch: () -> Unit = {}) {
     val navTabs = AyxNaviSettings.tabs()
     val pageCount = navTabs.size
     val statusPg = navTabs.indexOf("status").coerceAtLeast(0)
@@ -17273,6 +17295,7 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
                     status = settingsStatus,
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(top = topInset + 20.dp, bottom = 24.dp),
                     listState = settingsListState,
+                    onOpenSearch = onOpenSettingsSearch,
                     onOpen = onOpenSettingsPage,
                 )
             }

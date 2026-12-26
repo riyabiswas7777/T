@@ -1621,6 +1621,7 @@ fun AyxFloatingNaviBar(
     onStatusCameraClick: () -> Unit = {},
     statusMenuExpanded: Boolean = false,
     onToggleStatusMenu: () -> Unit = {},
+    externalMotion: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     if (!AyxUiPrefs.showNavBar.value) return
@@ -1647,7 +1648,7 @@ fun AyxFloatingNaviBar(
     val compactActive by remember { derivedStateOf { compactProgress() > 0.001f } }
     val sideFabSlot = !embedAction
     val navTabsCount = AyxNaviSettings.tabs().size
-    val motionMod = if (compactActive) {
+    val motionMod = if (!externalMotion && compactActive) {
         modifier.graphicsLayer {
             val p = compactProgress().coerceIn(0f, 1f)
             when (navScrollMode) {
