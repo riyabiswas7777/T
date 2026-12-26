@@ -5,26 +5,28 @@ import android.os.Build
 import java.io.File
 import java.io.PrintWriter
 import java.io.StringWriter
+import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 /**
- * Crash reporter (v147). An uncaught-exception handler saves a plain-text
- * report of any crash — full stack trace, where it crashed, the thread,
- * the app version, the device model and the Android version — into the
- * app's private storage. On the next launch MainActivity finds the saved
- * report and offers a popup whose "Send crash report" button opens the
- * user's mail app with everything already filled in (recipient
- * the backend support email, subject + body), so sending is a single tap there.
- * Android cannot send mail silently in the background without the user's
- * own mail account, so the popup + prefilled email is the delivery path.
+ * Crash reporter + automatic UI safe-mode recovery.
  *
- * The previous default handler is always chained after saving, so crash
- * behaviour (process death, system tombstone) is unchanged.
+ * When an uncaught exception occurs:
+ *  1. Saves the plain-text crash log (stack trace, version, device, Android, thread).
+ *  2. If any custom UI / round frame / glass / cards mode is enabled, resets UI prefs
+ *     synchronously back to Default UI so the next launch never crash-loops, and marks
+ *     a recovery flag so MainActivity explains why UI was reset.
+ *  3. On next launch, MainActivity automatically sends ONLY the crash log text
+ *     (deduplicated once per crash) to the in-app AyX support chat via AyxSync.
  */
 object CrashReporter {
     private const val REPORT_FILE = "last_crash.txt"
+    private const val PREF_RECOVERY = "ayx_crash_recovery"
+    private const val KEY_UI_RESET = "ui_was_reset"
+    private const val KEY_UI_RESET_REASON = "ui_reset_reason"
+    private const val KEY_LAST_SENT_HASH = "last_auto_sent_hash"
 
     @Volatile private var installed = false
 
@@ -34,22 +36,33 @@ object CrashReporter {
         val appCtx = ctx.applicationContext
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            // Glass ON tha aur crash glass/blur path ka hai: setting
-            // clear + blur default, taaki agli baar crash-loop na bane
-            // (user order 2026-12-22). Unrelated crash par glass clear
-            // NAHI — warna har chhote crash par user ki setting ud
-            // jati thi aur "dono mode crash" jaisa lagta tha.
             runCatching {
-                val navi = appCtx.getSharedPreferences("ayxnavi", Context.MODE_PRIVATE)
-                if (navi.getBoolean("liquidGlassNav", false)) {
-                    val trace = error.stackTraceToString()
-                    val glassPath = trace.contains("AyxHeader") ||
-                        trace.contains("ayxLiquidGlass") ||
-                        trace.contains("RenderEffect") ||
-                        trace.contains("RuntimeShader") ||
-                        trace.contains("BlurEffect") ||
-                        trace.contains("nativePtr")
-                    if (glassPath) AyxNaviSettings.clearGlassAfterCrash(appCtx)
+                val trace = error.stackTraceToString()
+                val headline = trace.lineSequence().firstOrNull().orEmpty().take(180)
+                val uiPrefs = appCtx.getSharedPreferences("ayx_ui_prefs_v1", Context.MODE_PRIVATE)
+                val naviPrefs = appCtx.getSharedPreferences("ayxnavi", Context.MODE_PRIVATE)
+                val customUiActive =
+                    uiPrefs.getBoolean("roundUiEnabled", false) ||
+                        (uiPrefs.getString("headerStyle", "default") ?: "default") != "default" ||
+                        (uiPrefs.getString("navStyle", "default") ?: "default") != "default" ||
+                        (uiPrefs.getString("settingsHomeLayout", "list") ?: "list") == "cards" ||
+                        naviPrefs.getBoolean("liquidGlassNav", false)
+
+                if (customUiActive) {
+                    // Always reset back to safe Default UI on crash so users never get stuck in a crash loop.
+                    uiPrefs.edit()
+                        .putBoolean("roundUiEnabled", false)
+                        .putString("headerStyle", "default")
+                        .putString("navStyle", "default")
+                        .putString("settingsHomeLayout", "list")
+                        .commit()
+                    if (naviPrefs.getBoolean("liquidGlassNav", false)) {
+                        runCatching { AyxNaviSettings.clearGlassAfterCrash(appCtx) }
+                    }
+                    appCtx.getSharedPreferences(PREF_RECOVERY, Context.MODE_PRIVATE).edit()
+                        .putBoolean(KEY_UI_RESET, true)
+                        .putString(KEY_UI_RESET_REASON, headline.ifBlank { error.javaClass.simpleName })
+                        .commit()
                 }
             }
             runCatching { writeReport(appCtx, thread, error) }
@@ -76,18 +89,44 @@ object CrashReporter {
         File(ctx.filesDir, REPORT_FILE).writeText(text)
     }
 
-    /** The saved report from a previous run, or null if there is none. */
     fun pending(ctx: Context): String? = runCatching {
         val f = File(ctx.filesDir, REPORT_FILE)
         if (f.exists()) f.readText().ifBlank { null } else null
     }.getOrNull()
 
-    /** Drops the saved report (called after it was sent or dismissed). */
     fun clear(ctx: Context) {
         runCatching { File(ctx.filesDir, REPORT_FILE).delete() }
+        clearUiReset(ctx)
     }
 
-    /** Mail subject for a saved report: app version + the crash's headline. */
+    fun wasUiReset(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREF_RECOVERY, Context.MODE_PRIVATE).getBoolean(KEY_UI_RESET, false)
+
+    fun uiResetReason(ctx: Context): String =
+        ctx.getSharedPreferences(PREF_RECOVERY, Context.MODE_PRIVATE).getString(KEY_UI_RESET_REASON, "").orEmpty()
+
+    fun clearUiReset(ctx: Context) {
+        ctx.getSharedPreferences(PREF_RECOVERY, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_UI_RESET, false)
+            .remove(KEY_UI_RESET_REASON)
+            .apply()
+    }
+
+    private fun hashOf(text: String): String =
+        MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }.take(24)
+
+    fun shouldAutoSend(ctx: Context, report: String): Boolean {
+        val last = ctx.getSharedPreferences(PREF_RECOVERY, Context.MODE_PRIVATE).getString(KEY_LAST_SENT_HASH, null)
+        return last != hashOf(report)
+    }
+
+    fun markAutoSent(ctx: Context, report: String) {
+        ctx.getSharedPreferences(PREF_RECOVERY, Context.MODE_PRIVATE).edit()
+            .putString(KEY_LAST_SENT_HASH, hashOf(report))
+            .apply()
+    }
+
     fun subject(report: String): String {
         val version = report.lineSequence()
             .firstOrNull { it.startsWith("App version:") }

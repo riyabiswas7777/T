@@ -3,9 +3,11 @@ package ayx.whatsapp
 import android.content.Context
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,9 +36,11 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -102,6 +106,8 @@ object StickerStore {
     private const val KEY_RECENTS = "recents"
     private const val KEY_FAVS = "favorites"
     private const val KEY_CUSTOM = "custom_items"
+    private const val KEY_HIDDEN_BUNDLED = "hidden_bundled_stickers"
+    private const val KEY_HIDDEN_PACKS = "hidden_bundled_packs"
     private const val MAX_RECENTS = 28
     private const val MAX_CUSTOM = 36
 
@@ -136,30 +142,73 @@ object StickerStore {
     private fun favDir(ctx: Context): File = File(rootDir(ctx), "fav").apply { if (!exists()) mkdirs() }
     private fun customDir(ctx: Context): File = File(rootDir(ctx), "custom").apply { if (!exists()) mkdirs() }
 
-    /** Reads assets/stickers/packs.json (cached in memory). */
+    /** Reads assets/stickers/packs.json excluding user-deleted stickers/packs. */
     fun bundledPacks(ctx: Context): List<BundledStickerPack> {
-        cachedBundled?.let { return it }
-        val loaded = runCatching {
-            val raw = ctx.assets.open("stickers/packs.json").bufferedReader().use { it.readText() }
-            val arr = JSONObject(raw).optJSONArray("packs") ?: return@runCatching emptyList()
-            val out = ArrayList<BundledStickerPack>(arr.length())
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val id = o.optString("id")
-                if (id.isBlank()) continue
-                val name = o.optString("name", id)
-                val fArr = o.optJSONArray("files") ?: continue
-                val files = ArrayList<String>(fArr.length())
-                for (j in 0 until fArr.length()) {
-                    val fn = fArr.optString(j)
-                    if (fn.isNotBlank()) files.add(fn)
+        val base = cachedBundled ?: run {
+            val loaded = runCatching {
+                val raw = ctx.assets.open("stickers/packs.json").bufferedReader().use { it.readText() }
+                val arr = JSONObject(raw).optJSONArray("packs") ?: return@runCatching emptyList()
+                val out = ArrayList<BundledStickerPack>(arr.length())
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id")
+                    if (id.isBlank()) continue
+                    val name = o.optString("name", id)
+                    val fArr = o.optJSONArray("files") ?: continue
+                    val files = ArrayList<String>(fArr.length())
+                    for (j in 0 until fArr.length()) {
+                        val fn = fArr.optString(j)
+                        if (fn.isNotBlank()) files.add(fn)
+                    }
+                    if (files.isNotEmpty()) out.add(BundledStickerPack(id, name, files))
                 }
-                if (files.isNotEmpty()) out.add(BundledStickerPack(id, name, files))
+                out
+            }.getOrDefault(emptyList())
+            cachedBundled = loaded
+            loaded
+        }
+        val prefs = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        val hiddenPacks = prefs.getStringSet(KEY_HIDDEN_PACKS, emptySet()).orEmpty()
+        val hiddenItems = prefs.getStringSet(KEY_HIDDEN_BUNDLED, emptySet()).orEmpty()
+        return base.filter { it.id !in hiddenPacks }.mapNotNull { p ->
+            val kept = p.files.filter { "${p.id}:$it" !in hiddenItems }
+            if (kept.isEmpty()) null else p.copy(files = kept)
+        }
+    }
+
+    fun hideBundledSticker(ctx: Context, packId: String, fileName: String) {
+        val prefs = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        val next = prefs.getStringSet(KEY_HIDDEN_BUNDLED, emptySet()).orEmpty().toMutableSet()
+        next.add("$packId:$fileName")
+        prefs.edit().putStringSet(KEY_HIDDEN_BUNDLED, next).apply()
+        version.intValue++
+    }
+
+    fun hideBundledPack(ctx: Context, packId: String) {
+        val prefs = ctx.getSharedPreferences(PREF, Context.MODE_PRIVATE)
+        val next = prefs.getStringSet(KEY_HIDDEN_PACKS, emptySet()).orEmpty().toMutableSet()
+        next.add(packId)
+        prefs.edit().putStringSet(KEY_HIDDEN_PACKS, next).apply()
+        version.intValue++
+    }
+
+    fun removeFavoriteByKey(ctx: Context, key: String) {
+        val arr = readJsonArr(ctx, KEY_FAVS)
+        val out = JSONArray()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("key") == key || o.optString("mediaName") == key) {
+                runCatching { File(favDir(ctx), o.optString("file")).delete() }
+            } else {
+                out.put(o)
             }
-            out
-        }.getOrDefault(emptyList())
-        cachedBundled = loaded
-        return loaded
+        }
+        writeJsonArr(ctx, KEY_FAVS, out)
+    }
+
+    fun clearCustom(ctx: Context) {
+        runCatching { customDir(ctx).deleteRecursively() }
+        writeJsonArr(ctx, KEY_CUSTOM, JSONArray())
     }
 
     fun bundledFile(ctx: Context, packId: String, fileName: String): File =
@@ -417,12 +466,14 @@ fun StickerPickerDrawer(
     val recentTokens = remember(storeVer) { StickerStore.recentTokens(ctx) }
     val favs = remember(storeVer) { StickerStore.favoriteList(ctx) }
     val customItems = remember(storeVer) { StickerStore.customList(ctx) }
-    val bundled = remember { StickerStore.bundledPacks(ctx) }
+    val bundled = remember(storeVer) { StickerStore.bundledPacks(ctx) }
     val imported = remember(storeVer) { TelegramStickerImporter.listImportedPacks(ctx) }
 
     var downloadRev by remember { mutableIntStateOf(0) }
     var retryTick by remember { mutableIntStateOf(0) }
     var showTgDialog by remember { mutableStateOf(false) }
+    var confirmDeleteSticker by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
+    var confirmDeletePack by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     val failedNames = remember { mutableStateMapOf<String, Boolean>() }
 
     val waChatStickers = remember(chatMessages, globalStickerMessages, favs, storeVer, downloadRev) {
@@ -617,13 +668,42 @@ fun StickerPickerDrawer(
                     StickerTabPill("WhatsApp", Icons.Filled.Star, activeTab == "wa") { activeTab = "wa" }
                 }
                 items(bundled, key = { "b:${it.id}" }) { pack ->
-                    StickerTabPill(pack.name, Icons.Filled.Movie, activeTab == "b:${pack.id}") { activeTab = "b:${pack.id}" }
+                    StickerTabPill(
+                        label = pack.name,
+                        icon = Icons.Filled.Movie,
+                        selected = activeTab == "b:${pack.id}",
+                        onLongClick = {
+                            confirmDeletePack = pack.name to {
+                                StickerStore.hideBundledPack(ctx, pack.id)
+                                if (activeTab == "b:${pack.id}") activeTab = "wa"
+                            }
+                        },
+                    ) { activeTab = "b:${pack.id}" }
                 }
                 items(imported, key = { "tg:${it.id}" }) { pack ->
-                    StickerTabPill(pack.name, Icons.Filled.Download, activeTab == "tg:${pack.id}") { activeTab = "tg:${pack.id}" }
+                    StickerTabPill(
+                        label = pack.name,
+                        icon = Icons.Filled.Download,
+                        selected = activeTab == "tg:${pack.id}",
+                        onLongClick = {
+                            confirmDeletePack = pack.name to {
+                                TelegramStickerImporter.deletePack(ctx, pack.id)
+                                if (activeTab == "tg:${pack.id}") {
+                                    activeTab = if (bundled.isNotEmpty()) "b:${bundled.first().id}" else "wa"
+                                }
+                            }
+                        },
+                    ) { activeTab = "tg:${pack.id}" }
                 }
                 item(key = "_t_custom") {
-                    StickerTabPill("Custom", Icons.Filled.Add, activeTab == "custom") { activeTab = "custom" }
+                    StickerTabPill(
+                        label = "Custom",
+                        icon = Icons.Filled.Add,
+                        selected = activeTab == "custom",
+                        onLongClick = if (customItems.isNotEmpty()) {
+                            { confirmDeletePack = "Custom" to { StickerStore.clearCustom(ctx) } }
+                        } else null,
+                    ) { activeTab = "custom" }
                 }
             }
             IconButton(onClick = { showTgDialog = true }, modifier = Modifier.size(34.dp)) {
@@ -705,6 +785,9 @@ fun StickerPickerDrawer(
                                         retryTick++
                                     }
                                 },
+                                onLongClick = if (item.isFav) {
+                                    { confirmDeleteSticker = "saved sticker" to { StickerStore.removeFavoriteByKey(ctx, item.key) } }
+                                } else null,
                                 onClick = {
                                     if (isFailed && mn != null) {
                                         StickerStore.clearMediaFailed(mn)
@@ -732,7 +815,16 @@ fun StickerPickerDrawer(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(pack.files, key = { "${pack.id}:$it" }) { fn ->
-                            BundledStickerCell(pack.id, fn, sending = busyKey == "${pack.id}:$fn") {
+                            BundledStickerCell(
+                                packId = pack.id,
+                                fileName = fn,
+                                sending = busyKey == "${pack.id}:$fn",
+                                onLongClick = {
+                                    confirmDeleteSticker = "sticker" to {
+                                        StickerStore.hideBundledSticker(ctx, pack.id, fn)
+                                    }
+                                },
+                            ) {
                                 sendBundledSticker(pack.id, fn)
                             }
                         }
@@ -779,7 +871,16 @@ fun StickerPickerDrawer(
                         ) {
                             items(pack.files, key = { it }) { path ->
                                 val f = File(path)
-                                FileStickerCell(f, downloadRev = storeVer, sending = busyKey == path) {
+                                FileStickerCell(
+                                    file = f,
+                                    downloadRev = storeVer,
+                                    sending = busyKey == path,
+                                    onLongClick = {
+                                        confirmDeleteSticker = "sticker" to {
+                                            TelegramStickerImporter.deleteSticker(ctx, pack.id, path)
+                                        }
+                                    },
+                                ) {
                                     sendFileSticker(f, "file:${f.absolutePath}")
                                 }
                             }
@@ -871,13 +972,45 @@ fun StickerPickerDrawer(
             onDismiss = { showTgDialog = false },
         )
     }
+    confirmDeleteSticker?.let { (label, doDel) ->
+        AlertDialog(
+            onDismissRequest = { confirmDeleteSticker = null },
+            title = { Text(Lang.t("Delete sticker?")) },
+            text = { Text(Lang.f("Remove this %s from your sticker panel?", label)) },
+            confirmButton = {
+                TextButton(onClick = { doDel(); confirmDeleteSticker = null }) {
+                    Text(Lang.t("Delete"), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteSticker = null }) { Text(Lang.t("Cancel")) }
+            },
+        )
+    }
+    confirmDeletePack?.let { (packName, doDel) ->
+        AlertDialog(
+            onDismissRequest = { confirmDeletePack = null },
+            title = { Text(Lang.f("Delete \"%s\" pack?", packName)) },
+            text = { Text(Lang.t("This removes the sticker folder from your picker.")) },
+            confirmButton = {
+                TextButton(onClick = { doDel(); confirmDeletePack = null }) {
+                    Text(Lang.t("Delete"), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeletePack = null }) { Text(Lang.t("Cancel")) }
+            },
+        )
+    }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun StickerTabPill(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     selected: Boolean,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     Row(
@@ -887,7 +1020,7 @@ private fun StickerTabPill(
                 if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
                 else Color.Transparent,
             )
-            .clickable(onClick = onClick)
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -908,6 +1041,7 @@ private fun StickerTabPill(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FileStickerCell(
     file: File,
@@ -916,6 +1050,7 @@ private fun FileStickerCell(
     isFav: Boolean = false,
     failed: Boolean = false,
     onRetry: () -> Unit = {},
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     var readyFile by remember(file.absolutePath, downloadRev) {
@@ -940,7 +1075,11 @@ private fun FileStickerCell(
             .size(74.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(if (showRetry) MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.45f) else Color.Transparent)
-            .clickable(enabled = !sending, onClick = if (showRetry) onRetry else onClick),
+            .combinedClickable(
+                enabled = !sending,
+                onClick = if (showRetry) onRetry else onClick,
+                onLongClick = onLongClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         if (readyFile != null || thumb != null) {
@@ -976,11 +1115,13 @@ private fun FileStickerCell(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun BundledStickerCell(
     packId: String,
     fileName: String,
     sending: Boolean,
+    onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -998,7 +1139,7 @@ private fun BundledStickerCell(
         Modifier
             .size(74.dp)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = !sending && f != null, onClick = onClick),
+            .combinedClickable(enabled = !sending && f != null, onClick = onClick, onLongClick = onLongClick),
         contentAlignment = Alignment.Center,
     ) {
         if (f != null && f.isFile && f.length() > 64L) {

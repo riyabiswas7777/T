@@ -12,8 +12,10 @@ android {
         applicationId = "ayx.whatsapp"
         minSdk = 24
         targetSdk = 34
-        versionCode = 339
-        versionName = "8.74"
+        versionCode = 340
+        versionName = "8.75"
+        val tgToken = (System.getenv("TG_BOT_TOKEN") ?: "").replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "TG_BOT_TOKEN", "\"$tgToken\"")
 
         ndk {
             // Ship arm64 only for the spike (covers essentially all modern phones).

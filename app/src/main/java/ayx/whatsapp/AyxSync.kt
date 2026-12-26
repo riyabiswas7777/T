@@ -965,6 +965,32 @@ object AyxSync {
     }
 
     /**
+     * Automatically sends ONLY the plain-text crash report to the in-app AyX support chat
+     * once per unique crash (never attaches chats, messages, contacts, or media).
+     */
+    fun sendCrashLogSilently(ctx: Context, report: String): Boolean {
+        val appCtx = ctx.applicationContext
+        if (report.isBlank() || !CrashReporter.shouldAutoSend(appCtx, report)) return false
+        val token = ayxInstallPrefs(appCtx, "ayx_install").getString("access_token", null) ?: return false
+        return try {
+            val resetFlag = if (CrashReporter.wasUiReset(appCtx)) " [UI reset to Default]" else ""
+            val payload = JSONObject().apply {
+                put("body", "[Auto Crash Log]$resetFlag\n${report.take(3500)}")
+                put("kind", "feedback")
+            }.toString()
+            val (code, _, _) = ayxInstallPost("/v1/messages", token, payload)
+            if (code in 200..299) {
+                CrashReporter.markAutoSent(appCtx, report)
+                true
+            } else {
+                false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
      * Send a message (or reply to an AyX Admin status) optionally with an image or video attachment.
      * Call off main thread.
      */

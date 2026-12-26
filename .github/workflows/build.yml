@@ -221,6 +221,8 @@ jobs:
 
       - name: Build signed release APK
         if: env.KEYSTORE_B64 != ''
+        env:
+          TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
         run: |
           gradle assembleRelease --no-daemon --stacktrace
 

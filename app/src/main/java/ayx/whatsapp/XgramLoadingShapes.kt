@@ -266,7 +266,7 @@ fun XgramSettingsHomeLayoutPicker() {
             }
         }
         Text(
-            Lang.t("How the first page of Settings looks. Cards shows XGram's bento grid; List keeps compact rows."),
+            Lang.t("How the first page of Settings looks. Cards shows a bento grid; List keeps compact rows."),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )

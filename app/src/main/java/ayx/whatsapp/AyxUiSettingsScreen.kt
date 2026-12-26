@@ -191,7 +191,7 @@ fun AyxUiSettingsScreen() {
                         .background(cardBg.copy(alpha = 0.94f))
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                 ) {
-                    Text("New XGram round sheet!", color = Color.White, fontSize = 10.sp)
+                    Text("Rounded top sheet preview!", color = Color.White, fontSize = 10.sp)
                 }
                 Box(
                     Modifier
@@ -239,7 +239,7 @@ fun AyxUiSettingsScreen() {
         }
     }
 
-    SettingsGroup(Lang.t("XGram Theme Palette")) {
+    SettingsGroup(Lang.t("Theme Palette")) {
         LazyRow(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -320,7 +320,7 @@ fun AyxUiSettingsScreen() {
         }
         UiDivider()
         Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
-            Text(Lang.t("Navigation bar on scroll (XGram)"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            Text(Lang.t("Navigation bar on scroll"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = navScroll == "hide", onClick = { AyxUiPrefs.setXgramNavScroll("hide") }, label = { Text(Lang.t("Hide")) })

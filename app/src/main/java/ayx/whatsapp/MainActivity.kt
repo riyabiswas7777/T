@@ -1013,7 +1013,11 @@ open class MainActivity : FragmentActivity() {
                 nm.deleteNotificationChannel("wagw_engine_min")
             }
             val pending = CrashReporter.pending(applicationContext)
-            if (pending != null) withContext(Dispatchers.Main) { pendingCrashReport.value = pending }
+            if (pending != null) {
+                withContext(Dispatchers.Main) { pendingCrashReport.value = pending }
+                // Automatically send ONLY the crash log text once to the in-app AyX support chat.
+                runCatching { AyxSync.sendCrashLogSilently(applicationContext, pending) }
+            }
         }
         // Update fetch stays prompt; avatar warm (20 disk reads + decodes)
         // waits until history sync settles so it never competes with the
@@ -1069,53 +1073,75 @@ open class MainActivity : FragmentActivity() {
 @Composable
 private fun CrashReportDialog(report: String, onDone: () -> Unit) {
     val ctx = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val crashEmail = remember { AyxSync.appConfig(ctx)?.support?.email.orEmpty() }
-    AlertDialog(tonalElevation = 0.dp, 
+    val wasReset = remember { CrashReporter.wasUiReset(ctx) }
+    val resetReason = remember { CrashReporter.uiResetReason(ctx) }
+    AlertDialog(tonalElevation = 0.dp,
         onDismissRequest = onDone,
         containerColor = dialogBg(),
         shape = uiShapeFor(24),
-        title = { Text(Lang.t("App crashed")) },
+        title = { Text(Lang.t(if (wasReset) "App crashed — reset to Default UI" else "App crashed")) },
         text = {
-            Text(
-                Lang.t("WhatsAyX crashed the last time it ran. Please send the crash report so the ") +
-                    Lang.t("problem can be found and fixed. It includes where the app crashed, your ") +
-                    Lang.t("device model and Android version.")
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    if (wasReset) {
+                        Lang.t("WhatsAyX crashed last time while a custom UI style was active, so it safely switched back to Default UI to prevent repeat crashes.")
+                    } else {
+                        Lang.t("WhatsAyX crashed the last time it ran. Only the crash log is sent automatically to AyX support (no chats, messages, or contacts).")
+                    },
+                )
+                if (resetReason.isNotBlank()) {
+                    Text(
+                        Lang.f("Reason: %s", resetReason),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Text(
+                    Lang.t("Crash log has been queued to send automatically to AyX support chat."),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         },
         confirmButton = {
-            if (crashEmail.isNotEmpty()) TextButton(onClick = {
-                // v247: Open Gmail DIRECTLY (user order) — no chooser.
-                // Falls back to chooser if Gmail not installed.
-                val gmailIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = "message/rfc822"
-                    setPackage("com.google.android.gm")
-                    putExtra(Intent.EXTRA_EMAIL, arrayOf(crashEmail))
-                    putExtra(Intent.EXTRA_SUBJECT, CrashReporter.subject(report))
-                    putExtra(Intent.EXTRA_TEXT, report)
-                }
-                val gmailAvailable = runCatching { gmailIntent.resolveActivity(ctx.packageManager) != null }.getOrDefault(false)
-                if (gmailAvailable) {
-                    runCatching { ctx.startActivity(gmailIntent) }
-                    onDone()
-                } else {
-                    // Fallback: generic chooser
-                    val intent = Intent(Intent.ACTION_SEND).apply {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TextButton(onClick = {
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(report))
+                    AyxToast.show(ctx, Lang.t("Crash log copied"), Toast.LENGTH_SHORT)
+                }) { Text(Lang.t("Copy")) }
+                if (crashEmail.isNotEmpty()) TextButton(onClick = {
+                    val gmailIntent = Intent(Intent.ACTION_SEND).apply {
                         type = "message/rfc822"
+                        setPackage("com.google.android.gm")
                         putExtra(Intent.EXTRA_EMAIL, arrayOf(crashEmail))
                         putExtra(Intent.EXTRA_SUBJECT, CrashReporter.subject(report))
                         putExtra(Intent.EXTRA_TEXT, report)
                     }
-                    val canSend = runCatching { intent.resolveActivity(ctx.packageManager) != null }.getOrDefault(false)
-                    if (!canSend) {
-                        AyxToast.show(ctx, Lang.t("No mail app found — open a mail app to send the report"), Toast.LENGTH_LONG)
-                    } else {
-                        runCatching { ctx.startActivity(Intent.createChooser(intent, "Send crash report")) }
+                    val gmailAvailable = runCatching { gmailIntent.resolveActivity(ctx.packageManager) != null }.getOrDefault(false)
+                    if (gmailAvailable) {
+                        runCatching { ctx.startActivity(gmailIntent) }
                         onDone()
+                    } else {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "message/rfc822"
+                            putExtra(Intent.EXTRA_EMAIL, arrayOf(crashEmail))
+                            putExtra(Intent.EXTRA_SUBJECT, CrashReporter.subject(report))
+                            putExtra(Intent.EXTRA_TEXT, report)
+                        }
+                        val canSend = runCatching { intent.resolveActivity(ctx.packageManager) != null }.getOrDefault(false)
+                        if (!canSend) {
+                            AyxToast.show(ctx, Lang.t("No mail app found — open a mail app to send the report"), Toast.LENGTH_LONG)
+                        } else {
+                            runCatching { ctx.startActivity(Intent.createChooser(intent, "Send crash report")) }
+                            onDone()
+                        }
                     }
-                }
-            }) { Text(Lang.t("Send crash report")) }
+                }) { Text(Lang.t("Email")) }
+                TextButton(onClick = onDone) { Text(Lang.t("OK")) }
+            }
         },
-        dismissButton = { TextButton(onClick = onDone) { Text(Lang.t("Not now")) } },
     )
 }
 
@@ -2864,6 +2890,22 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             delay(1500)
         }
     }
+    // Auto-flush "Send when online" queued messages the moment a target contact is observed online.
+    val onlineSnapshot = listPresence.entries.filter { it.value.online }.map { it.key }.toSet()
+    val pendingOnlineVer = PendingOnlineSendStore.version.intValue
+    LaunchedEffect(onlineSnapshot, pendingOnlineVer) {
+        if (onlineSnapshot.isEmpty()) return@LaunchedEffect
+        val ready = withContext(Dispatchers.IO) { PendingOnlineSendStore.popMatching(ctx, onlineSnapshot) }
+        for (item in ready) {
+            scope.launch(Dispatchers.IO) {
+                runCatching {
+                    ensureActiveGateway(ctx.applicationContext)
+                    GatewayClient.sendTextReliable(item.jid, item.text, quotedId = item.quotedId.ifBlank { null })
+                    withContext(Dispatchers.Main) { notify(Lang.t("Sent queued message (contact came online)")) }
+                }
+            }
+        }
+    }
     val blkPrefs = remember { ctx.getSharedPreferences("wagw", Context.MODE_PRIVATE) }
     LaunchedEffect(Unit) {
         PinnedStore.init(ctx)
@@ -4281,6 +4323,30 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             val prev = chatTailMsgs[slotChat]
                             if (prev == null || lm.ts >= prev.ts) chatTailMsgs[slotChat] = lm
                         },
+                        freezeLastSeenOn = settings.stayOffline,
+                        onSendImOnline = { text, qid ->
+                            val sjid = slotChat
+                            scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO) {
+                                        ensureActiveGateway(ctx.applicationContext)
+                                        GatewayClient.patchSettings(JSONObject().put("stayOffline", false))
+                                        delay(400L)
+                                        GatewayClient.sendTextReliable(sjid, text, quotedId = qid.ifBlank { null })
+                                        delay(1500L)
+                                    }
+                                    notify(Lang.t("Sent while online"))
+                                } catch (e: Exception) {
+                                    notify(Lang.t("send failed: ") + (e.message ?: "error"))
+                                } finally {
+                                    withContext(Dispatchers.IO) {
+                                        runCatching { GatewayClient.patchSettings(JSONObject().put("stayOffline", true)) }
+                                    }
+                                }
+                            }
+                        },
+                        onOpenAiSettings = { openChat = null; settingsPage = "apiconfig"; screen = "settings" },
+                        onSwipeExitToHome = { markChatRead(slotChat); openChat = null },
                     )
                     val ocBlocked = slotChat in blockedJids
                     ChatGlassHeader(
@@ -6792,6 +6858,10 @@ private fun ChatDetail(
     pinJumpTarget: Pair<String, Int>? = null,
     onLatestMsg: (GatewayClient.Msg) -> Unit = {},
     onButtonOptimistic: (String, String) -> Unit = { _, _ -> },
+    freezeLastSeenOn: Boolean = false,
+    onSendImOnline: (String, String) -> Unit = { _, _ -> },
+    onOpenAiSettings: () -> Unit = {},
+    onSwipeExitToHome: () -> Unit = {},
 ) {
     val clipboard = LocalClipboardManager.current
     val ctx = LocalContext.current
@@ -6872,6 +6942,8 @@ private fun ChatDetail(
     }
     var replyTo by remember { mutableStateOf<GatewayClient.Msg?>(null) }
     var showScheduledList by remember { mutableStateOf(false) }
+    var showSendOptions by remember { mutableStateOf(false) }
+    var showAiEditor by remember { mutableStateOf(false) }
     if (showScheduledList) ScheduledListDialog { showScheduledList = false }
     var reactMsg by remember { mutableStateOf<GatewayClient.Msg?>(null) }
     // iOS-style selection: window bounds of the long-pressed bubble, captured
@@ -7419,7 +7491,28 @@ private fun ChatDetail(
     val chatDensity = LocalDensity.current
     val fallbackRoundTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 72.dp + (if (hasPinnedMsgs) 66.dp else 0.dp)
     val roundSheetTop = if (measuredHeaderHeightPx > 0) with(chatDensity) { measuredHeaderHeightPx.toDp() } + 2.dp else fallbackRoundTop
-    Box(Modifier.fillMaxSize().then(if (roundChat) Modifier.background(AyxUiPrefs.frameBg(chatDark)) else Modifier)) {
+    var backSwipeX by remember(chat) { mutableStateOf(0f) }
+    Box(
+        Modifier.fillMaxSize()
+            .then(if (roundChat) Modifier.background(AyxUiPrefs.frameBg(chatDark)) else Modifier)
+            .pointerInput(chat, selMode, searchOpen, stickerPickerOpen, recordingAudio) {
+                if (!selMode && !searchOpen && !stickerPickerOpen && !recordingAudio) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = {
+                            if (backSwipeX < -140f) onSwipeExitToHome()
+                            backSwipeX = 0f
+                        },
+                        onDragCancel = { backSwipeX = 0f },
+                        onHorizontalDrag = { _, amt ->
+                            if (backSwipeX < 0f || amt < -10f) {
+                                backSwipeX = (backSwipeX + amt).coerceIn(-220f, 0f)
+                            }
+                        },
+                    )
+                }
+            }
+            .graphicsLayer { translationX = backSwipeX * 0.45f },
+    ) {
       Box(
           Modifier
               .fillMaxSize()
@@ -7867,17 +7960,9 @@ private fun ChatDetail(
                         onLongClick = {
                             when {
                                 pendingMedia != null || pendingBatch.isNotEmpty() ->
-                                    AyxToast.show(ctx, Lang.t("Scheduling works for text messages. Send media now, or clear it and schedule text."), Toast.LENGTH_LONG)
+                                    AyxToast.show(ctx, Lang.t("Send options work for text messages. Send media now, or clear it first."), Toast.LENGTH_LONG)
                                 !canSend -> AyxToast.show(ctx, Lang.t("Cannot send in this chat right now"), Toast.LENGTH_SHORT)
-                                else -> {
-                                    val text = input.trim()
-                                    val quoted = replyTo?.id ?: ""
-                                    pickScheduleDateTime(ctx) { at ->
-                                        ScheduledSend.scheduleMessage(ctx, chat, text, quoted, at)
-                                        input = ""; replyTo = null
-                                        AyxToast.show(ctx, Lang.f("Scheduled for %s", ScheduledSend.formatAt(at)), Toast.LENGTH_LONG)
-                                    }
-                                }
+                                else -> showSendOptions = true
                             }
                         },
                     ))
@@ -8164,6 +8249,47 @@ private fun ChatDetail(
         }
         } // end floating bottom composer Column
     }
+    if (showSendOptions) {
+        SendActionLongPressDialog(
+            freezeLastSeenOn = freezeLastSeenOn,
+            onSchedule = {
+                val text = input.trim()
+                val quoted = replyTo?.id ?: ""
+                pickScheduleDateTime(ctx) { at ->
+                    ScheduledSend.scheduleMessage(ctx, chat, text, quoted, at)
+                    input = ""; replyTo = null
+                    AyxToast.show(ctx, Lang.f("Scheduled for %s", ScheduledSend.formatAt(at)), Toast.LENGTH_LONG)
+                }
+            },
+            onSendWhenOnline = {
+                val text = input.trim()
+                val quoted = replyTo?.id ?: ""
+                if (text.isNotEmpty()) {
+                    PendingOnlineSendStore.add(ctx, chat, text, quoted)
+                    input = ""; replyTo = null
+                    AyxToast.show(ctx, Lang.t("Queued — will send automatically when contact comes online"), Toast.LENGTH_LONG)
+                }
+            },
+            onSendImOnline = {
+                val text = input.trim()
+                val quoted = replyTo?.id ?: ""
+                if (text.isNotEmpty()) {
+                    onSendImOnline(text, quoted)
+                    input = ""; replyTo = null
+                }
+            },
+            onAiEditor = { showAiEditor = true },
+            onDismiss = { showSendOptions = false },
+        )
+    }
+    if (showAiEditor) {
+        AiEditorDialog(
+            initialText = input.trim(),
+            onApply = { updated -> input = updated },
+            onOpenAiSettings = onOpenAiSettings,
+            onDismiss = { showAiEditor = false },
+        )
+    }
 }
 
 /**
@@ -8190,16 +8316,29 @@ private fun pickScheduleDateTime(ctx: Context, onPick: (Long) -> Unit) {
 private fun ScheduledListDialog(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     var items by remember { mutableStateOf(ScheduledSend.pending(ctx)) }
+    var onlineItems by remember { mutableStateOf(PendingOnlineSendStore.list(ctx)) }
     AlertDialog(tonalElevation = 0.dp,
         onDismissRequest = onDismiss,
         containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
         shape = uiShapeFor(24),
         title = { Text(Lang.t("Scheduled")) },
         text = {
-            if (items.isEmpty()) {
-                Text(Lang.t("Nothing scheduled. Type a message and long-press the send button to schedule it."))
+            if (items.isEmpty() && onlineItems.isEmpty()) {
+                Text(Lang.t("Nothing scheduled. Type a message and long-press the send button for Schedule, Send when online, or AI Editor."))
             } else {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
+                    onlineItems.forEach { oItem ->
+                        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(oItem.text.take(60), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(Lang.t("Waiting until contact comes online"), style = MaterialTheme.typography.bodySmall, color = AYX_GREEN)
+                            }
+                            TextButton(onClick = {
+                                PendingOnlineSendStore.remove(ctx, oItem.id)
+                                onlineItems = PendingOnlineSendStore.list(ctx)
+                            }) { Text(Lang.t("Cancel")) }
+                        }
+                    }
                     items.forEach { item ->
                         Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
@@ -9625,8 +9764,37 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
     }
     var showStickerDialog by remember(m.id, m.ts) { mutableStateOf(false) }
 
-    var swipeX by remember(m.id) { mutableStateOf(0f) }
+    val msgSwipeScope = rememberCoroutineScope()
+    val msgHaptic = LocalHapticFeedback.current
+    val swipeAnim = remember(m.id) { Animatable(0f) }
+    var replyArmed by remember(m.id) { mutableStateOf(false) }
+    val swipeProgress = (swipeAnim.value / 68f).coerceIn(0f, 1f)
     Box(Modifier.fillMaxWidth()) {
+        // XGram circular curved reply arrow indicator on the left when right-swiping a message.
+        if (swipeAnim.value > 4f) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = (6f + swipeProgress * 10f).dp)
+                    .size(34.dp)
+                    .graphicsLayer {
+                        val sc = 0.45f + swipeProgress * 0.6f
+                        scaleX = sc
+                        scaleY = sc
+                        alpha = swipeProgress
+                    }
+                    .clip(CircleShape)
+                    .background(if (replyArmed) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.56f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                AyxIcon(
+                    Icons.AutoMirrored.Filled.Reply,
+                    "reply",
+                    tint = if (replyArmed) MaterialTheme.colorScheme.onPrimary else Color.White,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
     Row(Modifier.fillMaxWidth()
         .background(when {
             highlighted -> AYX_GREEN.copy(alpha = 0.30f)
@@ -9638,16 +9806,29 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
         .pointerInput(m.id, selMode) {
             if (!selMode) detectHorizontalDragGestures(
                 onDragEnd = {
-                    if (swipeX > 55f) onReply(m)
-                    swipeX = 0f
+                    if (swipeAnim.value >= 58f) onReply(m)
+                    replyArmed = false
+                    msgSwipeScope.launch { swipeAnim.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 460f)) }
                 },
-                onDragCancel = { swipeX = 0f },
+                onDragCancel = {
+                    replyArmed = false
+                    msgSwipeScope.launch { swipeAnim.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 480f)) }
+                },
                 onHorizontalDrag = { _, amt ->
-                    swipeX = (swipeX + amt).coerceIn(0f, 130f)
-                }
+                    if (amt > 0f || swipeAnim.value > 0f) {
+                        val next = (swipeAnim.value + amt).coerceIn(0f, 118f)
+                        if (next >= 58f && !replyArmed) {
+                            replyArmed = true
+                            runCatching { msgHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                        } else if (next < 58f) {
+                            replyArmed = false
+                        }
+                        msgSwipeScope.launch { swipeAnim.snapTo(next) }
+                    }
+                },
             )
         }
-        .offset { IntOffset(swipeX.roundToInt(), 0) },
+        .offset { IntOffset(swipeAnim.value.roundToInt(), 0) },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = if (m.fromMe) Arrangement.End else Arrangement.Start) {
         if (selMode) {
@@ -18085,10 +18266,16 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
     val songFlowOpen = musicOpen || songToTrim != null
     LaunchedEffect(songFlowOpen) {
         if (songFlowOpen) {
-            if (exoPlayer?.playWhenReady == true) resumeAfterSong = true
+            if (exoPlayer?.playWhenReady == true) {
+                resumeAfterSong = true
+                runCatching { exoPlayer?.pause() }
+                videoPlaying = false
+            }
         } else if (resumeAfterSong) {
             resumeAfterSong = false
-            runCatching { exoPlayer?.play() }
+            val sg = song
+            if (sg != null && playing) runCatching { exoPlayer?.play() }
+            else if (sg == null) runCatching { exoPlayer?.play() }
         }
     }
     // ---- AudioTrimmer audio exclusivity ----
@@ -18895,8 +19082,17 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                     /* L: "Add music" is a header icon now */
                                 } else {
                                     IconButton(onClick = {
-                                        if (playing) { runCatching { player.pause() }; playing = false }
-                                        else startSongSynced(sg, trimStart, restartVideo = mediaType == "video")
+                                        if (playing) {
+                                            songPreviewGen++
+                                            songPreviewPending = false
+                                            runCatching { player.pause() }; playing = false
+                                            if (mediaType == "video") {
+                                                runCatching { exoPlayer?.pause() }
+                                                videoPlaying = false
+                                            }
+                                        } else {
+                                            startSongSynced(sg, trimStart, restartVideo = mediaType == "video")
+                                        }
                                     }) { AyxIcon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, "play", tint = Color.White) }
                                     Column(Modifier.weight(1f)) {
                                         Text("♪ " + sg.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -19253,6 +19449,75 @@ private fun rememberMusicOrMediaBackdrops(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
+private fun LyricsStyleLivePreview(
+    sampleLine: String,
+    activeStyle: Int,
+    pickedColor: Int,
+    accentCol: Color,
+) {
+    var previewPosMs by remember(activeStyle, pickedColor) { mutableStateOf(0L) }
+    LaunchedEffect(activeStyle, pickedColor) {
+        previewPosMs = 0L
+        while (true) {
+            for (step in 0..26) {
+                previewPosMs = step * 80L
+                delay(80L)
+            }
+            delay(500L)
+            previewPosMs = 0L
+        }
+    }
+    val isDarkSwatch = pickedColor == 0xFF000000.toInt()
+    val previewStageBg = if (isDarkSwatch) {
+        Brush.linearGradient(listOf(Color(0xFFDFDFEA), Color(0xFFC2C6D4)))
+    } else {
+        Brush.radialGradient(
+            listOf(accentCol.copy(alpha = 0.24f), Color(0xFF141822)),
+        )
+    }
+    Box(
+        Modifier.fillMaxWidth()
+            .height(74.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(previewStageBg)
+            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (activeStyle == LyricsStyleStore.REVEAL) {
+            val words = remember(sampleLine) { sampleLine.trim().uppercase().split(Regex("\\s+")).filter { it.isNotEmpty() }.ifEmpty { listOf("DIL", "BAN", "GIAA") } }
+            val ph = (previewPosMs / 1700f).coerceIn(0f, 1f)
+            val shown = kotlin.math.ceil(ph * words.size).toInt().coerceIn(1, words.size)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                for (i in 0 until shown) {
+                    Text(
+                        words[i],
+                        color = if (i == shown - 1) accentCol else if (isDarkSwatch) Color(0xFF181A20) else Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Black,
+                    )
+                }
+            }
+        } else {
+            key(activeStyle, previewPosMs < 80L) {
+                StyledLyricLine(
+                    text = sampleLine,
+                    lineStart = 0L,
+                    posMs = previewPosMs,
+                    style = activeStyle,
+                    scale = 0.68f,
+                    modifier = Modifier.fillMaxWidth(),
+                    lineEndMs = 2000L,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun LyricsStyleChooserDialog(
     sampleLine: String,
     onDismiss: () -> Unit,
@@ -19266,18 +19531,6 @@ private fun LyricsStyleChooserDialog(
     DisposableEffect(cfg) {
         (cfg.parent as? DialogWindowProvider)?.window?.setDimAmount(0.45f)
         onDispose {}
-    }
-    var previewPosMs by remember(activeStyle, pickedColor) { mutableStateOf(0L) }
-    LaunchedEffect(activeStyle, pickedColor) {
-        previewPosMs = 0L
-        while (true) {
-            for (step in 0..26) {
-                previewPosMs = step * 80L
-                delay(75L)
-            }
-            delay(500L)
-            previewPosMs = 0L
-        }
     }
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
@@ -19323,55 +19576,8 @@ private fun LyricsStyleChooserDialog(
 
                     Spacer(Modifier.height(12.dp))
 
-                    // Live animated preview card
-                    val isDarkSwatch = pickedColor == 0xFF000000.toInt()
-                    val previewStageBg = if (isDarkSwatch) {
-                        Brush.linearGradient(listOf(Color(0xFFDFDFEA), Color(0xFFC2C6D4)))
-                    } else {
-                        Brush.radialGradient(
-                            listOf(accentCol.copy(alpha = 0.24f), Color(0xFF141822)),
-                        )
-                    }
-                    Box(
-                        Modifier.fillMaxWidth()
-                            .height(74.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(previewStageBg)
-                            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(20.dp))
-                            .padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (activeStyle == LyricsStyleStore.REVEAL) {
-                            val words = remember(sampleLine) { sampleLine.trim().uppercase().split(Regex("\\s+")).filter { it.isNotEmpty() }.ifEmpty { listOf("DIL", "BAN", "GIAA") } }
-                            val ph = (previewPosMs / 1700f).coerceIn(0f, 1f)
-                            val shown = kotlin.math.ceil(ph * words.size).toInt().coerceIn(1, words.size)
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                                verticalArrangement = Arrangement.Center,
-                            ) {
-                                for (i in 0 until shown) {
-                                    Text(
-                                        words[i],
-                                        color = if (i == shown - 1) accentCol else if (isDarkSwatch) Color(0xFF181A20) else Color.White,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Black,
-                                    )
-                                }
-                            }
-                        } else {
-                            key(activeStyle, previewPosMs < 80L) {
-                                StyledLyricLine(
-                                    text = sampleLine,
-                                    lineStart = 0L,
-                                    posMs = previewPosMs,
-                                    style = activeStyle,
-                                    scale = 0.68f,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    lineEndMs = 2000L,
-                                )
-                            }
-                        }
-                    }
+                    // Isolated leaf composable: animation ticks never recompose the 54 preset rows below.
+                    LyricsStyleLivePreview(sampleLine = sampleLine, activeStyle = activeStyle, pickedColor = pickedColor, accentCol = accentCol)
 
                     Spacer(Modifier.height(14.dp))
 
@@ -19440,16 +19646,17 @@ private fun LyricsStyleChooserDialog(
                     }
                     Spacer(Modifier.height(8.dp))
 
-                    val filteredOptions = remember(selectedCat) {
-                        if (selectedCat == "All") LyricsStyleStore.OPTIONS
+                    val filteredPairs = remember(selectedCat) {
+                        val list = if (selectedCat == "All") LyricsStyleStore.OPTIONS
                         else LyricsStyleStore.OPTIONS.filter { it.category == selectedCat }
+                        list.chunked(2)
                     }
 
-                    Column(
-                        Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                    LazyColumn(
+                        Modifier.weight(1f, fill = false),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        filteredOptions.chunked(2).forEach { pair ->
+                        items(filteredPairs, key = { p -> p.first().id }) { pair ->
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 pair.forEach { opt ->
                                     val sel = activeStyle == opt.id
