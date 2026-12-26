@@ -1231,7 +1231,7 @@ fun AyxFloatingHeader(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             leading()
-            Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.CenterStart) { center() }
+            Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) { center() }
             Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { trailing() }
         }
         return
@@ -1645,6 +1645,8 @@ fun AyxFloatingNaviBar(
     // animation itself is unchanged while scrolling.
     val navScrollMode = AyxUiPrefs.xgramNavScroll.value
     val compactActive by remember { derivedStateOf { compactProgress() > 0.001f } }
+    val sideFabSlot = !embedAction
+    val navTabsCount = AyxNaviSettings.tabs().size
     val motionMod = if (compactActive) {
         modifier.graphicsLayer {
             val p = compactProgress().coerceIn(0f, 1f)
@@ -1654,15 +1656,18 @@ fun AyxFloatingNaviBar(
                     alpha = (1f - p * 1.15f).coerceIn(0f, 1f)
                 }
                 "collapse" -> {
-                    val sc = 1f - p * 0.22f
-                    scaleX = sc; scaleY = sc
-                    translationY = p * 14.dp.toPx()
-                    alpha = 1f - p * 0.14f
+                    val sc = 1f - p * if (sideFabSlot && navTabsCount >= 5) 0.16f else 0.14f
+                    scaleX = sc; scaleY = 1f - p * 0.12f
+                    translationX = if (sideFabSlot) -p * (if (navTabsCount >= 5) 34.dp else 26.dp).toPx() else 0f
+                    translationY = p * 8.dp.toPx()
+                    alpha = 1f - p * 0.10f
                 }
-                else -> { // "shrink"
-                    val sc = 1f - p * 0.09f
-                    scaleX = sc; scaleY = sc
-                    translationY = p * 6.dp.toPx()
+                else -> { // "shrink": XGram side-by-side dock with compact circular FAB
+                    val scX = 1f - p * if (sideFabSlot && navTabsCount >= 5) 0.14f else 0.06f
+                    val scY = 1f - p * 0.06f
+                    scaleX = scX; scaleY = scY
+                    translationX = if (sideFabSlot) -p * (if (navTabsCount >= 5) 32.dp else 26.dp).toPx() else 0f
+                    translationY = p * 2.dp.toPx()
                 }
             }
         }
@@ -1704,24 +1709,24 @@ fun AyxFloatingNaviBar(
                 ) {
                     Box(
                         Modifier
-                            .size(44.dp)
+                            .size(46.dp)
                             .clip(CircleShape)
                             .background(AyxUiPrefs.cardBg(dark))
-                            .border(BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)), CircleShape)
+                            .border(BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)), CircleShape)
                             .ayxPressClick(pressedScale = 0.90f, onClick = onStatusTextClick),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AyxIcon(Icons.Filled.Edit, "Text status", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
+                        AyxIcon(Icons.Filled.Edit, "Text status", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(21.dp))
                     }
                     Box(
                         Modifier
-                            .size(44.dp)
+                            .size(46.dp)
                             .clip(CircleShape)
                             .background(Color(0xFF25D366))
                             .ayxPressClick(pressedScale = 0.90f, onClick = onStatusCameraClick),
                         contentAlignment = Alignment.Center,
                     ) {
-                        AyxIcon(Icons.Filled.CameraAlt, "Camera status", tint = Color.Black, modifier = Modifier.size(20.dp))
+                        AyxIcon(Icons.Filled.CameraAlt, "Camera status", tint = Color.Black, modifier = Modifier.size(21.dp))
                     }
                 }
             }

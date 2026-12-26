@@ -44,7 +44,7 @@ object AyxUiPrefs {
     val headerStyle = mutableStateOf("default")      // "default" | "glass" | "round"
     val navStyle = mutableStateOf("default")         // "default" | "glass" | "round"
     val xgramTheme = mutableStateOf("pure_black")    // XGRAM_PALETTES id
-    val xgramNavScroll = mutableStateOf("hide")      // "hide" | "shrink" | "collapse"
+    val xgramNavScroll = mutableStateOf("shrink")    // "shrink" | "collapse" | "hide"
     val xgramQuickSwitches = mutableStateOf(true)
     val showNavBar = mutableStateOf(true)
     val roundBarAction = mutableStateOf(true)
@@ -90,7 +90,7 @@ object AyxUiPrefs {
         headerStyle.value = if (locked) "default" else (p.getString("headerStyle", "default") ?: "default")
         navStyle.value = if (locked) "default" else (p.getString("navStyle", "default") ?: "default")
         xgramTheme.value = p.getString("xgramTheme", "pure_black") ?: "pure_black"
-        xgramNavScroll.value = p.getString("xgramNavScroll", "hide") ?: "hide"
+        xgramNavScroll.value = p.getString("xgramNavScroll", "shrink") ?: "shrink"
         xgramQuickSwitches.value = p.getBoolean("xgramQuickSwitches", true)
         showNavBar.value = p.getBoolean("showNavBar", true)
         roundBarAction.value = p.getBoolean("roundBarAction", true)

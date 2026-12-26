@@ -88,6 +88,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -4027,9 +4029,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     val allStickerPool = remember(messages) {
                         messages.filter { it.mediaType == "sticker" && !it.deleted && !it.mediaName.isNullOrBlank() }
                     }
+                    var chatHeaderHeightPx by remember(slotChat) { mutableIntStateOf(0) }
                     ChatDetail(
                         historyRev = status.historyRev,
                         chat = slotChat,
+                        measuredHeaderHeightPx = chatHeaderHeightPx,
                         announceReadOnly = slotInfo?.let { it.announceOnly && !it.groupCanSend } == true,
                         announceNotice = if (slotInfo?.isCommunityAnnounce == true)
                             Lang.t("You can reply to announcements, but only community admins can send them.")
@@ -4293,6 +4297,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         presence = chatPresence,
                         dpCache = dpCache,
                         isBlocked = ocBlocked,
+                        onHeaderHeightPx = { h -> if (h > 0 && h != chatHeaderHeightPx) chatHeaderHeightPx = h },
                         onBack = { markChatRead(slotChat); openChat = null },
                         onEdit = { showSetName = true },
                         onWallpaper = { chatWallpaperPicker.launch("image/*") },
@@ -4323,13 +4328,15 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     }
     val scrollCompactState = animateFloatAsState(
         targetValue = if (activeScrollBusy) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.80f, stiffness = Spring.StiffnessMedium),
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
         label = "homeChromeCompact",
     )
 
     var statusFabMenuOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(chatsPage, screen, openChat) {
-        if (chatsPage != statusPageIdx || screen != "chats" || openChat != null) statusFabMenuOpen = false
+    LaunchedEffect(chatsPage, screen, openChat, activeScrollBusy) {
+        if (chatsPage != statusPageIdx || screen != "chats" || openChat != null || activeScrollBusy) {
+            statusFabMenuOpen = false
+        }
     }
     val fabBackdrop = if (!introVisible && isSessionActive && screen == "chats") homeBackdrop else null
     Scaffold(
@@ -4341,38 +4348,37 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             ) {
                 CompositionLocalProvider(LocalAyxChromeBackdrop provides fabBackdrop) {
                 val isStatusPg = chatsPage == statusPageIdx
+                val fabCollapsed = activeScrollBusy || (isStatusPg && statusFabMenuOpen)
                 Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.padding(bottom = if (AyxUiPrefs.showNavBar.value) 90.dp else 18.dp).graphicsLayer {
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(bottom = if (AyxUiPrefs.showNavBar.value) 74.dp else 18.dp).graphicsLayer {
                         val p = scrollCompactState.value
-                        val fabScale = 1f - p * 0.14f
-                        scaleX = fabScale
-                        scaleY = fabScale
-                        // Smoothly tuck downward beside/toward the nav bar on scroll down.
-                        translationY = p * 34.dp.toPx()
+                        val navOn = AyxUiPrefs.showNavBar.value
+                        // Smoothly dock down beside the floating nav bar while scrolling (XGram motion).
+                        translationY = if (navOn) p * 71.dp.toPx() else 0f
                     }.then(if (openChat != null) Modifier.clearAndSetSemantics {} else Modifier),
                 ) {
-                    // Status tab: single icon toggle expands into 2 separate icon-only buttons (Text + Camera).
+                    // Status tab: single button expands into 2 equal-sized icon-only buttons (Text + Camera).
                     AnimatedVisibility(
                         visible = isStatusPg && statusFabMenuOpen,
-                        enter = fadeIn(tween(160)) + scaleIn(tween(200), initialScale = 0.65f) + slideInVertically(tween(200)) { it / 2 },
-                        exit = fadeOut(tween(110)) + scaleOut(tween(120), targetScale = 0.65f) + slideOutVertically(tween(120)) { it / 2 },
+                        enter = fadeIn(tween(150)) + scaleIn(tween(180), initialScale = 0.70f) + slideInVertically(tween(180)) { it / 2 },
+                        exit = fadeOut(tween(110)) + scaleOut(tween(120), targetScale = 0.70f) + slideOutVertically(tween(120)) { it / 2 },
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             AyxDockFab(
                                 onClick = { statusFabMenuOpen = false; ensureContacts(); textStatusDlg = true },
                                 contentDescription = Lang.t("Text status"),
-                                size = 46.dp,
+                                size = 50.dp,
                                 pressedScale = 0.90f,
-                            ) { AyxIcon(Icons.Filled.Edit, "text status", modifier = Modifier.size(20.dp)) }
+                            ) { AyxIcon(Icons.Filled.Edit, "text status", modifier = Modifier.size(22.dp)) }
                             AyxDockFab(
                                 onClick = { statusFabMenuOpen = false; ensureContacts(); statusPickerOpen = true },
                                 contentDescription = Lang.t("Camera status"),
-                                size = 46.dp,
+                                size = 50.dp,
                                 accentTint = true,
                                 pressedScale = 0.90f,
-                            ) { AyxIcon(Icons.Filled.CameraAlt, "camera status", modifier = Modifier.size(20.dp)) }
+                            ) { AyxIcon(Icons.Filled.CameraAlt, "camera status", modifier = Modifier.size(22.dp)) }
                         }
                     }
                     AyxDockFab(
@@ -4384,8 +4390,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 screen = "newchat"
                             }
                         },
+                        size = 50.dp,
                         contentDescription = if (isStatusPg) Lang.t("Status options") else Lang.t("New chat"),
                         accentTint = isStatusPg,
+                        label = if (isStatusPg) Lang.t("Status") else Lang.t("New chat"),
+                        expanded = !fabCollapsed && !LookFeelStore.disableAnimations.value,
                     ) {
                         AyxIcon(
                             when {
@@ -4394,7 +4403,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 else -> Icons.Filled.Add
                             },
                             if (isStatusPg) "status actions" else "new chat",
-                            modifier = Modifier.size(25.dp),
+                            modifier = Modifier.size(22.dp),
                         )
                     }
                 }
@@ -5284,7 +5293,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     val roundSet = AyxUiPrefs.roundActiveFor("settings")
                     val setCorner = AyxUiPrefs.cornerDp.intValue.dp
                     val setDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-                    val setTopH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 60.dp
+                    val setTopH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp
                     Box(
                         Modifier
                             .fillMaxSize()
@@ -5335,7 +5344,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     val roundNew = AyxUiPrefs.roundActiveFor("newchat")
                     val newCorner = AyxUiPrefs.cornerDp.intValue.dp
                     val newDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-                    val newTopH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 60.dp
+                    val newTopH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp
                     Box(
                         Modifier
                             .fillMaxSize()
@@ -5462,7 +5471,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     val roundHome = AyxUiPrefs.roundActiveFor("home")
                     val homeCorner = AyxUiPrefs.cornerDp.intValue.dp
                     val homeDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-                    val homeTopH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 60.dp
+                    val homeTopH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp
                     Box(
                         Modifier
                             .fillMaxSize()
@@ -5866,6 +5875,8 @@ private fun AyxDockFab(
     size: androidx.compose.ui.unit.Dp = 56.dp,
     accentTint: Boolean = false,
     pressedScale: Float = 0.91f,
+    label: String? = null,
+    expanded: Boolean = false,
     content: @Composable () -> Unit,
 ) {
     val src = remember { MutableInteractionSource() }
@@ -5885,19 +5896,43 @@ private fun AyxDockFab(
         else if (dark) Color.White.copy(alpha = 0.96f)
         else scheme.onSurface
     val liquid = AyxNaviSettings.liquidGlass.value
+    val fabShape = RoundedCornerShape(size / 2)
+    val showLabel = !label.isNullOrBlank() && expanded
+    val hPad by animateDpAsState(
+        targetValue = if (showLabel) 16.dp else 0.dp,
+        animationSpec = spring(dampingRatio = 0.84f, stiffness = Spring.StiffnessMediumLow),
+        label = "fabHPad",
+    )
     Box(
         modifier = Modifier
             .ayxPress(src, pressedScale)
-            .size(size)
-            // Liquid Glass ON: Home + / Status + / text-status FAB glass,
-            // size same. OFF: purana solid wala.
-            .then(if (liquid) Modifier.ayxGlass(CircleShape, headerGate = false) else Modifier.clip(CircleShape).background(baseFill).border(1.dp, rimColor, CircleShape))
+            .height(size)
+            .widthIn(min = size)
+            // Liquid Glass ON: Home + / Status + / text-status FAB glass. OFF: solid surface.
+            .then(if (liquid) Modifier.ayxGlass(fabShape, headerGate = false) else Modifier.clip(fabShape).background(baseFill).border(1.dp, rimColor, fabShape))
             .then(if (liquid && accentTint) Modifier.background(AYX_GREEN.copy(alpha = 0.18f)) else Modifier)
-            .clickable(interactionSource = src, indication = null, onClickLabel = contentDescription, onClick = onClick),
+            .clickable(interactionSource = src, indication = null, onClickLabel = contentDescription, onClick = onClick)
+            .padding(horizontal = hPad),
         contentAlignment = Alignment.Center,
     ) {
         CompositionLocalProvider(LocalContentColor provides iconTint) {
-            content()
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
+                content()
+                AnimatedVisibility(
+                    visible = showLabel,
+                    enter = fadeIn(tween(150)) + expandHorizontally(tween(200), expandFrom = Alignment.Start),
+                    exit = fadeOut(tween(110)) + shrinkHorizontally(tween(160), shrinkTowards = Alignment.Start),
+                ) {
+                    Text(
+                        label.orEmpty(),
+                        color = iconTint,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -6656,6 +6691,7 @@ private fun TypingDotsBubble() {
 private fun ChatDetail(
     historyRev: Int,
     chat: String,
+    measuredHeaderHeightPx: Int = 0,
     /** Announcement group + main admin nahi: type box hide, notice dikhe. */
     announceReadOnly: Boolean = false,
     announceNotice: String = Lang.t("Only admins can send messages"),
@@ -7339,7 +7375,9 @@ private fun ChatDetail(
     val roundChat = AyxUiPrefs.roundActiveFor("chat")
     val chatDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val chatSheetCorner = AyxUiPrefs.cornerDp.intValue.dp
-    val roundSheetTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 62.dp + (if (hasPinnedMsgs) 60.dp else 0.dp)
+    val chatDensity = LocalDensity.current
+    val fallbackRoundTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 72.dp + (if (hasPinnedMsgs) 66.dp else 0.dp)
+    val roundSheetTop = if (measuredHeaderHeightPx > 0) with(chatDensity) { measuredHeaderHeightPx.toDp() } + 2.dp else fallbackRoundTop
     Box(Modifier.fillMaxSize().then(if (roundChat) Modifier.background(AyxUiPrefs.frameBg(chatDark)) else Modifier)) {
       Box(
           Modifier
@@ -8462,6 +8500,7 @@ private fun ChatGlassHeader(
     onExitSel: () -> Unit = {},
     onDeleteSel: () -> Unit = {},
     onSelectAll: () -> Unit = {},
+    onHeaderHeightPx: (Int) -> Unit = {},
 ) {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val onBar = MaterialTheme.colorScheme.onSurface
@@ -8482,6 +8521,7 @@ private fun ChatGlassHeader(
     Column(
         Modifier
             .fillMaxWidth()
+            .onGloballyPositioned { onHeaderHeightPx(it.size.height) }
             .then(if (roundChatHdr) Modifier.background(AyxUiPrefs.frameBg(dark)) else Modifier.ayxHeaderOffBand())
             .statusBarsPadding()
             .padding(start = 4.dp, end = 8.dp, top = if (roundChatHdr) 4.dp else 8.dp, bottom = if (roundChatHdr) 8.dp else 6.dp)
@@ -9151,7 +9191,14 @@ private fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false, au
         }
     }
     DisposableEffect(url) {
-        onDispose { runCatching { if (player.isPlaying) player.stop() }; runCatching { player.release() } }
+        onDispose {
+            // Defer blocking player teardown until after exit animation frame settles.
+            runCatching { player.setVolume(0f, 0f); if (player.isPlaying) player.pause() }
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                runCatching { player.stop() }
+                runCatching { player.release() }
+            }, 260L)
+        }
     }
     LaunchedEffect(playing) {
         while (playing) {
@@ -10593,39 +10640,6 @@ private fun SettingsHome(
         }
         item(key = "status") {
             Box { StatusCard(status) }
-        }
-        if (AyxUiPrefs.xgramQuickSwitches.value && !AyxUiPrefs.deviceLockedToDefault.value) {
-            item(key = "xgram_quick") {
-                val rOn by AyxUiPrefs.roundUiEnabled
-                val mOn by MotionBlurSettings.enabled
-                val gOn by AyxNaviSettings.liquidGlass
-                Row(
-                    Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    listOf(
-                        Triple(Icons.Filled.Layers, Lang.t("Round UI"), rOn to { AyxUiPrefs.setRoundUiEnabled(!rOn) }),
-                        Triple(Icons.Filled.BlurOn, Lang.t("Motion Blur"), mOn to { MotionBlurSettings.setEnabled(!mOn) }),
-                        Triple(Icons.Filled.AutoAwesome, Lang.t("Glass"), gOn to { if (AyxNaviSettings.glassSupported()) AyxNaviSettings.setLiquidGlass(!gOn) }),
-                    ).forEach { (ico, lbl, pair) ->
-                        val (active, onTap) = pair
-                        Surface(
-                            shape = RoundedCornerShape(22.dp),
-                            color = if (active) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                            modifier = Modifier.weight(1f).clip(RoundedCornerShape(22.dp)).clickable { onTap() },
-                        ) {
-                            Column(
-                                Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                AyxIcon(ico, lbl, tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
-                                Text(lbl, style = MaterialTheme.typography.labelSmall, fontWeight = if (active) FontWeight.Bold else FontWeight.Medium, maxLines = 1, color = if (active) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
-            }
         }
         item(key = "rows") {
             Spacer(Modifier.height(2.dp))
@@ -21307,7 +21321,16 @@ private fun StatusUserPage(
     }
     DisposableEffect(exoPlayer) {
         val pl = exoPlayer
-        onDispose { runCatching { pl?.stop() }; runCatching { pl?.release() } }
+        onDispose {
+            // Pause & mute synchronously so Back starts immediately; release MediaCodec
+            // after the exit animation completes (eliminates Status video Back lag).
+            if (pl != null) {
+                runCatching { pl.volume = 0f; pl.playWhenReady = false; pl.pause() }
+                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                    runCatching { pl.stop(); pl.release() }
+                }, 280L)
+            }
+        }
     }
 
     val myMine = items.first().mine
@@ -23441,7 +23464,12 @@ private fun AudioTrimmer(
             player.setOnErrorListener { _, _, _ -> true }
             player.prepareAsync()
         }
-        onDispose { runCatching { player.release() } }
+        onDispose {
+            runCatching { player.setVolume(0f, 0f); if (player.isPlaying) player.pause() }
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                runCatching { player.stop(); player.release() }
+            }, 260L)
+        }
     }
     LaunchedEffect(lyricsAttempt, lyricsFetchDurSec) {
         if (lyrics.isEmpty()) lyricsLoaded = false

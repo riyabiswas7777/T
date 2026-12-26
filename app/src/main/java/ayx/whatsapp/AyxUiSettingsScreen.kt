@@ -70,7 +70,6 @@ fun AyxUiSettingsScreen() {
     val navStyle by AyxUiPrefs.navStyle
     val xgramTheme by AyxUiPrefs.xgramTheme
     val navScroll by AyxUiPrefs.xgramNavScroll
-    val quickSwitches by AyxUiPrefs.xgramQuickSwitches
     val showNavBar by AyxUiPrefs.showNavBar
     val roundBarAction by AyxUiPrefs.roundBarAction
     val applyHome by AyxUiPrefs.applyHome
@@ -231,7 +230,7 @@ fun AyxUiSettingsScreen() {
                                 Modifier.size(24.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                AyxIcon(Icons.Filled.Add, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                AyxIcon(Icons.Filled.Add, null, tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(14.dp))
                             }
                         }
                     }
@@ -276,8 +275,8 @@ fun AyxUiSettingsScreen() {
         UiToggleRow(
             icon = Icons.Filled.RoundedCorner,
             tint = Color(0xFF4DD0C4),
-            title = Lang.t("XGram Round Frame UI"),
-            desc = Lang.t("Solid top frame + rounded content sheet (Image 1 & 2 style, replaces glass nav)"),
+            title = Lang.t("Round Frame UI"),
+            desc = Lang.t("Solid top frame with a rounded content sheet below (replaces glass nav)"),
             checked = roundOn && !locked,
             onChange = { if (!locked) AyxUiPrefs.setRoundUiEnabled(it) },
         )
@@ -287,7 +286,7 @@ fun AyxUiSettingsScreen() {
                 Text(Lang.t("Sheet top roundness"), style = MaterialTheme.typography.bodyLarge)
                 Text("${cornerDp}dp", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
             }
-            Slider(value = cornerDp.toFloat(), onValueChange = { AyxUiPrefs.setCornerDp(it.roundToInt()) }, valueRange = 0f..36f, steps = 35, enabled = !locked)
+            Slider(value = cornerDp.toFloat(), onValueChange = { AyxUiPrefs.setCornerDp(it.roundToInt()) }, valueRange = 0f..36f, enabled = !locked)
         }
         UiDivider()
         Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -295,7 +294,7 @@ fun AyxUiSettingsScreen() {
                 Text(Lang.t("Chat bubble roundness"), style = MaterialTheme.typography.bodyLarge)
                 Text("${bubbleCornerDp}dp", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
             }
-            Slider(value = bubbleCornerDp.toFloat(), onValueChange = { AyxUiPrefs.setBubbleCornerDp(it.roundToInt()) }, valueRange = 8f..28f, steps = 19)
+            Slider(value = bubbleCornerDp.toFloat(), onValueChange = { AyxUiPrefs.setBubbleCornerDp(it.roundToInt()) }, valueRange = 8f..28f)
         }
     }
 
@@ -335,8 +334,6 @@ fun AyxUiSettingsScreen() {
         UiToggleRow(icon = Icons.Filled.ViewAgenda, tint = Color(0xFF82AAFF), title = Lang.t("Show navigation bar"), desc = Lang.t("Hide or show the bottom navigation bar"), checked = showNavBar, onChange = { AyxUiPrefs.setShowNavBar(it) })
         UiDivider()
         UiToggleRow(icon = Icons.Filled.SmartButton, tint = Color(0xFF25D366), title = Lang.t("Button inside round bar"), desc = Lang.t("Place New Contact / Status action inside the rounded bar"), checked = roundBarAction, onChange = { AyxUiPrefs.setRoundBarAction(it) })
-        UiDivider()
-        UiToggleRow(icon = Icons.Filled.Tune, tint = Color(0xFFA855F7), title = Lang.t("Settings Quick Switches"), desc = Lang.t("XGram-style quick toggles at the top of Settings"), checked = quickSwitches, onChange = { AyxUiPrefs.setXgramQuickSwitches(it) })
         UiDivider()
         UiToggleRow(icon = Icons.Filled.Subtitles, tint = Color(0xFFFFB26B), title = Lang.t("Header status / subtitle"), desc = Lang.t("Show online / last seen / member line in header"), checked = showSubtitle, onChange = { AyxUiPrefs.setShowHeaderSubtitle(it) })
         UiDivider()
