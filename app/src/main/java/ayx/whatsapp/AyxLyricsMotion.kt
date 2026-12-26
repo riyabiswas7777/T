@@ -312,7 +312,7 @@ internal fun RenderKineticLyricLine(
             val wordText = when {
                 style == LyricsStyleStore.AM_TYPEMATRIX_DECODE -> decodeScrambleWord(rawWord, wp, i)
                 style == LyricsStyleStore.AM_TERMINAL_CURSOR && i == words.lastIndex ->
-                    rawWord + if (((lineElapsedMs / 240L) % 2L) == 0L) " ▌" else " "
+                    rawWord + if (((lineElapsedMs.toLong() / 240L) % 2L) == 0L) " ▌" else " "
                 else -> rawWord
             }
 

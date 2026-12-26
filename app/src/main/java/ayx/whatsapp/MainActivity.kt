@@ -7448,8 +7448,8 @@ private fun ChatDetail(
             val holdMicModifier = Modifier
                 .size(46.dp)
                 .pointerInput(canSend, voiceStagedDraft) {
-                    androidx.compose.foundation.gestures.awaitEachGesture {
-                        androidx.compose.foundation.gestures.awaitFirstDown(requireUnconsumed = false)
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false)
                         if (!canSend) {
                             while (true) {
                                 if (awaitPointerEvent().changes.all { !it.pressed }) break
