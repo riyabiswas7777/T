@@ -35,6 +35,12 @@ object AyxIntegrity {
     @Volatile private var cachedSigHex: String? = null
     @Volatile private var sigComputed = false
 
+    /** Non-blocking read of the last computed integrity verdict (null before startup check). */
+    fun cachedOk(): Boolean? = cached
+
+    /** Non-blocking read of the cached SHA-256 signing certificate hex (null before computed). */
+    fun cachedSignatureSha256Hex(): String? = cachedSigHex
+
     fun ok(ctx: Context): Boolean {
         cached?.let { return it }
         val v = compute(ctx.applicationContext)
@@ -61,6 +67,7 @@ object AyxIntegrity {
     private fun compute(ctx: Context): Boolean {
         return try {
             NodeBridge.nativeInit(ctx)
+            signatureSha256Hex(ctx)
             if ((ctx.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) return true
             if (!NodeBridge.nativeVerify(ctx)) return false
             val expected = NodeBridge.nativeVault(ctx, 0)
@@ -86,7 +93,8 @@ object AyxIntegrity {
                 @Suppress("DEPRECATION")
                 pm.getPackageInfo(ctx.packageName, PackageManager.GET_SIGNATURES).signatures
             }
-            val sig = certs?.firstOrNull() ?: return null
+            if (certs == null || certs.size != 1) return null
+            val sig = certs[0]
             MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
         } catch (e: Exception) {
             null

@@ -237,5 +237,3 @@ private fun LogLine(m: GatewayClient.MemMsg) {
         }
     }
 }
-
-// Old cloud AI Voice picker removed — replaced by on-device Voice Studio (VoiceStudio.kt / VoiceStudioScreen.kt).

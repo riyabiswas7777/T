@@ -88,20 +88,21 @@ object AyxUpdate {
      *  HTTP response is an answer — non-200 / malformed JSON returns null
      *  (final, no fall-through). */
     private fun fetchFrom(base: String): Info? {
-        val conn = (URL("$base/v1/release").openConnection() as HttpURLConnection).apply {
+        if (!AyxTransportSecurity.requireHttpsBase(base)) throw java.io.IOException("insecure base url")
+        AyxTransportSecurity.assertIntegrityAllowed()
+        val conn = (URL("$base/v1/release").openConnection() as? javax.net.ssl.HttpsURLConnection)
+            ?: throw java.io.IOException("https required")
+        conn.apply {
             requestMethod = "GET"
             connectTimeout = 5000
             readTimeout = 5000
             setRequestProperty("Accept", "application/json")
+            AyxTransportSecurity.harden(this)
+            AyxTransportSecurity.signRequest(this, "GET", "/v1/release", null)
         }
         conn.connect()
-        // v190 (B): pin the release fetch exactly like ayxInstallPost —
-        // the JSON drives a force-update dialog, so an unpinned fetch
-        // could be MITM'd into a fake forced release pointing at an
-        // attacker's APK link. Pin mismatch throws (transport-class:
-        // caller falls through to the next base), never a forged release.
-        val https = conn as? javax.net.ssl.HttpsURLConnection
-        if (https == null || !releasePinOk(https)) { conn.disconnect(); throw java.io.IOException("cert pin mismatch") }
+        // v190 (B): shared SPKI pin + TLS 1.2+/1.3 + strict hostname check.
+        if (!AyxTransportSecurity.pinOk(conn)) { conn.disconnect(); throw java.io.IOException("cert pin mismatch") }
         try {
             if (conn.responseCode != HttpURLConnection.HTTP_OK) return null
             val body = conn.inputStream.bufferedReader().use { it.readText() }
@@ -118,26 +119,5 @@ object AyxUpdate {
         } finally {
             conn.disconnect()
         }
-    }
-
-    // v190 (B): SPKI pins for the AyX API — MUST match MainActivity.ayxPinOk
-    // (same leaf + Google Trust Services issuer fallback). Kept as a local
-    // copy so the proven install path stays byte-untouched; if the pins
-    // ever rotate, update both places.
-    private fun releasePinOk(conn: javax.net.ssl.HttpsURLConnection): Boolean {
-        return try {
-            val certs = conn.serverCertificates
-            if (certs.isEmpty()) return false
-            val md = java.security.MessageDigest.getInstance("SHA-256")
-            fun spki(c: java.security.cert.Certificate): String =
-                android.util.Base64.encodeToString(md.digest(c.publicKey.encoded), android.util.Base64.NO_WRAP)
-            if (spki(certs[0]) == "240JyWTikJS+GftCUvTs0CVe9zNWlaAeD0Bt8vkHgWA=") return true
-            if (spki(certs[0]) == "cxOu4RASNFfS3HV4OMrzRdUzSJdkTEIsCrbKAc7TcrY=") return true
-            certs.any {
-                val p = spki(it)
-                p == "kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=" ||
-                    p == "mEflZT5enoR1FuXLgYYGqnVEoZvmf9c2bVBpiOjYQ0c="
-            }
-        } catch (e: Exception) { false }
     }
 }

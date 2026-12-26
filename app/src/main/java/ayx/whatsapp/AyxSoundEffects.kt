@@ -7,9 +7,13 @@ import android.media.SoundPool
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Low-latency in-app chat sound effects loaded from res/raw:
- *  - ayx_msg_send.wav on outgoing chat message/reply/voice/sticker send
+ * Full-power low-latency in-app chat sound effects loaded from res/raw:
+ *  - ayx_msg_send.wav on outgoing message/reply/voice/sticker send
  *  - ayx_msg_received.wav on incoming message while chat is open & active
+ *
+ * Uses USAGE_MEDIA at 1.0f gain (still muted when phone ringer is silent/vibrate)
+ * so sounds remain crisp, loud, and consistent instead of attenuated by the
+ * quiet system UI sonification slider.
  */
 object AyxSoundEffects {
     @Volatile private var pool: SoundPool? = null
@@ -26,11 +30,11 @@ object AyxSoundEffects {
         if (pool != null) return
         val appCtx = ctx.applicationContext
         val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
             .build()
         val sp = SoundPool.Builder()
-            .setMaxStreams(3)
+            .setMaxStreams(4)
             .setAudioAttributes(attrs)
             .build()
         sp.setOnLoadCompleteListener { loadedPool, sampleId, status ->
@@ -39,13 +43,13 @@ object AyxSoundEffects {
                 sendReady = true
                 if (pendingSend) {
                     pendingSend = false
-                    runCatching { loadedPool.play(sampleId, 0.9f, 0.9f, 1, 0, 1f) }
+                    runCatching { loadedPool.play(sampleId, 1.0f, 1.0f, 2, 0, 1f) }
                 }
             } else if (sampleId == recvSoundId) {
                 recvReady = true
                 if (pendingRecv) {
                     pendingRecv = false
-                    runCatching { loadedPool.play(sampleId, 0.85f, 0.85f, 1, 0, 1f) }
+                    runCatching { loadedPool.play(sampleId, 1.0f, 1.0f, 2, 0, 1f) }
                 }
             }
         }
@@ -65,7 +69,7 @@ object AyxSoundEffects {
         val sp = pool ?: return
         val sid = sendSoundId
         if (sid != 0 && sendReady) {
-            runCatching { sp.play(sid, 0.9f, 0.9f, 1, 0, 1f) }
+            runCatching { sp.play(sid, 1.0f, 1.0f, 2, 0, 1f) }
         } else if (sid != 0) {
             pendingSend = true
         }
@@ -81,7 +85,7 @@ object AyxSoundEffects {
         val sp = pool ?: return
         val rid = recvSoundId
         if (rid != 0 && recvReady) {
-            runCatching { sp.play(rid, 0.85f, 0.85f, 1, 0, 1f) }
+            runCatching { sp.play(rid, 1.0f, 1.0f, 2, 0, 1f) }
         } else if (rid != 0) {
             pendingRecv = true
         }

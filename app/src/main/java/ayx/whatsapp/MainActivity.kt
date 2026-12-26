@@ -2262,13 +2262,6 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     val optimistic = remember { mutableStateListOf<OptMsg>() }
     // S4: media uploads in progress — shown with progress in the chat.
     val uploading = remember { mutableStateListOf<UploadingMedia>() }
-    val vvLocal = remember { mutableStateListOf<GatewayClient.Msg>() }
-    LaunchedEffect(Unit) {
-        // Disk read + JSON parse — never in the first composition
-        // (it ran on the main thread during the splash exit window).
-        val loaded = withContext(Dispatchers.IO) { runCatching { VvLocal.load(ctx) }.getOrDefault(emptyList()) }
-        if (loaded.isNotEmpty()) vvLocal.addAll(loaded)
-    }
     val dpCache = remember(ChatPhotos.generation) { mutableStateMapOf<String, ImageBitmap?>() }
     val previewCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
 
@@ -4010,7 +4003,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 } else {
                     var pinJumpTarget by remember(slotChat) { mutableStateOf<Pair<String, Int>?>(null) }
                     val slotMessages by remember(slotChat) {
-                        derivedStateOf { messages.filter { it.chat == slotChat } + vvLocal.filter { it.chat == slotChat } }
+                        derivedStateOf { messages.filter { it.chat == slotChat } }
                     }
                     val slotChatTitle by remember(slotChat) {
                         derivedStateOf {
@@ -4110,37 +4103,6 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                             uploading.remove(up)
                                         }
                                     } catch (e: Exception) { notify(Lang.t("send failed: ") + e.message) }
-                                }
-                            } else if (VoiceStudio.isVvCommand(text)) {
-                                val speakText = VoiceStudio.extractText(text)
-                                val ts = System.currentTimeMillis()
-                                val rawCmd = text.trim()
-                                scope.launch {
-                                    VoiceStudio.init(ctx)
-                                    val voice = VoiceStudio.selectedVoice()
-                                    try {
-                                        notify(Lang.t("Generating voice note…"))
-                                        val wav = VoiceStudio.synthesizeToWav(ctx, speakText, voice.id).getOrThrow()
-                                        vvLocal.add(GatewayClient.Msg(slotChat, "", true, rawCmd, ts))
-                                        VvLocal.add(ctx, slotChat, rawCmd, ts)
-                                        withContext(Dispatchers.IO) { ensureActiveGateway(ctx.applicationContext) }
-                                        val estSec = ((wav.length() - 44L).coerceAtLeast(48000L) / 48000L).toInt().coerceIn(1, 90)
-                                        val stream = withContext(Dispatchers.IO) { java.io.FileInputStream(wav) }
-                                        GatewayClient.sendMediaStream(
-                                            jid = slotChat,
-                                            input = stream,
-                                            type = "ptt",
-                                            filename = "voice_${System.currentTimeMillis()}.wav",
-                                            caption = "",
-                                            ptt = true,
-                                            seconds = estSec,
-                                        )
-                                        runCatching { wav.delete() }
-                                        runCatching { messages = GatewayClient.getMessages() }
-                                        notify(Lang.t("Voice note sent"))
-                                    } catch (e: Exception) {
-                                        notify(Lang.t("Voice Studio: ") + (e.message ?: "failed"))
-                                    }
                                 }
                             } else {
                                 val ts = System.currentTimeMillis()
@@ -10488,7 +10450,7 @@ private fun AlbumBubble(
 // sub-page title shown in the top app bar (single source of the back arrow)
 private fun settingsTitle(page: String): String = when (page) {
     "protection" -> "Application protection"; "general" -> "General"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
-    "apiconfig" -> "API configuration"; "imageai" -> "Image AI"; "aimemory" -> "AI Memory"; "voice" -> "Voice Studio"; "font" -> "App font"; "emoji" -> "Emoji"
+    "apiconfig" -> "API configuration"; "imageai" -> "Image AI"; "aimemory" -> "AI Memory"; "font" -> "App font"; "emoji" -> "Emoji"
     "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "ui" -> "UI"; "language" -> "Language"; "styleblur" -> "Style Blur"; "bluranim" -> "Blur & Animation"; "animstyle" -> "Animation Style"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
 }
 // parent page for nested back (Wallpaper & Glass Bubbles under Chat Settings; Image AI / AI Memory under AI Assistant; Font / Emoji / Text Animation / Message Motion / Icon Style / Blur & Animation under Appearance; UI directly under Settings Home)
@@ -10518,7 +10480,6 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
             "ai" -> SettingsSubPage(topInset) { AiSettings(settings, onToggle, messages, dpCache, onOpenApi = { onPage("apiconfig") }, onOpenImageAi = { onPage("imageai") }, onOpenMemory = { onPage("aimemory") }) }
             "imageai" -> SettingsSubPage(topInset) { ImageAiSettings(settings, onToggle, ctx) }
             "aimemory" -> AiMemoryScreen(topInset)   // has its OWN scroll — must NOT be wrapped in SettingsSubPage
-            "voice" -> VoiceStudioScreen(ctx, topInset)
             "chat" -> SettingsSubPage(topInset) { ChatSettings(onOpenWallpaper = { onPage("wallpaper") }, onOpenGlassBubbles = { onPage("glassbubbles") }, onOpenAppearance = { onPage("appearance") }) }
             "wallpaper" -> SettingsSubPage(topInset) { WallpaperSettings(ctx, wallpaperVersion, onPickWallpaper, onRemoveWallpaper) }
             "glassbubbles" -> SettingsSubPage(topInset) { GlassBubblesSettingsPage() }
@@ -10590,7 +10551,6 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
         SettingsSearchEntry("apiconfig", "AI API", "API keys and providers", "api key provider gemini groq openrouter", Icons.Filled.AutoAwesome, CAT_AI),
         SettingsSearchEntry("imageai", "Image AI", "AI image editing", "image edit ai photo", Icons.Filled.AutoAwesome, CAT_AI),
         SettingsSearchEntry("aimemory", "AI Memory", "What the AI remembers", "memory remember ai", Icons.Filled.AutoAwesome, CAT_AI),
-        SettingsSearchEntry("voice", "Voice Studio", "On-device Male & Female human voice models", "voice studio tts offline model male female priyamvada rohan sherpa piper", Icons.Filled.GraphicEq, Color(0xFF4DD0C4)),
         SettingsSearchEntry("chat", "Chat", "Wallpaper, bubble style and header", "wallpaper bubble header type box", Icons.Filled.Chat, CAT_WALLPAPER),
         SettingsSearchEntry("wallpaper", "Wallpaper", "Chat background", "wallpaper background photo", Icons.Filled.Wallpaper, CAT_WALLPAPER),
         SettingsSearchEntry("glassbubbles", "Glass Bubbles", "Bubble glass style", "glass bubble style", Icons.Filled.Chat, CAT_WALLPAPER),
@@ -10677,7 +10637,6 @@ private fun SettingsHome(
             add(XgramSettingsItem("general", Icons.Filled.Tune, XgramBadgeShape.CLOVER_4, 0, "General", "Online, privacy and messages"))
             add(XgramSettingsItem("ui", Icons.Filled.RoundedCorner, XgramBadgeShape.COOKIE_6, 1, "UI", "Round frame, theme palette, header & nav bar"))
             add(XgramSettingsItem("ai", Icons.Filled.AutoAwesome, XgramBadgeShape.COOKIE_12, 2, "AI Assistant", "AI replies, groups and language"))
-            add(XgramSettingsItem("voice", Icons.Filled.GraphicEq, XgramBadgeShape.FLOWER, 1, "Voice Studio", "Global on-device Male & Female voices"))
             add(XgramSettingsItem("chat", Icons.Filled.Chat, XgramBadgeShape.PENTAGON, 0, "Chat", "Wallpaper, bubble style and header"))
             add(XgramSettingsItem("appearance", Icons.Filled.Palette, XgramBadgeShape.COOKIE_9, 2, "Appearance", "Theme, palette and font"))
             add(XgramSettingsItem("language", Icons.Filled.Language, XgramBadgeShape.SUNNY, 1, "Language", langName))
@@ -10703,29 +10662,7 @@ private fun SettingsHome(
         ),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        // XGram search pill at top (no profile photo, clean centered "Settings" lives in the header bar).
-        item(key = "xgram_search_pill") {
-            val sSrc = remember { MutableInteractionSource() }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 12.dp)
-                    .clip(CircleShape)
-                    .background(rowBg)
-                    .ayxPress(sSrc, 0.985f)
-                    .clickable(interactionSource = sSrc, indication = androidx.compose.foundation.LocalIndication.current, onClick = onOpenSearch)
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                AyxIcon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(21.dp))
-                Text(
-                    Lang.t("Search settings"),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+        // Header search icon handles search — no duplicate search pill above General.
         // XGram Material 3 Expressive segmented settings rows (2dp gap, 24dp outer corners, scalloped icon badges).
         itemsIndexed(items, key = { _, it -> "xrow_${it.page}" }) { idx, item ->
             val rSrc = remember { MutableInteractionSource() }
@@ -11172,16 +11109,27 @@ private fun SettingsSubPage(topInset: Dp = 0.dp, content: @Composable ColumnScop
 
 @Composable
 internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
-    // v271 Orion-style section: 28dp container, solid surfaceContainer,
-    // title in titleSmall semibold (not uppercase) in the accent tone.
-    // One edit here upgrades every settings page at once.
+    // Unified XGram M3E section card across all Settings sub-pages.
     val compact = LookFeelStore.compactMode.value
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val cardBg = if (dark) Color(0xFF141518) else MaterialTheme.colorScheme.surfaceContainer
     Column(
-        verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 6.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 6.dp),
     ) {
-        Text(Lang.t(title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp))
-        StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+        Text(
+            Lang.t(title),
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.padding(start = 12.dp, top = 10.dp, bottom = 2.dp),
+        )
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = cardBg,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
             Column(Modifier.padding(vertical = if (compact) 2.dp else 4.dp, horizontal = 12.dp), content = content)
         }
     }
@@ -15924,9 +15872,11 @@ private fun UiNavRow(
 
 @Composable
 internal fun UiDivider() {
-    // v271 Orion: no hairlines between settings rows — rows are
-    // separated by a 2dp gap of the section container behind them.
-    Spacer(Modifier.height(2.dp))
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    HorizontalDivider(
+        color = if (dark) Color.Black.copy(alpha = 0.72f) else MaterialTheme.colorScheme.background,
+        thickness = 1.5.dp,
+    )
 }
 
 private fun normalizeWebUrl(raw: String): String {
@@ -16462,27 +16412,9 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
 // ---- AyX backend helpers (top-level: used by both MainActivity members
 // ---- and top-level composables like WebsitePairScreen) ----
 
-// SPKI SHA-256 certificate pins for the AyX API (leaf, and the Google Trust
-// Services issuer as chain fallback) — bank-grade pinning: the payload/token
-// is only written after the presented chain matches one of the pins.
-private fun ayxPinOk(conn: javax.net.ssl.HttpsURLConnection): Boolean {
-    return try {
-        val certs = conn.serverCertificates
-        if (certs.isEmpty()) return false
-        val md = java.security.MessageDigest.getInstance("SHA-256")
-        fun spki(c: java.security.cert.Certificate): String =
-            android.util.Base64.encodeToString(md.digest(c.publicKey.encoded), android.util.Base64.NO_WRAP)
-        val leaf = spki(certs[0])
-        if (leaf == "240JyWTikJS+GftCUvTs0CVe9zNWlaAeD0Bt8vkHgWA=" ||
-            leaf == "cxOu4RASNFfS3HV4OMrzRdUzSJdkTEIsCrbKAc7TcrY="
-        ) return true
-        certs.any {
-            val p = spki(it)
-            p == "kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=" ||
-                p == "mEflZT5enoR1FuXLgYYGqnVEoZvmf9c2bVBpiOjYQ0c="
-        }
-    } catch (e: Exception) { false }
-}
+// Delegated to AyxTransportSecurity (shared SPKI pins + TLS 1.2+/1.3 + HMAC proof).
+private fun ayxPinOk(conn: javax.net.ssl.HttpsURLConnection): Boolean =
+    AyxTransportSecurity.pinOk(conn)
 
 // v293 (live-data sync): the AyX Group backend lives on Render
 // (https://imayx.in, always-on) AND behind the phone's Cloudflare
@@ -16530,17 +16462,23 @@ internal fun ayxInstallPut(path: String, token: String?, body: String): Triple<I
 }
 
 private fun ayxInstallPutOn(base: String, path: String, token: String?, body: String): Triple<Int, String?, String?> {
+    if (!AyxTransportSecurity.requireHttpsBase(base)) throw java.io.IOException("insecure base url")
+    AyxTransportSecurity.assertIntegrityAllowed()
+    val bodyBytes = body.toByteArray(Charsets.UTF_8)
     val conn = (java.net.URL("$base$path").openConnection()
-        as javax.net.ssl.HttpsURLConnection).apply {
+        as? javax.net.ssl.HttpsURLConnection ?: throw java.io.IOException("https required")).apply {
         requestMethod = "PUT"; doOutput = true
+        setFixedLengthStreamingMode(bodyBytes.size)
         connectTimeout = 8000; readTimeout = 10000
+        AyxTransportSecurity.harden(this)
         token?.let { setRequestProperty("Authorization", "Bearer $it") }
         setRequestProperty("Content-Type", "application/json")
+        AyxTransportSecurity.signRequest(this, "PUT", path, token, bodyBytes = bodyBytes)
     }
     try {
         conn.connect()
         if (!ayxPinOk(conn)) throw java.io.IOException("cert pin mismatch")
-        java.io.OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
+        conn.outputStream.use { it.write(bodyBytes) }
         val code = conn.responseCode
         return if (code == 200 || code == 201) {
             Triple(code, null, conn.inputStream.bufferedReader().use { it.readText() })
@@ -16559,17 +16497,23 @@ private fun ayxInstallPutOn(base: String, path: String, token: String?, body: St
 }
 
 private fun ayxInstallPostOn(base: String, path: String, token: String?, body: String): Triple<Int, String?, String?> {
+    if (!AyxTransportSecurity.requireHttpsBase(base)) throw java.io.IOException("insecure base url")
+    AyxTransportSecurity.assertIntegrityAllowed()
+    val bodyBytes = body.toByteArray(Charsets.UTF_8)
     val conn = (java.net.URL("$base$path").openConnection()
-        as javax.net.ssl.HttpsURLConnection).apply {
+        as? javax.net.ssl.HttpsURLConnection ?: throw java.io.IOException("https required")).apply {
         requestMethod = "POST"; doOutput = true
+        setFixedLengthStreamingMode(bodyBytes.size)
         connectTimeout = 8000; readTimeout = 10000
+        AyxTransportSecurity.harden(this)
         token?.let { setRequestProperty("Authorization", "Bearer $it") }
         setRequestProperty("Content-Type", "application/json")
+        AyxTransportSecurity.signRequest(this, "POST", path, token, bodyBytes = bodyBytes)
     }
     try {
         conn.connect()
         if (!ayxPinOk(conn)) throw java.io.IOException("cert pin mismatch")
-        java.io.OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(body) }
+        conn.outputStream.use { it.write(bodyBytes) }
         val code = conn.responseCode
         return if (code == 200 || code == 201) {
             Triple(code, null, conn.inputStream.bufferedReader().use { it.readText() })
@@ -16633,14 +16577,19 @@ private fun ayxInstallPostMultipartOn(
     val suffixBytes = "\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8)
     val totalBytes = prefixBytes.size.toLong() + file.length() + suffixBytes.size.toLong()
 
+    if (!AyxTransportSecurity.requireHttpsBase(base)) throw java.io.IOException("insecure base url")
+    AyxTransportSecurity.assertIntegrityAllowed()
+    val fileSha = AyxTransportSecurity.sha256Hex(file)
     val conn = (java.net.URL("$base$path").openConnection()
-        as javax.net.ssl.HttpsURLConnection).apply {
-        requestMethod = "POST"; doOutput = true; useCaches = false
+        as? javax.net.ssl.HttpsURLConnection ?: throw java.io.IOException("https required")).apply {
+        requestMethod = "POST"; doOutput = true
         setFixedLengthStreamingMode(totalBytes)
         connectTimeout = 12000; readTimeout = 60000
+        AyxTransportSecurity.harden(this)
         token?.let { setRequestProperty("Authorization", "Bearer $it") }
         setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
         setRequestProperty("Content-Length", totalBytes.toString())
+        AyxTransportSecurity.signRequest(this, "POST", path, token, precomputedBodySha256 = fileSha)
     }
     try {
         conn.connect()
@@ -16700,11 +16649,15 @@ internal fun ayxInstallGet(path: String, token: String?): Triple<Int, String?, S
 }
 
 private fun ayxInstallGetOn(base: String, path: String, token: String?): Triple<Int, String?, String?> {
+    if (!AyxTransportSecurity.requireHttpsBase(base)) throw java.io.IOException("insecure base url")
+    AyxTransportSecurity.assertIntegrityAllowed()
     val conn = (java.net.URL("$base$path").openConnection()
-        as javax.net.ssl.HttpsURLConnection).apply {
+        as? javax.net.ssl.HttpsURLConnection ?: throw java.io.IOException("https required")).apply {
         requestMethod = "GET"
         connectTimeout = 8000; readTimeout = 10000
+        AyxTransportSecurity.harden(this)
         token?.let { setRequestProperty("Authorization", "Bearer $it") }
+        AyxTransportSecurity.signRequest(this, "GET", path, token)
     }
     try {
         conn.connect()
@@ -16738,16 +16691,21 @@ internal fun ayxInstallDownload(path: String, token: String?, dest: java.io.File
 }
 
 private fun ayxInstallDownloadOn(base: String, path: String, token: String?, dest: java.io.File, maxBytes: Long): Boolean {
+    if (!AyxTransportSecurity.requireHttpsBase(base)) throw java.io.IOException("insecure base url")
+    AyxTransportSecurity.assertIntegrityAllowed()
     val conn = (java.net.URL("$base$path").openConnection()
-        as javax.net.ssl.HttpsURLConnection).apply {
+        as? javax.net.ssl.HttpsURLConnection ?: throw java.io.IOException("https required")).apply {
         requestMethod = "GET"
         connectTimeout = 10000; readTimeout = 20000
+        AyxTransportSecurity.harden(this)
         token?.let { setRequestProperty("Authorization", "Bearer $it") }
+        AyxTransportSecurity.signRequest(this, "GET", path, token)
     }
     try {
         conn.connect()
         if (!ayxPinOk(conn)) throw java.io.IOException("cert pin mismatch")
         if (conn.responseCode !in 200..299) return false
+        if (conn.contentLengthLong > maxBytes) return false
         dest.parentFile?.mkdirs()
         val tmp = java.io.File(dest.parentFile, dest.name + ".tmp")
         var total = 0L
@@ -19033,7 +18991,7 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
             onDismiss = { lyricsStyleOpen = false },
         )
     }
-    if (musicOpen) MusicSearchSheet(initialQuery = songQuery, autoFocus = true, onQueryChange = { songQuery = it }, onSelect = { songToTrim = it; musicOpen = false }, onClose = { musicOpen = false })
+    if (musicOpen) MusicSearchSheet(initialQuery = songQuery, autoFocus = false, onQueryChange = { songQuery = it }, onSelect = { songToTrim = it; musicOpen = false }, onClose = { musicOpen = false })
     // v280: in-app media picker sheet (same as the FAB entry). The old
     // GetContent callbacks' anti-leak reset runs here on every pick.
     if (pickerOpen) AyxStatusPickerSheet(
@@ -22523,6 +22481,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     var ytPlaylists by remember { mutableStateOf<List<YouTubeMusicClient.YtmPlaylist>>(emptyList()) }
     var selectedYtPlaylist by remember { mutableStateOf<YouTubeMusicClient.YtmPlaylist?>(null) }
     var ytPlaylistTracks by remember { mutableStateOf<List<GatewayClient.Song>>(emptyList()) }
+    val ytPlaylistTracksCache = remember { mutableStateMapOf<String, List<GatewayClient.Song>>() }
     var ytLibLoading by remember { mutableStateOf(false) }
     var ytLibError by remember { mutableStateOf("") }
     var popularOrder by remember { mutableStateOf(PopularSongs.LIST) }
@@ -22531,33 +22490,39 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
 
     suspend fun loadYtLibrary(force: Boolean = false) {
         if (!ytLoggedIn) return
-        ytLibLoading = true
+        val hasCached = when (ytFolder) {
+            "playlists" -> ytPlaylists.isNotEmpty()
+            "recent" -> ytHistorySongs.isNotEmpty()
+            "liked" -> ytLikedSongs.isNotEmpty()
+            else -> true
+        }
+        if (!hasCached || force) ytLibLoading = true
         ytLibError = ""
-        var likedErr = ""
-        var plErr = ""
-        var histErr = ""
         kotlinx.coroutines.coroutineScope {
             launch {
                 val likedRes = YouTubeMusicClient.getLikedSongs(ctx, forceRefresh = force)
                 ytLikedSongs = likedRes.first
-                if (likedRes.first.isEmpty()) likedErr = likedRes.second
+                if (ytFolder == "liked") {
+                    ytLibLoading = false
+                    if (likedRes.first.isEmpty()) ytLibError = likedRes.second
+                }
             }
             launch {
                 val plRes = YouTubeMusicClient.getUserPlaylists(ctx, forceRefresh = force)
                 ytPlaylists = plRes.first
-                if (plRes.first.isEmpty()) plErr = plRes.second
+                if (ytFolder == "playlists") {
+                    ytLibLoading = false
+                    if (plRes.first.isEmpty()) ytLibError = plRes.second
+                }
             }
             launch {
                 val histRes = YouTubeMusicClient.getListenHistorySongs(ctx, forceRefresh = force)
                 ytHistorySongs = histRes.first
-                if (histRes.first.isEmpty()) histErr = histRes.second
+                if (ytFolder == "recent") {
+                    ytLibLoading = false
+                    if (histRes.first.isEmpty()) ytLibError = histRes.second
+                }
             }
-        }
-        ytLibError = when (ytFolder) {
-            "playlists" -> plErr
-            "recent" -> histErr
-            "liked" -> likedErr
-            else -> ""
         }
         ytLibLoading = false
     }
@@ -22571,8 +22536,8 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                 ytDefaultLoading = false
             }
             if (ytLoggedIn) {
-                // Force fresh sync whenever picker opens or ytRefreshSeq ticks so newly liked/re-liked songs on YT Music show immediately.
-                loadYtLibrary(force = true)
+                // Load cache immediately (0ms folder display); force refresh only on explicit sync / pull-to-refresh / app return.
+                loadYtLibrary(force = ytRefreshSeq > 0)
             } else {
                 ytLikedSongs = emptyList()
                 ytHistorySongs = emptyList()
@@ -22610,9 +22575,17 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
             ytPlaylistTracks = emptyList()
             return@LaunchedEffect
         }
+        val mem = if (ytRefreshSeq == 0) ytPlaylistTracksCache[pl.id] else null
+        if (!mem.isNullOrEmpty()) {
+            ytPlaylistTracks = mem
+            ytLibLoading = false
+            ytLibError = ""
+            return@LaunchedEffect
+        }
         ytLibLoading = true
         ytLibError = ""
         val res = YouTubeMusicClient.getPlaylistTracks(ctx, pl.id, forceRefresh = ytRefreshSeq > 0)
+        if (res.first.isNotEmpty()) ytPlaylistTracksCache[pl.id] = res.first
         ytPlaylistTracks = res.first
         if (res.first.isEmpty()) ytLibError = res.second
         ytLibLoading = false
@@ -22737,12 +22710,28 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
         resolvingKey = key
         scope.launch {
             if (isYtm) {
-                val r = resolveYtmCached(sg)
+                // Instant streaming preview (~0.3s) while pre-caching full file in background for 0ms Select.
+                val pv = YouTubeMusicClient.resolvePreviewSource(ctx, sg)
                 if (resolvingKey == key) resolvingKey = null
                 if (myReq != previewReqId) return@launch
-                if (r != null) {
-                    resolvedSongs[key] = r
-                    playPreview(r.url, key)
+                if (pv != null) {
+                    if (pv.isLocal) resolvedSongs[key] = pv.song
+                    playPreview(pv.url, key, pv.headers) {
+                        scope.launch {
+                            val dl = resolveYtmCached(sg)
+                            if (dl != null) {
+                                resolvedSongs[key] = dl
+                                if (previewKey == key) playPreview(dl.url, key)
+                            }
+                        }
+                    }
+                    if (!pv.isLocal) {
+                        scope.launch(Dispatchers.IO) {
+                            runCatching { resolveYtmCached(sg) }.getOrNull()?.let { dl ->
+                                withContext(Dispatchers.Main) { resolvedSongs[key] = dl }
+                            }
+                        }
+                    }
                 } else {
                     AyxToast.show(
                         ctx,

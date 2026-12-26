@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cstdio>
+#include <cctype>
 #include <unistd.h>
 #include <pthread.h>
 #include <android/log.h>
@@ -97,6 +98,50 @@ static bool has_tracer() {
     return traced;
 }
 
+static bool str_contains_ci(const char* hay, const char* needle) {
+    if (!hay || !needle || !*needle) return false;
+    size_t nlen = std::strlen(needle);
+    for (const char* p = hay; *p; ++p) {
+        size_t i = 0;
+        while (i < nlen && p[i] &&
+               std::tolower(static_cast<unsigned char>(p[i])) == needle[i]) {
+            ++i;
+        }
+        if (i == nlen) return true;
+    }
+    return false;
+}
+
+// Detects active in-process hooking/instrumentation libraries mapped into this
+// app's address space (Frida / Xposed / LSPosed / Substrate). Does not flag
+// unrelated root tools not injected into this process.
+static bool has_hook_artifact() {
+    FILE* f = std::fopen("/proc/self/maps", "r");
+    if (!f) return false;
+    static const char* kMarkers[] = {
+        "frida-agent",
+        "frida-gadget",
+        "libfrida",
+        "xposedbridge",
+        "libxposed",
+        "lsposed",
+        "libsubstrate",
+    };
+    char line[1024];
+    bool found = false;
+    while (std::fgets(line, sizeof(line), f)) {
+        for (const char* marker : kMarkers) {
+            if (str_contains_ci(line, marker)) {
+                found = true;
+                break;
+            }
+        }
+        if (found) break;
+    }
+    std::fclose(f);
+    return found;
+}
+
 // Release-only native integrity check: debuggable builds (AndroidIDE local dev)
 // always pass; release builds verify no active ptrace debugger AND match the
 // obfuscated signing certificate SHA-256 directly via Android PackageManager.
@@ -130,8 +175,8 @@ static bool is_env_safe(JNIEnv* env, jobject ctx_in) {
         return true;
     }
 
-    // Release build: block active ptrace attach
-    if (has_tracer()) {
+    // Release build: block active ptrace attach and in-process hook frameworks.
+    if (has_tracer() || has_hook_artifact()) {
         env->DeleteLocalRef(ctx_cls);
         env->DeleteLocalRef(ctx);
         return false;
@@ -145,6 +190,36 @@ static bool is_env_safe(JNIEnv* env, jobject ctx_in) {
         clear_exc(env);
         if (pm) env->DeleteLocalRef(pm);
         if (pkg) env->DeleteLocalRef(pkg);
+        env->DeleteLocalRef(ctx_cls);
+        env->DeleteLocalRef(ctx);
+        return false;
+    }
+
+    // Verify exact package name (blocks package-rename clone/repackage mods).
+    jboolean pkg_ok = JNI_FALSE;
+    {
+        const char* pkg_utf = env->GetStringUTFChars(pkg, nullptr);
+        if (pkg_utf) {
+            static const unsigned char kPkg[12] = {
+                0xd6, 0x72, 0x37, 0xbd, 0x20, 0x7b, 0x3e, 0xef,
+                0x14, 0x8a, 0x1f, 0x93
+            };
+            std::string expected_pkg = decode_bytes(kPkg, sizeof(kPkg), 0xB7);
+            if (std::strlen(pkg_utf) == expected_pkg.size()) {
+                unsigned char diff = 0;
+                for (size_t i = 0; i < expected_pkg.size(); ++i) {
+                    diff |= static_cast<unsigned char>(pkg_utf[i])
+                          ^ static_cast<unsigned char>(expected_pkg[i]);
+                }
+                pkg_ok = (diff == 0) ? JNI_TRUE : JNI_FALSE;
+            }
+            wipe_mem(&expected_pkg[0], expected_pkg.size());
+            env->ReleaseStringUTFChars(pkg, pkg_utf);
+        }
+    }
+    if (!pkg_ok) {
+        env->DeleteLocalRef(pm);
+        env->DeleteLocalRef(pkg);
         env->DeleteLocalRef(ctx_cls);
         env->DeleteLocalRef(ctx);
         return false;
@@ -189,7 +264,8 @@ static bool is_env_safe(JNIEnv* env, jobject ctx_in) {
     }
     clear_exc(env);
 
-    if (sigs && env->GetArrayLength(sigs) > 0) {
+    // Require strictly one signer (blocks multi-signer APK injection).
+    if (sigs && env->GetArrayLength(sigs) == 1) {
         jobject sig0 = env->GetObjectArrayElement(sigs, 0);
         if (sig0) {
             jclass sig_cls = env->GetObjectClass(sig0);

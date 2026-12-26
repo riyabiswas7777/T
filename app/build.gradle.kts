@@ -137,9 +137,5 @@ dependencies {
     // (chat viewer, composer preview, status editor, status viewer).
     implementation("androidx.media3:media3-exoplayer:1.4.1")
     implementation("androidx.media3:media3-ui:1.4.1")
-    // On-device Voice Studio (k2-fsa/sherpa-onnx v2.0.4 static-linked ONNX Runtime)
-    // Downloaded into app/libs/sherpa-onnx.aar by CI (keeps git repo lightweight).
-    implementation(files("libs/sherpa-onnx.aar"))
-    implementation("org.apache.commons:commons-compress:1.26.2")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

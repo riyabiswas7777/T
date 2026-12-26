@@ -50,7 +50,7 @@ object YouTubeMusicClient {
     private const val MAX_CACHED_FILES = 12
     private const val MAX_CACHE_BYTES = 90L * 1024L * 1024L
     private const val TRENDING_TTL_MS = 10L * 60L * 1000L
-    private const val LIBRARY_TTL_MS = 15L * 1000L
+    private const val LIBRARY_TTL_MS = 5L * 60L * 1000L
     private const val VISITOR_TTL_MS = 25L * 60L * 1000L
     private const val CHUNK_SIZE_BYTES = 512 * 1024
 
@@ -563,25 +563,18 @@ object YouTubeMusicClient {
                 // newest-liked FIRST (even for older-release songs), whereas
                 // FEmusic_liked_videos is a library shelf that often returns only page 1
                 // or a sticky non-recent sort. Use VLLM primary + FEmusic_liked_videos supplement.
-                val vllmRes = runCatching { browsePagedSongs("VLLM", maxPages = 200) }
-                val shelfRes = runCatching { browsePagedSongs("FEmusic_liked_videos", maxPages = 200, preferRecentlyAdded = true) }
+                val vllmRes = runCatching { browsePagedSongs("VLLM", maxPages = 8) }
                 val vllmList = vllmRes.getOrDefault(emptyList())
-                val shelfList = shelfRes.getOrDefault(emptyList())
-                val finalList = when {
-                    vllmList.isNotEmpty() && shelfList.isNotEmpty() -> {
-                        val merged = LinkedHashMap<String, GatewayClient.Song>(vllmList.size + 16)
-                        vllmList.forEach { if (it.videoId.isNotBlank()) merged.putIfAbsent(it.videoId, it) }
-                        shelfList.forEach { if (it.videoId.isNotBlank()) merged.putIfAbsent(it.videoId, it) }
-                        merged.values.toList()
-                    }
-                    vllmList.isNotEmpty() -> vllmList
-                    else -> shelfList
-                }
+                val shelfRes = if (vllmList.isEmpty()) {
+                    runCatching { browsePagedSongs("FEmusic_liked_videos", maxPages = 8, preferRecentlyAdded = true) }
+                } else null
+                val shelfList = shelfRes?.getOrDefault(emptyList()).orEmpty()
+                val finalList = if (vllmList.isNotEmpty()) vllmList else shelfList
                 if (finalList.isNotEmpty()) {
                     cachedLikedSongs = finalList
                     likedFetchedAt = System.currentTimeMillis()
                     finalList to ""
-                } else if (vllmRes.isSuccess || shelfRes.isSuccess) {
+                } else if (vllmRes.isSuccess || shelfRes?.isSuccess == true) {
                     // Server ne khali list di = asal me koi liked nahi
                     // (ya sab remove ho gaye). Purana cache saaf karo,
                     // warna TTL ke andar remove kiya gaana wapas dikhta tha.
@@ -589,7 +582,7 @@ object YouTubeMusicClient {
                     likedFetchedAt = System.currentTimeMillis()
                     emptyList<GatewayClient.Song>() to ""
                 } else {
-                    val err = (vllmRes.exceptionOrNull() ?: shelfRes.exceptionOrNull())?.message
+                    val err = (vllmRes.exceptionOrNull() ?: shelfRes?.exceptionOrNull())?.message
                         ?: Lang.t("Could not load Liked songs")
                     Log.w(Lang.t("YTM"), Lang.f("liked failed: %s", err))
                     cachedLikedSongs to if (cachedLikedSongs.isEmpty()) err else ""
@@ -617,7 +610,7 @@ object YouTubeMusicClient {
                 var lastErr = ""
 
                 // 1) Recent listening history
-                runCatching { browsePagedSongs("FEmusic_history", maxPages = 50) }
+                runCatching { browsePagedSongs("FEmusic_history", maxPages = 5) }
                     .onSuccess { items -> items.forEach { if (it.videoId.isNotBlank()) collected.putIfAbsent(it.videoId, it) } }
                     .onFailure { lastErr = it.message ?: "history failed"; Log.w("YTM", "history failed: $lastErr") }
 
@@ -702,7 +695,7 @@ object YouTubeMusicClient {
         if (!forceRefresh) {
             playlistTracksCache[normId]?.takeIf { it.isNotEmpty() }?.let { return@withContext it to "" }
         }
-        val res = runCatching { browsePagedSongs(normId, maxPages = 200) }
+        val res = runCatching { browsePagedSongs(normId, maxPages = 12) }
         if (res.isSuccess) {
             val tracks = res.getOrDefault(emptyList())
             if (tracks.isNotEmpty()) playlistTracksCache[normId] = tracks
@@ -1160,8 +1153,8 @@ object YouTubeMusicClient {
                                 val res = runCatching {
                                     val conn = (URL(streamUrl).openConnection() as HttpURLConnection).apply {
                                         requestMethod = "GET"
-                                        connectTimeout = 10_000
-                                        readTimeout = 12_000
+                                        connectTimeout = 6_000
+                                        readTimeout = 9_000
                                         instanceFollowRedirects = true
                                         headers.forEach { (k, v) -> setRequestProperty(k, v) }
                                         setRequestProperty("Range", "bytes=$start-$end")
@@ -1228,8 +1221,8 @@ object YouTubeMusicClient {
         return runCatching {
             val conn = (URL(streamUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 12_000
-                readTimeout = 20_000
+                connectTimeout = 6_000
+                readTimeout = 12_000
                 instanceFollowRedirects = true
                 headers.forEach { (k, v) -> setRequestProperty(k, v) }
             }

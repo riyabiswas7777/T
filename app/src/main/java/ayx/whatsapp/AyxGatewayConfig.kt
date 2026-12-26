@@ -5,7 +5,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
-import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 
 /**
@@ -85,17 +84,21 @@ object AyxGatewayConfig {
     }
 
     private fun fetchFrom(base: String): JSONObject? {
-        val conn = (URL("$base/v1/gateway-config").openConnection() as HttpURLConnection).apply {
+        if (!AyxTransportSecurity.requireHttpsBase(base)) throw java.io.IOException("insecure base url")
+        AyxTransportSecurity.assertIntegrityAllowed()
+        val conn = (URL("$base/v1/gateway-config").openConnection() as? HttpsURLConnection)
+            ?: throw java.io.IOException("https required")
+        conn.apply {
             requestMethod = "GET"
             connectTimeout = 5000
             readTimeout = 5000
-            useCaches = false
             setRequestProperty("Accept", "application/json")
             setRequestProperty("Cache-Control", "no-cache")
+            AyxTransportSecurity.harden(this)
+            AyxTransportSecurity.signRequest(this, "GET", "/v1/gateway-config", null)
         }
         conn.connect()
-        val https = conn as? HttpsURLConnection
-        if (https == null || !pinOk(https)) {
+        if (!AyxTransportSecurity.pinOk(conn)) {
             conn.disconnect()
             throw java.io.IOException("cert pin mismatch")
         }
@@ -174,25 +177,5 @@ object AyxGatewayConfig {
         val c = arr.optInt(2, -1)
         if (a < 2 || b < 1000 || c < 100_000_000) return null
         return JSONArray().put(a).put(b).put(c)
-    }
-
-    // Matches AyxUpdate.releasePinOk (leaf + Google Trust Services issuer pins).
-    private fun pinOk(conn: HttpsURLConnection): Boolean {
-        return try {
-            val certs = conn.serverCertificates
-            if (certs.isEmpty()) return false
-            val md = MessageDigest.getInstance("SHA-256")
-            fun spki(c: java.security.cert.Certificate): String =
-                android.util.Base64.encodeToString(md.digest(c.publicKey.encoded), android.util.Base64.NO_WRAP)
-            if (spki(certs[0]) == "240JyWTikJS+GftCUvTs0CVe9zNWlaAeD0Bt8vkHgWA=") return true
-            if (spki(certs[0]) == "cxOu4RASNFfS3HV4OMrzRdUzSJdkTEIsCrbKAc7TcrY=") return true
-            certs.any {
-                val p = spki(it)
-                p == "kIdp6NNEd8wsugYyyIYFsi1ylMCED3hZbSR8ZFsa/A4=" ||
-                    p == "mEflZT5enoR1FuXLgYYGqnVEoZvmf9c2bVBpiOjYQ0c="
-            }
-        } catch (_: Exception) {
-            false
-        }
     }
 }
