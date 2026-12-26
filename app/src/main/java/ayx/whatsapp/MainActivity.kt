@@ -1010,6 +1010,7 @@ open class MainActivity : FragmentActivity() {
         // first interaction frames (disk DPs still load per-row on demand).
         lifecycleScope.launch(Dispatchers.IO) {
             delay(6000L)
+            runCatching { AyxGatewayConfig.sync(applicationContext, force = false) }
             runCatching {
                 val info = AyxUpdate.fetch()
                 if (info != null && info.versionCode > AyxUpdate.installedVersionCode(this@MainActivity)) {
@@ -4995,10 +4996,43 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         bottomPadding = pad.calculateBottomPadding() + 24.dp,
                     )
                 }
-                slotLink == "restoring" -> Box(Modifier.padding(pad)) { RestoringScreen(
-                    gatewayDown = gatewayDownLong,
-                    lastError = status.lastError,
-                    onRestart = { SessionBackup.restartApp(ctx) }) }
+                slotLink == "restoring" -> Box(Modifier.padding(pad)) {
+                    LaunchedEffect(status.consecutive408, status.consecutive403) {
+                        if (status.consecutive408 >= 2 || status.consecutive403 >= 1) {
+                            withContext(Dispatchers.IO) {
+                                runCatching { AyxGatewayConfig.sync(ctx, force = true) }
+                            }
+                        }
+                    }
+                    RestoringScreen(
+                        gatewayDown = gatewayDownLong,
+                        lastError = status.lastError,
+                        remoteNote = status.remoteNote,
+                        ipv4Only = status.ipv4Only,
+                        onRetry = {
+                            scope.launch {
+                                val applied = withContext(Dispatchers.IO) {
+                                    runCatching { AyxGatewayConfig.sync(ctx, force = true) }.getOrDefault(false)
+                                }
+                                val ok = GatewayClient.reconnect()
+                                notify(
+                                    if (applied) Lang.t("Applied latest server config & reconnecting…")
+                                    else if (ok) Lang.t("Reconnecting…")
+                                    else Lang.t("Could not reach gateway yet — retrying.")
+                                )
+                            }
+                        },
+                        onRelink = {
+                            scope.launch {
+                                GatewayClient.logout(onlyIfExpired = false)
+                                ChatCache.clear(ctx)
+                                SessionMigration.purgePublic(ctx)
+                                status = status.copy(needRelogin = true, registered = false, lastError = null)
+                            }
+                        },
+                        onRestart = { SessionBackup.restartApp(ctx) },
+                    )
+                }
                 // v204: website pairing portal (opt-in). webPairOpen shows the
                 // portal screen; otherwise the default in-app QR. The existing
                 // status poll flips status.registered on pair and the whole
@@ -15645,33 +15679,108 @@ private fun localPairedSession(ctx: Context, authDir: String = "auth"): Boolean 
 }.getOrDefault(false)
 
 @Composable
-private fun RestoringScreen(gatewayDown: Boolean = false, lastError: String? = null, onRestart: () -> Unit = {}) {
+private fun RestoringScreen(
+    gatewayDown: Boolean = false,
+    lastError: String? = null,
+    remoteNote: String? = null,
+    ipv4Only: Boolean = false,
+    onRetry: () -> Unit = {},
+    onRelink: () -> Unit = {},
+    onRestart: () -> Unit = {},
+) {
+    var confirmRelink by remember { mutableStateOf(false) }
+    val errText = lastError.orEmpty()
+    val errHint = when {
+        errText.contains("408") -> "WhatsApp connection timed out. Switch Wi-Fi/mobile data or tap Retry to pull the latest server fix and reconnect."
+        errText.contains("403") -> "WhatsApp rejected this session (403). Tap Retry first, or link this device again."
+        errText.contains("401") || errText.contains("440") -> "This linked session was closed or replaced. Link the device again with QR or code."
+        errText.isNotBlank() -> "Temporary connection drop. You can wait, retry now, or link this device again."
+        else -> null
+    }
     // v296: solid background — without it the chat list behind shows
     // through during the restoring -> home AnimatedContent flip and the
     // "Restoring your session…" text overlaps the "No chats yet" empty
-    // state (screenshot 1). The restoring text and the empty-state text
-    // must never be visible at the same time.
-    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).verticalScroll(rememberScrollState()).padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.height(44.dp))
+    // state.
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Spacer(Modifier.height(52.dp))
         Text(APP_NAME, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         Text(Lang.t("Connecting to WhatsApp…"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(36.dp))
         CircularProgressIndicator(color = AYX_GREEN, strokeWidth = 3.dp)
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(22.dp))
+        if (lastError != null) {
+            Text(
+                Lang.f("Last connection error: %s", lastError),
+                color = MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+            )
+            if (ipv4Only) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    Lang.t("IPv4 fallback active"),
+                    color = AYX_GREEN,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            if (errHint != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    Lang.t(errHint),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+        if (!remoteNote.isNullOrBlank()) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                remoteNote,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center,
+            )
+        }
         if (gatewayDown) {
             Spacer(Modifier.height(16.dp))
             Text(Lang.t("The gateway isn't responding."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
             Spacer(Modifier.height(12.dp))
             Button(onClick = onRestart) { Text(Lang.t("Restart app")) }
         }
-        // Surface the gateway's own last error (e.g. 440/401) so
-        // "stuck at Connecting" stops being a black box.
-        if (lastError != null) {
-            Spacer(Modifier.height(16.dp))
-            Text(Lang.f("Last connection error: %s", lastError), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        if (lastError != null || gatewayDown) {
+            Spacer(Modifier.height(20.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Button(onClick = onRetry) { Text(Lang.t("Retry now")) }
+                OutlinedButton(onClick = { confirmRelink = true }) { Text(Lang.t("Link again")) }
+            }
         }
         Spacer(Modifier.height(30.dp))
+    }
+    if (confirmRelink) {
+        AlertDialog(
+            onDismissRequest = { confirmRelink = false },
+            title = { Text(Lang.t("Link device again?")) },
+            text = { Text(Lang.t("This clears the current session so you can scan a fresh QR code or enter a pairing code.")) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRelink = false
+                    onRelink()
+                }) { Text(Lang.t("Link again")) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRelink = false }) { Text(Lang.t("Cancel")) }
+            },
+        )
     }
 }
 

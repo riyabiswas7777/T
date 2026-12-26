@@ -49,6 +49,11 @@ object GatewayClient {
          *  blockedKnown=false = purana gateway, local list mat chhedo. */
         val blocked: List<String> = emptyList(),
         val blockedKnown: Boolean = false,
+        val consecutive408: Int = 0,
+        val consecutive403: Int = 0,
+        val ipv4Only: Boolean = false,
+        val remoteConfigVer: Int = 0,
+        val remoteNote: String? = null,
     )
 
     data class Rule(val match: String, val reply: String, val mode: String = "contains")
@@ -158,6 +163,11 @@ object GatewayClient {
                 historyRev = o.optInt("historyRev", 0),
                 blocked = o.optJSONArray("blocked")?.let { arr -> List(arr.length()) { arr.optString(it) } } ?: emptyList(),
                 blockedKnown = o.has("blocked"),
+                consecutive408 = o.optInt("consecutive408", 0),
+                consecutive403 = o.optInt("consecutive403", 0),
+                ipv4Only = o.optBoolean("ipv4Only", false),
+                remoteConfigVer = o.optInt("remoteConfigVer", 0),
+                remoteNote = if (o.isNull("remoteNote")) null else o.optString("remoteNote").ifBlank { null },
             )
         } catch (e: Exception) {
             Status(connection = "starting…", reachable = false)

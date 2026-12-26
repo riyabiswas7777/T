@@ -16,6 +16,8 @@ try { CryptoJS = require('crypto-js') } catch (e) {}
 // WAV → OGG/Opus encoder (real WhatsApp voice notes). Safe to miss — caller falls back to audio file.
 let _opus = null
 try { _opus = require('./opus') } catch (e) {}
+const dns = require('dns')
+try { if (typeof dns.setDefaultResultOrder === 'function') dns.setDefaultResultOrder('ipv4first') } catch (_) {}
 const https = require('https')
 const express = require('express')
 const pino = require('pino')
@@ -35,7 +37,7 @@ const {
 } = require('@whiskeysockets/baileys')
 
 const PORT = parseInt(process.env.WAGW_PORT || '8765', 10)
-const CONNECT_TIMEOUT_MS = 60000
+const CONNECT_TIMEOUT_MS = 25000
 const AUTH_DIR = process.env.WAGW_AUTH_DIR || './auth'
 // v290: multi-account data dir. Account 1 leaves WAGW_DATA_DIR unset, so
 // DATA_DIR is the historic dirname(AUTH_DIR) and every file stays exactly
@@ -3041,6 +3043,7 @@ function handleConnUpdate(u) {
     log('CONNECTED as', status.me)
     _retry = 0
     _consecutive403 = 0
+    _consecutive408 = 0
     presenceSubscribed.clear()   // re-subscribe presence on the fresh socket
     // Keep lastSeen across reconnects (freeze-last-seen: while we stay
     // 'unavailable' the server may not re-send contacts' last seen, so
@@ -3095,6 +3098,7 @@ function handleConnUpdate(u) {
     pairingNumber = null
     if (code != null && (code === DisconnectReason.loggedOut || code === DisconnectReason.multideviceMismatch)) {
       _consecutive403 = 0
+      _consecutive408 = 0
       status.registered = false
       status.needRelogin = true
       if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
@@ -3108,6 +3112,7 @@ function handleConnUpdate(u) {
     }
     if (code === 403) {
       _consecutive403++
+      _consecutive408 = 0
       status.lastError = _consecutive403 >= 3
         ? ('Connection Failure (403 x' + _consecutive403 + ')')
         : 'Connection Failure (403)'
@@ -3115,8 +3120,29 @@ function handleConnUpdate(u) {
       if (_consecutive403 >= 2 && state?.creds && state.creds.routingInfo !== undefined) {
         try { delete state.creds.routingInfo; persistCreds({ routingInfo: undefined }) } catch (_) {}
       }
+    } else if (code === 408) {
+      _consecutive408++
+      _consecutive403 = 0
+      status.lastError = _consecutive408 >= 2
+        ? ('408 (attempt ' + _consecutive408 + ')')
+        : '408'
+      // Broken Android IPv6/VoWiFi routes stall wss://web.whatsapp.com/ws/chat with 408 — switch to IPv4-only agent right away.
+      if (!_useIpv4Only) {
+        _useIpv4Only = true
+        log('408 detected: enabling IPv4-only WebSocket/HTTPS agent fallback')
+      }
+      // Repeated 408 can also come from stale cached WA version or dead edge routingInfo.
+      if (_consecutive408 >= 2) {
+        _baileysVersionCache = null
+        _baileysVersionCacheAt = 0
+        try { fs.unlinkSync(WA_VER_FILE) } catch (_) {}
+        if (state?.creds && state.creds.routingInfo !== undefined) {
+          try { delete state.creds.routingInfo; persistCreds({ routingInfo: undefined }) } catch (_) {}
+        }
+      }
     } else {
       _consecutive403 = 0
+      _consecutive408 = 0
     }
     // Tear down any lingering half-closed WebSocket so wsReadyState does not sit in 2 (isClosing) while waiting to reconnect.
     const closingSock = sock
@@ -3134,7 +3160,13 @@ function handleConnUpdate(u) {
         : _consecutive403 === 3 ? 45000
         : Math.min(120000 * Math.pow(1.5, Math.min(_consecutive403 - 4, 4)), 300000)
     }
-    else if ((code === 428 || code === 408) && _retry <= 2) wait = 3000
+    else if (code === 408) {
+      wait = _consecutive408 === 1 ? 2000
+        : _consecutive408 === 2 ? 4000
+        : _consecutive408 === 3 ? 8000
+        : Math.min(15000 * Math.pow(1.4, Math.min(_consecutive408 - 4, 4)), 60000)
+    }
+    else if (code === 428 && _retry <= 2) wait = 3000
     if (wait > 0) wait = Math.round(wait * (1 + Math.random() * 0.25))  // anti-ban jitter
     scheduleReconnect(wait)
   }
@@ -3142,6 +3174,8 @@ function handleConnUpdate(u) {
 
 let _retry = 0
 let _consecutive403 = 0
+let _consecutive408 = 0
+let _useIpv4Only = false
 let _reconnTimer = null
 // v298: manual /reconnect in flight until this timestamp — the watchdog stays out while it runs.
 let _manualReconnectUntil = 0
@@ -4197,12 +4231,76 @@ function scheduleHistoryWatchdog() {
 // (re)start. Falls back to the cached version, else undefined —
 // makeWASocket handles an undefined version with its bundled default.
 const WA_VER_FILE = path.join(DATA_DIR, 'wa_version.json')
-const WA_VER_FLOOR = [2, 3000, 1056554060]
+const REMOTE_GW_CONFIG_FILE = path.join(DATA_DIR, 'remote_gateway_config.json')
+const WA_VER_FLOOR = [2, 3000, 1060740457]
+let _remoteGwConfig = {
+  configVersion: 0,
+  waVersion: null,
+  waVersionFloor: null,
+  forceWaVersion: false,
+  browser: null,
+  connectTimeoutMs: null,
+  keepAliveIntervalMs: null,
+  defaultQueryTimeoutMs: null,
+  ipv4First: true,
+  ipv4Only: false,
+  note: '',
+}
+let _ipv4Agent = new https.Agent({ keepAlive: true, keepAliveMsecs: 15000, family: 4 })
+
+function validWaTuple(v) {
+  return Array.isArray(v) && v.length === 3 &&
+    Number.isInteger(v[0]) && v[0] >= 2 &&
+    Number.isInteger(v[1]) && v[1] >= 1000 &&
+    Number.isInteger(v[2]) && v[2] >= 100000000
+}
+function sanitizeRemoteGwConfig(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const out = {
+    configVersion: Math.max(0, parseInt(raw.configVersion || 0, 10) || 0),
+    waVersion: validWaTuple(raw.waVersion) ? [raw.waVersion[0], raw.waVersion[1], raw.waVersion[2]] : null,
+    waVersionFloor: validWaTuple(raw.waVersionFloor) ? [raw.waVersionFloor[0], raw.waVersionFloor[1], raw.waVersionFloor[2]] : null,
+    forceWaVersion: !!raw.forceWaVersion,
+    browser: (Array.isArray(raw.browser) && raw.browser.length === 3 && raw.browser.every(x => typeof x === 'string' && x.trim().length > 0 && x.length <= 32))
+      ? raw.browser.map(x => x.trim())
+      : null,
+    connectTimeoutMs: (Number.isFinite(Number(raw.connectTimeoutMs)) && Number(raw.connectTimeoutMs) >= 10000 && Number(raw.connectTimeoutMs) <= 90000) ? Math.round(Number(raw.connectTimeoutMs)) : null,
+    keepAliveIntervalMs: (Number.isFinite(Number(raw.keepAliveIntervalMs)) && Number(raw.keepAliveIntervalMs) >= 8000 && Number(raw.keepAliveIntervalMs) <= 45000) ? Math.round(Number(raw.keepAliveIntervalMs)) : null,
+    defaultQueryTimeoutMs: (Number.isFinite(Number(raw.defaultQueryTimeoutMs)) && Number(raw.defaultQueryTimeoutMs) >= 15000 && Number(raw.defaultQueryTimeoutMs) <= 120000) ? Math.round(Number(raw.defaultQueryTimeoutMs)) : null,
+    ipv4First: raw.ipv4First !== false,
+    ipv4Only: !!raw.ipv4Only,
+    clearRoutingInfo: !!raw.clearRoutingInfo,
+    clearWaVersionCache: !!raw.clearWaVersionCache,
+    forceReconnect: !!raw.forceReconnect,
+    note: typeof raw.note === 'string' ? raw.note.trim().slice(0, 160) : '',
+  }
+  return out
+}
+function loadRemoteGwConfig() {
+  try {
+    const parsed = sanitizeRemoteGwConfig(JSON.parse(fs.readFileSync(REMOTE_GW_CONFIG_FILE, 'utf8')))
+    if (parsed) {
+      _remoteGwConfig = parsed
+      if (parsed.ipv4Only) _useIpv4Only = true
+      try { if (typeof dns.setDefaultResultOrder === 'function') dns.setDefaultResultOrder(parsed.ipv4First ? 'ipv4first' : 'verbatim') } catch (_) {}
+      log('loaded remote gateway config v' + parsed.configVersion)
+    }
+  } catch (_) {}
+}
+loadRemoteGwConfig()
+
+function effectiveWaFloor() {
+  const rf = _remoteGwConfig.waVersionFloor
+  if (validWaTuple(rf) && rf[2] > WA_VER_FLOOR[2]) return rf
+  return WA_VER_FLOOR
+}
+
 let _baileysVersionCache = null
 let _baileysVersionCacheAt = 0
 try {
   const savedVer = JSON.parse(fs.readFileSync(WA_VER_FILE, 'utf8'))
-  if (savedVer && Array.isArray(savedVer.version) && savedVer.version.length === 3 && savedVer.version[2] >= WA_VER_FLOOR[2]) {
+  const floor = effectiveWaFloor()
+  if (savedVer && Array.isArray(savedVer.version) && savedVer.version.length === 3 && savedVer.version[2] >= floor[2]) {
     _baileysVersionCache = savedVer.version
     _baileysVersionCacheAt = Number(savedVer.at || 0)
   }
@@ -4240,29 +4338,33 @@ function fetchWaRevFromUrl(url) {
   })
 }
 async function getBaileysVersionFast() {
-  if (_baileysVersionCache && _baileysVersionCache[2] >= WA_VER_FLOOR[2] && Date.now() - _baileysVersionCacheAt < BAILEYS_VERSION_CACHE_MS) {
+  if (_remoteGwConfig.forceWaVersion && validWaTuple(_remoteGwConfig.waVersion)) {
+    _baileysVersionCache = _remoteGwConfig.waVersion
+    _baileysVersionCacheAt = Date.now()
+    log('WA version (forced by remote config)', _baileysVersionCache.join('.'))
+    return _baileysVersionCache
+  }
+  const floor = effectiveWaFloor()
+  if (_baileysVersionCache && _baileysVersionCache[2] >= floor[2] && Date.now() - _baileysVersionCacheAt < BAILEYS_VERSION_CACHE_MS) {
     return _baileysVersionCache
   }
   try {
     let ver = null
-    // Hard cap each fetch: a hung version lookup must never hang socket
-    // start (login/QR dead while HTTP stays up).
     const capped = (p) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000))])
-    // Parallel race, 5s hard cap — QR/socket start kabhi version lookup
-    // pe atke nahi. Floor fallback turant.
     const candidates = [
+      capped(fetchWaRevFromUrl('https://raw.githubusercontent.com/WhiskeySockets/Baileys/master/src/Defaults/baileys-version.json')),
       capped(fetchWaRevFromUrl('https://web.whatsapp.com/sw.js')),
       capped(fetchWaRevFromUrl('https://web.whatsapp.com/')),
       capped(fetchWaRevFromUrl('https://wppconnect.io/whatsapp-versions/')),
       capped(fetchLatestBaileysVersion()).then((v) => {
-        if (v && Array.isArray(v.version) && v.version[2] >= WA_VER_FLOOR[2]) return v.version
+        if (v && Array.isArray(v.version) && v.version[2] >= floor[2]) return v.version
         throw new Error('stale version')
       }),
     ]
     if (typeof fetchLatestWaWebVersion === 'function') {
       candidates.unshift(
         capped(fetchLatestWaWebVersion({})).then((v) => {
-          if (v && Array.isArray(v.version) && v.version[2] >= WA_VER_FLOOR[2]) return v.version
+          if (v && Array.isArray(v.version) && v.version[2] >= floor[2]) return v.version
           throw new Error('stale wa web version')
         })
       )
@@ -4270,14 +4372,20 @@ async function getBaileysVersionFast() {
     try {
       ver = await Promise.any(candidates)
     } catch (_) { ver = null }
-    if (!ver) ver = WA_VER_FLOOR
-    _baileysVersionCache = ver
-    _baileysVersionCacheAt = Date.now()
-    try { fs.writeFileSync(WA_VER_FILE, JSON.stringify({ version: ver, at: _baileysVersionCacheAt })) } catch (_) {}
-    log('WA version', _baileysVersionCache.join('.'))
-    return _baileysVersionCache
+    if (validWaTuple(ver) && ver[2] >= floor[2]) {
+      _baileysVersionCache = ver
+      _baileysVersionCacheAt = Date.now()
+      try { fs.writeFileSync(WA_VER_FILE, JSON.stringify({ version: ver, at: _baileysVersionCacheAt })) } catch (_) {}
+      log('WA version (live)', _baileysVersionCache.join('.'))
+      return _baileysVersionCache
+    }
+    // Never cache fallback floor to disk for 6h when offline/blocked — retry live fetch on next reconnect.
+    const fb = validWaTuple(_remoteGwConfig.waVersion) ? _remoteGwConfig.waVersion : floor
+    log('version fetch failed, temporary fallback ' + fb.join('.'))
+    return fb
   } catch (e) {
-    const fb = (_baileysVersionCache && _baileysVersionCache[2] >= WA_VER_FLOOR[2]) ? _baileysVersionCache : WA_VER_FLOOR
+    const fb = (_baileysVersionCache && _baileysVersionCache[2] >= floor[2]) ? _baileysVersionCache
+      : (validWaTuple(_remoteGwConfig.waVersion) ? _remoteGwConfig.waVersion : floor)
     log('version fetch failed, using ' + fb.join('.'))
     return fb
   }
@@ -4301,9 +4409,12 @@ function detachSocket() {
   pairingCode = null
   pairingNumber = null
   if (old) {
-    for (const event of ['connection.update', 'creds.update', 'messages.upsert', 'messages.update']) {
-      try { old.ev.removeAllListeners(event) } catch (_) {}
+    try { old.ev.removeAllListeners() } catch (_) {
+      for (const event of ['connection.update', 'creds.update', 'messages.upsert', 'messages.update']) {
+        try { old.ev.removeAllListeners(event) } catch (_) {}
+      }
     }
+    try { old.ws?.removeAllListeners?.() } catch (_) {}
   }
   return old
 }
@@ -4335,32 +4446,29 @@ async function _startSocketInner() {
   }
   status.connection = 'connecting'
   _connStateSince = Date.now()
-  sock = makeWASocket({
+  const effConnectTimeout = _remoteGwConfig.connectTimeoutMs || CONNECT_TIMEOUT_MS
+  const effKeepAlive = _remoteGwConfig.keepAliveIntervalMs || 15000
+  const effQueryTimeout = _remoteGwConfig.defaultQueryTimeoutMs || 60000
+  const effBrowser = _remoteGwConfig.browser || [readDeviceName(), 'Chrome', '22.04.4']
+  const sockOpts = {
     version,
     auth: state,
     logger,
-    printQRInTerminal: false,
-    // v205: custom name in browser[0] (DeviceProps.os) so Linked Devices shows
-    // "Google Chrome (<name>)". browser[1] is NEVER transmitted in the QR flow
-    // (only used for the PlatformType logo lookup + pairing-code display), so
-    // 'Chrome' there keeps the Chrome logo explicit instead of fallback.
-    browser: [readDeviceName(), 'Chrome', '22.04.4'],
+    browser: effBrowser,
     markOnlineOnConnect: settings.alwaysOnline && !settings.stayOffline,
-    // Full history on (re)link: with false WhatsApp only sends a recent
-    // slice, so after a reinstall/relink old chats opened empty and only
-    // today's messages existed. On-demand per-chat fetch (see /messages)
-    // covers older pages for an already-linked session.
     syncFullHistory: true,
-    // Har history message sync karo — default filter kuch types rok
-    // sakta tha, QR login ke baad chats empty reh jate the.
     shouldSyncHistoryMessage: () => true,
-    keepAliveIntervalMs: 15000,   // 15s websocket keepalive so mobile 5G/NAT doesn't idle-drop with 428
-    connectTimeoutMs: CONNECT_TIMEOUT_MS,
-    defaultQueryTimeoutMs: 60000,
+    keepAliveIntervalMs: effKeepAlive,
+    connectTimeoutMs: effConnectTimeout,
+    defaultQueryTimeoutMs: effQueryTimeout,
     retryRequestDelayMs: 500,
-    getMessage: baileysGetMessage,   // F1: answer decrypt-retry requests from rawStore
-    msgRetryCounterCache,            // F1: retry backoff counter
-  })
+    getMessage: baileysGetMessage,
+    msgRetryCounterCache,
+  }
+  if (_useIpv4Only || _remoteGwConfig.ipv4Only) {
+    sockOpts.agent = _ipv4Agent
+  }
+  sock = makeWASocket(sockOpts)
   const activeSocket = sock
   // Baileys 7.0.0 leak: its internal creds.update handler announces the
   // push name with a presence node on EVERY partial creds update. When
@@ -4741,7 +4849,56 @@ app.get('/status', (req, res) => res.json({
   historyRev: _historyRev,
   blocked: [...blockedSet],
   syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total },
+  consecutive408: _consecutive408,
+  consecutive403: _consecutive403,
+  ipv4Only: !!(_useIpv4Only || _remoteGwConfig.ipv4Only),
+  remoteConfigVer: _remoteGwConfig.configVersion || 0,
+  remoteNote: _remoteGwConfig.note || '',
+  waVersion: _baileysVersionCache || null,
 }))
+
+app.get('/config/gateway', (req, res) => {
+  res.json({ ok: true, config: _remoteGwConfig, effectiveIpv4Only: !!(_useIpv4Only || _remoteGwConfig.ipv4Only), waVersion: _baileysVersionCache })
+})
+
+app.post('/config/gateway', async (req, res) => {
+  try {
+    const incoming = sanitizeRemoteGwConfig(req.body)
+    if (!incoming) return res.status(400).json({ ok: false, error: 'invalid config payload' })
+    const prevVer = _remoteGwConfig.configVersion || 0
+    const isNewer = incoming.configVersion > prevVer
+    _remoteGwConfig = {
+      ...incoming,
+      clearRoutingInfo: false,
+      clearWaVersionCache: false,
+      forceReconnect: false,
+    }
+    try { fs.writeFileSync(REMOTE_GW_CONFIG_FILE, JSON.stringify(_remoteGwConfig, null, 2)) } catch (_) {}
+    try { if (typeof dns.setDefaultResultOrder === 'function') dns.setDefaultResultOrder(incoming.ipv4First ? 'ipv4first' : 'verbatim') } catch (_) {}
+    if (incoming.ipv4Only) _useIpv4Only = true
+    if (incoming.clearWaVersionCache || (isNewer && incoming.waVersion)) {
+      _baileysVersionCache = null
+      _baileysVersionCacheAt = 0
+      try { fs.unlinkSync(WA_VER_FILE) } catch (_) {}
+    }
+    if (incoming.clearRoutingInfo && state?.creds && state.creds.routingInfo !== undefined) {
+      try { delete state.creds.routingInfo; persistCreds({ routingInfo: undefined }) } catch (_) {}
+    }
+    const shouldReconnect = (incoming.forceReconnect || isNewer) && !status.needRelogin && !resettingAuth && status.connection !== 'open'
+    if (shouldReconnect) {
+      _retry = 0
+      _consecutive403 = 0
+      _consecutive408 = 0
+      _manualReconnectUntil = Date.now() + 20000
+      if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
+      startSocket().catch(e => log('remote config reconnect err', e?.message))
+    }
+    log('applied remote gateway config v' + _remoteGwConfig.configVersion + (shouldReconnect ? ' (reconnecting)' : ''))
+    res.json({ ok: true, applied: true, reconnecting: shouldReconnect, configVersion: _remoteGwConfig.configVersion })
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e?.message || 'config apply failed' })
+  }
+})
 
 // v223: Force reconnection (for "Reconnecting..." stuck state)
 app.post('/reconnect', async (req, res) => {
@@ -4752,6 +4909,7 @@ app.post('/reconnect', async (req, res) => {
     log('manual reconnect requested')
     _retry = 0
     _consecutive403 = 0
+    _consecutive408 = 0
     _manualReconnectUntil = Date.now() + 20000  // v298: watchdog stays out while this runs
     if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
     await startSocket()
@@ -7723,7 +7881,7 @@ app.get('/diag', (req, res) => {
     idleSec: Math.round((now - _lastSocketActivity) / 1000),
     lastUpsert: _diagLastUpsert ? { agoSec: Math.round((now - _diagLastUpsert.at) / 1000), type: _diagLastUpsert.type, n: _diagLastUpsert.n } : null,
     lastClose: _diagLastClose ? { code: _diagLastClose.code, msg: _diagLastClose.msg, agoSec: Math.round((now - _diagLastClose.at) / 1000) } : null,
-    consecutive403: _consecutive403, waVersion: _baileysVersionCache,
+    consecutive403: _consecutive403, consecutive408: _consecutive408, ipv4Only: !!(_useIpv4Only || _remoteGwConfig.ipv4Only), remoteConfigVer: _remoteGwConfig.configVersion || 0, waVersion: _baileysVersionCache,
     dpErr: _dpErr, privacyErr: _privacyErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, chats: chatMap.size, msgChats: _msgChatsDistinct, derivedChats: _derivedChatsLast, lastChunk: _lastChunk ? { chats: _lastChunk.chats, messages: _lastChunk.messages, contacts: _lastChunk.contacts, added: _lastChunk.added, skipped: _lastChunk.skipped, chatRows: _lastChunk.chatRows, syncType: _lastChunk.syncType, progress: _lastChunk.progress, agoSec: Math.round((now - _lastChunk.at) / 1000) } : null, historyChunks: _historyChunks, historySyncDone: !!_historySyncCompleteAt, initialSyncDone, personalChats: [...chatMap.keys()].filter(j => String(j).endsWith('@s.whatsapp.net')).length, groupChats: [...chatMap.keys()].filter(j => String(j).endsWith('@g.us')).length, personalDerived: _personalDerivedLast, contacts: contacts.size, groupFetch: _groupFetchDiag, appState: _appStateDiag, dpPrefetch: _dpPrefetch, dpCached: [...dpCache.values()].filter(v => v && v.url).length, syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total }, statuses: statuses.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
     presence: {
       known: presences.size, subscribed: presenceSubscribed.size, subOk: _presenceSubCount,

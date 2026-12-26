@@ -460,7 +460,30 @@ patchFile(path.join('Utils', 'messages-media.js'), [
       '    }'
   },
   {
+    name: 'preserve onProgress on uploadWithNodeHttp redirect (baileys 7.3+)',
+    optional: true,
+    marker: 'toHeaderRecord(headersForRedirect(headers, url, newUrl)),\n                    timeoutMs,\n                    agent,\n                    onProgress',
+    target:
+      '                resolve(uploadWithNodeHttp({\n' +
+      '                    url: newUrl,\n' +
+      '                    filePath,\n' +
+      '                    headers: toHeaderRecord(headersForRedirect(headers, url, newUrl)),\n' +
+      '                    timeoutMs,\n' +
+      '                    agent\n' +
+      '                }, redirectCount + 1));',
+    replace:
+      '                resolve(uploadWithNodeHttp({\n' +
+      '                    url: newUrl,\n' +
+      '                    filePath,\n' +
+      '                    headers: toHeaderRecord(headersForRedirect(headers, url, newUrl)),\n' +
+      '                    timeoutMs,\n' +
+      '                    agent,\n' +
+      '                    onProgress\n' +
+      '                }, redirectCount + 1));'
+  },
+  {
     name: 'preserve onProgress on uploadWithNodeHttp redirect',
+    optional: true,
     marker: '                    agent,\n' + '                    onProgress\n' + '                }, redirectCount + 1));',
     target:
       '                resolve(uploadWithNodeHttp({\n' +
@@ -566,7 +589,30 @@ patchFile(path.join('Utils', 'messages-media.js'), [
       "    };"
   },
   {
+    name: 'forward onProgress from getWAUploadToServer to uploadMedia (baileys 7.3+)',
+    optional: true,
+    marker: '                    agent,\n' + '                    onProgress\n' + '                }, logger);',
+    target:
+      '                result = await uploadMedia({\n' +
+      '                    url,\n' +
+      '                    filePath,\n' +
+      '                    headers,\n' +
+      '                    timeoutMs,\n' +
+      '                    agent\n' +
+      '                }, logger);',
+    replace:
+      '                result = await uploadMedia({\n' +
+      '                    url,\n' +
+      '                    filePath,\n' +
+      '                    headers,\n' +
+      '                    timeoutMs,\n' +
+      '                    agent,\n' +
+      '                    onProgress\n' +
+      '                }, logger);'
+  },
+  {
     name: 'forward onProgress from getWAUploadToServer to uploadMedia',
+    optional: true,
     marker: '                    agent: fetchAgent,\n' + '                    onProgress',
     target:
       '                result = await uploadMedia({\n' +
