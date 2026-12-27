@@ -6,14 +6,24 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.Drawable
 import android.net.Uri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +32,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,7 +44,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
@@ -41,6 +57,8 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -61,6 +79,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -70,6 +89,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -83,7 +103,6 @@ object AyxWhatsNewPrefs {
         val cur = BuildConfig.VERSION_CODE
         val prev = prefs.getInt(KEY_SEEN_VER, -1)
         if (prev < 0) {
-            // Track fresh installs without interrupting first onboarding; next update shows preview.
             prefs.edit().putInt(KEY_SEEN_VER, cur).apply()
             return false
         }
@@ -119,14 +138,18 @@ internal fun ActiveAppIconTile(sizeDp: Int = 64) {
         Modifier
             .size(sizeDp.dp)
             .clip(RoundedCornerShape((sizeDp * 0.28f).dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f), RoundedCornerShape((sizeDp * 0.28f).dp)),
+            .background(Color.White)
+            .padding(2.dp),
         contentAlignment = Alignment.Center,
     ) {
         if (iconBmp != null) {
-            Image(iconBmp, contentDescription = "WhatsAyX", modifier = Modifier.size(sizeDp.dp))
+            Image(
+                iconBmp,
+                contentDescription = "WhatsAyX",
+                modifier = Modifier.size((sizeDp - 4).dp).clip(RoundedCornerShape((sizeDp * 0.24f).dp)),
+            )
         } else {
-            AyxIcon(Icons.Filled.SystemUpdate, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size((sizeDp * 0.52f).dp))
+            AyxIcon(Icons.Filled.SystemUpdate, null, tint = Color(0xFF141518), modifier = Modifier.size((sizeDp * 0.52f).dp))
         }
     }
 }
@@ -135,31 +158,43 @@ private fun highlightIconFor(key: String): ImageVector = when (key.lowercase()) 
     "speed", "fast", "perf" -> Icons.Filled.Speed
     "security", "shield", "lock" -> Icons.Filled.Security
     "theme", "ui", "style", "palette" -> Icons.Filled.Palette
+    "image", "media", "photo" -> Icons.Filled.Image
+    "chat", "msg", "message" -> Icons.Filled.ChatBubbleOutline
     "update", "download" -> Icons.Filled.SystemUpdate
     else -> Icons.Filled.AutoAwesome
 }
 
-/**
- * Default local highlights shown when backend /v1/release doesn't supply custom cards yet.
- */
+private fun highlightBadgeShape(idx: Int): AyxBadgeShape = when (idx % 3) {
+    0 -> AyxBadgeShape.COOKIE_9
+    1 -> AyxBadgeShape.CLOVER_4
+    else -> AyxBadgeShape.PENTAGON
+}
+
 private fun defaultHighlights(): List<AyxUpdate.Highlight> = listOf(
-    AyxUpdate.Highlight("50+ Smooth Motion Styles", "Zero-lag chat animations with velocity-glide curves", "speed"),
-    AyxUpdate.Highlight("60+ Bubble Styles & Color UX", "Live dual-bubble preview with rich curated palettes", "palette"),
-    AyxUpdate.Highlight("Reliable Offline Scheduling", "Messages & statuses stay queued until exact delivery time", "security"),
-    AyxUpdate.Highlight("Animated Telegram Stickers", "Hardware-decoded WebM sticker import with hidden bot token", "spark"),
+    AyxUpdate.Highlight("Blurred media tap-to-download with single right-side button", "Tap blurred previews to download directly in chat.", "image"),
+    AyxUpdate.Highlight("Redesigned Sound & Track my partner under Appearance", "Custom received, send & notification sounds plus clean online timeline.", "spark"),
+    AyxUpdate.Highlight("Targeted gateway updates & smoother Settings headers", "Per-user pending gateway update controls and split-free glass blur.", "chat"),
+    AyxUpdate.Highlight("Inline deleted message tags & expandable See more text", "Keep anti-delete text intact with custom emoji/text/color next to timestamps.", "security"),
+    AyxUpdate.Highlight("8 new Look & Feel color palettes & unified color pickers", "Midnight Gold, Crimson Noir, Cyber Mint, Nordic Slate, and more.", "palette"),
 )
 
 /**
- * Post-update "What's New" preview dialog showing the app's active launcher icon,
- * version pill, and rich highlight cards (either from backend /v1/release or local defaults).
+ * Premium release & "What's New" dialog with light scalloped hero banner,
+ * badge highlights, smooth expandable changelog ("See all changes"), white pill CTA,
+ * and dual bottom text actions ("Check again" | "Gateway check").
  */
 @Composable
 fun AyxWhatsNewDialog(
     info: AyxUpdate.Info? = null,
     onDismiss: () -> Unit,
+    onCheckAgain: (() -> Unit)? = null,
+    onCheckGateway: (() -> Unit)? = null,
 ) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val scheme = MaterialTheme.colorScheme
     val versionLabel = info?.versionName?.ifBlank { BuildConfig.VERSION_NAME } ?: BuildConfig.VERSION_NAME
+    val hasNewer = info != null && info.versionCode > BuildConfig.VERSION_CODE
     val highlights = remember(info) {
         when {
             info != null && info.highlights.isNotEmpty() -> info.highlights
@@ -167,25 +202,37 @@ fun AyxWhatsNewDialog(
                 info.changelog.lines()
                     .map { it.trim().removePrefix("•").removePrefix("-").trim() }
                     .filter { it.isNotBlank() }
-                    .take(6)
                     .map { line -> AyxUpdate.Highlight(line) }
             }
             else -> defaultHighlights()
         }
     }
 
+    var expanded by remember { mutableStateOf(false) }
     var shown by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { shown = true }
     val scale by animateFloatAsState(
-        targetValue = if (shown) 1f else 0.9f,
+        targetValue = if (shown) 1f else 0.90f,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
         label = "wnScale",
     )
     val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(220), label = "wnAlpha")
+    val pulse = rememberInfiniteTransition(label = "wnPulse")
+    val emblemScale by pulse.animateFloat(
+        initialValue = 1f,
+        targetValue = 1.045f,
+        animationSpec = infiniteRepeatable(tween(2000, easing = LinearEasing), RepeatMode.Reverse),
+        label = "wnEmblem",
+    )
 
-    val wnBg = AyxCustomThemeStore.settingsUiColorOrNull() ?: dialogBg()
-    val wnTxt = AyxCustomThemeStore.settingsTextColorOrNull() ?: scheme.onSurface
-    val wnSub = wnTxt.copy(alpha = 0.68f)
+    val dark = scheme.surface.luminance() < 0.5f
+    val sheetBg = AyxCustomThemeStore.settingsUiColorOrNull() ?: if (dark) Color(0xFF141518) else Color(0xFFFFFFFF)
+    val txtCol = AyxCustomThemeStore.settingsTextColorOrNull() ?: if (dark) Color(0xFFF3F4F6) else Color(0xFF141518)
+    val subCol = txtCol.copy(alpha = 0.68f)
+    val heroBg = if (dark) Color(0xFFC5C7CC) else Color(0xFFE4E7EC)
+    val ctaBg = if (dark) Color.White else Color(0xFF141518)
+    val ctaFg = if (dark) Color(0xFF141518) else Color.White
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -194,89 +241,264 @@ fun AyxWhatsNewDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 420.dp)
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
                 .graphicsLayer {
                     scaleX = scale; scaleY = scale
                     this.alpha = alpha
                 },
-            shape = RoundedCornerShape(26.dp),
-            color = wnBg,
-            border = BorderStroke(1.dp, wnTxt.copy(alpha = 0.08f)),
+            shape = RoundedCornerShape(30.dp),
+            color = sheetBg,
+            border = BorderStroke(1.dp, txtCol.copy(alpha = 0.08f)),
             tonalElevation = 0.dp,
         ) {
             Column(
                 Modifier
-                    .padding(horizontal = 22.dp, vertical = 24.dp)
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .animateContentSize(spring(dampingRatio = 0.85f, stiffness = 380f)),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Box(
-                        Modifier
-                            .size(96.dp)
-                            .background(Brush.radialGradient(listOf(scheme.primary.copy(alpha = 0.24f), Color.Transparent)), CircleShape),
-                    )
-                    ActiveAppIconTile(68)
-                }
-                Text(
-                    Lang.t("What's New"),
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = wnTxt,
-                    textAlign = TextAlign.Center,
-                )
-                Surface(shape = CircleShape, color = scheme.primaryContainer) {
-                    Text(
-                        "WhatsAyX v$versionLabel",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = scheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                    )
-                }
-                Column(
+                // Hero banner with corner scalloped watermarks, "Stable" pill, external button & centered emblem.
+                Box(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 310.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(start = 10.dp, end = 10.dp, top = 10.dp)
+                        .height(168.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                        .background(heroBg),
                 ) {
-                    highlights.forEach { hl ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(wnTxt.copy(alpha = 0.06f))
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .background(scheme.primary.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                AyxIcon(highlightIconFor(hl.icon), null, tint = scheme.primary, modifier = Modifier.size(18.dp))
+                    // Subtle decorative corner shapes
+                    Box(
+                        Modifier
+                            .size(92.dp)
+                            .offset(x = (-24).dp, y = (-26).dp)
+                            .clip(ayxBadgeShape(AyxBadgeShape.CLOVER_4))
+                            .background(Color.White.copy(alpha = 0.22f)),
+                    )
+                    Box(
+                        Modifier
+                            .size(72.dp)
+                            .align(Alignment.TopEnd)
+                            .offset(x = (-62).dp, y = (-16).dp)
+                            .clip(ayxBadgeShape(AyxBadgeShape.COOKIE_4))
+                            .background(Color.White.copy(alpha = 0.16f)),
+                    )
+                    Box(
+                        Modifier
+                            .size(86.dp)
+                            .align(Alignment.BottomEnd)
+                            .offset(x = 18.dp, y = 24.dp)
+                            .clip(ayxBadgeShape(AyxBadgeShape.COOKIE_6))
+                            .background(Color.White.copy(alpha = 0.18f)),
+                    )
+                    Box(
+                        Modifier
+                            .size(56.dp)
+                            .align(Alignment.BottomStart)
+                            .offset(x = 58.dp, y = 14.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.08f)),
+                    )
+
+                    // Top-left Stable / Update pill
+                    Surface(
+                        shape = CircleShape,
+                        color = if (hasNewer) AYX_GREEN else Color(0xFF191B1F),
+                        modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
+                    ) {
+                        Text(
+                            if (hasNewer) Lang.t("New build") else Lang.t("Stable"),
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        )
+                    }
+
+                    // Top-right external link icon
+                    Surface(
+                        onClick = {
+                            val target = info?.apkUrl?.takeIf { it.isNotBlank() } ?: "https://imayx.in/whatsayx"
+                            runCatching {
+                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                             }
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                Text(Lang.t(hl.title), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = wnTxt)
-                                if (hl.desc.isNotBlank()) {
-                                    Text(Lang.t(hl.desc), style = MaterialTheme.typography.bodySmall, color = wnSub)
+                        },
+                        shape = CircleShape,
+                        color = Color(0x9934373D),
+                        modifier = Modifier.align(Alignment.TopEnd).padding(12.dp).size(36.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            AyxIcon(Icons.Filled.OpenInNew, "open", tint = Color.White, modifier = Modifier.size(18.dp))
+                        }
+                    }
+
+                    // Centered scalloped emblem holding the active app icon
+                    Box(
+                        Modifier
+                            .align(Alignment.Center)
+                            .size(92.dp)
+                            .graphicsLayer { scaleX = emblemScale; scaleY = emblemScale }
+                            .clip(ayxBadgeShape(AyxBadgeShape.COOKIE_12))
+                            .background(Color.White),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ActiveAppIconTile(60)
+                    }
+                }
+
+                // Body content
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            if (hasNewer) Lang.t("Update available") else Lang.t("You're up to date"),
+                            style = MaterialTheme.typography.headlineSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = txtCol,
+                        )
+                        Text(
+                            if (hasNewer) Lang.f("WhatsAyX %s is ready to download.", versionLabel)
+                            else Lang.f("No newer build than WhatsAyX %s. Here's what's in it.", versionLabel),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = subCol,
+                        )
+                    }
+
+                    Text(
+                        Lang.t("What's new"),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = txtCol,
+                    )
+
+                    val visibleRows = if (expanded) highlights else highlights.take(3)
+                    Column(
+                        Modifier.fillMaxWidth().animateContentSize(spring(dampingRatio = 0.85f, stiffness = 400f)),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        visibleRows.forEachIndexed { idx, hl ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(44.dp)
+                                        .clip(ayxBadgeShape(highlightBadgeShape(idx)))
+                                        .background(if (dark) Color(0xFF3E4148 + (idx % 3) * 0x101012).copy(alpha = 0.85f) else Color(0xFFE6E9EF)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AyxIcon(highlightIconFor(hl.icon), null, tint = txtCol.copy(alpha = 0.90f), modifier = Modifier.size(20.dp))
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        Lang.t(hl.title),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        color = txtCol,
+                                    )
+                                    if (expanded && hl.desc.isNotBlank()) {
+                                        Text(
+                                            Lang.t(hl.desc),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = subCol,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
-                Button(
-                    onClick = onDismiss,
-                    shape = RoundedCornerShape(24.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = scheme.primary, contentColor = scheme.onPrimary),
-                    modifier = Modifier.fillMaxWidth().height(48.dp),
-                ) {
-                    Text(Lang.t("Awesome, got it"), fontWeight = FontWeight.Bold)
+
+                    if (highlights.size > 3 || (info?.changelog?.isNotBlank() == true && info.highlights.isEmpty())) {
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { expanded = !expanded }
+                                .padding(vertical = 4.dp, horizontal = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                if (expanded) Lang.t("Show less") else Lang.f("See all changes (%s)", highlights.size),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = txtCol,
+                            )
+                            AyxIcon(
+                                if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                                null,
+                                tint = txtCol,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(4.dp))
+
+                    // Big full-width primary pill button
+                    Button(
+                        onClick = {
+                            if (hasNewer && info != null && info.apkUrl.isNotBlank()) {
+                                runCatching {
+                                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.apkUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                }
+                            } else {
+                                onDismiss()
+                            }
+                        },
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = ctaBg, contentColor = ctaFg),
+                        modifier = Modifier.fillMaxWidth().height(54.dp),
+                    ) {
+                        Text(
+                            if (hasNewer) Lang.t("Download update") else Lang.t("Done"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+
+                    // Dual bottom actions: Check again | Gateway check
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = {
+                            if (onCheckAgain != null) onCheckAgain()
+                            else scope.launch {
+                                val res = withContext(Dispatchers.IO) { AyxUpdate.fetch() }
+                                AyxToast.show(
+                                    ctx,
+                                    if (res != null && res.versionCode > BuildConfig.VERSION_CODE) Lang.f("Update v%s available", res.versionName)
+                                    else Lang.t("You're up to date"),
+                                    android.widget.Toast.LENGTH_SHORT,
+                                )
+                            }
+                        }) {
+                            Text(Lang.t("Check again"), color = txtCol, fontWeight = FontWeight.Medium)
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        TextButton(onClick = {
+                            if (onCheckGateway != null) onCheckGateway()
+                            else scope.launch {
+                                val ok = withContext(Dispatchers.IO) { AyxGatewayConfig.sync(ctx, force = false) }
+                                val hasPend = AyxGatewayConfig.pendingUpdate.value != null
+                                AyxToast.show(
+                                    ctx,
+                                    when {
+                                        hasPend -> Lang.t("Gateway update pending — open Updates")
+                                        ok -> Lang.t("Gateway config is up to date")
+                                        else -> Lang.t("Gateway already up to date")
+                                    },
+                                    android.widget.Toast.LENGTH_SHORT,
+                                )
+                            }
+                        }) {
+                            Text(Lang.t("Gateway check"), color = txtCol, fontWeight = FontWeight.Medium)
+                        }
+                    }
                 }
             }
         }
@@ -284,194 +506,267 @@ fun AyxWhatsNewDialog(
 }
 
 /**
- * Settings -> Updates sub-page right beneath Sync: checks backend GET /v1/release,
- * previews latest release highlights with active app icon, and lets user download or preview What's New.
+ * Settings -> Updates sub-page with smooth animated loading on open,
+ * SEPARATE App update check & Gateway update check buttons, pending gateway card,
+ * and premium What's New preview sheet.
  */
 @Composable
 fun UpdatesSettingsPage() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val scheme = MaterialTheme.colorScheme
-    var loading by remember { mutableStateOf(true) }
+    val dark = scheme.surface.luminance() < 0.5f
+
+    var appLoading by remember { mutableStateOf(true) }
+    var gwLoading by remember { mutableStateOf(false) }
+    var gwMessage by remember { mutableStateOf("") }
     var remote by remember { mutableStateOf<AyxUpdate.Info?>(null) }
     var error by remember { mutableStateOf("") }
     var showPreview by remember { mutableStateOf(false) }
+    var contentShown by remember { mutableStateOf(false) }
 
-    fun checkNow() {
-        loading = true
+    fun checkAppNow() {
+        appLoading = true
         error = ""
         scope.launch {
             val res = withContext(Dispatchers.IO) { AyxUpdate.fetch() }
-            loading = false
+            delay(220L) // smooth settle instead of jarring flash
+            appLoading = false
             remote = res
             if (res == null) error = "Could not reach release server. Check your connection and try again."
         }
     }
 
-    LaunchedEffect(Unit) { checkNow() }
+    fun checkGatewayNow() {
+        gwLoading = true
+        gwMessage = ""
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { AyxGatewayConfig.sync(ctx, force = false) }
+            delay(200L)
+            gwLoading = false
+            val pend = AyxGatewayConfig.pendingUpdate.value
+            gwMessage = when {
+                pend != null -> Lang.f("Pending targeted gateway update v%s ready below.", pend.configVersion)
+                ok -> Lang.t("Gateway config synced & up to date.")
+                else -> Lang.t("No newer gateway update assigned to this device.")
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        contentShown = true
+        checkAppNow()
+    }
+
+    val cardAlpha by animateFloatAsState(if (contentShown) 1f else 0f, tween(280), label = "updFade")
+    val cardShift by animateFloatAsState(if (contentShown) 0f else 18f, spring(dampingRatio = 0.85f, stiffness = 360f), label = "updRise")
 
     val installedCode = BuildConfig.VERSION_CODE
     val installedName = BuildConfig.VERSION_NAME
     val info = remote
     val hasNewer = info != null && info.versionCode > installedCode
-
-    val updCardBg = AyxCustomThemeStore.settingsUiColorOrNull() ?: scheme.surfaceContainer
+    val updCardBg = AyxCustomThemeStore.settingsUiColorOrNull() ?: if (dark) Color(0xFF141518) else scheme.surfaceContainer
     val updCardTxt = AyxCustomThemeStore.settingsTextColorOrNull() ?: scheme.onSurface
+    val updSub = updCardTxt.copy(alpha = 0.66f)
     val updBorder = BorderStroke(1.dp, updCardTxt.copy(alpha = 0.08f))
+    val heroBg = if (dark) Color(0xFFC5C7CC) else Color(0xFFE4E7EC)
 
-    Surface(
-        shape = RoundedCornerShape(26.dp),
-        color = updCardBg,
-        border = updBorder,
-        modifier = Modifier.fillMaxWidth(),
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = cardAlpha; translationY = cardShift }
+            .animateContentSize(spring(dampingRatio = 0.84f, stiffness = 380f)),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(
-            Modifier.fillMaxWidth().padding(20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            ActiveAppIconTile(72)
-            Text("WhatsAyX", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = updCardTxt)
-            Surface(shape = CircleShape, color = updCardTxt.copy(alpha = 0.07f)) {
-                Text(
-                    "Installed: v$installedName ($installedCode)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = updCardTxt.copy(alpha = 0.68f),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                )
-            }
-            if (loading) {
-                Row(
-                    Modifier.padding(top = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    AyxLoadingIndicator(size = 24.dp)
-                    Text(Lang.t("Checking backend for latest release…"), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-                }
-            } else if (info != null) {
-                Row(
-                    Modifier.padding(top = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    AyxIcon(
-                        if (hasNewer) Icons.Filled.SystemUpdate else Icons.Filled.CheckCircle,
-                        null,
-                        tint = if (hasNewer) AYX_GREEN else scheme.primary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        if (hasNewer) "Update available: v${info.versionName} (${info.versionCode})"
-                        else "Up to date · Latest release v${info.versionName}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (hasNewer) AYX_GREEN else scheme.onSurface,
-                    )
-                }
-                if (info.releasedAt.isNotBlank()) {
-                    Text(
-                        "Released: ${info.releasedAt}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = scheme.onSurfaceVariant,
-                    )
-                }
-            } else if (error.isNotBlank()) {
-                Text(Lang.t(error), style = MaterialTheme.typography.bodySmall, color = scheme.error, textAlign = TextAlign.Center)
-            }
-        }
-    }
-
-    // Targeted per-user gateway update pushed from Admin Panel ("Update pending" card).
-    val gwPending = AyxGatewayConfig.pendingUpdate.value
-    val gwApplying = AyxGatewayConfig.applying.value
-    if (gwPending != null) {
+        // Hero card mirroring the sleek release sheet aesthetic
         Surface(
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(28.dp),
             color = updCardBg,
-            border = BorderStroke(1.dp, AYX_GREEN.copy(alpha = 0.45f)),
+            border = updBorder,
             modifier = Modifier.fillMaxWidth(),
         ) {
-            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.fillMaxWidth()) {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(start = 10.dp, end = 10.dp, top = 10.dp)
+                        .height(140.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(heroBg),
+                ) {
                     Box(
-                        Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(AYX_GREEN.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center,
+                        Modifier.size(84.dp).offset(x = (-22).dp, y = (-22).dp)
+                            .clip(ayxBadgeShape(AyxBadgeShape.CLOVER_4))
+                            .background(Color.White.copy(alpha = 0.22f)),
+                    )
+                    Box(
+                        Modifier.size(72.dp).align(Alignment.BottomEnd).offset(x = 18.dp, y = 20.dp)
+                            .clip(ayxBadgeShape(AyxBadgeShape.COOKIE_6))
+                            .background(Color.White.copy(alpha = 0.18f)),
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = if (hasNewer) AYX_GREEN else Color(0xFF191B1F),
+                        modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
                     ) {
-                        AyxIcon(Icons.Filled.SystemUpdate, null, tint = AYX_GREEN, modifier = Modifier.size(22.dp))
-                    }
-                    Column(Modifier.weight(1f)) {
-                        Text(Lang.t("Gateway update pending"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = updCardTxt)
                         Text(
-                            if (gwPending.waVersionLabel.isNotBlank()) "Config v${gwPending.configVersion} · WA ${gwPending.waVersionLabel}"
-                            else "Config v${gwPending.configVersion}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = AYX_GREEN,
+                            if (appLoading) Lang.t("Checking…")
+                            else if (hasNewer) Lang.t("Update available")
+                            else Lang.t("Stable"),
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                         )
                     }
+                    Box(
+                        Modifier.align(Alignment.Center).size(78.dp)
+                            .clip(ayxBadgeShape(AyxBadgeShape.COOKIE_12))
+                            .background(Color.White),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        ActiveAppIconTile(50)
+                    }
                 }
-                if (gwPending.note.isNotBlank()) {
-                    Text(gwPending.note, style = MaterialTheme.typography.bodySmall, color = updCardTxt.copy(alpha = 0.72f))
-                }
-                Button(
-                    onClick = {
-                        scope.launch {
-                            val ok = withContext(Dispatchers.IO) { AyxGatewayConfig.applyPending(ctx) }
-                            if (ok) {
-                                withContext(Dispatchers.IO) { GatewayClient.reconnect() }
-                                AyxToast.show(ctx, Lang.t("Gateway updated & reconnecting"), android.widget.Toast.LENGTH_SHORT)
-                            } else {
-                                AyxToast.show(ctx, Lang.t("Gateway update failed — retry"), android.widget.Toast.LENGTH_SHORT)
-                            }
-                        }
-                    },
-                    enabled = !gwApplying,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN, contentColor = Color.White),
-                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text(if (gwApplying) Lang.t("Applying…") else Lang.t("Apply update"), fontWeight = FontWeight.Bold)
-                }
-            }
-        }
-    }
-
-    if (info != null && (info.highlights.isNotEmpty() || info.changelog.isNotBlank())) {
-        SettingsGroup(Lang.t("Latest release notes")) {
-            Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (info.highlights.isNotEmpty()) {
-                    info.highlights.forEach { hl ->
+                    Text(
+                        when {
+                            appLoading -> Lang.t("Checking for updates…")
+                            hasNewer && info != null -> Lang.f("WhatsAyX v%s ready", info.versionName)
+                            info != null -> Lang.t("You're up to date")
+                            else -> Lang.t("WhatsAyX")
+                        },
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = updCardTxt,
+                    )
+                    Text(
+                        "Installed: v$installedName ($installedCode)" +
+                            if (!appLoading && info != null) " · Latest v${info.versionName}" else "",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = updSub,
+                    )
+                    AnimatedVisibility(visible = appLoading, enter = fadeIn(), exit = fadeOut()) {
                         Row(
-                            Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(scheme.surfaceContainerHigh).padding(12.dp),
+                            Modifier.padding(top = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            AyxIcon(highlightIconFor(hl.icon), null, tint = scheme.primary, modifier = Modifier.size(20.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(hl.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                if (hl.desc.isNotBlank()) Text(hl.desc, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
-                            }
+                            AyxLoadingIndicator(size = 24.dp)
+                            Text(Lang.t("Contacting release server…"), style = MaterialTheme.typography.labelMedium, color = updSub)
                         }
                     }
-                } else {
-                    Text(info.changelog, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
+                    if (!appLoading && error.isNotBlank()) {
+                        Text(Lang.t(error), style = MaterialTheme.typography.bodySmall, color = scheme.error)
+                    }
+                    if (gwMessage.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = AYX_GREEN.copy(alpha = 0.14f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(gwMessage, style = MaterialTheme.typography.labelMedium, color = AYX_GREEN, modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                        }
+                    }
                 }
             }
         }
-    }
 
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlinedButton(
-            onClick = { checkNow() },
-            enabled = !loading,
-            shape = uiShapeFor(22),
-            modifier = Modifier.weight(1f).height(46.dp),
-        ) {
-            AyxIcon(Icons.Filled.Refresh, null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(Lang.t("Check again"))
+        // Targeted per-user gateway update pushed from Admin Panel ("Update pending" card).
+        val gwPending = AyxGatewayConfig.pendingUpdate.value
+        val gwApplying = AyxGatewayConfig.applying.value
+        if (gwPending != null) {
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = updCardBg,
+                border = BorderStroke(1.dp, AYX_GREEN.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Box(
+                            Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(AYX_GREEN.copy(alpha = 0.16f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AyxIcon(Icons.Filled.SystemUpdate, null, tint = AYX_GREEN, modifier = Modifier.size(22.dp))
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(Lang.t("Gateway update pending"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = updCardTxt)
+                            Text(
+                                if (gwPending.waVersionLabel.isNotBlank()) "Config v${gwPending.configVersion} · WA ${gwPending.waVersionLabel}"
+                                else "Config v${gwPending.configVersion}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AYX_GREEN,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                    if (gwPending.note.isNotBlank()) {
+                        Text(gwPending.note, style = MaterialTheme.typography.bodySmall, color = updSub)
+                    }
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                val ok = withContext(Dispatchers.IO) { AyxGatewayConfig.applyPending(ctx) }
+                                if (ok) {
+                                    withContext(Dispatchers.IO) { GatewayClient.reconnect() }
+                                    AyxToast.show(ctx, Lang.t("Gateway updated & reconnecting"), android.widget.Toast.LENGTH_SHORT)
+                                } else {
+                                    AyxToast.show(ctx, Lang.t("Gateway update failed — retry"), android.widget.Toast.LENGTH_SHORT)
+                                }
+                            }
+                        },
+                        enabled = !gwApplying,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN, contentColor = Color.White),
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                    ) {
+                        Text(if (gwApplying) Lang.t("Applying…") else Lang.t("Apply gateway update"), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
         }
+
+        // TWO SEPARATE buttons: App Update check + Gateway Update check
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(
+                onClick = { checkAppNow() },
+                enabled = !appLoading,
+                shape = CircleShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (dark) Color.White else Color(0xFF141518),
+                    contentColor = if (dark) Color(0xFF141518) else Color.White,
+                ),
+                modifier = Modifier.weight(1f).height(48.dp),
+            ) {
+                if (appLoading) {
+                    CircularProgressIndicator(Modifier.size(16.dp), color = if (dark) Color(0xFF141518) else Color.White, strokeWidth = 2.dp)
+                } else {
+                    AyxIcon(Icons.Filled.Refresh, null, modifier = Modifier.size(17.dp))
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(Lang.t("App update"), fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+            OutlinedButton(
+                onClick = { checkGatewayNow() },
+                enabled = !gwLoading,
+                shape = CircleShape,
+                border = BorderStroke(1.dp, updCardTxt.copy(alpha = 0.22f)),
+                modifier = Modifier.weight(1f).height(48.dp),
+            ) {
+                if (gwLoading) {
+                    CircularProgressIndicator(Modifier.size(16.dp), color = updCardTxt, strokeWidth = 2.dp)
+                } else {
+                    AyxIcon(Icons.Filled.SystemUpdate, null, tint = updCardTxt, modifier = Modifier.size(17.dp))
+                }
+                Spacer(Modifier.width(6.dp))
+                Text(Lang.t("Gateway update"), color = updCardTxt, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+
         if (hasNewer && info != null) {
             Button(
                 onClick = {
@@ -479,26 +774,35 @@ fun UpdatesSettingsPage() {
                         ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.apkUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }
                 },
-                shape = uiShapeFor(22),
+                shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN, contentColor = Color.White),
-                modifier = Modifier.weight(1f).height(46.dp),
+                modifier = Modifier.fillMaxWidth().height(50.dp),
             ) {
                 AyxIcon(Icons.Filled.Download, null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(Lang.t("Download"), fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(8.dp))
+                Text(Lang.f("Download WhatsAyX v%s", info.versionName), fontWeight = FontWeight.Bold)
             }
+        }
+
+        HorizontalDivider(color = updCardTxt.copy(alpha = 0.08f))
+
+        TextButton(
+            onClick = { showPreview = true },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            AyxIcon(Icons.Filled.AutoAwesome, null, modifier = Modifier.size(17.dp))
+            Spacer(Modifier.width(8.dp))
+            Text(Lang.t("Preview What's New dialog"), fontWeight = FontWeight.SemiBold)
         }
     }
 
-    TextButton(
-        onClick = { showPreview = true },
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text(Lang.t("Preview What's New dialog"))
-    }
-
     if (showPreview) {
-        AyxWhatsNewDialog(info = info, onDismiss = { showPreview = false })
+        AyxWhatsNewDialog(
+            info = info,
+            onDismiss = { showPreview = false },
+            onCheckAgain = { showPreview = false; checkAppNow() },
+            onCheckGateway = { showPreview = false; checkGatewayNow() },
+        )
     }
 }
 

@@ -272,22 +272,32 @@ fun AyxDeletedIndicatorSettings() {
                     }
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             Text(Lang.t("Tag color"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(6.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                DEL_COLOR_SWATCHES.forEach { argb ->
-                    val sel = colorVal == argb
-                    Box(
-                        Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(Color(argb))
-                            .border(if (sel) 2.dp else 0.8.dp, if (sel) Color.White else Color.White.copy(alpha = 0.25f), CircleShape)
-                            .clickable { AyxDeletedIndicatorPrefs.setCustomColor(argb) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (sel) Icon(Icons.Filled.Done, null, tint = if (Color(argb).luminance() > 0.55f) Color.Black else Color.White, modifier = Modifier.size(15.dp))
+            Spacer(Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            ) {
+                LazyRow(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items(DEL_COLOR_SWATCHES) { argb ->
+                        val sel = colorVal == argb
+                        Box(
+                            Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(Color(argb))
+                                .border(if (sel) 2.5.dp else 1.dp, if (sel) Color.White else Color.White.copy(alpha = 0.28f), CircleShape)
+                                .clickable { AyxDeletedIndicatorPrefs.setCustomColor(argb) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (sel) Icon(Icons.Filled.Done, null, tint = if (Color(argb).luminance() > 0.55f) Color.Black else Color.White, modifier = Modifier.size(17.dp))
+                        }
                     }
                 }
             }

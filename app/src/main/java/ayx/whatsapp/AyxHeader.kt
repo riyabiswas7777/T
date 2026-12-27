@@ -560,7 +560,7 @@ fun Modifier.ayxGlassBackdrop(
         }
         .drawWithContent {
             val backdropVersion = state.version.intValue
-            if (backdropVersion < 0 || !state.ready) {
+            if (backdropVersion < 0 || !state.ready || abs(state.originX) > 2f) {
                 drawContent()
                 return@drawWithContent
             }
@@ -786,7 +786,7 @@ fun Modifier.ayxLiquidGlassBackdrop(
             val backdropVersion = state.version.intValue
             val w = size.width
             val h = size.height
-            if (backdropVersion < 0 || !state.ready) {
+            if (backdropVersion < 0 || !state.ready || abs(state.originX) > 2f) {
                 if (sliceCache.hasSlice && w > 1f && h > 1f) {
                     runCatching {
                         clipRect(0f, 0f, w, h) {
@@ -1264,7 +1264,11 @@ fun AyxFloatingHeader(
                 contentAlignment = Alignment.Center,
             ) { center() }
         } else {
-            Box(Modifier.weight(1f).padding(horizontal = 8.dp)) { AyxGlassPill(Modifier.fillMaxWidth(), transparent, homeChrome, blurOverrideDp = blurOverrideDp) { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { center() } } }
+            // Keep header center pill frosted enough that scrolled row titles never bleed sharply behind the header title.
+            val pillBlur = blurOverrideDp ?: if (AyxNaviSettings.liquidGlass.value && ChatStyle.headerBackgroundBlurDp.value > 0) {
+                maxOf(ChatStyle.roundedBoxBlurDp.value, 8).coerceAtMost(10)
+            } else null
+            Box(Modifier.weight(1f).padding(horizontal = 8.dp)) { AyxGlassPill(Modifier.fillMaxWidth(), transparent, homeChrome, blurOverrideDp = pillBlur) { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { center() } } }
         }
         Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { trailing() }
     }
@@ -1376,11 +1380,18 @@ fun Modifier.ayxEdgeBlurs(
     val p2 = remember { Paint() }
     val p4 = remember { Paint() }
     val cache = remember { AyxEdgeBlurCache() }
+    val myOrigX = remember { FloatArray(1) }
     val rootMod = if (backdropState != null) {
         this.onGloballyPositioned { coords ->
             val p = coords.positionInRoot()
-            backdropState.originX = p.x
-            backdropState.originY = p.y
+            myOrigX[0] = p.x
+            // Only update shared origin when this slot is settled (not mid horizontal slide).
+            if (abs(p.x) <= 2f) {
+                val moved = backdropState.originX != p.x || backdropState.originY != p.y
+                backdropState.originX = p.x
+                backdropState.originY = p.y
+                if (moved) backdropState.invalidateConsumers()
+            }
         }
     } else this
     // drawWithContent + manual cache (not drawWithCache): drawWithCache only
@@ -1496,7 +1507,8 @@ fun Modifier.ayxEdgeBlurs(
 
         val hasTop = tH > 1f && topEffect != null
         val hasBot = bH > 1f && botEffect != null
-        val frozen = freezeCapture && cache.recordedW == w && cache.recordedH == totalH
+        val sliding = backdropState != null && abs(myOrigX[0]) > 2f
+        val frozen = sliding || (freezeCapture && cache.recordedW == w && cache.recordedH == totalH)
         if (!frozen) {
         content.record {
             if (backdropBackground.alpha > 0f) drawRect(backdropBackground)
@@ -1523,19 +1535,21 @@ fun Modifier.ayxEdgeBlurs(
         cache.recordedW = w
         cache.recordedH = totalH
         }
-        backdropState?.bind(
-            layer = content,
-            topBlur = if (hasTop) topBlurred else null,
-            bottomBlur = if (hasBot) botBlurred else null,
-            topStripHeightPx = if (hasTop) tH else 0f,
-            // Layer top includes the transparent bleed above the nominal
-            // strip, so the Navi pill samples the correct slice.
-            bottomStartYPx = if (hasBot) botLayerStartY else 0f,
-            topBlurRadiusDp = if (hasTop) topMaxRadius.value else 0f,
-            bottomBlurRadiusDp = if (hasBot) bottomMaxRadius.value else 0f,
-            topStripScale = topScale,
-            bottomStripScale = botScale,
-        )
+        if (!sliding) {
+            backdropState?.bind(
+                layer = content,
+                topBlur = if (hasTop) topBlurred else null,
+                bottomBlur = if (hasBot) botBlurred else null,
+                topStripHeightPx = if (hasTop) tH else 0f,
+                // Layer top includes the transparent bleed above the nominal
+                // strip, so the Navi pill samples the correct slice.
+                bottomStartYPx = if (hasBot) botLayerStartY else 0f,
+                topBlurRadiusDp = if (hasTop) topMaxRadius.value else 0f,
+                bottomBlurRadiusDp = if (hasBot) bottomMaxRadius.value else 0f,
+                topStripScale = topScale,
+                bottomStripScale = botScale,
+            )
+        }
         if (!frozen) backdropState?.invalidateConsumers()
         drawLayer(content)
         if (overlayEdgeBlur && hasTop && topBlurMask != null) {

@@ -399,89 +399,98 @@ fun AyxCustomThemeSection() {
             }
         }
 
-        // Element tabs: Header | Nav Bar | Settings | Background | Accent | Text
+        // Complete unified left-aligned color box holding tabs, swatches, hex & reset together.
         Spacer(Modifier.height(10.dp))
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            tabs.forEach { tab ->
-                val sel = selectedTab == tab
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.clickable {
-                        selectedTab = tab
-                        val cur = when (tab) {
-                            "Header" -> hdrC; "Header Text" -> hdrTxtC
-                            "Nav Bar" -> navC; "Nav Text" -> navTxtC
-                            "Settings" -> setC; "Settings Text" -> setTxtC
-                            "Background" -> bgC; "Accent" -> accC; else -> txtC
-                        }
-                        hexInput = if (cur == 0) "" else "%06X".format(cur and 0xFFFFFF)
-                    },
+            Column(
+                Modifier.fillMaxWidth().padding(12.dp),
+                horizontalAlignment = Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text(
-                        Lang.t(tab),
-                        color = if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    )
-                }
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
-        CUSTOM_THEME_SWATCHES.chunked(6).forEach { row ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                row.forEach { argb ->
-                    val sel = activeVal == argb
-                    Box(
-                        Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(if (argb == 0) MaterialTheme.colorScheme.surfaceContainerHigh else Color(argb))
-                            .border(if (sel) 2.5.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), CircleShape)
-                            .clickable {
-                                setTarget(argb)
-                                hexInput = if (argb == 0) "" else "%06X".format(argb and 0xFFFFFF)
+                    tabs.forEach { tab ->
+                        val sel = selectedTab == tab
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                            modifier = Modifier.clickable {
+                                selectedTab = tab
+                                val cur = when (tab) {
+                                    "Header" -> hdrC; "Header Text" -> hdrTxtC
+                                    "Nav Bar" -> navC; "Nav Text" -> navTxtC
+                                    "Settings" -> setC; "Settings Text" -> setTxtC
+                                    "Background" -> bgC; "Accent" -> accC; else -> txtC
+                                }
+                                hexInput = if (cur == 0) "" else "%06X".format(cur and 0xFFFFFF)
                             },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        if (argb == 0) Text("A", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        else if (sel) AyxIcon(Icons.Filled.Done, null, tint = if (Color(argb).luminance() > 0.55f) Color.Black else Color.White, modifier = Modifier.size(16.dp))
+                        ) {
+                            Text(
+                                Lang.t(tab),
+                                color = if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            )
+                        }
                     }
                 }
-                repeat(6 - row.size) { Spacer(Modifier.size(38.dp)) }
-            }
-        }
-
-        // Optional hex input + Reset all
-        Row(
-            Modifier.fillMaxWidth().padding(top = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedTextField(
-                value = hexInput,
-                onValueChange = { raw ->
-                    val clean = raw.removePrefix("#").filter { it.isDigit() || it.lowercaseChar() in 'a'..'f' }.take(6).uppercase()
-                    hexInput = clean
-                    if (clean.length == 6) {
-                        val parsed = runCatching { (0xFF000000L or clean.toLong(16)).toInt() }.getOrNull()
-                        if (parsed != null) setTarget(parsed)
+                CUSTOM_THEME_SWATCHES.chunked(6).forEach { row ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        row.forEach { argb ->
+                            val sel = activeVal == argb
+                            Box(
+                                Modifier
+                                    .size(38.dp)
+                                    .clip(CircleShape)
+                                    .background(if (argb == 0) MaterialTheme.colorScheme.surface else Color(argb))
+                                    .border(if (sel) 2.5.dp else 1.dp, if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), CircleShape)
+                                    .clickable {
+                                        setTarget(argb)
+                                        hexInput = if (argb == 0) "" else "%06X".format(argb and 0xFFFFFF)
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (argb == 0) Text("A", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                else if (sel) AyxIcon(Icons.Filled.Done, null, tint = if (Color(argb).luminance() > 0.55f) Color.Black else Color.White, modifier = Modifier.size(16.dp))
+                            }
+                        }
+                        repeat(6 - row.size) { Spacer(Modifier.size(38.dp)) }
                     }
-                },
-                label = { Text(Lang.t("Hex (#RRGGBB)")) },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = { AyxCustomThemeStore.resetAll(); hexInput = "" }) {
-                AyxIcon(Icons.Filled.Refresh, null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(Lang.t("Reset"))
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = hexInput,
+                        onValueChange = { raw ->
+                            val clean = raw.removePrefix("#").filter { it.isDigit() || it.lowercaseChar() in 'a'..'f' }.take(6).uppercase()
+                            hexInput = clean
+                            if (clean.length == 6) {
+                                val parsed = runCatching { (0xFF000000L or clean.toLong(16)).toInt() }.getOrNull()
+                                if (parsed != null) setTarget(parsed)
+                            }
+                        },
+                        label = { Text(Lang.t("Hex (#RRGGBB)")) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { AyxCustomThemeStore.resetAll(); hexInput = "" }) {
+                        AyxIcon(Icons.Filled.Refresh, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(Lang.t("Reset"))
+                    }
+                }
             }
         }
     }

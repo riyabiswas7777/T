@@ -105,6 +105,54 @@ val AYX_PALETTES: List<AyxPalette> = listOf(
         PaletteRoles(c(0xFFC5C6CC), c(0xFF505258), c(0xFFF8F9FF), c(0xFFEAEBF1), c(0xFF0C0E12), c(0xFF161A1F)),
         c(0xFF1D2024),
     ),
+    AyxPalette(
+        "midnight_gold", "Midnight Gold",
+        PaletteRoles(c(0xFF8C6200), c(0xFFFFE08A), c(0xFF3E4C59), c(0xFFC7D3DF), c(0xFFFFFCF3), c(0xFFF5EFE0)),
+        PaletteRoles(c(0xFFF5C542), c(0xFF5B4100), c(0xFF9FB3C8), c(0xFF243B53), c(0xFF0A0A0D), c(0xFF16140F)),
+        c(0xFF1B160D),
+    ),
+    AyxPalette(
+        "crimson_noir", "Crimson Noir",
+        PaletteRoles(c(0xFFA61C28), c(0xFFFFD6D9), c(0xFF4A4E69), c(0xFFD5D7E8), c(0xFFFFF8F8), c(0xFFF6E9EA)),
+        PaletteRoles(c(0xFFFF5A67), c(0xFF6B111A), c(0xFF9FA8DA), c(0xFF282C3F), c(0xFF0D0809), c(0xFF1B1012)),
+        c(0xFF241114),
+    ),
+    AyxPalette(
+        "cyber_mint", "Cyber Mint",
+        PaletteRoles(c(0xFF00796B), c(0xFF9BF6E6), c(0xFF2855AE), c(0xFFC4DAFF), c(0xFFF5FCFB), c(0xFFE5F3F1)),
+        PaletteRoles(c(0xFF3EE6C8), c(0xFF004F45), c(0xFF82B1FF), c(0xFF132F63), c(0xFF060E0D), c(0xFF0E1B19)),
+        c(0xFF0D211E),
+    ),
+    AyxPalette(
+        "nordic_slate", "Nordic Slate",
+        PaletteRoles(c(0xFF3B607A), c(0xFFCFE4F2), c(0xFF6A5D7B), c(0xFFE6DCF2), c(0xFFF6F8FA), c(0xFFE8EEF2)),
+        PaletteRoles(c(0xFF88C0D0), c(0xFF2E4756), c(0xFFB48EAD), c(0xFF4C3A4E), c(0xFF0D1117), c(0xFF161C24)),
+        c(0xFF1B232D),
+    ),
+    AyxPalette(
+        "velvet_plum", "Velvet Plum",
+        PaletteRoles(c(0xFF7B2D8E), c(0xFFF3D1FC), c(0xFFBF4E6A), c(0xFFFFD8E1), c(0xFFFCF7FE), c(0xFFF2E8F5)),
+        PaletteRoles(c(0xFFE08BFF), c(0xFF531A62), c(0xFFFF9BB4), c(0xFF702438), c(0xFF110A14), c(0xFF1D1221)),
+        c(0xFF25152B),
+    ),
+    AyxPalette(
+        "amber_ember", "Amber Ember",
+        PaletteRoles(c(0xFFB45309), c(0xFFFDE68A), c(0xFF9F1239), c(0xFFFFCCD5), c(0xFFFFFBF2), c(0xFFF6EFE0)),
+        PaletteRoles(c(0xFFFB923C), c(0xFF7C2D12), c(0xFFFDA4AF), c(0xFF6C0E28), c(0xFF120C07), c(0xFF20160E)),
+        c(0xFF281A0E),
+    ),
+    AyxPalette(
+        "arctic_ice", "Arctic Ice",
+        PaletteRoles(c(0xFF0284C7), c(0xFFBAE6FD), c(0xFF4F46E5), c(0xFFDDE1FF), c(0xFFF4FAFF), c(0xFFE4F1FA)),
+        PaletteRoles(c(0xFF7DD3FC), c(0xFF075985), c(0xFFA5B4FC), c(0xFF312E81), c(0xFF060B10), c(0xFF0F1922)),
+        c(0xFF10202C),
+    ),
+    AyxPalette(
+        "jade_moss", "Jade Moss",
+        PaletteRoles(c(0xFF2E7D32), c(0xFFC8E6C9), c(0xFF795548), c(0xFFE7D7D1), c(0xFFF5FAF5), c(0xFFE6F0E6)),
+        PaletteRoles(c(0xFF81C784), c(0xFF1B5E20), c(0xFFBCAAA4), c(0xFF4E342E), c(0xFF090F0A), c(0xFF131D14)),
+        c(0xFF162417),
+    ),
 )
 
 // ── Store ────────────────────────────────────────────────────────────────

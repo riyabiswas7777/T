@@ -13500,15 +13500,40 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
     }
 }
 
-// storage category row: icon, title, size on the right + a trash button
+// storage category row: unified scalloped badge, title, size on the right + compact circular trash button on one crisp line
 @Composable
 private fun StorageRow(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color, title: String, size: String, enabled: Boolean, onClean: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconChip(icon, tint)
-        Spacer(Modifier.width(14.dp))
-        Text(Lang.t(title), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        Text(size, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        IconButton(onClick = onClean, enabled = enabled) { AyxIcon(Icons.Filled.DeleteOutline, "clean", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        AyxSettingsIconBadge(icon = icon, badgeShape = AyxBadgeShape.COOKIE_6, tone = 0, size = 40.dp)
+        Text(
+            Lang.t(title),
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyLarge,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            size,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+        Surface(
+            onClick = onClean,
+            enabled = enabled,
+            shape = CircleShape,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+            modifier = Modifier.size(34.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                AyxIcon(Icons.Filled.DeleteOutline, "clean", tint = tint, modifier = Modifier.size(17.dp))
+            }
+        }
     }
 }
 
@@ -14873,58 +14898,66 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
         val activeColor = if (editingSent) ChatStyle.sentColor.value else ChatStyle.recvColor.value
         val activeHex = if (activeColor == 0) "Auto" else "#%06X".format(activeColor and 0xFFFFFF)
 
-        // Unified live conversation preview
-        Box(
-            Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(18.dp))
-                .background(if (dark) Color(0xFF0E1219) else Color(0xFFEDF1F7))
-                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
-                .padding(12.dp),
+        // Complete unified left-aligned card containing preview, Sent/Received toggle & all swatches.
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
-                    val spec = bubbleSpec(false, dark)
-                    Surface(color = spec.first, shape = spec.third) { Text(Lang.t("Received preview"), color = spec.second, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) }
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    val spec = bubbleSpec(true, dark)
-                    Surface(color = spec.first, shape = spec.third) { Text(Lang.t("Sent preview"), color = spec.second, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) }
-                }
-            }
-        }
-
-        // Segmented Sent | Received tab control
-        Row(
-            Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp).height(42.dp)
-                .clip(RoundedCornerShape(21.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .padding(3.dp),
-        ) {
-            listOf(true to "Sent (right)", false to "Received (left)").forEach { (isSent, lbl) ->
-                val sel = editingSent == isSent
+            Column(
+                Modifier.fillMaxWidth().padding(12.dp),
+                horizontalAlignment = Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Box(
-                    Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
-                        .background(if (sel) MaterialTheme.colorScheme.primary else Color.Transparent)
-                        .clickable { editingSent = isSent },
-                    contentAlignment = Alignment.Center,
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                        .background(if (dark) Color(0xFF0E1219) else Color(0xFFEDF1F7))
+                        .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), RoundedCornerShape(16.dp))
+                        .padding(12.dp),
                 ) {
-                    Text(Lang.t(lbl), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                            val spec = bubbleSpec(false, dark)
+                            Surface(color = spec.first, shape = spec.third) { Text(Lang.t("Received preview"), color = spec.second, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) }
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            val spec = bubbleSpec(true, dark)
+                            Surface(color = spec.first, shape = spec.third) { Text(Lang.t("Sent preview"), color = spec.second, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) }
+                        }
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().height(40.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .padding(3.dp),
+                ) {
+                    listOf(true to "Sent (right)", false to "Received (left)").forEach { (isSent, lbl) ->
+                        val sel = editingSent == isSent
+                        Box(
+                            Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(17.dp))
+                                .background(if (sel) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                .clickable { editingSent = isSent },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(Lang.t(lbl), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${Lang.t("Current")}: $activeHex", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+                    if (activeColor != 0) {
+                        TextButton(onClick = { if (editingSent) ChatStyle.setSentColor(0) else ChatStyle.setRecvColor(0) }) {
+                            Text(Lang.t("Reset to default"))
+                        }
+                    }
+                }
+                BubbleColorRow(activeColor) { picked ->
+                    if (editingSent) ChatStyle.setSentColor(picked) else ChatStyle.setRecvColor(picked)
                 }
             }
         }
-
-        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("${Lang.t("Current")}: $activeHex", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-            if (activeColor != 0) {
-                TextButton(onClick = { if (editingSent) ChatStyle.setSentColor(0) else ChatStyle.setRecvColor(0) }) {
-                    Text(Lang.t("Reset to default"))
-                }
-            }
-        }
-
-        BubbleColorRow(activeColor) { picked ->
-            if (editingSent) ChatStyle.setSentColor(picked) else ChatStyle.setRecvColor(picked)
-        }
-        Spacer(Modifier.height(4.dp))
     }
 
     SettingsGroup(Lang.t("Navigation & header")) {
