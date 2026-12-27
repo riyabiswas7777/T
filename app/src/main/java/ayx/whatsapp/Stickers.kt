@@ -873,7 +873,9 @@ fun StickerPickerDrawer(
                                 val f = File(path)
                                 FileStickerCell(
                                     file = f,
-                                    downloadRev = storeVer,
+                                    // Imported pack files are immutable in place; do NOT pass storeVer
+                                    // or sending one sticker re-decodes the entire grid!
+                                    downloadRev = 0,
                                     sending = busyKey == path,
                                     onLongClick = {
                                         confirmDeleteSticker = "sticker" to {
@@ -938,7 +940,7 @@ fun StickerPickerDrawer(
                                 .clickable { sendFileSticker(f, "file:${f.absolutePath}") },
                             contentAlignment = Alignment.Center,
                         ) {
-                            AnimatedStickerImage(file = f, modifier = Modifier.fillMaxSize().padding(4.dp))
+                            AnimatedStickerImage(file = f, targetSizePx = 180, modifier = Modifier.fillMaxSize().padding(4.dp))
                             if (busyKey == cs.filePath) {
                                 AyxLoadingIndicator(size = 22.dp)
                             }
@@ -1053,21 +1055,11 @@ private fun FileStickerCell(
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit,
 ) {
-    var readyFile by remember(file.absolutePath, downloadRev) {
-        mutableStateOf(if (file.isFile && file.length() > 0L) file else null)
+    val readyFile = remember(file.absolutePath, downloadRev) {
+        file.takeIf { it.isFile && it.length() > 0L }
     }
-    var thumb by remember(file.absolutePath, downloadRev) { mutableStateOf<ImageBitmap?>(null) }
-    var decodeFailed by remember(file.absolutePath, downloadRev) { mutableStateOf(false) }
-    LaunchedEffect(file.absolutePath, downloadRev) {
-        val f = file.takeIf { it.isFile && it.length() > 0L }
-        readyFile = f
-        if (f != null && thumb == null) {
-            val bmp = withContext(Dispatchers.IO) {
-                runCatching { BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() }.getOrNull()
-            }
-            thumb = bmp
-            if (bmp == null && !isWebpFile(f)) decodeFailed = true
-        }
+    val decodeFailed = remember(file.absolutePath, downloadRev, readyFile) {
+        readyFile != null && !isWebpFile(readyFile) && readyFile.length() < 16L
     }
     val showRetry = (failed || decodeFailed) && readyFile == null
     Box(
@@ -1082,10 +1074,11 @@ private fun FileStickerCell(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        if (readyFile != null || thumb != null) {
+        if (readyFile != null) {
+            // Single downscaled ImageDecoder pass (180px) — no redundant BitmapFactory double-decode!
             AnimatedStickerImage(
                 file = readyFile,
-                fallbackBitmap = thumb,
+                targetSizePx = 180,
                 modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)).padding(2.dp),
             )
         } else if (showRetry) {
@@ -1143,7 +1136,7 @@ private fun BundledStickerCell(
         contentAlignment = Alignment.Center,
     ) {
         if (f != null && f.isFile && f.length() > 64L) {
-            AnimatedStickerImage(file = f, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)).padding(2.dp))
+            AnimatedStickerImage(file = f, targetSizePx = 180, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)).padding(2.dp))
         } else {
             AyxLoadingIndicator(size = 20.dp)
         }

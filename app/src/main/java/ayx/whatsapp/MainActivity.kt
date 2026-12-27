@@ -5047,25 +5047,23 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                         AnimatedContent(
                                             targetState = settingsTitleText,
                                             transitionSpec = {
-                                                (slideInHorizontally(tween(280, easing = CubicBezierEasing(0.1878f, 0.0023f, 0.5399f, 0.9629f))) { (it * 0.35f).toInt() } +
-                                                    fadeIn(tween(220))) togetherWith
-                                                    (slideOutHorizontally(tween(220, easing = CubicBezierEasing(0.1878f, 0.0023f, 0.5399f, 0.9629f))) { -(it * 0.35f).toInt() } +
-                                                        fadeOut(tween(160)))
+                                                val ease = CubicBezierEasing(0.18f, 0f, 0.2f, 1f)
+                                                ((slideInHorizontally(tween(240, easing = ease)) { (it * 0.28f).toInt() } +
+                                                    fadeIn(tween(200, easing = ease)) +
+                                                    scaleIn(tween(240, easing = ease), initialScale = 0.94f)) togetherWith
+                                                    (slideOutHorizontally(tween(180, easing = ease)) { -(it * 0.24f).toInt() } +
+                                                        fadeOut(tween(140, easing = ease)) +
+                                                        scaleOut(tween(160, easing = ease), targetScale = 0.96f)))
+                                                    .using(SizeTransform(clip = false))
                                             },
                                             label = "settingsTitle",
                                         ) { title ->
-                                            // Motion blur: naya title 5dp
-                                            // blur se sharp hota hai.
-                                            val titleBlurAnim = remember(title) { Animatable(5f) }
-                                            LaunchedEffect(title) {
-                                                titleBlurAnim.animateTo(0f, tween(240))
-                                            }
-                                            val titleBlur = titleBlurAnim.value
+                                            // GPU-only motion inside the glass pill (no per-frame RenderEffect blur lag or text clipping).
                                             Text(Lang.t(title),
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 1,
                                                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                                modifier = Modifier.safeBlur(titleBlur.dp),
+                                                modifier = Modifier.padding(horizontal = 4.dp),
                                             )
                                         }
                                     }
@@ -10236,6 +10234,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                         AnimatedStickerImage(
                             file = stickerFile,
                             fallbackBitmap = preview,
+                            targetSizePx = 384,
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else {

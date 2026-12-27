@@ -66,12 +66,17 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import com.airbnb.lottie.LottieCompositionFactory
+import com.airbnb.lottie.LottieDrawable
+import com.airbnb.lottie.RenderMode
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.GZIPInputStream
 import java.util.zip.ZipInputStream
 import kotlin.math.min
 
@@ -103,6 +108,7 @@ object TelegramStickerImporter {
     private const val MAX_ZIP_BYTES = 80L * 1024L * 1024L
     private const val MAX_PACK_STICKERS = 150
     private const val MAX_ENTRY_BYTES = 2 * 1024 * 1024
+    private const val MAX_TGS_JSON_BYTES = 2 * 1024 * 1024
     private const val MAX_WEBP_BYTES = 500_000
 
     private val TG_PACK_REGEX = Regex("""(?:t\.me/addstickers/|set=)([A-Za-z0-9_]{3,80})""", RegexOption.IGNORE_CASE)
@@ -373,26 +379,17 @@ object TelegramStickerImporter {
             val stickers = result.optJSONArray("stickers") ?: JSONArray()
             val limit = min(stickers.length(), MAX_PACK_STICKERS)
 
-            data class TgJob(val index: Int, val fileId: String, val isVideo: Boolean)
+            data class TgJob(val index: Int, val fileId: String, val isVideo: Boolean, val isAnimated: Boolean)
             val jobs = ArrayList<TgJob>(limit)
-            var skippedTgs = 0
             for (i in 0 until limit) {
                 val st = stickers.optJSONObject(i) ?: continue
-                if (st.optBoolean("is_animated", false)) {
-                    skippedTgs++
-                    continue
-                }
                 val fileId = st.optString("file_id")
                 if (fileId.isBlank()) continue
-                jobs.add(TgJob(i, fileId, st.optBoolean("is_video", false)))
+                jobs.add(TgJob(i, fileId, st.optBoolean("is_video", false), st.optBoolean("is_animated", false)))
             }
             if (jobs.isEmpty()) {
                 destDir.deleteRecursively()
-                return StickerImportResult(
-                    false,
-                    skippedTgs = skippedTgs,
-                    message = if (skippedTgs > 0) "This pack only uses .tgs vector Lottie stickers (not supported yet)." else "No stickers found in pack.",
-                )
+                return StickerImportResult(false, message = "No stickers found in pack.")
             }
 
             // Bounded parallel download (6 concurrent) + encode (3 concurrent) for 6x faster imports.
@@ -412,7 +409,11 @@ object TelegramStickerImporter {
                                 val fileMeta = httpGetJson("https://api.telegram.org/bot$botToken/getFile?file_id=${job.fileId}")
                                 val filePath = fileMeta.optJSONObject("result")?.optString("file_path").orEmpty()
                                 if (filePath.isBlank()) return@withPermit null
-                                val e = if (job.isVideo) ".webm" else "." + filePath.substringAfterLast('.', "webp").lowercase()
+                                val e = when {
+                                    job.isAnimated -> ".tgs"
+                                    job.isVideo -> ".webm"
+                                    else -> "." + filePath.substringAfterLast('.', "webp").lowercase()
+                                }
                                 val rf = File(workDir, "st_${job.index + 1}$e")
                                 downloadFile("https://api.telegram.org/file/bot$botToken/$filePath", rf, MAX_ENTRY_BYTES.toLong())
                                 rawFile = rf
@@ -451,13 +452,12 @@ object TelegramStickerImporter {
                 destDir.deleteRecursively()
                 return StickerImportResult(
                     false,
-                    skippedTgs = skippedTgs,
                     failedCount = failed.get(),
                     message = "No stickers could be converted.",
                 )
             }
             savePackManifest(ctx, packId, title, saved)
-            StickerImportResult(true, title, saved.size, skippedTgs, failed.get(), "Added ${saved.size} stickers to \"$title\".")
+            StickerImportResult(true, title, saved.size, 0, failed.get(), "Added ${saved.size} stickers to \"$title\".")
         } catch (e: Exception) {
             destDir.deleteRecursively()
             StickerImportResult(false, message = "Telegram import failed: ${e.message ?: "unknown error"}")
@@ -478,10 +478,9 @@ object TelegramStickerImporter {
             if (exists()) deleteRecursively()
             mkdirs()
         }
-        val supportedExts = setOf(".webp", ".webm", ".png", ".jpg", ".jpeg", ".gif")
+        val supportedExts = setOf(".webp", ".webm", ".tgs", ".png", ".jpg", ".jpeg", ".gif")
         return try {
             val extracted = ArrayList<Triple<Int, File, String>>()
-            var skippedTgs = 0
             ZipInputStream(zipFile.inputStream().buffered()).use { zis ->
                 val workCanon = workDir.canonicalPath + File.separator
                 while (true) {
@@ -490,10 +489,6 @@ object TelegramStickerImporter {
                     val baseName = entry.name.substringAfterLast('/').substringAfterLast('\\')
                     if (baseName.startsWith(".") || baseName.startsWith("__MACOSX")) continue
                     val ext = "." + baseName.substringAfterLast('.', "").lowercase()
-                    if (ext == ".tgs") {
-                        skippedTgs++
-                        continue
-                    }
                     if (ext !in supportedExts) continue
                     if (extracted.size >= MAX_PACK_STICKERS) break
 
@@ -523,8 +518,7 @@ object TelegramStickerImporter {
                 destDir.deleteRecursively()
                 return StickerImportResult(
                     false,
-                    skippedTgs = skippedTgs,
-                    message = if (skippedTgs > 0) "Only .tgs stickers were found in the zip." else "No .webp, .webm, .png, .jpg, or .gif stickers found in zip.",
+                    message = "No .tgs, .webp, .webm, .png, .jpg, or .gif stickers found in zip.",
                 )
             }
             val encGate = Semaphore(4)
@@ -560,11 +554,11 @@ object TelegramStickerImporter {
             val saved = converted.filterNotNull().sortedBy { it.first }.map { it.second }
             if (saved.isEmpty()) {
                 destDir.deleteRecursively()
-                return StickerImportResult(false, skippedTgs = skippedTgs, failedCount = failed.get(), message = "Could not convert any sticker in that zip.")
+                return StickerImportResult(false, failedCount = failed.get(), message = "Could not convert any sticker in that zip.")
             }
             val label = fallbackName.replace('_', ' ').trim().take(20).ifBlank { "TG Pack" }
             savePackManifest(ctx, packId, label, saved)
-            StickerImportResult(true, label, saved.size, skippedTgs, failed.get(), "Added ${saved.size} stickers to \"$label\".")
+            StickerImportResult(true, label, saved.size, 0, failed.get(), "Added ${saved.size} stickers to \"$label\".")
         } finally {
             workDir.deleteRecursively()
         }
@@ -575,8 +569,8 @@ object TelegramStickerImporter {
         if (raw.isEmpty()) return@runCatching null
         when (ext) {
             ".webp" -> {
-                // Keep animated WebP verbatim up to 1.4 MB so animation is NEVER stripped.
-                if (countAnimatedWebPFrames(raw) > 1 && raw.size <= 1_400_000) return@runCatching raw
+                // Keep animated WebP verbatim up to 1.45 MB (matches gateway 1.5 MB limit) so animation is NEVER stripped.
+                if (countAnimatedWebPFrames(raw) > 1 && raw.size <= 1_450_000) return@runCatching raw
                 if (raw.size <= MAX_WEBP_BYTES) {
                     val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(raw, 0, raw.size, o)
@@ -587,9 +581,120 @@ object TelegramStickerImporter {
             ".png", ".jpg", ".jpeg" -> staticBytesTo512WebP(raw)
             ".gif" -> gifBytesToAnimatedWebP(raw)
             ".webm" -> videoFileToAnimatedWebP(file)
+            ".tgs" -> tgsBytesToAnimatedWebP(raw)
             else -> null
         }
     }.getOrNull()
+
+    /**
+     * Converts Telegram vector animated .tgs (gzip Lottie JSON) into a WhatsApp-ready
+     * transparent animated WebP (<= 500 KB) using Lottie software rendering + muxAnimatedWebP.
+     */
+    private fun tgsBytesToAnimatedWebP(raw: ByteArray): ByteArray? {
+        val json = runCatching {
+            if (raw.size >= 2 && raw[0] == 0x1F.toByte() && raw[1] == 0x8B.toByte()) {
+                GZIPInputStream(ByteArrayInputStream(raw)).use { gz ->
+                    val out = ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0
+                    while (true) {
+                        val n = gz.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_TGS_JSON_BYTES) return@runCatching null
+                        out.write(buf, 0, n)
+                    }
+                    out.toString("UTF-8")
+                }
+            } else {
+                String(raw, Charsets.UTF_8)
+            }
+        }.getOrNull()?.takeIf { it.trimStart().startsWith("{") } ?: return null
+
+        val comp = LottieCompositionFactory.fromJsonStringSync(json, null).value ?: return null
+        val cw = comp.bounds.width().coerceAtLeast(1)
+        val ch = comp.bounds.height().coerceAtLeast(1)
+        val drawable = LottieDrawable().apply {
+            setComposition(comp)
+            setRenderMode(RenderMode.SOFTWARE)
+            setClipToCompositionBounds(true)
+            enableMergePathsForKitKatAndAbove(true)
+            setBounds(0, 0, cw, ch)
+        }
+        val durMs = comp.duration.toLong().coerceIn(0L, 4000L)
+        val baseSz = 512
+        val scale = min(baseSz.toFloat() / cw, baseSz.toFloat() / ch)
+        val dx = (baseSz - cw * scale) / 2f
+        val dy = (baseSz - ch * scale) / 2f
+
+        fun renderAt(progress: Float): Bitmap {
+            drawable.progress = progress.coerceIn(0f, 1f)
+            val bmp = Bitmap.createBitmap(baseSz, baseSz, Bitmap.Config.ARGB_8888)
+            val c = Canvas(bmp)
+            c.save()
+            c.translate(dx, dy)
+            c.scale(scale, scale)
+            drawable.draw(c)
+            c.restore()
+            return bmp
+        }
+
+        if (durMs < 120L || comp.durationFrames <= 1f) {
+            val bmp = renderAt(0f)
+            val out = ByteArrayOutputStream()
+            compressWebP(bmp, 84, out, lossy = true)
+            bmp.recycle()
+            return out.toByteArray().takeIf { it.isNotEmpty() }
+        }
+
+        val sampleCount = 12
+        val sampled = ArrayList<Bitmap>(sampleCount)
+        try {
+            for (i in 0 until sampleCount) {
+                sampled.add(renderAt(i.toFloat() / sampleCount.toFloat()))
+            }
+            if (!hasDistinctFrames(sampled)) {
+                val out = ByteArrayOutputStream()
+                compressWebP(sampled[0], 84, out, lossy = true)
+                return out.toByteArray().takeIf { it.isNotEmpty() }
+            }
+            val attempts = listOf(
+                Triple(12, 512, 52),
+                Triple(10, 512, 40),
+                Triple(10, 384, 42),
+                Triple(8, 384, 32),
+                Triple(6, 320, 32),
+                Triple(5, 256, 26),
+            )
+            var lastMuxed: ByteArray? = null
+            for ((targetCount, sz, q) in attempts) {
+                val count = min(targetCount, sampled.size)
+                if (count < 2) break
+                val frames = ArrayList<ByteArray>(count)
+                val stepMs = (durMs / count).toInt().coerceIn(50, 220)
+                for (i in 0 until count) {
+                    val srcIdx = if (count == sampled.size) i else (i * (sampled.size - 1)) / (count - 1)
+                    val src = sampled[srcIdx]
+                    val targetBmp = if (sz == baseSz) src else Bitmap.createScaledBitmap(src, sz, sz, true)
+                    val out = ByteArrayOutputStream()
+                    if (compressWebP(targetBmp, q, out, lossy = true)) {
+                        extractFrameChunk(out.toByteArray())?.let { frames.add(it) }
+                    }
+                    if (targetBmp !== src) targetBmp.recycle()
+                }
+                if (frames.size >= 2) {
+                    val muxed = muxAnimatedWebP(frames, sz, sz, stepMs)
+                    if (muxed != null && validateAnimatedWebP(muxed, frames.size, sz, sz)) {
+                        lastMuxed = muxed
+                        if (muxed.size <= MAX_WEBP_BYTES) return muxed
+                    }
+                }
+            }
+            return lastMuxed
+        } finally {
+            sampled.forEach { runCatching { it.recycle() } }
+        }
+    }
 
     private fun staticBytesTo512WebP(raw: ByteArray): ByteArray? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -973,7 +1078,7 @@ fun TelegramStickerImportDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    Lang.t("Paste a Telegram sticker URL (t.me/addstickers/...) or a direct .zip link, or pick a local .zip file."),
+                    Lang.t("Paste any Telegram sticker URL (t.me/addstickers/...) — animated .tgs, .webm, .webp & .gif all supported — or pick a .zip file."),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

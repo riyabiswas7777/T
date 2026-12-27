@@ -5,6 +5,8 @@ import ayx.whatsapp.ui.safeBlurEffect
 
 import android.content.Context
 import android.os.Build
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -551,6 +553,16 @@ fun Modifier.ayxGlassBackdrop(
     val sliceCache = remember { AyxPillSliceCache() }
     val myPos = remember { FloatArray(2) }
     val effRef = remember(blurRadiusDp) { arrayOfNulls<BlurEffect>(1) }
+    val sliceFade = remember { Animatable(1f) }
+    val firstState = remember { BooleanArray(1) { true } }
+    LaunchedEffect(state) {
+        if (firstState[0]) {
+            firstState[0] = false
+        } else {
+            sliceFade.snapTo(0f)
+            sliceFade.animateTo(1f, tween(210, easing = CubicBezierEasing(0.20f, 0f, 0f, 1f)))
+        }
+    }
     return this
         .ayxBackdropConsumer(state)
         .onGloballyPositioned { coords ->
@@ -661,6 +673,7 @@ fun Modifier.ayxGlassBackdrop(
                         }
                         clipRect(0f, 0f, w, h) {
                             translate(left = -margin, top = -margin) {
+                                blurLayer.alpha = sliceFade.value
                                 val up = 1f / recScale
                                 scale(up, up, Offset.Zero) { drawLayer(blurLayer) }
                             }
@@ -775,6 +788,18 @@ fun Modifier.ayxLiquidGlassBackdrop(
         } else null
     }
     val effectCache = remember { AyxLiquidEffectCache() }
+    // Smooth GPU-alpha fade when the header switches backdrop sources
+    // (e.g. SettingsHome <-> sub-page) so the old Bento card never flashes harshly.
+    val sliceFade = remember { Animatable(1f) }
+    val firstState = remember { BooleanArray(1) { true } }
+    LaunchedEffect(state) {
+        if (firstState[0]) {
+            firstState[0] = false
+        } else {
+            sliceFade.snapTo(0f)
+            sliceFade.animateTo(1f, tween(210, easing = CubicBezierEasing(0.20f, 0f, 0f, 1f)))
+        }
+    }
     return this
         .ayxBackdropConsumer(state)
         .onGloballyPositioned { coords ->
@@ -806,9 +831,9 @@ fun Modifier.ayxLiquidGlassBackdrop(
             }
             val blurDp = if (clearGlass) 0f else blurRadiusDp.coerceIn(0f, 10f)
             val effClear = clearGlass || blurDp < 0.5f
-            // Native 1x resolution for crisp lens optics, RGB dispersion & specular edge
-            // (downscaling blurred away the refraction edge).
-            val recScale = if (effClear || blurDp <= 6f) 1f else 0.75f
+            // 0.75x when blurred cuts GPU fill-rate by 44% with identical frosted optics;
+            // keep native 1x resolution when clear for razor-sharp edge refraction.
+            val recScale = if (effClear || blurDp < 2f) 1f else 0.75f
             val margin = if (effClear) 16.dp.toPx() else maxOf(blurDp.dp.toPx() * 2f, 12.dp.toPx())
             val recW = ((w + margin * 2f) * recScale).toInt().coerceAtLeast(1)
             val recH = ((h + margin * 2f) * recScale).toInt().coerceAtLeast(1)
@@ -879,6 +904,7 @@ fun Modifier.ayxLiquidGlassBackdrop(
                 }
                 clipRect(0f, 0f, w, h) {
                     translate(left = -margin, top = -margin) {
+                        blurLayer.alpha = sliceFade.value
                         val up = 1f / recScale
                         scale(up, up, Offset.Zero) { drawLayer(blurLayer) }
                     }

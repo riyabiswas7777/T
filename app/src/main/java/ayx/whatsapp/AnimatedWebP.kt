@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.util.LruCache
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
@@ -30,6 +31,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.ContentScale
@@ -453,9 +455,15 @@ fun uriToStickerWebP(ctx: Context, uriString: String): ByteArray? = runCatching 
 // Live Animated Sticker Renderer (Compose Canvas + Android 9+ AnimatedImageDrawable)
 // ---------------------------------------------------------------------------
 
+private val stickerThumbCache = LruCache<String, ImageBitmap>(80)
+
 /**
  * Renders an animated or static WebP/GIF sticker directly onto Compose Canvas
  * (transparent background, hardware-friendly, Liquid Glass compatible).
+ *
+ * Uses [ImageDecoder.setTargetSize] to downscale decoding to [targetSizePx]
+ * (8x less memory/CPU for 74dp picker tiles) and caches static thumbnails in
+ * [stickerThumbCache] so scrolling and freshly sent stickers never flicker or lag.
  */
 @Composable
 fun AnimatedStickerImage(
@@ -463,71 +471,153 @@ fun AnimatedStickerImage(
     fallbackBitmap: ImageBitmap? = null,
     modifier: Modifier = Modifier,
     paused: Boolean = false,
+    targetSizePx: Int = 512,
     contentDescription: String = "sticker",
 ) {
     val path = file?.absolutePath
     val exists = file != null && file.isFile && file.length() > 0L
     val sig = if (exists) "${file!!.length()}:${file.lastModified()}" else ""
+    val maxPx = targetSizePx.coerceIn(64, 512)
+    val cacheKey = if (exists) "$path|$sig|$maxPx" else ""
 
-    var drawable by remember(path, sig) { mutableStateOf<Drawable?>(null) }
-    LaunchedEffect(path, sig) {
-        drawable = if (exists && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            withContext(Dispatchers.IO) {
-                runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(file!!)) }.getOrNull()
+    var drawable by remember(cacheKey) { mutableStateOf<Drawable?>(null) }
+    var cachedStatic by remember(cacheKey) {
+        mutableStateOf(if (cacheKey.isNotEmpty()) stickerThumbCache.get(cacheKey) else null)
+    }
+    LaunchedEffect(cacheKey) {
+        if (!exists) {
+            drawable = null
+            return@LaunchedEffect
+        }
+        val f = file!!
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val decoded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val src = ImageDecoder.createSource(f)
+                    ImageDecoder.decodeDrawable(src) { decoder, info, _ ->
+                        val iw = info.size.width
+                        val ih = info.size.height
+                        if (iw > maxPx || ih > maxPx) {
+                            val sc = min(maxPx.toFloat() / iw, maxPx.toFloat() / ih)
+                            decoder.setTargetSize(
+                                (iw * sc).roundToInt().coerceAtLeast(1),
+                                (ih * sc).roundToInt().coerceAtLeast(1),
+                            )
+                        }
+                    }
+                }.getOrNull()
             }
-        } else null
+            drawable = decoded
+            // Cache first static/non-animated frame so re-entry into viewport is instant.
+            if (decoded != null && decoded !is AnimatedImageDrawable && cachedStatic == null) {
+                val bmp = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val iw = decoded.intrinsicWidth.coerceIn(1, maxPx)
+                        val ih = decoded.intrinsicHeight.coerceIn(1, maxPx)
+                        val out = Bitmap.createBitmap(iw, ih, Bitmap.Config.ARGB_8888)
+                        val c = Canvas(out)
+                        decoded.setBounds(0, 0, iw, ih)
+                        decoded.draw(c)
+                        out.asImageBitmap()
+                    }.getOrNull()
+                }
+                if (bmp != null) {
+                    stickerThumbCache.put(cacheKey, bmp)
+                    cachedStatic = bmp
+                }
+            }
+        } else if (cachedStatic == null) {
+            val bmp = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(f.absolutePath, bounds)
+                    var sample = 1
+                    while (bounds.outWidth / sample > maxPx || bounds.outHeight / sample > maxPx) sample *= 2
+                    BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+                }.getOrNull()
+            }
+            if (bmp != null) {
+                stickerThumbCache.put(cacheKey, bmp)
+                cachedStatic = bmp
+            }
+        }
     }
 
     val d = drawable
     if (d != null) {
-        var tick by remember(d) { mutableIntStateOf(0) }
-        val mainHandler = remember { Handler(Looper.getMainLooper()) }
-        DisposableEffect(d, paused) {
-            val isAnim = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && d is AnimatedImageDrawable
-            val cb = object : Drawable.Callback {
-                override fun invalidateDrawable(who: Drawable) {
-                    tick++
+        val isAnim = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && d is AnimatedImageDrawable
+        if (isAnim) {
+            var tick by remember(d) { mutableIntStateOf(0) }
+            val mainHandler = remember { Handler(Looper.getMainLooper()) }
+            val minFrameMs = if (maxPx <= 220) 45L else 16L
+            val lastTickMs = remember(d) { LongArray(1) }
+            DisposableEffect(d, paused) {
+                val cb = object : Drawable.Callback {
+                    override fun invalidateDrawable(who: Drawable) {
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (now - lastTickMs[0] >= minFrameMs) {
+                            lastTickMs[0] = now
+                            tick++
+                        }
+                    }
+                    override fun scheduleDrawable(who: Drawable, what: Runnable, `when`: Long) {
+                        mainHandler.postAtTime(what, who, `when`)
+                    }
+                    override fun unscheduleDrawable(who: Drawable, what: Runnable) {
+                        mainHandler.removeCallbacks(what, who)
+                    }
                 }
-                override fun scheduleDrawable(who: Drawable, what: Runnable, `when`: Long) {
-                    mainHandler.postAtTime(what, who, `when`)
-                }
-                override fun unscheduleDrawable(who: Drawable, what: Runnable) {
-                    mainHandler.removeCallbacks(what, who)
-                }
-            }
-            if (isAnim) {
                 @Suppress("NewApi")
                 val anim = d as AnimatedImageDrawable
                 anim.repeatCount = AnimatedImageDrawable.REPEAT_INFINITE
                 anim.callback = cb
                 if (!paused) runCatching { anim.start() } else runCatching { anim.stop() }
-            }
-            onDispose {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && d is AnimatedImageDrawable) {
-                    runCatching { d.stop() }
-                    d.callback = null
+                onDispose {
+                    runCatching { anim.stop() }
+                    anim.callback = null
                     mainHandler.removeCallbacksAndMessages(d)
                 }
             }
-        }
-        Canvas(modifier) {
-            @Suppress("UNUSED_VARIABLE")
-            val frameRead = tick
-            val cw = size.width
-            val ch = size.height
-            if (cw < 1f || ch < 1f) return@Canvas
-            val iw = d.intrinsicWidth.takeIf { it > 0 }?.toFloat() ?: cw
-            val ih = d.intrinsicHeight.takeIf { it > 0 }?.toFloat() ?: ch
-            val s = min(cw / iw, ch / ih)
-            val dw = (iw * s).roundToInt().coerceAtLeast(1)
-            val dh = (ih * s).roundToInt().coerceAtLeast(1)
-            val left = ((cw - dw) / 2f).roundToInt()
-            val top = ((ch - dh) / 2f).roundToInt()
-            runCatching {
-                d.setBounds(left, top, left + dw, top + dh)
-                drawIntoCanvas { canvas -> d.draw(canvas.nativeCanvas) }
+            Canvas(modifier) {
+                @Suppress("UNUSED_VARIABLE")
+                val frameRead = tick
+                val cw = size.width
+                val ch = size.height
+                if (cw < 1f || ch < 1f) return@Canvas
+                val iw = d.intrinsicWidth.takeIf { it > 0 }?.toFloat() ?: cw
+                val ih = d.intrinsicHeight.takeIf { it > 0 }?.toFloat() ?: ch
+                val s = min(cw / iw, ch / ih)
+                val dw = (iw * s).roundToInt().coerceAtLeast(1)
+                val dh = (ih * s).roundToInt().coerceAtLeast(1)
+                val left = ((cw - dw) / 2f).roundToInt()
+                val top = ((ch - dh) / 2f).roundToInt()
+                runCatching {
+                    d.setBounds(left, top, left + dw, top + dh)
+                    drawIntoCanvas { canvas -> d.draw(canvas.nativeCanvas) }
+                }
+            }
+        } else if (cachedStatic != null) {
+            Image(cachedStatic!!, contentDescription, modifier, contentScale = ContentScale.Fit)
+        } else {
+            Canvas(modifier) {
+                val cw = size.width
+                val ch = size.height
+                if (cw < 1f || ch < 1f) return@Canvas
+                val iw = d.intrinsicWidth.takeIf { it > 0 }?.toFloat() ?: cw
+                val ih = d.intrinsicHeight.takeIf { it > 0 }?.toFloat() ?: ch
+                val s = min(cw / iw, ch / ih)
+                val dw = (iw * s).roundToInt().coerceAtLeast(1)
+                val dh = (ih * s).roundToInt().coerceAtLeast(1)
+                val left = ((cw - dw) / 2f).roundToInt()
+                val top = ((ch - dh) / 2f).roundToInt()
+                runCatching {
+                    d.setBounds(left, top, left + dw, top + dh)
+                    drawIntoCanvas { canvas -> d.draw(canvas.nativeCanvas) }
+                }
             }
         }
+    } else if (cachedStatic != null) {
+        Image(cachedStatic!!, contentDescription, modifier, contentScale = ContentScale.Fit)
     } else if (fallbackBitmap != null) {
         Image(fallbackBitmap, contentDescription, modifier, contentScale = ContentScale.Fit)
     } else {

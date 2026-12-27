@@ -2,9 +2,14 @@ package ayx.whatsapp
 
 import android.os.Build
 import android.view.WindowManager
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -12,6 +17,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -55,8 +61,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -432,6 +441,16 @@ fun TelegramPinListGlyph(
  * floating preview copy anchored smoothly inside viewport bounds, optional top
  * reaction capsule, and compact iOS frosted popover card with right-aligned icons.
  */
+private val LocalIosPillExpanded = compositionLocalOf<MutableState<Boolean>?> { null }
+private val QUICK_EMOJIS = listOf("❤️", "😂", "😮", "😢", "😡", "👍")
+private val EXTRA_EMOJI_ROWS = listOf(
+    "❤️", "😂", "😮", "😢", "😡", "👍",
+    "🙏", "🔥", "🎉", "💯", "👏", "🥰",
+    "🤯", "😭", "💀", "🤣", "🤔", "😍",
+    "🥳", "👌", "🙌", "✨", "💔", "🤩",
+    "😎", "🥺", "👀", "🤝", "⚡", "🕊️",
+).chunked(6)
+
 @Composable
 fun IosContextOverlay(
     anchor: Rect?,
@@ -451,24 +470,26 @@ fun IosContextOverlay(
 ) {
     val density = LocalDensity.current
 
-    val popAnim = remember { androidx.compose.animation.core.Animatable(0.01f) }
+    val popAnim = remember { Animatable(0.01f) }
     LaunchedEffect(Unit) {
         popAnim.animateTo(
             targetValue = 1f,
-            animationSpec = if (pluginStyle) spring(dampingRatio = 0.88f, stiffness = 420f)
-            else tween(175, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            animationSpec = if (pluginStyle) spring(dampingRatio = 0.78f, stiffness = 460f)
+            else spring(dampingRatio = 0.86f, stiffness = 480f),
         )
     }
     val pop = popAnim.value
     fun stag(start: Float, end: Float): Float = ((pop - start) / (end - start)).coerceIn(0f, 1f)
-    val pillP = stag(0f, 0.58f)
-    val copyP = stag(0.04f, 0.65f)
-    val menuP = stag(0.14f, 1f)
+    val pillP = stag(0f, 0.56f)
+    val copyP = stag(0.04f, 0.66f)
+    val menuP = stag(0.12f, 1f)
     val originX = if (alignEnd) 1f else 0f
 
+    val rxExpandedState = remember { mutableStateOf(false) }
     val estRowH = 44
     val estHeaderH = if (!headerLabel.isNullOrBlank()) 34 else 0
-    var pillHPx by remember { mutableIntStateOf(with(density) { (if (showTopPill) 50 else 0).dp.roundToPx() }) }
+    // Estimate target pill height from rxExpandedState (zero onSizeChanged feedback loop during expand!).
+    val targetPillHPx = with(density) { (if (!showTopPill) 0 else if (rxExpandedState.value) 276 else 50).dp.roundToPx() }
     var previewHPx by remember { mutableIntStateOf(anchor?.height?.roundToInt() ?: with(density) { 64.dp.roundToPx() }) }
     var menuHPx by remember { mutableIntStateOf(with(density) { (estHeaderH + actions.size * estRowH).dp.roundToPx() }) }
     var rootWinTop by remember { mutableFloatStateOf(0f) }
@@ -484,14 +505,20 @@ fun IosContextOverlay(
     val gapPx = with(density) { 10.dp.toPx() }
     val minTopPx = statusTopPx + with(density) { 8.dp.toPx() }
 
-    val topSpacerDp = if (anchored && anchor != null && viewportHPx > 0) {
+    val rawTopSpacerDp = if (anchored && anchor != null && viewportHPx > 0) {
         val anchorPreviewTop = anchor.top - rootWinTop
-        val desiredTop = anchorPreviewTop - (if (showTopPill) pillHPx + gapPx else 0f)
-        val totalH = (if (showTopPill) pillHPx + gapPx else 0f) + previewHPx + gapPx + menuHPx
+        val desiredTop = anchorPreviewTop - (if (showTopPill) targetPillHPx + gapPx else 0f)
+        val totalH = (if (showTopPill) targetPillHPx + gapPx else 0f) + previewHPx + gapPx + menuHPx
         val maxBottom = (viewportHPx - bottomInsetPx - with(density) { 12.dp.toPx() }).coerceAtLeast(minTopPx + 120f)
         val clampedPx = desiredTop.coerceAtMost(maxBottom - totalH).coerceAtLeast(minTopPx)
         with(density) { clampedPx.toDp() }
     } else 0.dp
+    // Smooth spring shift once when expanding/collapsing reactions instead of stuttering per frame.
+    val topSpacerDp by animateDpAsState(
+        targetValue = rawTopSpacerDp,
+        animationSpec = spring(dampingRatio = 0.84f, stiffness = 380f),
+        label = "ctxTopSpacer",
+    )
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -560,15 +587,17 @@ fun IosContextOverlay(
                 if (showTopPill) {
                     Box(
                         Modifier
-                            .onSizeChanged { pillHPx = it.height }
                             .graphicsLayer {
-                                scaleX = 0.88f + 0.12f * pillP
-                                scaleY = 0.88f + 0.12f * pillP
+                                scaleX = 0.86f + 0.14f * pillP
+                                scaleY = 0.86f + 0.14f * pillP
+                                translationY = (1f - pillP) * 10.dp.toPx()
                                 alpha = pillP
                                 transformOrigin = TransformOrigin(originX, 1f)
                             },
                     ) {
-                        topPill(pillP)
+                        CompositionLocalProvider(LocalIosPillExpanded provides rxExpandedState) {
+                            topPill(pillP)
+                        }
                     }
                     Spacer(Modifier.height(10.dp))
                 }
@@ -663,87 +692,159 @@ fun IosQuickReactionCapsule(
     onReact: (String) -> Unit,
 ) {
     val txtColor = iosTextColor()
+    val hostExpanded = LocalIosPillExpanded.current
     var expanded by remember { mutableStateOf(false) }
-    val quickEmojis = listOf("❤️", "😂", "😮", "😢", "😡", "👍")
-    val extraEmojis = listOf(
-        "❤️", "😂", "😮", "😢", "😡", "👍",
-        "🙏", "🔥", "🎉", "💯", "👏", "🥰",
-        "🤯", "😭", "💀", "🤣", "🤔", "😍",
-        "🥳", "👌", "🙌", "✨", "💔", "🤩",
-        "😎", "🥺", "👀", "🤝", "⚡", "🕊️",
+    val cardRadius by animateDpAsState(
+        targetValue = if (expanded) 24.dp else 28.dp,
+        animationSpec = spring(dampingRatio = 0.84f, stiffness = 420f),
+        label = "rxCorner",
+    )
+    val toggleExpanded: (Boolean) -> Unit = { next ->
+        expanded = next
+        hostExpanded?.value = next
+    }
+    val expandEase = remember { CubicBezierEasing(0.20f, 0f, 0f, 1f) }
+    val plusRotation by animateFloatAsState(
+        targetValue = if (expanded) 45f else 0f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
+        label = "rxPlusRot",
     )
 
     Surface(
-        shape = RoundedCornerShape(if (expanded) 22.dp else 50.dp),
+        shape = RoundedCornerShape(cardRadius),
         color = iosFrostedBg(),
         shadowElevation = 0.dp,
         tonalElevation = 0.dp,
         border = BorderStroke(0.75.dp, iosFrostedBorder()),
-        modifier = Modifier.animateContentSize(animationSpec = spring(dampingRatio = 0.92f, stiffness = 320f)),
     ) {
-        if (!expanded) {
-            Row(
-                Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                quickEmojis.forEach { e ->
-                    val isSel = selectedEmoji == e
+        AnimatedContent(
+            targetState = expanded,
+            transitionSpec = {
+                (fadeIn(tween(190, easing = expandEase)) +
+                    scaleIn(spring(dampingRatio = 0.80f, stiffness = 420f), initialScale = 0.88f)) togetherWith
+                    (fadeOut(tween(110, easing = expandEase)) +
+                        scaleOut(tween(110, easing = expandEase), targetScale = 0.90f)) using
+                    SizeTransform(clip = true) { _, _ -> spring(dampingRatio = 0.84f, stiffness = 380f) }
+            },
+            label = "rxExpand",
+        ) { isExpanded ->
+            if (!isExpanded) {
+                Row(
+                    Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    QUICK_EMOJIS.forEachIndexed { idx, e ->
+                        val isSel = selectedEmoji == e
+                        val pop = remember { Animatable(0f) }
+                        LaunchedEffect(Unit) {
+                            kotlinx.coroutines.delay(idx * 22L)
+                            pop.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = 460f))
+                        }
+                        val src = remember { MutableInteractionSource() }
+                        Box(
+                            Modifier
+                                .size(40.dp)
+                                .graphicsLayer {
+                                    val p = pop.value
+                                    val sc = 0.35f + 0.65f * p
+                                    scaleX = sc
+                                    scaleY = sc
+                                    translationY = (1f - p) * 10.dp.toPx()
+                                    alpha = p.coerceIn(0f, 1f)
+                                }
+                                .ayxPress(src, pressedScale = 0.78f)
+                                .clip(CircleShape)
+                                .background(if (isSel) txtColor.copy(alpha = 0.16f) else Color.Transparent)
+                                .clickable(interactionSource = src, indication = null) { onReact(e) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(e, fontSize = 23.sp)
+                        }
+                    }
+                    val plusSrc = remember { MutableInteractionSource() }
                     Box(
                         Modifier
-                            .size(40.dp)
+                            .size(34.dp)
+                            .ayxPress(plusSrc, pressedScale = 0.84f)
                             .clip(CircleShape)
-                            .background(if (isSel) txtColor.copy(alpha = 0.16f) else Color.Transparent)
-                            .clickable { onReact(e) },
+                            .background(txtColor.copy(alpha = 0.10f))
+                            .clickable(interactionSource = plusSrc, indication = null) { toggleExpanded(true) },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(e, fontSize = 23.sp)
+                        Canvas(
+                            Modifier.size(16.dp).graphicsLayer { rotationZ = plusRotation },
+                        ) {
+                            val c = size.width / 2f
+                            val r = size.minDimension * 0.36f
+                            drawLine(txtColor, Offset(c - r, c), Offset(c + r, c), strokeWidth = 1.8.dp.toPx(), cap = StrokeCap.Round)
+                            drawLine(txtColor, Offset(c, c - r), Offset(c, c + r), strokeWidth = 1.8.dp.toPx(), cap = StrokeCap.Round)
+                        }
                     }
                 }
-                Box(
+            } else {
+                Column(
                     Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .background(txtColor.copy(alpha = 0.10f))
-                        .clickable { expanded = true },
-                    contentAlignment = Alignment.Center,
+                        .widthIn(max = 286.dp)
+                        .heightIn(max = 270.dp)
+                        .padding(10.dp),
                 ) {
-                    Canvas(Modifier.size(16.dp)) {
-                        val c = size.width / 2f
-                        val r = size.minDimension * 0.36f
-                        drawLine(txtColor, Offset(c - r, c), Offset(c + r, c), strokeWidth = 1.8.dp.toPx(), cap = StrokeCap.Round)
-                        drawLine(txtColor, Offset(c, c - r), Offset(c, c + r), strokeWidth = 1.8.dp.toPx(), cap = StrokeCap.Round)
-                    }
-                }
-            }
-        } else {
-            Column(Modifier.widthIn(max = 286.dp).padding(10.dp)) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(Lang.t("Reactions"), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = txtColor.copy(alpha = 0.65f), modifier = Modifier.weight(1f))
-                    Box(
-                        Modifier.size(26.dp).clip(CircleShape).background(txtColor.copy(alpha = 0.10f)).clickable { expanded = false },
-                        contentAlignment = Alignment.Center,
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        AyxIcon(Icons.Filled.Close, "collapse", tint = txtColor, modifier = Modifier.size(15.dp))
+                        Text(Lang.t("Reactions"), fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = txtColor.copy(alpha = 0.65f), modifier = Modifier.weight(1f))
+                        val closeSrc = remember { MutableInteractionSource() }
+                        Box(
+                            Modifier
+                                .size(26.dp)
+                                .ayxPress(closeSrc, pressedScale = 0.84f)
+                                .clip(CircleShape)
+                                .background(txtColor.copy(alpha = 0.10f))
+                                .clickable(interactionSource = closeSrc, indication = null) { toggleExpanded(false) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AyxIcon(Icons.Filled.Close, "collapse", tint = txtColor, modifier = Modifier.size(15.dp))
+                        }
                     }
-                }
-                Spacer(Modifier.height(6.dp))
-                extraEmojis.chunked(6).forEach { row ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                        row.forEach { e ->
-                            val isSel = selectedEmoji == e
-                            Box(
+                    Spacer(Modifier.height(6.dp))
+                    Column(
+                        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                    ) {
+                        EXTRA_EMOJI_ROWS.forEachIndexed { rIdx, row ->
+                            val rowPop = remember { Animatable(0f) }
+                            LaunchedEffect(Unit) {
+                                kotlinx.coroutines.delay(rIdx * 24L)
+                                rowPop.animateTo(1f, spring(dampingRatio = 0.72f, stiffness = 440f))
+                            }
+                            Row(
                                 Modifier
-                                    .size(42.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isSel) txtColor.copy(alpha = 0.16f) else Color.Transparent)
-                                    .clickable { onReact(e) },
-                                contentAlignment = Alignment.Center,
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        val p = rowPop.value
+                                        val sc = 0.86f + 0.14f * p
+                                        scaleX = sc
+                                        scaleY = sc
+                                        translationY = (1f - p) * 8.dp.toPx()
+                                        alpha = p.coerceIn(0f, 1f)
+                                    },
+                                horizontalArrangement = Arrangement.SpaceEvenly,
                             ) {
-                                Text(e, fontSize = 22.sp)
+                                row.forEach { e ->
+                                    val isSel = selectedEmoji == e
+                                    val eSrc = remember { MutableInteractionSource() }
+                                    Box(
+                                        Modifier
+                                            .size(42.dp)
+                                            .ayxPress(eSrc, pressedScale = 0.78f)
+                                            .clip(CircleShape)
+                                            .background(if (isSel) txtColor.copy(alpha = 0.16f) else Color.Transparent)
+                                            .clickable(interactionSource = eSrc, indication = null) { onReact(e) },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(e, fontSize = 22.sp)
+                                    }
+                                }
                             }
                         }
                     }
