@@ -183,6 +183,9 @@ fun AyxWhatsNewDialog(
     )
     val alpha by animateFloatAsState(if (shown) 1f else 0f, tween(220), label = "wnAlpha")
 
+    val wnBg = AyxCustomThemeStore.settingsUiColorOrNull() ?: dialogBg()
+    val wnTxt = AyxCustomThemeStore.settingsTextColorOrNull() ?: scheme.onSurface
+    val wnSub = wnTxt.copy(alpha = 0.68f)
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -196,9 +199,9 @@ fun AyxWhatsNewDialog(
                     scaleX = scale; scaleY = scale
                     this.alpha = alpha
                 },
-            shape = RoundedCornerShape(30.dp),
-            color = dialogBg(),
-            border = BorderStroke(1.dp, scheme.onSurface.copy(alpha = 0.10f)),
+            shape = RoundedCornerShape(26.dp),
+            color = wnBg,
+            border = BorderStroke(1.dp, wnTxt.copy(alpha = 0.08f)),
             tonalElevation = 0.dp,
         ) {
             Column(
@@ -212,7 +215,7 @@ fun AyxWhatsNewDialog(
                     Box(
                         Modifier
                             .size(96.dp)
-                            .background(Brush.radialGradient(listOf(scheme.primary.copy(alpha = 0.28f), Color.Transparent)), CircleShape),
+                            .background(Brush.radialGradient(listOf(scheme.primary.copy(alpha = 0.24f), Color.Transparent)), CircleShape),
                     )
                     ActiveAppIconTile(68)
                 }
@@ -220,6 +223,7 @@ fun AyxWhatsNewDialog(
                     Lang.t("What's New"),
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.Bold,
+                    color = wnTxt,
                     textAlign = TextAlign.Center,
                 )
                 Surface(shape = CircleShape, color = scheme.primaryContainer) {
@@ -243,7 +247,7 @@ fun AyxWhatsNewDialog(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(18.dp))
-                                .background(scheme.surfaceContainerHigh.copy(alpha = 0.72f))
+                                .background(wnTxt.copy(alpha = 0.06f))
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -258,9 +262,9 @@ fun AyxWhatsNewDialog(
                                 AyxIcon(highlightIconFor(hl.icon), null, tint = scheme.primary, modifier = Modifier.size(18.dp))
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                Text(Lang.t(hl.title), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Text(Lang.t(hl.title), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = wnTxt)
                                 if (hl.desc.isNotBlank()) {
-                                    Text(Lang.t(hl.desc), style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                                    Text(Lang.t(hl.desc), style = MaterialTheme.typography.bodySmall, color = wnSub)
                                 }
                             }
                         }
@@ -311,9 +315,14 @@ fun UpdatesSettingsPage() {
     val info = remote
     val hasNewer = info != null && info.versionCode > installedCode
 
-    StyledSurface(
-        shape = uiShapeFor(28),
-        color = scheme.surfaceContainer,
+    val updCardBg = AyxCustomThemeStore.settingsUiColorOrNull() ?: scheme.surfaceContainer
+    val updCardTxt = AyxCustomThemeStore.settingsTextColorOrNull() ?: scheme.onSurface
+    val updBorder = BorderStroke(1.dp, updCardTxt.copy(alpha = 0.08f))
+
+    Surface(
+        shape = RoundedCornerShape(26.dp),
+        color = updCardBg,
+        border = updBorder,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -322,12 +331,12 @@ fun UpdatesSettingsPage() {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             ActiveAppIconTile(72)
-            Text("WhatsAyX", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Surface(shape = CircleShape, color = scheme.surfaceContainerHigh) {
+            Text("WhatsAyX", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = updCardTxt)
+            Surface(shape = CircleShape, color = updCardTxt.copy(alpha = 0.07f)) {
                 Text(
                     "Installed: v$installedName ($installedCode)",
                     style = MaterialTheme.typography.labelMedium,
-                    color = scheme.onSurfaceVariant,
+                    color = updCardTxt.copy(alpha = 0.68f),
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                 )
             }

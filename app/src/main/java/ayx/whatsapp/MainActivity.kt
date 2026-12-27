@@ -1233,6 +1233,10 @@ private fun AyxUpdateDialog(info: AyxUpdate.Info, onLater: () -> Unit) {
         label = "updBadge",
     )
 
+    val updBg = AyxCustomThemeStore.settingsUiColorOrNull() ?: dialogBg()
+    val updTxt = AyxCustomThemeStore.settingsTextColorOrNull() ?: scheme.onSurface
+    val updSub = updTxt.copy(alpha = 0.68f)
+
     Dialog(
         onDismissRequest = { if (!info.force) onLater() },
         properties = DialogProperties(
@@ -1248,20 +1252,18 @@ private fun AyxUpdateDialog(info: AyxUpdate.Info, onLater: () -> Unit) {
                         scaleX = cardScale; scaleY = cardScale
                         alpha = cardAlpha; translationY = cardRise
                     },
-                shape = RoundedCornerShape(30.dp),
-                color = dialogBg(),   // v311: opaque — the translucent card let the blurred list show through the text
-                border = BorderStroke(1.dp, scheme.primary.copy(alpha = 0.22f)),
+                shape = RoundedCornerShape(26.dp),
+                color = updBg,
+                border = BorderStroke(1.dp, updTxt.copy(alpha = 0.08f)),
                 shadowElevation = 0.dp,
             ) {
                 Column(
-                    Modifier.padding(horizontal = 26.dp, vertical = 28.dp),
+                    Modifier.padding(horizontal = 24.dp, vertical = 26.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     // Gradient badge with a soft glow and a gentle pulse.
                     Box(contentAlignment = Alignment.Center) {
-                        // Soft ROUND light behind the badge (radial fade — round by construction).
-                        Box(Modifier.size(104.dp).background(Brush.radialGradient(listOf(scheme.primary.copy(alpha = 0.38f), Color.Transparent)), CircleShape))
-                        // Rounded-box tile: gradient fill + hand-drawn glyph.
+                        Box(Modifier.size(96.dp).background(Brush.radialGradient(listOf(scheme.primary.copy(alpha = 0.30f), Color.Transparent)), CircleShape))
                         Box(
                             Modifier.size(64.dp).graphicsLayer { scaleX = badgeScale; scaleY = badgeScale }
                                 .background(Brush.linearGradient(listOf(scheme.primary, scheme.tertiary)), RoundedCornerShape(20.dp)),
@@ -1270,21 +1272,21 @@ private fun AyxUpdateDialog(info: AyxUpdate.Info, onLater: () -> Unit) {
                             AyxDownloadGlyph(34.dp, scheme.onPrimary, ring = true)
                         }
                     }
-                    Spacer(Modifier.height(18.dp))
-                    Text(Lang.t("Update available"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = scheme.onSurface, textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(16.dp))
+                    Text(Lang.t("Update available"), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, color = updTxt, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(6.dp))
-                    Text(Lang.f("WhatsAyX %s is ready to download.", info.versionName), style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                    Text(Lang.f("WhatsAyX %s is ready to download.", info.versionName), style = MaterialTheme.typography.bodyMedium, color = updSub, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(10.dp))
                     Surface(shape = RoundedCornerShape(50), color = scheme.primaryContainer) {
                         Text(Lang.f("v%s", info.versionName), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = scheme.onPrimaryContainer, modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp))
                     }
                     if (info.changelog.isNotBlank()) {
-                        Spacer(Modifier.height(18.dp))
-                        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = scheme.surfaceVariant.copy(alpha = 0.55f)) {
+                        Spacer(Modifier.height(16.dp))
+                        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp), color = updTxt.copy(alpha = 0.06f)) {
                             Column(Modifier.padding(16.dp)) {
                                 Text(Lang.t("What's new"), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = scheme.primary)
                                 Spacer(Modifier.height(5.dp))
-                                Text(info.changelog, style = MaterialTheme.typography.bodyMedium, color = scheme.onSurface)
+                                Text(info.changelog, style = MaterialTheme.typography.bodyMedium, color = updTxt)
                             }
                         }
                     }
@@ -3444,21 +3446,6 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     AyxToast.show(ctx, Lang.f("%s posted a new status", nm), Toast.LENGTH_SHORT)
                                 }
                             }
-                            if (PartnerTrackerStore.enabled.value && PartnerTrackerStore.trackedJids.value.isNotEmpty()) {
-                                for (st in mergedStatuses) {
-                                    if (!st.mine && !st.deleted) PartnerTrackerStore.onStatusUploaded(ctx, st)
-                                }
-                                val myIds = mergedStatuses.filter { it.mine && !it.deleted && it.viewCount > 0 }.mapNotNull { it.id }
-                                if (myIds.isNotEmpty()) {
-                                    launch(Dispatchers.IO) {
-                                        val viewers = GatewayClient.getStatusViewers(myIds)
-                                        for (v in viewers) {
-                                            val vj = v.jid.ifBlank { v.lid }
-                                            if (vj.isNotBlank()) PartnerTrackerStore.onMyStatusViewed(ctx, vj, myIds.first(), v.ts)
-                                        }
-                                    }
-                                }
-                            }
                             statuses = mergedStatuses
                             // Boot-quiet: status media downloads wait; the
                             // Status page load prefetches when opened.
@@ -4021,13 +4008,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         }
     }
     }
-    toast?.let { message ->
-        Box(Modifier.fillMaxSize().zIndex(200f), contentAlignment = Alignment.BottomCenter) {
-            Surface(color = MaterialTheme.colorScheme.inverseSurface, shape = uiShapeFor(8),
-                modifier = Modifier.navigationBarsPadding().padding(bottom = 90.dp)) {
-                Text(message, Modifier.padding(12.dp, 8.dp), color = MaterialTheme.colorScheme.inverseOnSurface)
-            }
-        }
+    LaunchedEffect(toast) {
+        val message = toast ?: return@LaunchedEffect
+        android.widget.Toast.makeText(ctx.applicationContext, message, android.widget.Toast.LENGTH_SHORT).show()
+        toast = null
     }
     if (showMyStatusSheet) {
         MyStatusSheet(
@@ -12627,6 +12611,12 @@ private fun AudienceAdGateDialog(
     ) {
         val gateDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
         val gateCorner = AyxUiPrefs.cornerDp.intValue.coerceAtLeast(24).dp
+        val gateHeaderTxt = AyxCustomThemeStore.headerTextColorOrNull() ?: MaterialTheme.colorScheme.onSurface
+        val gateCardBg = AyxCustomThemeStore.settingsUiColorOrNull() ?: MaterialTheme.colorScheme.surfaceContainer
+        val gateCardTxt = AyxCustomThemeStore.settingsTextColorOrNull() ?: MaterialTheme.colorScheme.onSurface
+        val gateCardSub = gateCardTxt.copy(alpha = 0.68f)
+        val gateBorder = BorderStroke(1.dp, gateCardTxt.copy(alpha = 0.08f))
+        val gateTileBg = if (gateDark) gateCardTxt.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.05f)
         Column(Modifier.fillMaxSize().background(AyxUiPrefs.frameBg(gateDark)).statusBarsPadding().navigationBarsPadding()) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -12634,7 +12624,7 @@ private fun AudienceAdGateDialog(
             ) {
                 if (phase != "verified") {
                     AyxGlassCircle(onClick = onCancel) {
-                        AyxIcon(Icons.Filled.Close, "Close")
+                        AyxIcon(Icons.Filled.Close, "Close", tint = gateHeaderTxt)
                     }
                 } else {
                     Spacer(Modifier.size(44.dp))
@@ -12649,24 +12639,24 @@ private fun AudienceAdGateDialog(
                         },
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
-                        color = AyxCustomThemeStore.headerTextColorOrNull() ?: MaterialTheme.colorScheme.onSurface,
+                        color = gateHeaderTxt,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(Lang.t(title),
                         style = MaterialTheme.typography.labelSmall,
-                        color = (AyxCustomThemeStore.headerTextColorOrNull() ?: MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.72f),
+                        color = gateHeaderTxt.copy(alpha = 0.68f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (phase == "waiting") {
-                    Surface(shape = CircleShape, color = accentColor) {
+                    Surface(shape = CircleShape, color = gateTileBg, border = gateBorder) {
                         Text(
                             Lang.f("%s/%s done", stepsCompleted, totalSteps.coerceAtLeast(1)),
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
+                            color = gateHeaderTxt,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }
@@ -12677,168 +12667,197 @@ private fun AudienceAdGateDialog(
                 color = MaterialTheme.colorScheme.background,
                 modifier = Modifier.fillMaxSize(),
             ) {
-            Column(Modifier.fillMaxSize()) {
-                when (phase) {
-                    "waiting" -> {
-                        Column(
-                            Modifier.fillMaxSize().padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            CircularProgressIndicator(color = accentColor)
-                            Spacer(Modifier.height(16.dp))
-                            Text(
-                                Lang.t("Complete the ads in your browser"),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                Lang.f("The browser is open — complete %s step(s) there. ", totalSteps.coerceAtLeast(1)) +
-                                    Lang.t("As soon as you finish, this screen confirms automatically and your setting is saved. ") +
-                                    Lang.t("If you close it midway, nothing will be saved."),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                            Spacer(Modifier.height(20.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                for (n in 1..totalSteps.coerceAtLeast(1)) {
-                                    val done = n <= stepsCompleted
+                Box(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 20.dp), contentAlignment = Alignment.Center) {
+                    Surface(
+                        shape = RoundedCornerShape(26.dp),
+                        color = gateCardBg,
+                        border = gateBorder,
+                        modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp),
+                    ) {
+                        when (phase) {
+                            "waiting" -> {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(22.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
                                     Box(
-                                        Modifier.size(36.dp).clip(CircleShape)
-                                            .background(
-                                                if (done) accentColor
-                                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.18f),
-                                            ),
+                                        Modifier.size(64.dp).clip(CircleShape).background(accentColor.copy(alpha = 0.14f)),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        if (done) {
-                                            AyxIcon(
-                                                Icons.Filled.Check, null,
-                                                tint = Color.White, modifier = Modifier.size(18.dp),
-                                            )
-                                        } else {
-                                            Text(
-                                                Lang.f("%s", n),
-                                                style = MaterialTheme.typography.labelLarge,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
+                                        CircularProgressIndicator(color = accentColor, strokeWidth = 3.dp, modifier = Modifier.size(30.dp))
+                                    }
+                                    Spacer(Modifier.height(16.dp))
+                                    Text(
+                                        Lang.t("Complete verification in browser"),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = gateCardTxt,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        Lang.f("Finish %s short step(s) in the opened browser tab. This screen saves automatically once approved.", totalSteps.coerceAtLeast(1)),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = gateCardSub,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    Spacer(Modifier.height(20.dp))
+                                    val steps = totalSteps.coerceAtLeast(1)
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        for (n in 1..steps) {
+                                            val done = n <= stepsCompleted
+                                            val isCur = n == currentStep.coerceIn(1, steps) && !done
+                                            Box(
+                                                Modifier.size(34.dp).clip(CircleShape)
+                                                    .background(
+                                                        when {
+                                                            done -> accentColor
+                                                            isCur -> accentColor.copy(alpha = 0.20f)
+                                                            else -> gateTileBg
+                                                        },
+                                                    )
+                                                    .border(
+                                                        width = 1.dp,
+                                                        color = if (done || isCur) accentColor else gateCardTxt.copy(alpha = 0.14f),
+                                                        shape = CircleShape,
+                                                    ),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                if (done) {
+                                                    AyxIcon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                                } else {
+                                                    Text(
+                                                        Lang.f("%s", n),
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isCur) accentColor else gateCardSub,
+                                                    )
+                                                }
+                                            }
+                                            if (n < steps) {
+                                                Box(
+                                                    Modifier.weight(1f).height(2.dp).padding(horizontal = 6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(if (n <= stepsCompleted) accentColor else gateCardTxt.copy(alpha = 0.14f)),
+                                                )
+                                            }
                                         }
+                                    }
+                                    Spacer(Modifier.height(22.dp))
+                                    Button(
+                                        onClick = onOpenBrowser,
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.White),
+                                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                                    ) { Text(Lang.t("Open browser again"), fontWeight = FontWeight.SemiBold) }
+                                    Spacer(Modifier.height(10.dp))
+                                    OutlinedButton(
+                                        onClick = onCancel,
+                                        shape = CircleShape,
+                                        border = BorderStroke(1.dp, gateCardTxt.copy(alpha = 0.18f)),
+                                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                                    ) { Text(Lang.t("Cancel"), color = gateCardTxt) }
+                                }
+                            }
+                            "verified" -> {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(22.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Box(
+                                        Modifier.size(64.dp).clip(CircleShape).background(accentColor.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        AyxIcon(Icons.Filled.CheckCircle, null, tint = accentColor, modifier = Modifier.size(34.dp))
+                                    }
+                                    Spacer(Modifier.height(16.dp))
+                                    Text(
+                                        Lang.t("Setting unlocked"),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = gateCardTxt,
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        notifyBody.ifBlank { Lang.t("Server approved. Saving your setting…") },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = gateCardSub,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    if (confirmCode.isNotEmpty()) {
+                                        Spacer(Modifier.height(18.dp))
+                                        Surface(shape = RoundedCornerShape(18.dp), color = gateTileBg, modifier = Modifier.fillMaxWidth()) {
+                                            Column(Modifier.padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text(Lang.t("YOUR SECURE CODE"), style = MaterialTheme.typography.labelSmall, color = gateCardSub)
+                                                Text(confirmCode, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold, letterSpacing = 5.sp, color = gateCardTxt)
+                                            }
+                                        }
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(
+                                            Lang.t("Same code is shown on the browser page — verification is complete."),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = gateCardSub,
+                                            textAlign = TextAlign.Center,
+                                        )
                                     }
                                 }
                             }
-                            Spacer(Modifier.height(24.dp))
-                            Button(
-                                onClick = onOpenBrowser,
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                                modifier = Modifier.fillMaxWidth().height(52.dp),
-                            ) { Text(Lang.t("Open browser again"), fontWeight = FontWeight.Bold) }
-                            Spacer(Modifier.height(10.dp))
-                            OutlinedButton(
-                                onClick = onCancel,
-                                modifier = Modifier.fillMaxWidth().height(52.dp),
-                            ) { Text(Lang.t("Cancel")) }
-                        }
-                    }
-                    "verified" -> {
-                        Column(
-                            Modifier.fillMaxSize().padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            Box(
-                                Modifier.size(64.dp).clip(CircleShape)
-                                    .background(accentColor.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                AyxIcon(
-                                    Icons.Filled.CheckCircle, null,
-                                    tint = accentColor, modifier = Modifier.size(36.dp),
-                                )
+                            else -> {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(22.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                ) {
+                                    Box(
+                                        Modifier.size(60.dp).clip(CircleShape).background(Color(0xFFFF6961).copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        AyxIcon(Icons.Filled.Info, null, tint = Color(0xFFFF6961), modifier = Modifier.size(30.dp))
+                                    }
+                                    Spacer(Modifier.height(14.dp))
+                                    Text(
+                                        Lang.t("Verification incomplete"),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = gateCardTxt,
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                    Text(
+                                        error.ifBlank { Lang.t("Ad verification could not be completed. Your setting has not been saved.") },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = gateCardSub,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    Spacer(Modifier.height(20.dp))
+                                    if (canRetryCheck) {
+                                        Button(
+                                            onClick = onRetryCheck,
+                                            shape = CircleShape,
+                                            colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.White),
+                                            modifier = Modifier.fillMaxWidth().height(50.dp),
+                                        ) { Text(Lang.t("Retry check"), fontWeight = FontWeight.SemiBold) }
+                                        Spacer(Modifier.height(10.dp))
+                                    }
+                                    Button(
+                                        onClick = onRestart,
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(containerColor = accentColor, contentColor = Color.White),
+                                        modifier = Modifier.fillMaxWidth().height(50.dp),
+                                    ) { Text(Lang.t("Restart ads"), fontWeight = FontWeight.SemiBold) }
+                                    Spacer(Modifier.height(10.dp))
+                                    OutlinedButton(
+                                        onClick = onCancel,
+                                        shape = CircleShape,
+                                        border = BorderStroke(1.dp, gateCardTxt.copy(alpha = 0.18f)),
+                                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                                    ) { Text(Lang.t("Cancel"), color = gateCardTxt) }
+                                }
                             }
-                            Spacer(Modifier.height(16.dp))
-                            Text(
-                                Lang.t("Setting unlocked"),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                notifyBody.ifBlank { Lang.t("Server approved. Saving your setting…") },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                            if (confirmCode.isNotEmpty()) {
-                                Spacer(Modifier.height(20.dp))
-                                Text(
-                                    Lang.t("YOUR SECURE CODE"),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Text(
-                                    confirmCode,
-                                    style = MaterialTheme.typography.displayMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 6.sp,
-                                )
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    Lang.t("Same code is shown on the ad page in your browser — matching code means verification is complete."),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                        }
-                    }
-                    else -> {
-                        Column(
-                            Modifier.fillMaxSize().padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            Text(
-                                Lang.t("Verification incomplete"),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            Text(
-                                error.ifBlank { Lang.t("Ad verification could not be completed. Your setting has not been saved.") },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                            Spacer(Modifier.height(20.dp))
-                            if (canRetryCheck) {
-                                Button(
-                                    onClick = onRetryCheck,
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                                ) { Text(Lang.t("Retry check"), fontWeight = FontWeight.Bold) }
-                                Spacer(Modifier.height(10.dp))
-                            }
-                            Button(
-                                onClick = onRestart,
-                                shape = RoundedCornerShape(16.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = accentColor),
-                                modifier = Modifier.fillMaxWidth().height(52.dp),
-                            ) { Text(Lang.t("Restart ads"), fontWeight = FontWeight.Bold) }
-                            Spacer(Modifier.height(10.dp))
-                            OutlinedButton(
-                                onClick = onCancel,
-                                modifier = Modifier.fillMaxWidth().height(52.dp),
-                            ) { Text(Lang.t("Cancel")) }
                         }
                     }
                 }
-            }
             }
         }
     }
@@ -15252,8 +15271,50 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         VoiceNoteStyleGrid()
     }
 
-    // Settings → Appearance → Navi button (fluid elastic pill animation + Glass support)
+    // Settings → Appearance → Navi button (style selector + fluid elastic pill animation + Glass support)
     SettingsGroup(Lang.t("Navi button")) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            Text(
+                Lang.t("Nav bar style"),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                Lang.t("Choose Fluid capsule, Liquid Glass, or Round bar — Glass works in every mode."),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+            )
+            val uiNavStyle by AyxUiPrefs.navStyle
+            val navLocked = AyxUiPrefs.deviceLockedToDefault.value
+            val glassOk = AyxNaviSettings.glassSupported()
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = uiNavStyle == "default" || navLocked,
+                    onClick = {
+                        AyxUiPrefs.setNavStyle("default")
+                        AyxNaviSettings.setNavAnimStyle("fluid")
+                    },
+                    label = { Text(Lang.t("New (Fluid)")) },
+                )
+                FilterChip(
+                    selected = !navLocked && uiNavStyle == "glass",
+                    enabled = !navLocked && glassOk,
+                    onClick = {
+                        AyxUiPrefs.setNavStyle("glass")
+                        if (glassOk) AyxNaviSettings.setLiquidGlass(true)
+                    },
+                    label = { Text(Lang.t("Glass")) },
+                )
+                FilterChip(
+                    selected = !navLocked && uiNavStyle == "round",
+                    enabled = !navLocked,
+                    onClick = { AyxUiPrefs.setNavStyle("round") },
+                    label = { Text(Lang.t("Round")) },
+                )
+            }
+        }
+        UiDivider()
         Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
             Text(
                 Lang.t("Pill animation"),

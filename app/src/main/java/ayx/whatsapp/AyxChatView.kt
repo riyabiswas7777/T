@@ -991,19 +991,24 @@ fun FeedbackTicketScreen(
         }
     }
 
+    val fbCardBg = AyxCustomThemeStore.settingsUiColorOrNull() ?: MaterialTheme.colorScheme.surfaceContainer
+    val fbCardTxt = AyxCustomThemeStore.settingsTextColorOrNull() ?: MaterialTheme.colorScheme.onSurface
+    val fbBorder = BorderStroke(1.dp, fbCardTxt.copy(alpha = 0.08f))
+
     if (AyxSync.feedbackUnavailable.value) {
-        StyledSurface(shape = uiShapeFor(26), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+        Surface(shape = RoundedCornerShape(26.dp), color = fbCardBg, border = fbBorder, modifier = Modifier.fillMaxWidth()) {
             Text(Lang.t("Currently unavailable"), modifier = Modifier.padding(22.dp),
                 style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                color = fbCardTxt.copy(alpha = 0.72f))
         }
         return
     }
 
-    // Modern Hero Banner
-    StyledSurface(
-        shape = uiShapeFor(28),
-        color = MaterialTheme.colorScheme.surfaceContainer,
+    // Modern Hero Banner matching app Settings-card style
+    Surface(
+        shape = RoundedCornerShape(26.dp),
+        color = fbCardBg,
+        border = fbBorder,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -1012,8 +1017,8 @@ fun FeedbackTicketScreen(
                 .background(
                     Brush.linearGradient(
                         listOf(
-                            ayxGreen.copy(alpha = 0.16f),
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                            ayxGreen.copy(alpha = 0.14f),
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.06f),
                             Color.Transparent,
                         ),
                     ),
@@ -1032,11 +1037,11 @@ fun FeedbackTicketScreen(
                 AyxIcon(Icons.Filled.SupportAgent, null, tint = ayxGreen, modifier = Modifier.size(28.dp))
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(Lang.t("AyX Help & Feedback"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(Lang.t("AyX Help & Feedback"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = fbCardTxt)
                 Text(
                     Lang.t("Share a bug, glitch, or idea. Your ticket opens directly in AyX support chat."),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = fbCardTxt.copy(alpha = 0.68f),
                 )
                 Row(
                     Modifier.padding(top = 4.dp),
@@ -1056,9 +1061,10 @@ fun FeedbackTicketScreen(
     }
 
     // Topic chips
-    StyledSurface(
-        shape = uiShapeFor(26),
-        color = MaterialTheme.colorScheme.surfaceContainer,
+    Surface(
+        shape = RoundedCornerShape(26.dp),
+        color = fbCardBg,
+        border = fbBorder,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1150,9 +1156,10 @@ fun FeedbackTicketScreen(
     }
 
     // Attachment card
-    StyledSurface(
-        shape = uiShapeFor(26),
-        color = MaterialTheme.colorScheme.surfaceContainer,
+    Surface(
+        shape = RoundedCornerShape(26.dp),
+        color = fbCardBg,
+        border = fbBorder,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1320,6 +1327,10 @@ fun AyxAnnouncementsScreen(
         }
     }
 
+    val annCardBg = AyxCustomThemeStore.settingsUiColorOrNull() ?: MaterialTheme.colorScheme.surfaceContainer
+    val annCardTxt = AyxCustomThemeStore.settingsTextColorOrNull() ?: MaterialTheme.colorScheme.onSurface
+    val annBorder = BorderStroke(1.dp, annCardTxt.copy(alpha = 0.08f))
+
     LazyColumn(
         Modifier
             .fillMaxSize()
@@ -1328,18 +1339,24 @@ fun AyxAnnouncementsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "ann_header_card") {
-            StyledSurface(shape = uiShapeFor(24), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = annCardBg,
+                border = annBorder,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
                 Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Surface(Modifier.size(44.dp), shape = CircleShape, color = ayxGreen.copy(alpha = 0.16f)) {
-                        Box(contentAlignment = Alignment.Center) {
-                            AyxIcon(Icons.Filled.Campaign, null, tint = ayxGreen)
-                        }
+                    Box(
+                        Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(ayxGreen.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AyxIcon(Icons.Filled.Campaign, null, tint = ayxGreen)
                     }
                     Column(Modifier.weight(1f)) {
-                        Text(Lang.t("AyX Announcements"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                        Text(Lang.t("Official updates and notices"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(Lang.t("AyX Announcements"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = annCardTxt)
+                        Text(Lang.t("Official updates and notices"), style = MaterialTheme.typography.bodySmall, color = annCardTxt.copy(alpha = 0.68f))
                     }
-                    OutlinedButton(onClick = onOpenSupportChat, shape = uiShapeFor(18)) {
+                    OutlinedButton(onClick = onOpenSupportChat, shape = CircleShape) {
                         Text(Lang.t("Chat"))
                     }
                 }
@@ -1349,12 +1366,12 @@ fun AyxAnnouncementsScreen(
         if (anns.isEmpty()) {
             item(key = "ann_empty") {
                 Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                    StyledSurface(shape = uiShapeFor(24), color = MaterialTheme.colorScheme.surfaceContainer) {
+                    Surface(shape = RoundedCornerShape(26.dp), color = annCardBg, border = annBorder, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(Lang.t("No announcements yet"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text(Lang.t("Updates from AyX will appear here and in notifications."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(Lang.t("No announcements yet"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = annCardTxt)
+                            Text(Lang.t("Updates from AyX will appear here and in notifications."), style = MaterialTheme.typography.bodySmall, color = annCardTxt.copy(alpha = 0.68f))
                             Spacer(Modifier.height(4.dp))
-                            OutlinedButton(onClick = { scope.launch { withContext(Dispatchers.IO) { AyxSync.foregroundSync(ctx) } } }) {
+                            OutlinedButton(shape = CircleShape, onClick = { scope.launch { withContext(Dispatchers.IO) { AyxSync.foregroundSync(ctx) } } }) {
                                 Text(Lang.t("Refresh"))
                             }
                         }
@@ -1363,15 +1380,15 @@ fun AyxAnnouncementsScreen(
             }
         } else {
             itemsIndexed(anns, key = { _, a -> a.id }) { _, a ->
-                StyledSurface(shape = uiShapeFor(22), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+                Surface(shape = RoundedCornerShape(26.dp), color = annCardBg, border = annBorder, modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text(a.title.ifBlank { Lang.t("AyX Update") }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            Text(a.title.ifBlank { Lang.t("AyX Update") }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = annCardTxt, modifier = Modifier.weight(1f))
                             val ts = a.publishedAt.takeIf { it > 0L } ?: a.createdAt
-                            if (ts > 0L) Text(viewTime(ts), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (ts > 0L) Text(viewTime(ts), style = MaterialTheme.typography.labelSmall, color = annCardTxt.copy(alpha = 0.62f))
                         }
                         if (a.body.isNotBlank()) {
-                            LinkText(a.body, MaterialTheme.colorScheme.onSurface, onPhoneClick = onPhoneClick)
+                            LinkText(a.body, annCardTxt, onPhoneClick = onPhoneClick)
                         }
                     }
                 }

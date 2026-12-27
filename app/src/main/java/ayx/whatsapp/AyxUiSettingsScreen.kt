@@ -326,7 +326,7 @@ fun AyxUiSettingsScreen() {
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = navStyle == "default" || locked, onClick = { AyxUiPrefs.setNavStyle("default") }, label = { Text(Lang.t("Default")) })
-                FilterChip(selected = !locked && navStyle == "glass", onClick = { AyxUiPrefs.setNavStyle("glass") }, enabled = glassSupported && !roundOn, label = { Text(Lang.t("Glass")) })
+                FilterChip(selected = !locked && navStyle == "glass", onClick = { AyxUiPrefs.setNavStyle("glass") }, enabled = glassSupported, label = { Text(Lang.t("Glass")) })
                 FilterChip(selected = !locked && navStyle == "round", onClick = { AyxUiPrefs.setNavStyle("round") }, enabled = !locked, label = { Text(Lang.t("Round")) })
             }
         }

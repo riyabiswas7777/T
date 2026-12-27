@@ -1645,10 +1645,10 @@ fun AyxFloatingNaviBar(
     val selC = customNavText ?: MaterialTheme.colorScheme.primary
     val dimC = customNavText?.copy(alpha = 0.62f) ?: MaterialTheme.colorScheme.onSurface.copy(alpha = if (liquidGlass) 0.55f else 0.74f)
     val pillAlpha = AyxNaviSettings.pillAlpha()
-    val backdrop = if (roundNav) null else LocalAyxChromeBackdrop.current
+    val backdrop = if (roundNav && !liquidGlass) null else LocalAyxChromeBackdrop.current
     val navBlurRadius = ayxNavigationBlurRadiusDp()
     val navBlurSettingOn = ChatStyle.navigationBlurDp.value > 0
-    val navBlurActive = !roundNav && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+    val navBlurActive = (!roundNav || liquidGlass) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop != null &&
         navBlurSettingOn &&
         navBlurRadius.value > 0f
@@ -1698,12 +1698,18 @@ fun AyxFloatingNaviBar(
     }
 
     if (roundNav) {
-        // AyX M3E navigation pill: 64dp height, 64x32dp tonal active indicator pill + optional embedded action.
+        // AyX Round navigation bar: supports BOTH Liquid Glass backdrop/rim/sheen AND Fluid elastic pill animation.
         val activeIdx = nearestTab
         val isStatusTab = activeIdx == statusTabIdx
         val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-        val barShape = RoundedCornerShape(corner.coerceAtLeast(24.dp))
+        val barCornerDp = corner.coerceAtLeast(24.dp)
+        val barShape = RoundedCornerShape(barCornerDp)
         val barBg = AyxCustomThemeStore.navBarColorOrNull() ?: AyxUiPrefs.frameBg(dark)
+        val navLiquidBlurDp = ayxLiquidBlurDp()
+        val navTintAlpha = ayxGlassTintAlpha(backdrop != null)
+        val fluidAnim = AyxNaviSettings.navAnimStyle.value == "fluid"
+        val midTravel = abs(positionState.value - positionState.value.roundToInt()) * 2f
+        val stretch = if (fluidAnim) midTravel.coerceIn(0f, 1f) else 0f
         val tabW = when { navTabs.size <= 3 -> 74.dp; navTabs.size == 4 -> 64.dp; else -> 56.dp }
         Column(
             modifier = motionMod,
@@ -1746,14 +1752,48 @@ fun AyxFloatingNaviBar(
             Row(
                 Modifier
                     .clip(barShape)
-                    .background(barBg)
-                    .border(BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)), barShape)
+                    .then(
+                        if (liquidGlass) Modifier.ayxLiquidGlassBackdrop(
+                            backdrop, barCornerDp,
+                            blurRadiusDp = navLiquidBlurDp,
+                            clearGlass = navLiquidBlurDp <= 0f,
+                        ) else Modifier
+                    )
+                    .background(if (liquidGlass) barBg.copy(alpha = navTintAlpha) else barBg)
+                    .then(
+                        if (liquidGlass) Modifier
+                            .background(ayxLiquidGlassBodyColor(backdrop != null))
+                            .background(ayxLiquidGlassSheen())
+                        else Modifier
+                    )
+                    .then(
+                        if (liquidGlass) Modifier.border(BorderStroke(0.9.dp, ayxLiquidGlassRim()), barShape)
+                        else Modifier.border(BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)), barShape)
+                    )
                     .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Box(Modifier.width(tabW * navTabs.size).height(56.dp)) {
-                    // AyX 64x32dp tonal active pill indicator positioned at top behind icon.
+                    // Fluid elastic tonal active indicator pill positioned behind icon.
+                    val pillFillTop = when {
+                        liquidGlass && fluidAnim -> Color.White.copy(alpha = 0.22f)
+                        liquidGlass -> Color.White.copy(alpha = 0.18f)
+                        fluidAnim -> selC.copy(alpha = 0.26f)
+                        else -> selC.copy(alpha = 0.22f)
+                    }
+                    val pillFillBot = when {
+                        liquidGlass && fluidAnim -> Color.White.copy(alpha = 0.10f)
+                        liquidGlass -> Color.White.copy(alpha = 0.10f)
+                        fluidAnim -> selC.copy(alpha = 0.16f)
+                        else -> selC.copy(alpha = 0.22f)
+                    }
+                    val pillRim = when {
+                        liquidGlass && fluidAnim -> Color.White.copy(alpha = 0.36f)
+                        liquidGlass -> Color.White.copy(alpha = 0.24f)
+                        fluidAnim -> selC.copy(alpha = 0.38f)
+                        else -> Color.Transparent
+                    }
                     Box(
                         Modifier
                             .offset {
@@ -1764,8 +1804,18 @@ fun AyxFloatingNaviBar(
                             }
                             .width(56.dp)
                             .height(30.dp)
+                            .graphicsLayer {
+                                if (fluidAnim) {
+                                    scaleX = 1f + stretch * 0.26f
+                                    scaleY = 1f - stretch * 0.16f
+                                }
+                            }
                             .clip(CircleShape)
-                            .background(selC.copy(alpha = 0.22f)),
+                            .background(Brush.verticalGradient(listOf(pillFillTop, pillFillBot)))
+                            .then(
+                                if (pillRim != Color.Transparent) Modifier.border(BorderStroke(0.9.dp, pillRim), CircleShape)
+                                else Modifier
+                            ),
                     )
                     Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                         navTabs.forEachIndexed { idx, kind ->
@@ -1799,8 +1849,9 @@ fun AyxFloatingNaviBar(
                                     tint = if (activeIdx == idx) selC else dimC,
                                     modifier = Modifier.size(21.dp).graphicsLayer {
                                         val prox = (1f - abs(positionState.value - idx)).coerceIn(0f, 1f)
-                                        val sc = 0.96f + 0.12f * prox
+                                        val sc = if (fluidAnim) 0.90f + 0.22f * prox else 0.96f + 0.12f * prox
                                         scaleX = sc; scaleY = sc
+                                        if (fluidAnim) translationY = -1.5.dp.toPx() * prox
                                     },
                                 )
                                 Spacer(Modifier.height(3.dp))
@@ -2181,44 +2232,35 @@ object AyxAppState {
     @Volatile var isForeground: Boolean = false
 }
 
+/**
+ * Always delegates straight to native Android Toast.makeText (works identically inside and
+ * outside the app, zero tap handlers, zero overlay permissions, zero in-app pill).
+ */
 object AyxToast {
-    var message by mutableStateOf<String?>(null)
-    var seq by mutableIntStateOf(0)
-    var long by mutableStateOf(false)
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     fun show(ctx: Context, msg: CharSequence, duration: Int) {
         val text = msg.toString()
-        val isLong = duration == android.widget.Toast.LENGTH_LONG
-        mainHandler.post {
-            message = text
-            long = isLong
-            seq++
+        if (text.isBlank()) return
+        val dur = if (duration == android.widget.Toast.LENGTH_LONG) {
+            android.widget.Toast.LENGTH_LONG
+        } else {
+            android.widget.Toast.LENGTH_SHORT
         }
-        // Zero-permission native Android default Toast when app is in background (works everywhere).
-        if (!AyxAppState.isForeground) {
-            val appCtx = ctx.applicationContext
-            mainHandler.post {
-                runCatching { android.widget.Toast.makeText(appCtx, text, if (isLong) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT).show() }
-            }
+        val appCtx = ctx.applicationContext
+        mainHandler.post {
+            runCatching { android.widget.Toast.makeText(appCtx, text, dur).show() }
         }
     }
 }
 
 @Composable
-fun AyxGlassToastHost(modifier: Modifier = Modifier) {
-    val msg = AyxToast.message
-    val seq = AyxToast.seq
-    val liquid = AyxNaviSettings.liquidGlass.value
-    LaunchedEffect(seq) {
-        if (msg != null) {
-            kotlinx.coroutines.delay(if (AyxToast.long) 3200L else 2100L)
-            if (AyxToast.seq == seq) AyxToast.message = null
-        }
-    }
+fun AyxGlassToastHost(@Suppress("UNUSED_PARAMETER") modifier: Modifier = Modifier) {
+    // In-app toast pill intentionally removed — all toasts use native android.widget.Toast.
     if (AyxNaviSettings.glassResetNotice.value) {
         AlertDialog(
             onDismissRequest = { AyxNaviSettings.glassResetNotice.value = false },
+            containerColor = AyxCustomThemeStore.settingsUiColorOrNull() ?: MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text(Lang.t("Glass setting cleared")) },
             text = {
                 Text(
@@ -2234,59 +2276,5 @@ fun AyxGlassToastHost(modifier: Modifier = Modifier) {
                 }
             },
         )
-    }
-    // Compact bottom pill matching reference Image 5 (works identically in normal & Glass modes).
-    val appCtx = androidx.compose.ui.platform.LocalContext.current
-    val appIconPainter = remember {
-        runCatching {
-            val resId = appCtx.applicationInfo.icon
-            if (resId != 0) android.graphics.BitmapFactory.decodeResource(appCtx.resources, resId) else null
-        }.getOrNull()
-    }
-    val appIconBitmap = remember(appIconPainter) {
-        appIconPainter?.asImageBitmap()
-    }
-    Box(
-        modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 104.dp),
-        contentAlignment = Alignment.BottomCenter,
-    ) {
-        AnimatedVisibility(
-            visible = msg != null,
-            enter = fadeIn(tween(150)) + slideInVertically(tween(190)) { it / 2 },
-            exit = fadeOut(tween(130)) + slideOutVertically(tween(150)) { it / 2 },
-        ) {
-            Surface(
-                shape = CircleShape,
-                color = Color(0xEB1E1F22),
-                border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.17f)),
-                shadowElevation = 8.dp,
-                modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 320.dp),
-            ) {
-                Row(
-                    Modifier.padding(start = 10.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(9.dp),
-                ) {
-                    if (appIconBitmap != null) {
-                        androidx.compose.foundation.Image(
-                            bitmap = appIconBitmap,
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp).clip(CircleShape),
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                        )
-                    } else {
-                        Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF25D366)))
-                    }
-                    Text(
-                        msg.orEmpty(),
-                        color = Color.White,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
     }
 }

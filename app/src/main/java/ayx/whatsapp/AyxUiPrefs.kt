@@ -206,18 +206,20 @@ object AyxUiPrefs {
         }
     }
 
-    /** True when the bottom navigation bar renders in AyX Round style (disabling glass nav). */
+    /** True when the bottom navigation bar renders in AyX Round style (unless explicit Glass nav is selected). */
     fun useRoundNavBar(): Boolean {
         if (deviceLockedToDefault.value) return false
+        if (navStyle.value == "glass") return false
         return (roundUiEnabled.value && applyHome.value) || navStyle.value == "round"
     }
 
-    /** True when the bottom navigation bar should render glass (never when Round or low-RAM locked). */
+    /** True when the bottom navigation bar should render glass (supported in Default, Glass, and Round modes). */
     fun useGlassNavBar(): Boolean {
-        if (deviceLockedToDefault.value || useRoundNavBar()) return false
+        if (deviceLockedToDefault.value) return false
         if (!AyxNaviSettings.glassSupported()) return false
         return when (navStyle.value) {
             "glass" -> true
+            "round" -> AyxNaviSettings.liquidGlass.value
             "default" -> AyxNaviSettings.liquidGlass.value
             else -> false
         }

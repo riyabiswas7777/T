@@ -29,12 +29,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.DonutLarge
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -42,7 +40,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -51,6 +48,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,31 +66,30 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
 /**
  * General -> Track my partner (STRICTLY separate contacts only — OFF by default).
- * Caches every 1-second online flash, last-seen snapshot, online/offline session duration,
- * status upload timestamps, and "viewed my status" timestamps locally on-device.
+ * Caches every 1-second online flash, arrival/departure session & last-seen snapshot locally.
  */
 object PartnerTrackerStore {
     private const val PREF = "ayx_partner_tracker_v1"
+    private const val MAX_SESSIONS = 200
 
     data class OnlineSession(
         val startMs: Long,
         val endMs: Long, // 0L if still online
     ) {
-        val durationMs: Long
-            get() = if (endMs > startMs) endMs - startMs
-            else (System.currentTimeMillis() - startMs).coerceAtLeast(0L)
+        fun durationMs(nowMs: Long = System.currentTimeMillis()): Long =
+            if (endMs > startMs) endMs - startMs
+            else (nowMs - startMs).coerceAtLeast(0L)
     }
-
-    data class StatusEvent(val id: String, val ts: Long, val mediaType: String)
-    data class ViewEvent(val statusId: String, val ts: Long)
 
     data class PartnerRecord(
         val jid: String,
@@ -102,8 +99,6 @@ object PartnerTrackerStore {
         val lastSeenSec: Long = 0L,
         val lastSeenCachedAt: Long = 0L,
         val sessions: List<OnlineSession> = emptyList(),
-        val statusUploads: List<StatusEvent> = emptyList(),
-        val statusViewsOfMe: List<ViewEvent> = emptyList(),
     )
 
     val enabled = mutableStateOf(false)
@@ -135,17 +130,7 @@ object PartnerTrackerStore {
             val sessions = (0 until sessArr.length()).mapNotNull { i ->
                 val so = sessArr.optJSONObject(i) ?: return@mapNotNull null
                 OnlineSession(so.optLong("s", 0L), so.optLong("e", 0L))
-            }
-            val upArr = o.optJSONArray("uploads") ?: JSONArray()
-            val uploads = (0 until upArr.length()).mapNotNull { i ->
-                val uo = upArr.optJSONObject(i) ?: return@mapNotNull null
-                StatusEvent(uo.optString("id"), uo.optLong("ts", 0L), uo.optString("type", "status"))
-            }
-            val vwArr = o.optJSONArray("views") ?: JSONArray()
-            val views = (0 until vwArr.length()).mapNotNull { i ->
-                val vo = vwArr.optJSONObject(i) ?: return@mapNotNull null
-                ViewEvent(vo.optString("sid"), vo.optLong("ts", 0L))
-            }
+            }.take(MAX_SESSIONS)
             out[k] = PartnerRecord(
                 jid = k,
                 displayName = o.optString("name", ""),
@@ -154,8 +139,6 @@ object PartnerTrackerStore {
                 lastSeenSec = o.optLong("lastSeen", 0L),
                 lastSeenCachedAt = o.optLong("lsAt", 0L),
                 sessions = sessions,
-                statusUploads = uploads,
-                statusViewsOfMe = views,
             )
         }
         out
@@ -171,14 +154,10 @@ object PartnerTrackerStore {
                 .put("lastSeen", r.lastSeenSec)
                 .put("lsAt", r.lastSeenCachedAt)
             val sa = JSONArray()
-            r.sessions.take(50).forEach { s -> sa.put(JSONObject().put("s", s.startMs).put("e", s.endMs)) }
+            r.sessions.take(MAX_SESSIONS).forEach { s ->
+                sa.put(JSONObject().put("s", s.startMs).put("e", s.endMs))
+            }
             o.put("sessions", sa)
-            val ua = JSONArray()
-            r.statusUploads.take(30).forEach { u -> ua.put(JSONObject().put("id", u.id).put("ts", u.ts).put("type", u.mediaType)) }
-            o.put("uploads", ua)
-            val va = JSONArray()
-            r.statusViewsOfMe.take(30).forEach { v -> va.put(JSONObject().put("sid", v.statusId).put("ts", v.ts)) }
-            o.put("views", va)
             obj.put(k, o)
         }
         prefs?.edit()?.putString("records_json", obj.toString())?.apply()
@@ -253,7 +232,7 @@ object PartnerTrackerStore {
             if (presence.online && !onlineNow) {
                 onlineNow = true
                 curStart = now
-                sessions = (listOf(OnlineSession(now, 0L)) + sessions).take(50)
+                sessions = (listOf(OnlineSession(now, 0L)) + sessions).take(MAX_SESSIONS)
                 changed = true
             } else if (!presence.online && onlineNow) {
                 onlineNow = false
@@ -265,7 +244,7 @@ object PartnerTrackerStore {
                 } else {
                     updated.add(0, OnlineSession(start, now))
                 }
-                sessions = updated.take(50)
+                sessions = updated.take(MAX_SESSIONS)
                 if (lastSeen <= 0L || now / 1000L > lastSeen) {
                     lastSeen = now / 1000L
                     lsAt = now
@@ -287,43 +266,36 @@ object PartnerTrackerStore {
             }
         }
     }
-
-    fun onStatusUploaded(ctx: Context, st: GatewayClient.StatusItem) {
-        init(ctx)
-        if (st.mine || st.deleted) return
-        val id = st.id ?: return
-        val key = matchTrackedKey(st.sender) ?: return
-        synchronized(lock) {
-            val map = records.value.toMutableMap()
-            val cur = map[key] ?: PartnerRecord(jid = key)
-            if (cur.statusUploads.any { it.id == id }) return
-            val nm = ContactStore.nameFor(key)?.takeIf { it.isNotBlank() } ?: st.name.ifBlank { cur.displayName }
-            val next = (listOf(StatusEvent(id, if (st.ts > 0L) st.ts else System.currentTimeMillis(), st.mediaType ?: "text")) + cur.statusUploads).take(30)
-            map[key] = cur.copy(displayName = nm, statusUploads = next)
-            persistRecords(map)
-            AyxSync.runOnMain { records.value = map }
-        }
-    }
-
-    fun onMyStatusViewed(ctx: Context, viewerJid: String, statusId: String, ts: Long) {
-        init(ctx)
-        val key = matchTrackedKey(viewerJid) ?: return
-        synchronized(lock) {
-            val map = records.value.toMutableMap()
-            val cur = map[key] ?: PartnerRecord(jid = key)
-            if (cur.statusViewsOfMe.any { it.statusId == statusId }) return
-            val nm = ContactStore.nameFor(key)?.takeIf { it.isNotBlank() } ?: cur.displayName
-            val next = (listOf(ViewEvent(statusId, if (ts > 0L) ts else System.currentTimeMillis())) + cur.statusViewsOfMe).take(30)
-            map[key] = cur.copy(displayName = nm, statusViewsOfMe = next)
-            persistRecords(map)
-            AyxSync.runOnMain { records.value = map }
-        }
-    }
 }
 
-private fun fmtPartnerTime(ms: Long): String {
+private fun fmtPartnerClock(ms: Long): String {
     if (ms <= 0L) return "—"
-    return SimpleDateFormat("dd MMM, h:mm:ss a", Locale.getDefault()).format(Date(ms))
+    return SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(ms)).lowercase(Locale.getDefault())
+}
+
+private fun fmtPartnerDateTime(ms: Long): String {
+    if (ms <= 0L) return "—"
+    return SimpleDateFormat("dd MMM, h:mm a", Locale.getDefault()).format(Date(ms))
+}
+
+private fun dayStartMs(offsetDays: Int = 0): Long {
+    val c = Calendar.getInstance()
+    c.add(Calendar.DAY_OF_YEAR, offsetDays)
+    c.set(Calendar.HOUR_OF_DAY, 0)
+    c.set(Calendar.MINUTE, 0)
+    c.set(Calendar.SECOND, 0)
+    c.set(Calendar.MILLISECOND, 0)
+    return c.timeInMillis
+}
+
+private fun dayBucketLabel(ms: Long): String {
+    val today = dayStartMs(0)
+    val yesterday = dayStartMs(-1)
+    return when {
+        ms >= today -> Lang.t("Today")
+        ms >= yesterday -> Lang.t("Yesterday")
+        else -> SimpleDateFormat("dd MMM yyyy", Locale.getDefault()).format(Date(ms))
+    }
 }
 
 private fun fmtDuration(ms: Long): String {
@@ -363,7 +335,7 @@ fun PartnerTrackerSection(
                 Column {
                     Text(Lang.t("Track my partner"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
-                        Lang.t("Separate contacts only · logs online times, last seen & status activity"),
+                        Lang.t("Separate contacts only · logs online arrival, departure & duration"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -390,9 +362,9 @@ fun PartnerTrackerSection(
             if (tracked.isNotEmpty()) {
                 PartnerActionRow(
                     Icons.Filled.AccessTime,
-                    Color(0xFF4DD0C4),
+                    MaterialTheme.colorScheme.primary,
                     Lang.t("View tracking activity"),
-                    Lang.t("Online sessions, duration, cached last seen & status uploads/views"),
+                    Lang.t("Arrival time, departure time & total duration online"),
                 ) { onOpenDashboard() }
             }
         }
@@ -401,7 +373,7 @@ fun PartnerTrackerSection(
     if (showInfo) {
         AlertDialog(
             onDismissRequest = { showInfo = false; PartnerTrackerStore.markInfoShown(ctx) },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            containerColor = AyxCustomThemeStore.settingsUiColorOrNull() ?: MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 0.dp,
             icon = { AyxIcon(Icons.Filled.Info, null, tint = Color(0xFFFF4F81)) },
             title = { Text(Lang.t("How Partner Tracking works"), fontWeight = FontWeight.Bold) },
@@ -410,7 +382,7 @@ fun PartnerTrackerSection(
                     Lang.t("• Only selected contacts are tracked (never Everyone).\n") +
                         Lang.t("• Online tracking only works for contacts whose Last Seen is visible to you.\n") +
                         Lang.t("• Even a 1-second online or last-seen flash is cached and saved on your device.\n") +
-                        Lang.t("• Tracks online sessions, exact duration, status uploads & when they view your status.\n") +
+                        Lang.t("• Shows exact arrival → departure times and duration for each session.\n") +
                         Lang.t("• Selecting 1–7 contacts saves in one ad verification; changing contacts requires verifying again."),
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -442,7 +414,8 @@ fun PartnerContactPickerDialog(
     val dpCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val corner = AyxUiPrefs.cornerDp.intValue.coerceAtLeast(24).dp
-    val accent = Color(0xFFFF4F81)
+    val accent = MaterialTheme.colorScheme.primary
+    val headerTxt = AyxCustomThemeStore.headerTextColorOrNull() ?: MaterialTheme.colorScheme.onSurface
 
     LaunchedEffect(Unit) {
         val fresh = GatewayClient.getChats()
@@ -464,28 +437,26 @@ fun PartnerContactPickerDialog(
         Column(
             Modifier.fillMaxSize().background(AyxUiPrefs.frameBg(dark)).statusBarsPadding().navigationBarsPadding(),
         ) {
-            // Matching original rounded header style
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 AyxGlassCircle(onClick = onDismiss) {
-                    AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
+                    AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = headerTxt)
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(Lang.t("Track my partner"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1)
+                    Text(Lang.t("Track my partner"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = headerTxt, maxLines = 1)
                     Text(
                         if (picked.isEmpty()) Lang.t("Select 1 to 7 contacts") else Lang.f("%s selected (1 ad batch)", picked.size),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.68f),
+                        color = headerTxt.copy(alpha = 0.68f),
                     )
                 }
                 AyxGlassCircle(onClick = { searchOpen = !searchOpen; if (!searchOpen) query = "" }) {
-                    AyxIcon(Icons.Filled.Search, "search")
+                    AyxIcon(Icons.Filled.Search, "search", tint = headerTxt)
                 }
             }
-            // Rounded top sheet body
             Surface(
                 shape = RoundedCornerShape(topStart = corner, topEnd = corner),
                 color = MaterialTheme.colorScheme.background,
@@ -554,7 +525,7 @@ fun PartnerContactPickerDialog(
                         onClick = { if (picked.isNotEmpty()) onSaveRequest(picked.toList()) },
                         enabled = picked.isNotEmpty(),
                         shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = Color.White),
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = MaterialTheme.colorScheme.onPrimary),
                         modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 20.dp, vertical = 16.dp).fillMaxWidth().height(52.dp),
                     ) {
                         Icon(Icons.Filled.Check, null, modifier = Modifier.size(18.dp))
@@ -570,16 +541,33 @@ fun PartnerContactPickerDialog(
     }
 }
 
-/** Rounded-header dashboard displaying every tracked contact's cached sessions, last seen & status activity. */
+/**
+ * Real-app Settings-card dashboard showing strictly online arrival -> departure sessions & durations.
+ */
 @Composable
 fun PartnerTrackerDashboardDialog(onClose: () -> Unit) {
     val ctx = LocalContext.current
     val tracked by PartnerTrackerStore.trackedJids
     val recMap by PartnerTrackerStore.records
     val dpCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
+    val expandedSessions = remember { mutableStateMapOf<String, Boolean>() }
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val corner = AyxUiPrefs.cornerDp.intValue.coerceAtLeast(24).dp
-    val accent = Color(0xFFFF4F81)
+    val headerTxt = AyxCustomThemeStore.headerTextColorOrNull() ?: MaterialTheme.colorScheme.onSurface
+    val cardBg = AyxCustomThemeStore.settingsUiColorOrNull() ?: MaterialTheme.colorScheme.surfaceContainer
+    val cardTxt = AyxCustomThemeStore.settingsTextColorOrNull() ?: MaterialTheme.colorScheme.onSurface
+    val cardSub = cardTxt.copy(alpha = 0.66f)
+    val tileBg = if (dark) cardTxt.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.045f)
+    val borderCol = cardTxt.copy(alpha = 0.08f)
+    val onlineGreen = Color(0xFF25D366)
+
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
 
     Dialog(
         onDismissRequest = onClose,
@@ -593,16 +581,16 @@ fun PartnerTrackerDashboardDialog(onClose: () -> Unit) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 AyxGlassCircle(onClick = onClose) {
-                    AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back")
+                    AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = headerTxt)
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(Lang.t("Partner Activity"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
-                    Text(Lang.t("Cached online sessions, last seen & statuses"), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.68f))
+                    Text(Lang.t("Partner Activity"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = headerTxt)
+                    Text(Lang.t("Online arrival & departure times"), style = MaterialTheme.typography.labelSmall, color = headerTxt.copy(alpha = 0.68f))
                 }
                 if (recMap.isNotEmpty()) {
                     TextButton(onClick = { PartnerTrackerStore.clearHistory(ctx) }) {
-                        Text(Lang.t("Clear"), color = Color(0xFFFF6961))
+                        Text(Lang.t("Clear"), color = Color(0xFFFF6961), fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -618,87 +606,169 @@ fun PartnerTrackerDashboardDialog(onClose: () -> Unit) {
                 ) {
                     if (tracked.isEmpty()) {
                         item {
-                            Text(Lang.t("No contacts selected yet."), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
+                            Surface(
+                                shape = RoundedCornerShape(26.dp),
+                                color = cardBg,
+                                border = BorderStroke(1.dp, borderCol),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Column(
+                                    Modifier.padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(Lang.t("No contacts selected yet"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = cardTxt)
+                                    Text(Lang.t("Select contacts in General → Track my partner to start recording online sessions."), style = MaterialTheme.typography.bodySmall, color = cardSub)
+                                }
+                            }
                         }
                     }
                     items(tracked, key = { it }) { jid ->
                         val r = recMap[jid] ?: PartnerTrackerStore.PartnerRecord(jid = jid)
                         val title = ContactStore.nameFor(jid)?.takeIf { it.isNotBlank() }
-                            ?: r.displayName.ifBlank { if (jid.endsWith("@lid")) "Tracked contact" else "+${jid.substringBefore('@')}" }
-                        val todayStart = java.util.Calendar.getInstance().apply {
-                            set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0)
-                            set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
-                        }.timeInMillis
-                        val todayMs = r.sessions.filter { it.startMs >= todayStart }.sumOf { it.durationMs }
+                            ?: r.displayName.ifBlank { if (jid.endsWith("@lid")) Lang.t("Tracked contact") else "+${jid.substringBefore('@')}" }
+                        val todayStart = dayStartMs(0)
+                        val todayMs = r.sessions.filter { it.startMs >= todayStart }.sumOf { it.durationMs(nowMs) }
+                        val lastSession = r.sessions.firstOrNull()
+                        val showAll = expandedSessions[jid] == true
+                        val visibleSessions = if (showAll) r.sessions else r.sessions.take(12)
+                        val grouped = visibleSessions.groupBy { dayBucketLabel(it.startMs) }
 
                         Surface(
-                            shape = RoundedCornerShape(22.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            border = BorderStroke(1.dp, if (r.onlineNow) Color(0xFF25D366).copy(alpha = 0.45f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+                            shape = RoundedCornerShape(26.dp),
+                            color = cardBg,
+                            border = BorderStroke(1.dp, if (r.onlineNow) onlineGreen.copy(alpha = 0.35f) else borderCol),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                // Contact header row + compact 38dp circular delete button
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Avatar(jid, title, dpCache, 44.dp)
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = cardTxt, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             if (r.onlineNow) {
-                                                Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF25D366)))
-                                                Text("ONLINE", color = Color(0xFF25D366), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                Box(Modifier.size(7.dp).clip(CircleShape).background(onlineGreen))
+                                                Text(Lang.t("Online"), color = onlineGreen, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                             }
                                         }
                                         Text(
                                             when {
-                                                r.onlineNow && r.currentStartMs > 0L -> "Active now · ${fmtDuration(System.currentTimeMillis() - r.currentStartMs)}"
-                                                r.lastSeenSec > 0L -> "Cached last seen: ${fmtPartnerTime(r.lastSeenSec * 1000L)}"
-                                                else -> "Waiting for visible last seen / online signal…"
+                                                r.onlineNow && r.currentStartMs > 0L ->
+                                                    "${fmtPartnerClock(r.currentStartMs)} → ${Lang.t("Online now")} · ${fmtDuration(nowMs - r.currentStartMs)}"
+                                                r.lastSeenSec > 0L ->
+                                                    Lang.f("Last seen %s", fmtPartnerDateTime(r.lastSeenSec * 1000L))
+                                                else -> Lang.t("Waiting for visible online / last seen…")
                                             },
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = if (r.onlineNow) onlineGreen.copy(alpha = 0.90f) else cardSub,
                                         )
                                     }
-                                    OutlinedButton(
+                                    Surface(
                                         onClick = { PartnerTrackerStore.clearHistory(ctx, jid) },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                         shape = CircleShape,
+                                        color = tileBg,
+                                        border = BorderStroke(1.dp, borderCol),
+                                        modifier = Modifier.size(38.dp),
                                     ) {
-                                        Icon(Icons.Filled.DeleteOutline, null, modifier = Modifier.size(16.dp))
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(Icons.Filled.DeleteOutline, Lang.t("Clear history"), tint = cardSub, modifier = Modifier.size(18.dp))
+                                        }
                                     }
                                 }
+
+                                // Clean monochrome summary tiles
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    MiniStatPill(Lang.t("Today online"), if (todayMs > 0L) fmtDuration(todayMs) else "0s", accent, Modifier.weight(1f))
-                                    MiniStatPill(Lang.t("Statuses"), "${r.statusUploads.size}", Color(0xFF25D366), Modifier.weight(1f))
-                                    MiniStatPill(Lang.t("Viewed mine"), "${r.statusViewsOfMe.size}", Color(0xFF4DD0C4), Modifier.weight(1f))
+                                    PartnerStatTile(
+                                        label = Lang.t("Today online"),
+                                        value = if (todayMs > 0L) fmtDuration(todayMs) else "0s",
+                                        bg = tileBg,
+                                        valueColor = if (r.onlineNow) onlineGreen else cardTxt,
+                                        labelColor = cardSub,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    PartnerStatTile(
+                                        label = Lang.t("Sessions"),
+                                        value = "${r.sessions.size}",
+                                        bg = tileBg,
+                                        valueColor = cardTxt,
+                                        labelColor = cardSub,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    PartnerStatTile(
+                                        label = Lang.t("Last duration"),
+                                        value = if (lastSession != null) fmtDuration(lastSession.durationMs(nowMs)) else "—",
+                                        bg = tileBg,
+                                        valueColor = cardTxt,
+                                        labelColor = cardSub,
+                                        modifier = Modifier.weight(1f),
+                                    )
                                 }
-                                if (r.sessions.isNotEmpty()) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                                    Text(Lang.t("Recent online sessions"), style = MaterialTheme.typography.labelMedium, color = accent, fontWeight = FontWeight.SemiBold)
-                                    r.sessions.take(5).forEach { s ->
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Text(fmtPartnerTime(s.startMs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+
+                                // Arrival -> Departure timeline grouped by date
+                                if (r.sessions.isEmpty()) {
+                                    Text(
+                                        Lang.t("No online sessions recorded yet."),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = cardSub,
+                                        modifier = Modifier.padding(top = 2.dp),
+                                    )
+                                } else {
+                                    HorizontalDivider(color = borderCol)
+                                    grouped.forEach { (dateLabel, list) ->
+                                        Text(
+                                            dateLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = cardSub,
+                                            modifier = Modifier.padding(top = 2.dp),
+                                        )
+                                        Column(
+                                            Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(tileBg),
+                                        ) {
+                                            list.forEachIndexed { idx, s ->
+                                                val isActive = s.endMs == 0L
+                                                Row(
+                                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                ) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                        Box(
+                                                            Modifier.size(6.dp).clip(CircleShape)
+                                                                .background(if (isActive) onlineGreen else cardSub.copy(alpha = 0.55f)),
+                                                        )
+                                                        Text(
+                                                            if (isActive) "${fmtPartnerClock(s.startMs)} → ${Lang.t("Online now")}"
+                                                            else "${fmtPartnerClock(s.startMs)} → ${fmtPartnerClock(s.endMs)}",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            fontWeight = FontWeight.Medium,
+                                                            color = cardTxt,
+                                                        )
+                                                    }
+                                                    Text(
+                                                        fmtDuration(s.durationMs(nowMs)),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = if (isActive) onlineGreen else cardSub,
+                                                    )
+                                                }
+                                                if (idx < list.lastIndex) {
+                                                    HorizontalDivider(color = borderCol, modifier = Modifier.padding(horizontal = 12.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (r.sessions.size > 12) {
+                                        TextButton(
+                                            onClick = { expandedSessions[jid] = !showAll },
+                                            modifier = Modifier.align(Alignment.CenterHorizontally),
+                                        ) {
                                             Text(
-                                                if (s.endMs == 0L) "Now · ${fmtDuration(s.durationMs)}" else fmtDuration(s.durationMs),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (s.endMs == 0L) Color(0xFF25D366) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                if (showAll) Lang.t("Show less") else Lang.f("Show all %s sessions", r.sessions.size),
+                                                style = MaterialTheme.typography.labelMedium,
                                             )
-                                        }
-                                    }
-                                }
-                                if (r.statusUploads.isNotEmpty() || r.statusViewsOfMe.isNotEmpty()) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
-                                    r.statusUploads.firstOrNull()?.let { u ->
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Icon(Icons.Filled.DonutLarge, null, tint = Color(0xFF25D366), modifier = Modifier.size(14.dp))
-                                            Text("Last status upload: ${fmtPartnerTime(u.ts)} (${u.mediaType})", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    }
-                                    r.statusViewsOfMe.firstOrNull()?.let { v ->
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            Icon(Icons.Filled.Visibility, null, tint = Color(0xFF4DD0C4), modifier = Modifier.size(14.dp))
-                                            Text("Last viewed my status: ${fmtPartnerTime(v.ts)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         }
                                     }
                                 }
@@ -745,12 +815,20 @@ private fun PartnerActionRow(
 }
 
 @Composable
-private fun MiniStatPill(label: String, value: String, color: Color, modifier: Modifier) {
+private fun PartnerStatTile(
+    label: String,
+    value: String,
+    bg: Color,
+    valueColor: Color,
+    labelColor: Color,
+    modifier: Modifier,
+) {
     Column(
-        modifier.clip(RoundedCornerShape(14.dp)).background(color.copy(alpha = 0.12f)).padding(horizontal = 10.dp, vertical = 7.dp),
+        modifier.clip(RoundedCornerShape(16.dp)).background(bg).padding(horizontal = 10.dp, vertical = 9.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(value, color = color, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
-        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, maxLines = 1)
+        Text(value, color = valueColor, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1)
+        Spacer(Modifier.height(1.dp))
+        Text(label, color = labelColor, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
