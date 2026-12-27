@@ -521,6 +521,7 @@ internal fun ayxBlurRecordScale(radiusDp: Float): Float =
 
 /** Last recorded pill slice key; skip re-recording an unchanged slice. */
 private class AyxPillSliceCache {
+    var stateRef: AyxChromeBackdropState? = null
     var generation = -1
     var src: GraphicsLayer? = null
     var relLeft = Float.NaN
@@ -571,6 +572,12 @@ fun Modifier.ayxGlassBackdrop(
             myPos[1] = p.y
         }
         .drawWithContent {
+            if (sliceCache.stateRef !== state) {
+                sliceCache.stateRef = state
+                sliceCache.hasSlice = false
+                sliceCache.src = null
+                sliceCache.generation = -1
+            }
             val backdropVersion = state.version.intValue
             if (backdropVersion < 0 || !state.ready) {
                 drawContent()
@@ -808,6 +815,12 @@ fun Modifier.ayxLiquidGlassBackdrop(
             myPos[1] = pos.y
         }
         .drawWithContent {
+            if (sliceCache.stateRef !== state) {
+                sliceCache.stateRef = state
+                sliceCache.hasSlice = false
+                sliceCache.src = null
+                sliceCache.generation = -1
+            }
             val backdropVersion = state.version.intValue
             val w = size.width
             val h = size.height
@@ -1315,6 +1328,8 @@ private class AyxEdgeBlurCache {
     var bottomMask: Brush? = null
     var recordedW = -1f
     var recordedH = -1f
+    var hasTopRecorded = false
+    var hasBotRecorded = false
 }
 
 /**
@@ -1375,6 +1390,11 @@ fun Modifier.ayxEdgeBlurs(
     // the chat records its own) was the transition jank. Frozen = draw
     // the last recorded layers, identical pixels, no re-record.
     freezeCapture: Boolean = false,
+    // Set true only when multiple screens share the same backdropState (e.g.
+    // Home + SettingsHome sharing homeBackdrop) so an exiting slot does not
+    // overwrite the settled slot's originX. Single-owner backdrops like
+    // chatBackdrop MUST stay false so swipe-back keeps the pill locked at 0px error.
+    sharedBackdrop: Boolean = false,
 ): Modifier {
     val activeTop = topEnabled && topMaxRadius.value > 0f && topStripHeight.value > 0f
     val activeBot = bottomEnabled && bottomMaxRadius.value > 0f && bottomStripHeight.value > 0f
@@ -1412,7 +1432,16 @@ fun Modifier.ayxEdgeBlurs(
             val p = coords.positionInRoot()
             val wasUnknown = myOrigX[0].isNaN()
             myOrigX[0] = p.x
-            if (abs(p.x) <= 2f) {
+            if (!sharedBackdrop) {
+                val moved = backdropState.originX != p.x || backdropState.originY != p.y
+                backdropState.originX = p.x
+                backdropState.originY = p.y
+                if (wasUnknown) {
+                    settleTick.intValue++
+                } else if (moved) {
+                    backdropState.invalidateConsumers()
+                }
+            } else if (abs(p.x) <= 2f) {
                 val moved = backdropState.originX != p.x || backdropState.originY != p.y
                 backdropState.originX = p.x
                 backdropState.originY = p.y
@@ -1542,28 +1571,31 @@ fun Modifier.ayxEdgeBlurs(
         val hasBot = bH > 1f && botEffect != null
         val haveValidLayer = cache.recordedW == w && cache.recordedH == totalH
         val posUnknown = backdropState != null && myOrigX[0].isNaN()
-        val sliding = backdropState != null && !posUnknown && abs(myOrigX[0]) > 2f
+        val offAxis = backdropState != null && !posUnknown && abs(myOrigX[0]) > 2f
+        val slidingShared = sharedBackdrop && offAxis
         // NEVER freeze an unrecorded layer (prevents black screens when entering a new page mid-slide).
-        val frozen = haveValidLayer && (sliding || freezeCapture)
+        val frozen = haveValidLayer && (offAxis || freezeCapture)
         if (!frozen) {
         content.record {
             if (backdropBackground.alpha > 0f) drawRect(backdropBackground)
             this@drawWithContent.drawContent()
         }
         backdropState?.let { it.contentGeneration++ }
-        if (hasTop && !sliding) {
+        if (hasTop && (!offAxis || !cache.hasTopRecorded)) {
             topBlurred.record(this, layoutDirection, IntSize(tIntW, tIntH)) {
                 scale(topScale, topScale, Offset.Zero) { drawLayer(content) }
             }
             if (topBlurred.renderEffect !== topEffect) topBlurred.renderEffect = topEffect
+            cache.hasTopRecorded = true
         }
-        if (hasBot && !sliding) {
+        if (hasBot && (!offAxis || !cache.hasBotRecorded)) {
             botBlurred.record(this, layoutDirection, IntSize(bIntW, bIntH)) {
                 scale(botScale, botScale, Offset.Zero) {
                     translate(top = -botLayerStartY) { drawLayer(content) }
                 }
             }
             if (botBlurred.renderEffect !== botEffect) botBlurred.renderEffect = botEffect
+            cache.hasBotRecorded = true
         }
         // Bind AFTER recording the strips so sibling header/Navi pills
         // drawn later in this same frame sample current-frame blur; pills
@@ -1571,11 +1603,11 @@ fun Modifier.ayxEdgeBlurs(
         cache.recordedW = w
         cache.recordedH = totalH
         }
-        if (!sliding && !posUnknown) {
+        if (!slidingShared && !posUnknown && (!offAxis || !haveValidLayer)) {
             backdropState?.bind(
                 layer = content,
-                topBlur = if (hasTop) topBlurred else null,
-                bottomBlur = if (hasBot) botBlurred else null,
+                topBlur = if (hasTop && cache.hasTopRecorded) topBlurred else null,
+                bottomBlur = if (hasBot && cache.hasBotRecorded) botBlurred else null,
                 topStripHeightPx = if (hasTop) tH else 0f,
                 // Layer top includes the transparent bleed above the nominal
                 // strip, so the Navi pill samples the correct slice.
@@ -1586,9 +1618,10 @@ fun Modifier.ayxEdgeBlurs(
                 bottomStripScale = botScale,
             )
         }
-        if (!frozen && !sliding && !posUnknown) backdropState?.invalidateConsumers()
+        if (!frozen && !slidingShared && !posUnknown) backdropState?.invalidateConsumers()
         drawLayer(content)
-        if (!sliding && overlayEdgeBlur && hasTop && topBlurMask != null) {
+        // Always keep top & bottom frosted blur strips visible even during horizontal swipe-back!
+        if (overlayEdgeBlur && hasTop && cache.hasTopRecorded && topBlurMask != null) {
             drawIntoCanvas { canvas ->
                 canvas.saveLayer(topRect, p2)
                 val up = 1f / topScale
@@ -1597,7 +1630,7 @@ fun Modifier.ayxEdgeBlurs(
                 canvas.restore()
             }
         }
-        if (!sliding && overlayEdgeBlur && bottomOverlayEnabled && hasBot && botBlurMask != null) {
+        if (overlayEdgeBlur && bottomOverlayEnabled && hasBot && cache.hasBotRecorded && botBlurMask != null) {
             drawIntoCanvas { canvas ->
                 canvas.saveLayer(botRect, p4)
                 translate(top = botLayerStartY) {

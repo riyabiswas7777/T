@@ -5526,6 +5526,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                         AyxNaviSettings.liquidGlass.value),
                                 backdropBackground = MaterialTheme.colorScheme.background,
                                 freezeCapture = settingsSearchMode || screen != "settings" || slotPage != settingsPage,
+                                sharedBackdrop = !onSubSettings,
                             ),
                     ) {
                     Box(
@@ -5716,6 +5717,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                         AyxNaviSettings.liquidGlass.value),
                                 backdropBackground = MaterialTheme.colorScheme.background,
                                 freezeCapture = homeCaptureFrozen || openChat != null || settingsSearchMode || screen == "settings" || slotScreen != "chats",
+                                sharedBackdrop = true,
                             ),
                     ) {
                     Box(
@@ -7213,15 +7215,29 @@ private fun ChatDetail(
     val acctId = remember(chat) { AccountStore.activeId() }
     var pagedMsgs by remember(chat) { mutableStateOf(ChatCache.peekChatMemory(acctId, chat)) }
     var deletedIds by remember(chat) { mutableStateOf<Set<String>>(emptySet()) }
-    val doDeleteMsg: (GatewayClient.Msg, Boolean) -> Unit = { m, everyone ->
+    val deletingIds = remember(chat) { mutableStateMapOf<String, Boolean>() }
+    val deleteFxScope = rememberCoroutineScope()
+    val finalizeDeleteMsg: (GatewayClient.Msg, Boolean) -> Unit = { m, everyone ->
         DeletedMsgs.remove(ctx, m.chat, m.id, m.ts, m.text)
         PinnedStore.unpinMessage(m.chat, PinnedStore.stablePinId(m))
-        m.id?.let { deletedIds = deletedIds + it }
+        m.id?.let { deletedIds = deletedIds + it; deletingIds.remove(it) }
         pagedMsgs = pagedMsgs.filterNot { x ->
             if (m.id != null) x.id == m.id
             else (x.chat == m.chat && x.text == m.text && kotlin.math.abs(x.ts - m.ts) < 6000L)
         }
         onDeleteMsg(m, everyone)
+    }
+    val doDeleteMsg: (GatewayClient.Msg, Boolean) -> Unit = { m, everyone ->
+        val mid = m.id
+        if (mid != null && !AyxMotion.isReducedMotion(ctx) && !deletingIds.containsKey(mid)) {
+            deletingIds[mid] = true
+            deleteFxScope.launch {
+                delay(430L)
+                finalizeDeleteMsg(m, everyone)
+            }
+        } else {
+            finalizeDeleteMsg(m, everyone)
+        }
     }
     reactMsg?.let { rm ->
         val favSt = remember(rm.mediaName, StickerStore.version.intValue) {
@@ -7938,10 +7954,14 @@ private fun ChatDetail(
                     // effect (Settings → Appearance → Message Motion) INSTEAD
                     // of the generic scroll fade-in; OFF → stock fade-in,
                     // exactly as before.
-                    if (MessageMotionSettings.enabled.value) {
-                        MessageMotionItem(chatKey = chat, motionKey = motionKey, fromMe = first.fromMe, isAudio = g.size == 1 && first.mediaType == "audio", text = g.firstOrNull { it.text.isNotBlank() }?.text ?: "") { bubble() }
-                    } else {
-                        AyxFadeInListItem(key = motionKey, index = itemIndex) { bubble() }
+                    val isDeletingRow = g.any { it.id != null && deletingIds[it.id] == true }
+                    val dustTint = if (first.fromMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    AyxDeleteDustBox(deleting = isDeletingRow, tint = dustTint, fromMe = first.fromMe) {
+                        if (MessageMotionSettings.enabled.value) {
+                            MessageMotionItem(chatKey = chat, motionKey = motionKey, fromMe = first.fromMe, isAudio = g.size == 1 && first.mediaType == "audio", text = g.firstOrNull { it.text.isNotBlank() }?.text ?: "") { bubble() }
+                        } else {
+                            AyxFadeInListItem(key = motionKey, index = itemIndex) { bubble() }
+                        }
                     }
                 }
             }
