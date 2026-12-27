@@ -2975,19 +2975,37 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     val toastSeenDeletedIds = remember { HashSet<String>() }
     var toastStatusSeeded by remember { mutableStateOf(false) }
     var toastMsgSeeded by remember { mutableStateOf(false) }
+    fun resolveToastName(jid: String): String? {
+        if (jid.endsWith("@g.us") || jid == "status@broadcast" || jid == AyxSync.AYX_ADMIN_SENDER) return null
+        ContactStore.nameFor(jid)?.takeIf { it.isNotBlank() }?.let { return it }
+        val ch = chats.firstOrNull { it.jid == jid }
+        if (ch != null) {
+            ContactStore.nameFor(ch.jid)?.takeIf { it.isNotBlank() }?.let { return it }
+            val cn = ch.name.trim()
+            if (cn.isNotBlank() && !(cn.all { it.isDigit() } && cn.length >= 13)) return cn
+        }
+        val mm = messages.firstOrNull { it.chat == jid || it.sender == jid }
+        if (mm != null) {
+            ContactStore.nameFor(mm.chat)?.takeIf { it.isNotBlank() }?.let { return it }
+            val mn = mm.name.trim()
+            if (mn.isNotBlank() && !(mn.all { it.isDigit() } && mn.length >= 13)) return mn
+        }
+        if (jid.endsWith("@lid")) return null
+        val digits = jid.substringBefore("@").filter { it.isDigit() }
+        return if (digits.isNotBlank()) "+$digits" else null
+    }
     fun maybeFirePresenceToast(jid: String, next: GatewayClient.Presence) {
         if (jid.endsWith("@g.us") || jid == "status@broadcast" || jid == AyxSync.AYX_ADMIN_SENDER) return
+        val name = resolveToastName(jid) ?: return
         val now = System.currentTimeMillis()
-        val name = ContactStore.nameFor(jid)?.takeIf { it.isNotBlank() }
-            ?: jid.substringBefore("@").takeIf { it.isNotBlank() } ?: "Contact"
         val isTypingNow = next.state == "composing" || next.state == "recording"
-        val wasTyping = toastTypingState[jid] == true
-        toastTypingState[jid] = isTypingNow
+        val wasTyping = toastTypingState[name] == true
+        toastTypingState[name] = isTypingNow
         if (isTypingNow && !wasTyping && AyxEventToastPrefs.typingEnabled.value &&
             AyxEventToastPrefs.matches(AyxEventToastPrefs.typingAll.value, AyxEventToastPrefs.typingJids.value, jid)
         ) {
-            if (now - (toastTypingAt[jid] ?: 0L) >= 15_000L) {
-                toastTypingAt[jid] = now
+            if (now - (toastTypingAt[name] ?: 0L) >= 15_000L) {
+                toastTypingAt[name] = now
                 val body = Lang.f("is %s…", if (next.state == "recording") "recording" else "typing")
                 if (AyxAppState.isForeground) {
                     AyxToast.show(ctx, "$name $body", Toast.LENGTH_SHORT)
@@ -2996,13 +3014,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 }
             }
         }
-        val wasOnline = toastOnlineState[jid] == true
-        toastOnlineState[jid] = next.online
+        val wasOnline = toastOnlineState[name] == true
+        toastOnlineState[name] = next.online
         if (next.online && !wasOnline && AyxEventToastPrefs.onlineEnabled.value &&
             AyxEventToastPrefs.matches(AyxEventToastPrefs.onlineAll.value, AyxEventToastPrefs.onlineJids.value, jid)
         ) {
-            if (now - (toastOnlineAt[jid] ?: 0L) >= 30_000L) {
-                toastOnlineAt[jid] = now
+            if (now - (toastOnlineAt[name] ?: 0L) >= 30_000L) {
+                toastOnlineAt[name] = now
                 if (AyxAppState.isForeground) {
                     AyxToast.show(ctx, Lang.f("%s is online", name), Toast.LENGTH_SHORT)
                 } else {
@@ -3891,11 +3909,23 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     val statusSwipeBack = remember { mutableFloatStateOf(0f) }
     var chatExitedBySwipe by remember { mutableStateOf(false) }
     var statusExitedBySwipe by remember { mutableStateOf(false) }
-    LaunchedEffect(openChat) { if (openChat != null) chatExitedBySwipe = false; chatSwipeBack.floatValue = 0f }
-    LaunchedEffect(storyView) { if (storyView != null) statusExitedBySwipe = false; statusSwipeBack.floatValue = 0f }
+    // Only reset swipe offset when OPENING a chat/status — NEVER when closing,
+    // otherwise the outgoing slot snaps back to translationX=0 and flashes double-screen!
+    LaunchedEffect(openChat) {
+        if (openChat != null) {
+            chatExitedBySwipe = false
+            chatSwipeBack.floatValue = 0f
+        }
+    }
+    LaunchedEffect(storyView) {
+        if (storyView != null) {
+            statusExitedBySwipe = false
+            statusSwipeBack.floatValue = 0f
+        }
+    }
 
     // Interactive dim scrim behind StatusViewer during right-swipe-back
-    if (storyView != null && statusSwipeBack.floatValue > 0.001f) {
+    if (storyView != null && !statusExitedBySwipe && statusSwipeBack.floatValue > 0.001f && statusSwipeBack.floatValue < 0.999f) {
         Box(
             Modifier.fillMaxSize().zIndex(99f).graphicsLayer {
                 alpha = ((1f - statusSwipeBack.floatValue) * 0.42f).coerceIn(0f, 0.42f)
@@ -3908,10 +3938,12 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         transitionSpec = {
             if (LookFeelStore.disableAnimations.value || (targetState == null && statusExitedBySwipe))
                 EnterTransition.None togetherWith ExitTransition.None
-            else ayxTransitionFor(
-                UiAnimationSettings.animationStyle.value,
-                backwards = targetState == null && initialState != null,
-            ).using(SizeTransform(clip = true) { _, _ -> snap() })
+            else {
+                // Silky GPU-only scale+fade (zero full-screen blur realloc lag on Status open/back).
+                val enter = scaleIn(tween(210, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), initialScale = 0.90f) + fadeIn(tween(180))
+                val exit = scaleOut(tween(170, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), targetScale = 0.90f) + fadeOut(tween(150))
+                (enter togetherWith exit).using(SizeTransform(clip = true) { _, _ -> snap() })
+            }
         },
         label = "storyViewerOverlay",
     ) { shownSender ->
@@ -3961,10 +3993,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 startStatusId = storyStatusId,
                 swipeBackProgress = statusSwipeBack,
                 onSwipeDismiss = {
+                    // Keep statusSwipeBack at 1f so the exiting composition stays fully off-screen!
+                    statusSwipeBack.floatValue = 1f
                     statusExitedBySwipe = true
                     storyView = null
                     storyStatusId = null
-                    statusSwipeBack.floatValue = 0f
                 },
             )
         }
@@ -4091,7 +4124,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // pause/resume flicker. Lag is handled inside ayxEdgeBlurs
     // (quarter-resolution strips, cached pill slices).
     // Interactive dim scrim behind ChatDetail during right-swipe-back
-    if (activeOverlayChat != null && chatSwipeBack.floatValue > 0.001f) {
+    if (activeOverlayChat != null && !chatExitedBySwipe && chatSwipeBack.floatValue > 0.001f && chatSwipeBack.floatValue < 0.999f) {
         Box(
             Modifier.fillMaxSize().zIndex(24f).graphicsLayer {
                 alpha = ((1f - chatSwipeBack.floatValue) * 0.36f).coerceIn(0f, 0.36f)
@@ -4118,7 +4151,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             CompositionLocalProvider(LocalAyxChromeBackdrop provides chatBackdrop) {
             Box(
                 Modifier.fillMaxSize().graphicsLayer {
-                    translationX = chatSwipeBack.floatValue * size.width
+                    // Lock any exiting slot after swipe-back strictly off-screen at 1f (zero double-screen flash).
+                    val frac = if (slotChat == activeOverlayChat && !chatExitedBySwipe) chatSwipeBack.floatValue else 1f
+                    translationX = frac * size.width
                 },
             ) {
                 if (chatSwipeBack.floatValue > 0.001f) {
@@ -4450,9 +4485,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         swipeBackProgress = chatSwipeBack,
                         onSwipeExitToHome = {
                             markChatRead(slotChat)
+                            // Keep chatSwipeBack at 1f so the exiting composition stays off-screen (zero double-screen flash!).
+                            chatSwipeBack.floatValue = 1f
                             chatExitedBySwipe = true
                             openChat = null
-                            chatSwipeBack.floatValue = 0f
                         },
                     )
                     val ocBlocked = slotChat in blockedJids
@@ -6474,7 +6510,7 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
     var menuChat by remember { mutableStateOf<String?>(null) }
     var menuChatAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var mutePick by remember { mutableStateOf<String?>(null) }
-    val blurDp = 0.dp // Zero blur reallocation behind IosContextOverlay to prevent long-press blinking
+    val blurDp = if (menuChat != null && IosSelectionSettings.enabled.value) 12.dp else 0.dp
 
     // v268: blur ONLY when actually blurring (long-press menu open).
     // An unconditional .blur(0.dp) still routes the scrolling list
@@ -7071,7 +7107,7 @@ private fun ChatDetail(
     // U2: selMode/selIds are hoisted (parent params) so the glass header renders selection mode.
     // blur the chat behind the long-press action sheet (iOS-style selection;
     // part of that effect, so it only applies while the setting is on)
-    val menuBlur = 0.dp // Zero blur reallocation behind IosContextOverlay to prevent long-press blinking
+    val menuBlur = if (reactMsg != null && IosSelectionSettings.enabled.value) 12.dp else 0.dp
     // message translation (double-tap). Ask the target language once, then translate directly.
     val transScope = rememberCoroutineScope()
     var askTransFor by remember { mutableStateOf<GatewayClient.Msg?>(null) }
@@ -8874,18 +8910,18 @@ private fun ChatGlassHeader(
                             DropdownMenu(
                                 expanded = menu,
                                 onDismissRequest = { menu = false },
-                                shape = RoundedCornerShape(22.dp),
-                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+                                shape = RoundedCornerShape(18.dp),
+                                containerColor = Color(0xDC242329),
                                 tonalElevation = 0.dp,
-                                shadowElevation = 0.dp,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
+                                shadowElevation = 10.dp,
+                                border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f)),
                             ) {
-                                DropdownMenuItem(text = { Text(Lang.t("Info")) }, leadingIcon = { AyxIcon(Icons.Filled.Info, null, tint = IOS_BLUE) }, onClick = { menu = false; onInfo() })
-                                DropdownMenuItem(text = { Text(Lang.t("Search")) }, leadingIcon = { AyxIcon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.onSurface) }, onClick = { menu = false; onSearch() })
-                                DropdownMenuItem(text = { Text(Lang.t("Set name")) }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null, tint = MaterialTheme.colorScheme.onSurface) }, onClick = { menu = false; onEdit() })
-                                DropdownMenuItem(text = { Text(Lang.t("Change wallpaper")) }, leadingIcon = { AyxIcon(Icons.Filled.Wallpaper, null, tint = CAT_WALLPAPER) }, onClick = { menu = false; onWallpaper() })
-                                if (!isBlocked) DropdownMenuItem(text = { Text(Lang.t("Block contact"), color = AYX_RED) }, leadingIcon = { AyxIcon(Icons.Filled.Block, null, tint = AYX_RED) }, onClick = { menu = false; onBlock() })
-                                else DropdownMenuItem(text = { Text(Lang.t("Unblock contact"), color = AYX_GREEN) }, leadingIcon = { AyxIcon(Icons.Filled.CheckCircle, null, tint = AYX_GREEN) }, onClick = { menu = false; onUnblock() })
+                                DropdownMenuItem(text = { Text(Lang.t("Info"), color = Color.White, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Info, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onInfo() })
+                                DropdownMenuItem(text = { Text(Lang.t("Search"), color = Color.White, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Search, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onSearch() })
+                                DropdownMenuItem(text = { Text(Lang.t("Set name"), color = Color.White, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Edit, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onEdit() })
+                                DropdownMenuItem(text = { Text(Lang.t("Change wallpaper"), color = Color.White, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Wallpaper, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onWallpaper() })
+                                if (!isBlocked) DropdownMenuItem(text = { Text(Lang.t("Block contact"), color = Color(0xFFFF6961), fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Block, null, tint = Color(0xFFFF6961), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onBlock() })
+                                else DropdownMenuItem(text = { Text(Lang.t("Unblock contact"), color = AYX_GREEN, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.CheckCircle, null, tint = AYX_GREEN, modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onUnblock() })
                             }
                         }
                     }
@@ -8912,18 +8948,18 @@ private fun ChatGlassHeader(
                         DropdownMenu(
                             expanded = menu,
                             onDismissRequest = { menu = false },
-                            shape = RoundedCornerShape(22.dp),
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+                            shape = RoundedCornerShape(18.dp),
+                            containerColor = Color(0xDC242329),
                             tonalElevation = 0.dp,
-                            shadowElevation = 0.dp,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
+                            shadowElevation = 10.dp,
+                            border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f)),
                         ) {
-                            DropdownMenuItem(text = { Text(Lang.t("Info")) }, leadingIcon = { AyxIcon(Icons.Filled.Info, null, tint = IOS_BLUE) }, onClick = { menu = false; onInfo() })
-                            DropdownMenuItem(text = { Text(Lang.t("Search")) }, leadingIcon = { AyxIcon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.onSurface) }, onClick = { menu = false; onSearch() })
-                            DropdownMenuItem(text = { Text(Lang.t("Set name")) }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null, tint = MaterialTheme.colorScheme.onSurface) }, onClick = { menu = false; onEdit() })
-                            DropdownMenuItem(text = { Text(Lang.t("Change wallpaper")) }, leadingIcon = { AyxIcon(Icons.Filled.Wallpaper, null, tint = CAT_WALLPAPER) }, onClick = { menu = false; onWallpaper() })
-                            if (!isBlocked) DropdownMenuItem(text = { Text(Lang.t("Block contact"), color = AYX_RED) }, leadingIcon = { AyxIcon(Icons.Filled.Block, null, tint = AYX_RED) }, onClick = { menu = false; onBlock() })
-                            else DropdownMenuItem(text = { Text(Lang.t("Unblock contact"), color = AYX_GREEN) }, leadingIcon = { AyxIcon(Icons.Filled.CheckCircle, null, tint = AYX_GREEN) }, onClick = { menu = false; onUnblock() })
+                            DropdownMenuItem(text = { Text(Lang.t("Info"), color = Color.White, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Info, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onInfo() })
+                            DropdownMenuItem(text = { Text(Lang.t("Search"), color = Color.White, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Search, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onSearch() })
+                            DropdownMenuItem(text = { Text(Lang.t("Set name"), color = Color.White, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Edit, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onEdit() })
+                            DropdownMenuItem(text = { Text(Lang.t("Change wallpaper"), color = Color.White, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Wallpaper, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onWallpaper() })
+                            if (!isBlocked) DropdownMenuItem(text = { Text(Lang.t("Block contact"), color = Color(0xFFFF6961), fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Block, null, tint = Color(0xFFFF6961), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onBlock() })
+                            else DropdownMenuItem(text = { Text(Lang.t("Unblock contact"), color = AYX_GREEN, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.CheckCircle, null, tint = AYX_GREEN, modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onUnblock() })
                         }
                     }
                 } else if (pillOn) {
@@ -8945,13 +8981,13 @@ private fun ChatGlassHeader(
                             }
                             Box {
                                 IconButton(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
-                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
-                                    DropdownMenuItem(text = { Text(Lang.t("Info")) }, onClick = { menu = false; onInfo() })
-                                    DropdownMenuItem(text = { Text(Lang.t("Search")) }, leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, onClick = { menu = false; onSearch() })
-                                    DropdownMenuItem(text = { Text(Lang.t("Set name")) }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null) }, onClick = { menu = false; onEdit() })
-                                    DropdownMenuItem(text = { Text(Lang.t("Change wallpaper")) }, onClick = { menu = false; onWallpaper() })
-                                    if (!isBlocked) DropdownMenuItem(text = { Text(Lang.t("Block contact")) }, onClick = { menu = false; onBlock() })
-                                    else DropdownMenuItem(text = { Text(Lang.t("Unblock contact")) }, onClick = { menu = false; onUnblock() })
+                                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(18.dp), containerColor = Color(0xDC242329), tonalElevation = 0.dp, shadowElevation = 10.dp, border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f))) {
+                                    DropdownMenuItem(text = { Text(Lang.t("Info"), color = Color.White, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Info, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onInfo() })
+                                    DropdownMenuItem(text = { Text(Lang.t("Search"), color = Color.White, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Search, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onSearch() })
+                                    DropdownMenuItem(text = { Text(Lang.t("Set name"), color = Color.White, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Edit, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onEdit() })
+                                    DropdownMenuItem(text = { Text(Lang.t("Change wallpaper"), color = Color.White, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Wallpaper, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onWallpaper() })
+                                    if (!isBlocked) DropdownMenuItem(text = { Text(Lang.t("Block contact"), color = Color(0xFFFF6961), fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Block, null, tint = Color(0xFFFF6961), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onBlock() })
+                                    else DropdownMenuItem(text = { Text(Lang.t("Unblock contact"), color = AYX_GREEN, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.CheckCircle, null, tint = AYX_GREEN, modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onUnblock() })
                                 }
                             }
                         }
@@ -8974,13 +9010,13 @@ private fun ChatGlassHeader(
                     }
                     Box {
                         IconButton(onClick = { menu = true }) { AyxIcon(Icons.Filled.MoreVert, "menu", tint = onBar) }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
-                            DropdownMenuItem(text = { Text(Lang.t("Info")) }, onClick = { menu = false; onInfo() })
-                            DropdownMenuItem(text = { Text(Lang.t("Search")) }, leadingIcon = { AyxIcon(Icons.Filled.Search, null) }, onClick = { menu = false; onSearch() })
-                            DropdownMenuItem(text = { Text(Lang.t("Set name")) }, leadingIcon = { AyxIcon(Icons.Filled.Edit, null) }, onClick = { menu = false; onEdit() })
-                            DropdownMenuItem(text = { Text(Lang.t("Change wallpaper")) }, onClick = { menu = false; onWallpaper() })
-                            if (!isBlocked) DropdownMenuItem(text = { Text(Lang.t("Block contact")) }, onClick = { menu = false; onBlock() })
-                            else DropdownMenuItem(text = { Text(Lang.t("Unblock contact")) }, onClick = { menu = false; onUnblock() })
+                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, shape = RoundedCornerShape(18.dp), containerColor = Color(0xDC242329), tonalElevation = 0.dp, shadowElevation = 10.dp, border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f))) {
+                            DropdownMenuItem(text = { Text(Lang.t("Info"), color = Color.White, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Info, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onInfo() })
+                            DropdownMenuItem(text = { Text(Lang.t("Search"), color = Color.White, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Search, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onSearch() })
+                            DropdownMenuItem(text = { Text(Lang.t("Set name"), color = Color.White, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Edit, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onEdit() })
+                            DropdownMenuItem(text = { Text(Lang.t("Change wallpaper"), color = Color.White, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Wallpaper, null, tint = Color.White.copy(alpha = 0.88f), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onWallpaper() })
+                            if (!isBlocked) DropdownMenuItem(text = { Text(Lang.t("Block contact"), color = Color(0xFFFF6961), fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.Block, null, tint = Color(0xFFFF6961), modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onBlock() })
+                            else DropdownMenuItem(text = { Text(Lang.t("Unblock contact"), color = AYX_GREEN, fontWeight = FontWeight.Medium) }, leadingIcon = { Icon(Icons.Filled.CheckCircle, null, tint = AYX_GREEN, modifier = Modifier.size(20.dp)) }, onClick = { menu = false; onUnblock() })
                         }
                     }
                 }
@@ -9621,56 +9657,36 @@ private fun ViewerZoomBlur(
     val scope = rememberCoroutineScope()
     var closing by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        if (!reduced) progress.animateTo(1f, tween(260, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+        if (!reduced) {
+            progress.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 460f))
+        }
     }
     val requestClose: () -> Unit = {
         if (!closing) {
             closing = true
             if (reduced) onExitFinished()
             else scope.launch {
-                progress.animateTo(0f, tween(200, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+                progress.animateTo(0f, tween(175, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
                 onExitFinished()
             }
         }
     }
-    val settled = progress.value >= 0.999f && !closing
-    val style = UiAnimationSettings.animationStyle.value
-    var boxW by remember { mutableStateOf(0f) }
-    var boxH by remember { mutableStateOf(0f) }
-    Box(
-        Modifier.fillMaxSize().zIndex(100f)
-            .onSizeChanged { boxW = it.width.toFloat(); boxH = it.height.toFloat() }
-    ) {
-        // Opaque backdrop, own layer: covers the chat immediately so
-        // nothing ghosts through; only its alpha animates.
+    val settled = progress.value >= 0.985f && !closing
+    Box(Modifier.fillMaxSize().zIndex(100f)) {
+        // Pure GPU backdrop fade — zero full-screen blur realloc stall on image/video open & back.
         Box(
             Modifier.fillMaxSize().graphicsLayer {
-                alpha = (progress.value * 2.2f).coerceIn(0f, 1f)
-            }.background(Color.Black)
+                alpha = (progress.value * 1.4f).coerceIn(0f, 1f)
+            }.background(Color.Black),
         )
         Box(
             Modifier.fillMaxSize().graphicsLayer {
-                // Selected style hi media viewer me bhi (pehle hamesha
-                // zoom tha, baki screens se match nahi karta tha).
-                val p = progress.value
-                val q = 1f - p
-                val rec = ayxAnimRecipeFor(style)
-                if (style != AnimationStyle.NONE) {
-                    when (rec.axis) {
-                        AyxAxis.X -> translationX = q * boxW * rec.enterFrac
-                        AyxAxis.Y -> translationY = q * boxH * rec.enterFrac
-                        AyxAxis.NONE -> {}
-                    }
-                    if (rec.enterScale != 1f) {
-                        val sc = rec.enterScale + (1f - rec.enterScale) * p
-                        scaleX = sc; scaleY = sc
-                    }
-                    if (rec.fadeEnter || rec.axis == AyxAxis.NONE) alpha = p
-                }
-                val r = if (UiAnimationSettings.motionBlurEnabled.value) q * 6f else 0f
-                renderEffect = if (Build.VERSION.SDK_INT >= 31 && r > 0.5f)
-                    safeBlurEffect(r, r) else null
-            }
+                val p = progress.value.coerceIn(0f, 1.05f)
+                val sc = 0.86f + 0.14f * p
+                scaleX = sc
+                scaleY = sc
+                alpha = p.coerceIn(0f, 1f)
+            },
         ) { content(requestClose, settled) }
     }
 }
@@ -9972,32 +9988,41 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
     val msgHaptic = LocalHapticFeedback.current
     val swipeAnim = remember(m.id) { Animatable(0f) }
     var replyArmed by remember(m.id) { mutableStateOf(false) }
-    val swipeProgress = (-swipeAnim.value / 68f).coerceIn(0f, 1f)
+    val swipeProgress = (-swipeAnim.value / 72f).coerceIn(0f, 1f)
+    val badgePop by animateFloatAsState(
+        targetValue = if (replyArmed) 1.14f else if (swipeProgress > 0.08f) (0.45f + swipeProgress * 0.55f) else 0f,
+        animationSpec = spring(dampingRatio = 0.58f, stiffness = 520f),
+        label = "replyBadgePop",
+    )
     val isDeletedVisual = m.deleted || remember(m.chat, m.id, m.deleted) { DeletedMsgs.isAntiDeleted(ctx, m.chat, m.id) }
     Box(Modifier.fillMaxWidth()) {
-        // Circular curved reply arrow indicator on the RIGHT edge when left-swiping a message.
-        if (swipeAnim.value < -4f) {
-            Box(
-                Modifier
+        // Crisp circular vector reply arrow on the RIGHT edge beside the pulled bubble (never dotted, never tucked under bubble).
+        if (swipeAnim.value < -3f) {
+            Surface(
+                shape = CircleShape,
+                color = if (replyArmed) MaterialTheme.colorScheme.primary else Color.White,
+                shadowElevation = 3.dp,
+                border = BorderStroke(0.5.dp, Color.Black.copy(alpha = 0.08f)),
+                modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .padding(end = (6f + swipeProgress * 10f).dp)
-                    .size(34.dp)
+                    .zIndex(2f)
+                    .padding(end = 8.dp)
+                    .size(32.dp)
                     .graphicsLayer {
-                        val sc = 0.45f + swipeProgress * 0.6f
-                        scaleX = sc
-                        scaleY = sc
-                        alpha = swipeProgress
-                    }
-                    .clip(CircleShape)
-                    .background(if (replyArmed) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.56f)),
-                contentAlignment = Alignment.Center,
+                        scaleX = badgePop
+                        scaleY = badgePop
+                        alpha = (swipeProgress * 1.4f).coerceIn(0f, 1f)
+                        translationX = (1f - swipeProgress) * 18.dp.toPx()
+                    },
             ) {
-                AyxIcon(
-                    Icons.AutoMirrored.Filled.Reply,
-                    "reply",
-                    tint = if (replyArmed) MaterialTheme.colorScheme.onPrimary else Color.White,
-                    modifier = Modifier.size(18.dp),
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Reply,
+                        contentDescription = "reply",
+                        tint = if (replyArmed) MaterialTheme.colorScheme.onPrimary else Color(0xFF141518),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
             }
         }
     Row(Modifier.fillMaxWidth()
@@ -10020,8 +10045,8 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                     }
                 }
                 if (drag != null && overSlop < 0f) {
-                    val startNext = (swipeAnim.value + overSlop).coerceIn(-118f, 0f)
-                    if (startNext <= -58f && !replyArmed) {
+                    val startNext = (swipeAnim.value + overSlop).coerceIn(-152f, 0f)
+                    if (startNext <= -62f && !replyArmed) {
                         replyArmed = true
                         runCatching { msgHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
                     }
@@ -10030,17 +10055,19 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                         val amt = change.position.x - change.previousPosition.x
                         if (amt < 0f || swipeAnim.value < 0f) {
                             change.consume()
-                            val next = (swipeAnim.value + amt).coerceIn(-118f, 0f)
-                            if (next <= -58f && !replyArmed) {
+                            // Smooth rubber-band past -110px so the bubble clears the 32dp badge cleanly.
+                            val damped = if (swipeAnim.value < -110f && amt < 0f) amt * 0.35f else amt
+                            val next = (swipeAnim.value + damped).coerceIn(-152f, 0f)
+                            if (next <= -62f && !replyArmed) {
                                 replyArmed = true
                                 runCatching { msgHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-                            } else if (next > -58f) {
+                            } else if (next > -62f) {
                                 replyArmed = false
                             }
                             msgSwipeScope.launch { swipeAnim.snapTo(next) }
                         }
                     }
-                    if (finished && swipeAnim.value <= -58f) onReply(m)
+                    if (finished && swipeAnim.value <= -62f) onReply(m)
                     replyArmed = false
                     msgSwipeScope.launch { swipeAnim.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 460f)) }
                 }
@@ -15151,8 +15178,35 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
         VoiceNoteStyleGrid()
     }
 
-    // Settings → Appearance → Navi button (Style 1 = New default, Style 2 = Classic + Scroll motion; navigation blur strength lives on the Style Blur page)
+    // Settings → Appearance → Navi button (fluid elastic pill animation + Glass support)
     SettingsGroup(Lang.t("Navi button")) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+            Text(
+                Lang.t("Pill animation"),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+            )
+            Text(
+                Lang.t("Fluid stretches smoothly between tabs and works with both Normal and Glass modes."),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 2.dp, bottom = 8.dp),
+            )
+            val animMode by AyxNaviSettings.navAnimStyle
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = animMode == "fluid",
+                    onClick = { AyxNaviSettings.setNavAnimStyle("fluid") },
+                    label = { Text(Lang.t("Fluid (New)")) },
+                )
+                FilterChip(
+                    selected = animMode == "default",
+                    onClick = { AyxNaviSettings.setNavAnimStyle("default") },
+                    label = { Text(Lang.t("Default")) },
+                )
+            }
+        }
+        UiDivider()
         UiToggleRow(
             icon = Icons.Filled.Group,
             tint = Color(0xFF4DD0C4),
@@ -17922,7 +17976,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
     var menuAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var myStatusMenuAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var showMyStatusMenu by remember { mutableStateOf(false) }
-    val statusBlurDp = 0.dp // Zero blur reallocation behind IosContextOverlay to prevent long-press blinking
+    val statusBlurDp = if ((menuSender != null || showMyStatusMenu) && IosSelectionSettings.enabled.value) 12.dp else 0.dp
 
     LazyColumn(
         Modifier.fillMaxSize().clipToBounds().motionBlur(listState).then(if (statusBlurDp > 0.dp) Modifier.safeBlur(statusBlurDp) else Modifier),
@@ -21016,7 +21070,7 @@ private fun MediaPagerViewer(
         HorizontalPager(state = pager, beyondViewportPageCount = if (settled) 1 else 0, modifier = Modifier.fillMaxSize()) { pg ->
             val msg = mediaList[pg]
             if (msg.mediaType == "video") {
-                PagerVideoPage(msg = msg, isCurrent = pg == pager.currentPage)
+                PagerVideoPage(msg = msg, isCurrent = pg == pager.currentPage, previewCache = previewCache)
             } else {
                 PagerImagePage(msg = msg, previewCache = previewCache, loadFull = settled)
             }
@@ -21097,9 +21151,16 @@ private fun PagerImagePage(msg: GatewayClient.Msg, previewCache: MutableMap<Stri
  * autoPlay at load time, so the play/pause is driven here via onPlayer.)
  */
 @Composable
-private fun PagerVideoPage(msg: GatewayClient.Msg, isCurrent: Boolean) {
+private fun PagerVideoPage(msg: GatewayClient.Msg, isCurrent: Boolean, previewCache: MutableMap<String, ImageBitmap?> = mutableMapOf()) {
+    val ctx = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val url = remember(msg.id, msg.mediaName) { msg.mediaName?.let { GatewayClient.mediaUrl(it) } }
+    val url = remember(msg.id, msg.mediaName) {
+        msg.mediaName?.let { name -> StatusMediaCache.localUri(ctx, name) ?: GatewayClient.mediaUrl(name) }
+    }
+    val thumbCover = remember(msg.id, msg.mediaName, msg.thumb) {
+        msg.mediaName?.let { previewCache[it] } ?: decodeThumb(msg.thumb)
+    }
+    var firstFrame by remember(msg.id, msg.mediaName) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         if (url != null) {
             var player by remember { mutableStateOf<ExoPlayer?>(null) }
@@ -21110,7 +21171,12 @@ private fun PagerVideoPage(msg: GatewayClient.Msg, isCurrent: Boolean) {
                 autoPlay = isCurrent,
                 showController = true,
                 onPlayer = { player = it },
+                onFirstFrame = { firstFrame = true },
             )
+            // Keep cached preview frame visible until ExoPlayer renders frame 0 (eliminates black open flash).
+            if (!firstFrame && thumbCover != null) {
+                Image(thumbCover, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            }
             LaunchedEffect(isCurrent, player) {
                 val p = player ?: return@LaunchedEffect
                 if (isCurrent) {
@@ -21621,12 +21687,22 @@ private fun StatusViewer(
     val edgeHandlePx = with(stDensity) { 38.dp.toPx() }
 
     ForceLightSystemBarIcons()
+    val dismissSmoothly: () -> Unit = {
+        pagerScope.launch {
+            androidx.compose.animation.core.animate(
+                stSwipeState.floatValue,
+                1f,
+                animationSpec = tween(185, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+            ) { v, _ -> stSwipeState.floatValue = v }
+            (onSwipeDismiss ?: onClose).invoke()
+        }
+    }
     BackHandler {
         when {
             viewersIds != null -> viewersIds = null
             repostTarget != null -> if (!repostBusy) repostTarget = null
             confirmDelete != null -> confirmDelete = null
-            else -> onClose()
+            else -> dismissSmoothly()
         }
     }
 

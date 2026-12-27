@@ -137,20 +137,23 @@ data class IosMenuAction(
 // these used to stay black with unreadable dark text on top.
 @Composable
 private fun iosFrostedBg(): Color =
-    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
+    if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color(0xDC242329)
+    else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
 
-// Plugin wala Liquid Glass (ios_message_menu): glass 85% alpha.
 @Composable
 private fun iosPluginGlassBg(): Color =
-    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+    if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color(0xD4242329)
+    else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
 
 @Composable
 private fun iosFrostedBorder(): Color =
-    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
+    if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color.White.copy(alpha = 0.14f)
+    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)
 
 @Composable
 private fun iosDividerColor(): Color =
-    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) Color.White.copy(alpha = 0.06f)
+    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.07f)
 
 @Composable
 private fun iosTextColor(): Color = MaterialTheme.colorScheme.onSurface
@@ -586,7 +589,7 @@ fun IosContextOverlay(
                 Spacer(Modifier.height(10.dp))
 
                 Surface(
-                    shape = RoundedCornerShape(if (pluginStyle) 26.dp else 16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = if (pluginStyle) iosPluginGlassBg() else iosFrostedBg(),
                     shadowElevation = 0.dp,
                     tonalElevation = 0.dp,

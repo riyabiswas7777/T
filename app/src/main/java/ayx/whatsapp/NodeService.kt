@@ -549,30 +549,42 @@ class NodeService : Service() {
                             .mapValues { (_, ms) -> ms.maxOf { it.ts } }
                             .entries.sortedByDescending { it.value }.take(20).map { it.key }
                         if (targets.isNotEmpty()) {
+                            val chatLookup = runCatching { GatewayClient.getChats() }.getOrDefault(emptyList())
                             val map = GatewayClient.getPresences(targets)
                             for ((jid, next) in map) {
-                                val nm = ContactStore.nameFor(jid)?.takeIf { it.isNotBlank() }
-                                    ?: jid.substringBefore("@").ifBlank { "Contact" }
+                                // Resolve display name; skip raw unresolved @lid numbers so toasts never leak LIDs.
+                                val resolvedName = ContactStore.nameFor(jid)?.takeIf { it.isNotBlank() }
+                                    ?: chatLookup.firstOrNull { it.jid == jid }?.let { ch ->
+                                        ContactStore.nameFor(ch.jid)?.takeIf { it.isNotBlank() }
+                                            ?: ch.name.takeIf { it.isNotBlank() && !(ch.jid.endsWith("@lid") && it.all { c -> c.isDigit() }) }
+                                    }
+                                    ?: msgs.firstOrNull { it.chat == jid || it.sender == jid }?.let { mm ->
+                                        ContactStore.nameFor(mm.chat)?.takeIf { it.isNotBlank() }
+                                            ?: mm.name.takeIf { it.isNotBlank() && !it.all { c -> c.isDigit() } }
+                                    }
+                                    ?: if (jid.endsWith("@lid")) null else jid.substringBefore("@").filter { it.isDigit() }.takeIf { it.isNotBlank() }?.let { "+$it" }
+                                if (resolvedName.isNullOrBlank()) continue
+                                val nm = resolvedName
                                 val typingNow = next.state == "composing" || next.state == "recording"
                                 var fireTyping = false
                                 var fireOnline = false
                                 synchronized(bgToastLock) {
-                                    val wasTyping = bgTypingState[jid] == true
-                                    bgTypingState[jid] = typingNow
+                                    val wasTyping = bgTypingState[nm] == true
+                                    bgTypingState[nm] = typingNow
                                     if (typingNow && !wasTyping && AyxEventToastPrefs.typingEnabled.value &&
                                         AyxEventToastPrefs.matches(AyxEventToastPrefs.typingAll.value, AyxEventToastPrefs.typingJids.value, jid) &&
-                                        now - (bgTypingAt[jid] ?: 0L) >= 15_000L
+                                        now - (bgTypingAt[nm] ?: 0L) >= 15_000L
                                     ) {
-                                        bgTypingAt[jid] = now
+                                        bgTypingAt[nm] = now
                                         fireTyping = true
                                     }
-                                    val wasOnline = bgOnlineState[jid] == true
-                                    bgOnlineState[jid] = next.online
+                                    val wasOnline = bgOnlineState[nm] == true
+                                    bgOnlineState[nm] = next.online
                                     if (next.online && !wasOnline && AyxEventToastPrefs.onlineEnabled.value &&
                                         AyxEventToastPrefs.matches(AyxEventToastPrefs.onlineAll.value, AyxEventToastPrefs.onlineJids.value, jid) &&
-                                        now - (bgOnlineAt[jid] ?: 0L) >= 30_000L
+                                        now - (bgOnlineAt[nm] ?: 0L) >= 30_000L
                                     ) {
-                                        bgOnlineAt[jid] = now
+                                        bgOnlineAt[nm] = now
                                         fireOnline = true
                                     }
                                 }

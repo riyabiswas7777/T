@@ -5,14 +5,18 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.WifiTethering
@@ -28,6 +33,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -50,6 +56,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -227,8 +235,8 @@ object AyxAiEditorHelper {
 }
 
 /**
- * Compact dark matte menu shown when long-pressing the Send button with typed text.
- * Shows "Send when online" and "Send I'm online" when Freeze Last Seen is ON.
+ * Translucent dark-frosted popup anchored directly above the Send button (NO centered modal dialog).
+ * Matches the compact floating popup menu with crisp vector leading icons and single-line labels.
  */
 @Composable
 fun SendActionLongPressDialog(
@@ -239,35 +247,45 @@ fun SendActionLongPressDialog(
     onAiEditor: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = Color(0xFF1A1B1E),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.09f)),
-            tonalElevation = 0.dp,
-            modifier = Modifier.fillMaxWidth(),
+    Popup(
+        alignment = Alignment.BottomEnd,
+        onDismissRequest = onDismiss,
+        properties = PopupProperties(focusable = true, dismissOnClickOutside = true, dismissOnBackPress = true),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(end = 12.dp, bottom = 74.dp),
+            contentAlignment = Alignment.BottomEnd,
         ) {
-            Column(Modifier.padding(vertical = 8.dp)) {
-                Text(
-                    Lang.t("Send options"),
-                    color = Color.White.copy(alpha = 0.62f),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp),
-                )
-                if (freezeLastSeenOn) {
-                    SendOptionRow(Icons.Filled.Visibility, "Send when online", "Wait until this contact comes online") {
-                        onDismiss(); onSendWhenOnline()
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = Color(0xDC242329),
+                border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.14f)),
+                tonalElevation = 0.dp,
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .width(236.dp)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+            ) {
+                Column(Modifier.padding(vertical = 6.dp)) {
+                    if (freezeLastSeenOn) {
+                        SendOptionRow(Icons.Filled.Visibility, "Send when online") {
+                            onDismiss(); onSendWhenOnline()
+                        }
+                        SendOptionRow(Icons.Filled.WifiTethering, "Send I'm online") {
+                            onDismiss(); onSendImOnline()
+                        }
                     }
-                    SendOptionRow(Icons.Filled.WifiTethering, "Send I'm online", "Go online briefly, send, then freeze again") {
-                        onDismiss(); onSendImOnline()
+                    SendOptionRow(Icons.Filled.CalendarMonth, "Schedule message") {
+                        onDismiss(); onSchedule()
                     }
-                }
-                SendOptionRow(Icons.Filled.Schedule, "Schedule message", "Pick date & time with wheel picker") {
-                    onDismiss(); onSchedule()
-                }
-                SendOptionRow(Icons.Filled.AutoAwesome, "AI Editor", "Fix grammar, polish, or rewrite with your API key") {
-                    onDismiss(); onAiEditor()
+                    SendOptionRow(Icons.Filled.AutoAwesome, "AI editor") {
+                        onDismiss(); onAiEditor()
+                    }
                 }
             }
         }
@@ -275,25 +293,18 @@ fun SendActionLongPressDialog(
 }
 
 @Composable
-private fun SendOptionRow(icon: ImageVector, title: String, desc: String, onClick: () -> Unit) {
+private fun SendOptionRow(icon: ImageVector, title: String, onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
+            .height(46.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier.size(38.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.10f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            AyxIcon(icon, null, tint = Color.White, modifier = Modifier.size(19.dp))
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(Lang.t(title), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium)
-            Text(Lang.t(desc), color = Color.White.copy(alpha = 0.56f), fontSize = 12.sp)
-        }
+        Icon(icon, contentDescription = null, tint = Color.White.copy(alpha = 0.90f), modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(14.dp))
+        Text(Lang.t(title), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1)
     }
 }
 

@@ -73,23 +73,28 @@ object AyxOverlayToast {
                 val pill = LinearLayout(appCtx).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dpx(14f), dpx(10f), dpx(18f), dpx(10f))
+                    setPadding(dpx(10f), dpx(8f), dpx(16f), dpx(8f))
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
-                        cornerRadius = 26f * density
-                        setColor(AndroidColor.WHITE)
-                        setStroke(dpx(1f).coerceAtLeast(1), AndroidColor.parseColor("#18000000"))
+                        cornerRadius = 24f * density
+                        setColor(AndroidColor.parseColor("#EB1E1F22"))
+                        setStroke(dpx(0.8f).coerceAtLeast(1), AndroidColor.parseColor("#2BFFFFFF"))
                     }
-                    elevation = 14f * density
+                    elevation = 10f * density
                 }
 
-                if (dp != null) {
+                // Compact Image-5 style pill: circular sender DP or app icon on the left.
+                val iconBmp: Bitmap? = dp ?: runCatching {
+                    val iconId = appCtx.applicationInfo.icon
+                    if (iconId != 0) android.graphics.BitmapFactory.decodeResource(appCtx.resources, iconId) else null
+                }.getOrNull()
+                if (iconBmp != null) {
                     val iv = ImageView(appCtx).apply {
-                        layoutParams = LinearLayout.LayoutParams(dpx(34f), dpx(34f)).apply {
-                            rightMargin = dpx(10f)
+                        layoutParams = LinearLayout.LayoutParams(dpx(24f), dpx(24f)).apply {
+                            rightMargin = dpx(9f)
                         }
                         scaleType = ImageView.ScaleType.CENTER_CROP
-                        setImageBitmap(dp)
+                        setImageBitmap(iconBmp)
                         outlineProvider = object : android.view.ViewOutlineProvider() {
                             override fun getOutline(view: View, outline: android.graphics.Outline) {
                                 outline.setOval(0, 0, view.width, view.height)
@@ -98,41 +103,23 @@ object AyxOverlayToast {
                         clipToOutline = true
                     }
                     pill.addView(iv)
-                } else {
-                    val dot = View(appCtx).apply {
-                        layoutParams = LinearLayout.LayoutParams(dpx(10f), dpx(10f)).apply {
-                            rightMargin = dpx(10f)
-                        }
-                        background = GradientDrawable().apply {
-                            shape = GradientDrawable.OVAL
-                            setColor(AndroidColor.parseColor("#25D366"))
-                        }
-                    }
-                    pill.addView(dot)
                 }
 
-                val col = LinearLayout(appCtx).apply {
-                    orientation = LinearLayout.VERTICAL
-                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                val labelText = when {
+                    title.isNotBlank() && title != "WhatsAyX" && body.isNotBlank() -> "$title $body"
+                    body.isNotBlank() -> body
+                    else -> title.ifBlank { "WhatsAyX" }
                 }
-                if (title.isNotBlank()) {
-                    col.addView(TextView(appCtx).apply {
-                        text = title
-                        setTextColor(AndroidColor.parseColor("#111113"))
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-                        typeface = Typeface.DEFAULT_BOLD
-                        maxLines = 1
-                        ellipsize = TextUtils.TruncateAt.END
-                    })
-                }
-                col.addView(TextView(appCtx).apply {
-                    text = body.ifBlank { "New message" }
-                    setTextColor(AndroidColor.parseColor(if (title.isNotBlank()) "#52525B" else "#111113"))
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, if (title.isNotBlank()) 12.5f else 13.5f)
-                    maxLines = 2
+                val maxTextW = (appCtx.resources.displayMetrics.widthPixels - dpx(108f)).coerceAtLeast(dpx(140f))
+                pill.addView(TextView(appCtx).apply {
+                    text = labelText
+                    setTextColor(AndroidColor.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                    typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+                    maxLines = 1
+                    maxWidth = maxTextW
                     ellipsize = TextUtils.TruncateAt.END
                 })
-                pill.addView(col)
 
                 if (openChatJid != null) {
                     pill.setOnClickListener {
@@ -154,7 +141,7 @@ object AyxOverlayToast {
                 else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
 
                 val params = WindowManager.LayoutParams(
-                    (appCtx.resources.displayMetrics.widthPixels - dpx(32f)).coerceAtMost(dpx(360f)),
+                    WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     type,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -162,16 +149,18 @@ object AyxOverlayToast {
                         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                     PixelFormat.TRANSLUCENT,
                 ).apply {
-                    gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                    y = dpx(44f)
+                    gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                    y = dpx(74f)
                 }
 
                 pill.alpha = 0f
-                pill.translationY = -dpx(22f).toFloat()
+                pill.translationY = dpx(16f).toFloat()
+                pill.scaleX = 0.94f
+                pill.scaleY = 0.94f
                 wm.addView(pill, params)
                 activeView = pill
                 activeWm = wm
-                pill.animate().alpha(1f).translationY(0f).setDuration(200L).start()
+                pill.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(190L).start()
 
                 handler.removeCallbacks(dismissRunnable)
                 handler.postDelayed(dismissRunnable, durationMs)

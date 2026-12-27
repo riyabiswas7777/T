@@ -310,7 +310,7 @@ fun MyStatusSheet(
     var menuStatus by remember { mutableStateOf<GatewayClient.StatusItem?>(null) }
     var menuAnchor by remember { mutableStateOf<Rect?>(null) }
     val sheetHaptics = LocalHapticFeedback.current
-    val sheetBlurDp = 0.dp // Keep zero blur behind IosContextOverlay to avoid RenderEffect layer blink on open/close
+    val sheetBlurDp = if (menuStatus != null && IosSelectionSettings.enabled.value) 12.dp else 0.dp
 
     LaunchedEffect(Unit) {
         runCatching { GatewayClient.syncStatusUploadsFromGateway() }

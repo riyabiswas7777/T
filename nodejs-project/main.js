@@ -3013,10 +3013,11 @@ function applyEdit(origId, contentMsg, ts) {
   else if (c.message) c = c.message
   const newText = extractText(c)
   if (!newText) return
-  const e = msgStore.get(origId)   // same object also lives in msgLog -> updates in place
+  const e = msgStore.get(origId) || msgLog.find(x => x && x.id === origId)   // same object also lives in msgLog -> updates in place
   if (e) {
     e.text = newText
     e.edited = true
+    e.editedAt = Date.now()
     if (ts) e.editedTs = ts
     _dataRev++  // v304: an edit changed a message — the app's poll re-fetches on this
     saveMessagesDebounced()
@@ -3025,9 +3026,10 @@ function applyEdit(origId, contentMsg, ts) {
 }
 
 function captureDelete(delId) {
-  const orig = delId ? msgStore.get(delId) : null
+  const orig = delId ? (msgStore.get(delId) || msgLog.find(x => x && x.id === delId)) : null
   if (orig && !orig.deleted) {
     orig.deleted = true // same object lives in msgLog too -> marked in place, no duplicate
+    orig.deletedAt = Date.now()
     _dataRev++  // v304: a delete changed a message — the app's poll re-fetches on this
     saveMessagesDebounced()
     log('marked deleted:', JSON.stringify(orig.text))
@@ -4914,13 +4916,20 @@ app.get('/presences', (req, res) => {
     }
   }
   const out = {}
+  const bestAt = {}
   for (const [jid, rec] of presences) {
     if (!rec) continue
     let state = rec.presence || 'unavailable'
     const age = rec.updatedAt ? (now - rec.updatedAt) : 0
     if ((state === 'composing' || state === 'recording') && age > 15000) state = 'unavailable'
     else if (state === 'available' && age > 90000) state = 'unavailable'
-    out[jid] = { presence: state, lastSeen: rec.lastSeen || null }
+    // Collapse @lid into its mapped phone JID so notifications/toasts never show raw LID digits.
+    const cj = canon(jid) || jid
+    if (cj.endsWith('@lid') && lidToPn.has(baseJid(cj))) continue
+    const recAt = rec.updatedAt || 0
+    if (out[cj] && (bestAt[cj] || 0) > recAt) continue
+    bestAt[cj] = recAt
+    out[cj] = { presence: state, lastSeen: rec.lastSeen || null }
   }
   res.json({ presences: out })
 })
@@ -7688,7 +7697,7 @@ app.get('/messages', (req, res) => {
   // Poll feed se base64 thumbs hatao — 2000 entries ka JSON MBs me tha,
   // app parse hi seconds leta tha. Per-chat fetch (?chat=) me thumb rehta hai.
   const strip = m => (m && m.media && m.media.thumb) ? { ...m, media: { ...m.media, thumb: null } } : m
-  if (since > 0) return res.json({ items: msgLog.filter(m => m && (m.ts || 0) > since).map(strip) })
+  if (since > 0) return res.json({ items: msgLog.filter(m => m && ((m.ts || 0) > since || (m.deletedAt || 0) > since || (m.editedAt || 0) > since)).map(strip) })
   res.json({ items: msgLog.slice(0, 2000).map(strip) })
 })
 // FULL CHAT LIST: every chat Baileys knows (1:1 + groups, incl. chats

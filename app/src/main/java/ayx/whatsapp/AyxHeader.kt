@@ -84,6 +84,7 @@ import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.scale
@@ -196,6 +197,7 @@ object AyxHeaderSettings {
  */
 object AyxNaviSettings {
     val naviStyle = mutableStateOf("new")      // "new" (1 · Default) | "classic" (2)
+    val navAnimStyle = mutableStateOf("fluid") // "fluid" (New liquid elastic pill) | "default" (Simple pill)
     // Independent Navigation Bar Blur strength.
     val blurDp = ChatStyle.navigationBlurDp
     val scrollMotion = mutableStateOf(true)    // gentle shrink + motion blur while scrolling
@@ -236,6 +238,7 @@ object AyxNaviSettings {
         if (prefs != null) return
         prefs = ctx.getSharedPreferences("ayxnavi", Context.MODE_PRIVATE)
         naviStyle.value = "new" // Classic navigation removed ?: "new"
+        navAnimStyle.value = prefs!!.getString("navAnimStyle", "fluid") ?: "fluid"
         scrollMotion.value = prefs!!.getBoolean("scrollMotion", true)
         showGroupTab.value = prefs!!.getBoolean("showGroupTab", false)
         showCommunityTab.value = prefs!!.getBoolean("showCommunityTab", false)
@@ -315,6 +318,12 @@ object AyxNaviSettings {
         val v = "new" // Classic navigation removed
         naviStyle.value = v
         prefs?.edit()?.putString("naviStyle", v)?.apply()
+    }
+
+    fun setNavAnimStyle(s: String) {
+        val v = if (s == "default") "default" else "fluid"
+        navAnimStyle.value = v
+        prefs?.edit()?.putString("navAnimStyle", v)?.apply()
     }
 
     fun setBlurDp(dp: Int) = ChatStyle.setNavigationBlurDp(dp)
@@ -1872,6 +1881,9 @@ fun AyxFloatingNaviBar(
                     .height(64.dp)
                     .padding(horizontal = 7.dp, vertical = 4.dp),
             ) {
+                val fluidAnim = AyxNaviSettings.navAnimStyle.value == "fluid"
+                val midTravel = abs(positionState.value - positionState.value.roundToInt()) * 2f
+                val stretch = if (fluidAnim) midTravel.coerceIn(0f, 1f) else 0f
                 Box(
                     Modifier
                         .offset {
@@ -1881,31 +1893,35 @@ fun AyxFloatingNaviBar(
                             )
                         }
                         .width(tabW)
-                        .fillMaxHeight(),
+                        .fillMaxHeight()
+                        .graphicsLayer {
+                            if (fluidAnim) {
+                                scaleX = 1f + stretch * 0.24f
+                                scaleY = 1f - stretch * 0.14f
+                            }
+                        },
                 ) {
-                    // Selected lens ORIGINAL (user order 2026-12-22:
-                    // "navigation bar jo background ha glass krde bas
-                    // tap ko orginal rakh") — glass backdrop/refraction/
-                    // safed ring/lift sab hataya, purana primary
-                    // highlight pill hi hai, Glass ON/OFF dono me same.
+                    val pillFillTop = when {
+                        liquidGlass && fluidAnim -> Color.White.copy(alpha = 0.22f)
+                        fluidAnim -> selC.copy(alpha = 0.24f)
+                        else -> selC.copy(alpha = 0.18f)
+                    }
+                    val pillFillBot = when {
+                        liquidGlass && fluidAnim -> Color.White.copy(alpha = 0.10f)
+                        fluidAnim -> selC.copy(alpha = 0.14f)
+                        else -> selC.copy(alpha = 0.18f)
+                    }
+                    val pillRim = when {
+                        liquidGlass && fluidAnim -> Color.White.copy(alpha = 0.36f)
+                        fluidAnim -> selC.copy(alpha = 0.40f)
+                        else -> selC.copy(alpha = 0.30f)
+                    }
                     Box(
                         Modifier
                             .fillMaxSize()
                             .clip(RoundedCornerShape(25.dp))
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(selC.copy(alpha = 0.18f), selC.copy(alpha = 0.18f))
-                                )
-                            )
-                            .border(
-                                BorderStroke(
-                                    1.dp,
-                                    Brush.verticalGradient(
-                                        listOf(selC.copy(alpha = 0.30f), selC.copy(alpha = 0.30f))
-                                    ),
-                                ),
-                                RoundedCornerShape(25.dp),
-                            ),
+                            .background(Brush.verticalGradient(listOf(pillFillTop, pillFillBot)))
+                            .border(BorderStroke(if (fluidAnim) 0.9.dp else 1.dp, pillRim), RoundedCornerShape(25.dp)),
                     )
                 }
                 Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
@@ -1940,9 +1956,10 @@ fun AyxFloatingNaviBar(
                                 tint = if (activeIdx == idx) selC else dimC,
                                 modifier = Modifier.size(23.dp).graphicsLayer {
                                     val proximity = (1f - abs(positionState.value - idx)).coerceIn(0f, 1f)
-                                    val sc = 0.94f + 0.18f * proximity
+                                    val sc = if (fluidAnim) 0.90f + 0.22f * proximity else 0.94f + 0.18f * proximity
                                     scaleX = sc
                                     scaleY = sc
+                                    if (fluidAnim) translationY = -1.5.dp.toPx() * proximity
                                 },
                             )
                             Spacer(Modifier.height(2.dp))
@@ -2219,34 +2236,55 @@ fun AyxGlassToastHost(modifier: Modifier = Modifier) {
             },
         )
     }
+    // Compact bottom pill matching reference Image 5 (works identically in normal & Glass modes).
+    val appCtx = androidx.compose.ui.platform.LocalContext.current
+    val appIconPainter = remember {
+        runCatching {
+            val resId = appCtx.applicationInfo.icon
+            if (resId != 0) android.graphics.BitmapFactory.decodeResource(appCtx.resources, resId) else null
+        }.getOrNull()
+    }
+    val appIconBitmap = remember(appIconPainter) {
+        appIconPainter?.asImageBitmap()
+    }
     Box(
         modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 104.dp),
         contentAlignment = Alignment.BottomCenter,
     ) {
         AnimatedVisibility(
             visible = msg != null,
-            enter = fadeIn(tween(160)) + slideInVertically(tween(200)) { it / 2 },
-            exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 },
+            enter = fadeIn(tween(150)) + slideInVertically(tween(190)) { it / 2 },
+            exit = fadeOut(tween(130)) + slideOutVertically(tween(150)) { it / 2 },
         ) {
-            // Default iOS-style crisp WHITE pill toast (high contrast anywhere in the app).
             Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = if (liquid) Color.White.copy(alpha = 0.94f) else Color.White,
-                border = BorderStroke(0.75.dp, Color(0x1A000000)),
-                shadowElevation = 10.dp,
-                modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 340.dp),
+                shape = CircleShape,
+                color = Color(0xEB1E1F22),
+                border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.17f)),
+                shadowElevation = 8.dp,
+                modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 320.dp),
             ) {
                 Row(
-                    Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                    Modifier.padding(start = 10.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
                 ) {
-                    Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF25D366)))
+                    if (appIconBitmap != null) {
+                        androidx.compose.foundation.Image(
+                            bitmap = appIconBitmap,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp).clip(CircleShape),
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        )
+                    } else {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF25D366)))
+                    }
                     Text(
                         msg.orEmpty(),
-                        color = Color(0xFF111113),
+                        color = Color.White,
                         style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
