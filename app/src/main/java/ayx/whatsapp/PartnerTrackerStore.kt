@@ -110,6 +110,9 @@ object PartnerTrackerStore {
     val trackedJids = mutableStateOf<List<String>>(emptyList())
     val records = mutableStateOf<Map<String, PartnerRecord>>(emptyMap())
     val infoShown = mutableStateOf(false)
+    val pickerOpen = mutableStateOf(false)
+    val pendingGateJids = mutableStateOf<List<String>>(emptyList())
+    val gateRequestSeq = mutableStateOf(0)
 
     private var prefs: SharedPreferences? = null
     private val lock = Any()
@@ -316,19 +319,61 @@ private fun fmtDuration(ms: Long): String {
 }
 
 /**
- * Settings -> General -> Track my partner section (strictly separate contacts only).
+ * Compact Settings -> General entry row that opens the dedicated Track my partner page.
  */
 @Composable
 fun PartnerTrackerSection(
+    onOpenPage: () -> Unit,
+) {
+    val on by PartnerTrackerStore.enabled
+    val tracked by PartnerTrackerStore.trackedJids
+
+    SettingsGroup(Lang.t("Track my partner")) {
+        PartnerActionRow(
+            Icons.Filled.Favorite,
+            Color(0xFFFF4F81),
+            Lang.t("Track my partner"),
+            when {
+                !on -> Lang.t("Off · tap to configure & view online times")
+                tracked.isEmpty() -> Lang.t("On · select 1–7 contacts to track")
+                else -> Lang.f("Tracking %s contact(s) · view activity", tracked.size)
+            },
+        ) { onOpenPage() }
+    }
+}
+
+/**
+ * Unified Settings sub-page ("partnertrack"): uses the EXACT same header as General / Appearance / About
+ * (zero Dialog window, zero status-bar bleed). Holds toggle, contact selector & live arrival/departure cards.
+ */
+@Composable
+fun PartnerTrackerPage(
     onOpenPicker: () -> Unit,
-    onOpenDashboard: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val on by PartnerTrackerStore.enabled
     val tracked by PartnerTrackerStore.trackedJids
+    val recMap by PartnerTrackerStore.records
+    val dpCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
+    val expandedSessions = remember { mutableStateMapOf<String, Boolean>() }
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val cardBg = AyxCustomThemeStore.settingsUiColorOrNull() ?: MaterialTheme.colorScheme.surfaceContainer
+    val cardTxt = AyxCustomThemeStore.settingsTextColorOrNull() ?: MaterialTheme.colorScheme.onSurface
+    val cardSub = cardTxt.copy(alpha = 0.66f)
+    val tileBg = if (dark) cardTxt.copy(alpha = 0.06f) else Color.Black.copy(alpha = 0.045f)
+    val borderCol = cardTxt.copy(alpha = 0.08f)
+    val onlineGreen = Color(0xFF25D366)
     var showInfo by remember { mutableStateOf(false) }
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    SettingsGroup(Lang.t("Track my partner")) {
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+
+    SettingsGroup(Lang.t("Controls")) {
         Row(
             Modifier.fillMaxWidth().padding(vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -338,9 +383,9 @@ fun PartnerTrackerSection(
                 PartnerIconChip(Icons.Filled.Favorite, Color(0xFFFF4F81))
                 Spacer(Modifier.width(12.dp))
                 Column {
-                    Text(Lang.t("Track my partner"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                    Text(Lang.t("Enable partner tracking"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                     Text(
-                        Lang.t("Separate contacts only · logs online arrival, departure & duration"),
+                        Lang.t("Separate contacts only · arrival, departure & duration"),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -349,28 +394,148 @@ fun PartnerTrackerSection(
             Switch(
                 checked = on,
                 onCheckedChange = { wantOn ->
-                    if (wantOn && !PartnerTrackerStore.infoShown.value) {
-                        showInfo = true
-                    }
+                    if (wantOn && !PartnerTrackerStore.infoShown.value) showInfo = true
                     PartnerTrackerStore.setEnabled(ctx, wantOn)
                 },
             )
         }
-        if (on) {
+        UiDivider()
+        PartnerActionRow(
+            Icons.Filled.PersonAdd,
+            Color(0xFFFF4F81),
+            if (tracked.isEmpty()) Lang.t("Select contacts to track (required)") else Lang.f("Tracked contacts (%s/7)", tracked.size),
+            Lang.t("Pick 1 or up to 7 contacts together — ads apply per selection change"),
+        ) { onOpenPicker() }
+        if (recMap.isNotEmpty()) {
             UiDivider()
             PartnerActionRow(
-                Icons.Filled.PersonAdd,
-                Color(0xFFFF4F81),
-                if (tracked.isEmpty()) Lang.t("Select contacts to track (required)") else Lang.f("Tracking %s contact(s)", tracked.size),
-                Lang.t("Pick 1 or up to 7 contacts together — ads apply per selection change"),
-            ) { onOpenPicker() }
-            if (tracked.isNotEmpty()) {
-                PartnerActionRow(
-                    Icons.Filled.AccessTime,
-                    MaterialTheme.colorScheme.primary,
-                    Lang.t("View tracking activity"),
-                    Lang.t("Arrival time, departure time & total duration online"),
-                ) { onOpenDashboard() }
+                Icons.Filled.DeleteOutline,
+                Color(0xFFFF6961),
+                Lang.t("Clear all history"),
+                Lang.t("Remove locally cached online sessions"),
+            ) { PartnerTrackerStore.clearHistory(ctx) }
+        }
+    }
+
+    if (on) {
+        if (tracked.isEmpty()) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = cardBg,
+                border = BorderStroke(1.dp, borderCol),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(Lang.t("No contacts selected yet"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = cardTxt)
+                    Text(Lang.t("Tap Select contacts above to begin recording online arrival & departure times."), style = MaterialTheme.typography.bodySmall, color = cardSub)
+                }
+            }
+        } else {
+            tracked.forEach { jid ->
+                val r = recMap[jid] ?: PartnerTrackerStore.PartnerRecord(jid = jid)
+                val title = ContactStore.nameFor(jid)?.takeIf { it.isNotBlank() }
+                    ?: r.displayName.ifBlank { if (jid.endsWith("@lid")) Lang.t("Tracked contact") else "+${jid.substringBefore('@')}" }
+                val todayStart = dayStartMs(0)
+                val todayMs = r.sessions.filter { it.startMs >= todayStart }.sumOf { it.durationMs(nowMs) }
+                val lastSession = r.sessions.firstOrNull()
+                val showAll = expandedSessions[jid] == true
+                val visibleSessions = if (showAll) r.sessions else r.sessions.take(12)
+                val grouped = visibleSessions.groupBy { dayBucketLabel(it.startMs) }
+
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = cardBg,
+                    border = BorderStroke(1.dp, if (r.onlineNow) onlineGreen.copy(alpha = 0.35f) else borderCol),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(jid, title, dpCache, 44.dp)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = cardTxt, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    if (r.onlineNow) {
+                                        Box(Modifier.size(7.dp).clip(CircleShape).background(onlineGreen))
+                                        Text(Lang.t("Online"), color = onlineGreen, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                Text(
+                                    when {
+                                        r.onlineNow && r.currentStartMs > 0L ->
+                                            "${fmtPartnerClock(r.currentStartMs)} → ${Lang.t("Online now")} · ${fmtDuration(nowMs - r.currentStartMs)}"
+                                        r.lastSeenSec > 0L ->
+                                            Lang.f("Last seen %s", fmtPartnerDateTime(r.lastSeenSec * 1000L))
+                                        else -> Lang.t("Waiting for visible online / last seen…")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (r.onlineNow) onlineGreen.copy(alpha = 0.90f) else cardSub,
+                                )
+                            }
+                            Surface(
+                                onClick = { PartnerTrackerStore.clearHistory(ctx, jid) },
+                                shape = CircleShape,
+                                color = tileBg,
+                                border = BorderStroke(1.dp, borderCol),
+                                modifier = Modifier.size(38.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Filled.DeleteOutline, Lang.t("Clear history"), tint = cardSub, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            PartnerStatTile(Lang.t("Today online"), if (todayMs > 0L) fmtDuration(todayMs) else "0s", tileBg, if (r.onlineNow) onlineGreen else cardTxt, cardSub, Modifier.weight(1f))
+                            PartnerStatTile(Lang.t("Sessions"), "${r.sessions.size}", tileBg, cardTxt, cardSub, Modifier.weight(1f))
+                            PartnerStatTile(Lang.t("Last duration"), if (lastSession != null) fmtDuration(lastSession.durationMs(nowMs)) else "—", tileBg, cardTxt, cardSub, Modifier.weight(1f))
+                        }
+
+                        if (r.sessions.isEmpty()) {
+                            Text(Lang.t("No online sessions recorded yet."), style = MaterialTheme.typography.bodySmall, color = cardSub)
+                        } else {
+                            HorizontalDivider(color = borderCol)
+                            grouped.forEach { (dateLabel, list) ->
+                                Text(dateLabel, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = cardSub)
+                                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(tileBg)) {
+                                    list.forEachIndexed { idx, s ->
+                                        val isActive = s.endMs == 0L
+                                        Row(
+                                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Box(Modifier.size(6.dp).clip(CircleShape).background(if (isActive) onlineGreen else cardSub.copy(alpha = 0.55f)))
+                                                Text(
+                                                    if (isActive) "${fmtPartnerClock(s.startMs)} → ${Lang.t("Online now")}"
+                                                    else "${fmtPartnerClock(s.startMs)} → ${fmtPartnerClock(s.endMs)}",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = cardTxt,
+                                                )
+                                            }
+                                            Text(
+                                                fmtDuration(s.durationMs(nowMs)),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (isActive) onlineGreen else cardSub,
+                                            )
+                                        }
+                                        if (idx < list.lastIndex) {
+                                            HorizontalDivider(color = borderCol, modifier = Modifier.padding(horizontal = 12.dp))
+                                        }
+                                    }
+                                }
+                            }
+                            if (r.sessions.size > 12) {
+                                TextButton(onClick = { expandedSessions[jid] = !showAll }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                                    Text(if (showAll) Lang.t("Show less") else Lang.f("Show all %s sessions", r.sessions.size), style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -398,6 +563,142 @@ fun PartnerTrackerSection(
                 }
             },
         )
+    }
+}
+
+/**
+ * Root-window overlay contact picker (NO Dialog window — impossible for behind-screen text to peek into status bar).
+ */
+@Composable
+fun PartnerContactPickerOverlay(
+    initialJids: List<String>,
+    onDismiss: () -> Unit,
+    onSaveRequest: (List<String>) -> Unit,
+) {
+    val ctx = LocalContext.current
+    var picked by remember { mutableStateOf(initialJids.toSet()) }
+    var chats by remember { mutableStateOf<List<GatewayClient.ChatInfo>>(emptyList()) }
+    var loaded by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var searchOpen by remember { mutableStateOf(false) }
+    val dpCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val corner = AyxUiPrefs.cornerDp.intValue.coerceAtLeast(24).dp
+    val accent = MaterialTheme.colorScheme.primary
+    val headerTxt = AyxCustomThemeStore.headerTextColorOrNull() ?: MaterialTheme.colorScheme.onSurface
+
+    androidx.activity.compose.BackHandler(onBack = onDismiss)
+
+    LaunchedEffect(Unit) {
+        val fresh = GatewayClient.getChats()
+            .filter { it.jid.endsWith("@s.whatsapp.net") || it.jid.endsWith("@lid") }
+            .sortedByDescending { it.lastTs }
+        chats = fresh
+        loaded = true
+    }
+    val shown = chats.filter {
+        query.isBlank() ||
+            (ContactStore.nameFor(it.jid) ?: it.name).contains(query, true) ||
+            it.jid.substringBefore("@").contains(query)
+    }
+
+    Box(Modifier.fillMaxSize().background(AyxUiPrefs.frameBg(dark)).clickable(enabled = true) {}) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AyxGlassCircle(onClick = onDismiss) {
+                    AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = headerTxt)
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(Lang.t("Select contacts"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = headerTxt, maxLines = 1)
+                    Text(
+                        if (picked.isEmpty()) Lang.t("Track my partner · 1 to 7 contacts") else Lang.f("%s/7 selected (1 ad batch)", picked.size),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = headerTxt.copy(alpha = 0.68f),
+                    )
+                }
+                AyxGlassCircle(onClick = { searchOpen = !searchOpen; if (!searchOpen) query = "" }) {
+                    AyxIcon(Icons.Filled.Search, "search", tint = headerTxt)
+                }
+            }
+            Surface(
+                shape = RoundedCornerShape(topStart = corner, topEnd = corner),
+                color = MaterialTheme.colorScheme.background,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                Box(Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxSize()) {
+                        if (searchOpen) {
+                            OutlinedTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                placeholder = { Text(Lang.t("Search contacts…")) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
+                            )
+                        }
+                        if (!loaded) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = accent) }
+                        } else {
+                            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 92.dp)) {
+                                items(shown, key = { it.jid }) { c ->
+                                    val label = ContactStore.nameFor(c.jid)?.takeIf { it.isNotBlank() }
+                                        ?: c.name.ifBlank { c.jid.substringBefore("@") }
+                                    val isSel = c.jid in picked
+                                    Row(
+                                        Modifier.fillMaxWidth()
+                                            .clickable {
+                                                picked = when {
+                                                    isSel -> picked - c.jid
+                                                    picked.size >= 7 -> {
+                                                        AyxToast.show(ctx, Lang.t("Max 7 contacts per selection"), android.widget.Toast.LENGTH_SHORT)
+                                                        picked
+                                                    }
+                                                    else -> picked + c.jid
+                                                }
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Avatar(c.jid, label, dpCache, 44.dp)
+                                        Spacer(Modifier.width(12.dp))
+                                        Column(Modifier.weight(1f)) {
+                                            Text(label, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            if (!c.jid.endsWith("@lid")) {
+                                                Text("+${c.jid.substringBefore('@')}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                        }
+                                        Box(
+                                            Modifier.size(24.dp).clip(CircleShape)
+                                                .background(if (isSel) accent else Color.Transparent)
+                                                .border(1.5.dp, if (isSel) accent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f), CircleShape),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (isSel) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Button(
+                        onClick = { if (picked.isNotEmpty()) onSaveRequest(picked.toList()) },
+                        enabled = picked.isNotEmpty(),
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(containerColor = accent, contentColor = MaterialTheme.colorScheme.onPrimary),
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 20.dp, vertical = 16.dp).fillMaxWidth().height(52.dp),
+                    ) {
+                        Icon(Icons.Filled.Check, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (picked.isEmpty()) Lang.t("Select at least 1 contact") else Lang.f("Save %s contact(s)", picked.size), fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
 }
 

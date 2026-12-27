@@ -2344,12 +2344,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     val previewCache = remember { mutableStateMapOf<String, ImageBitmap?>() }
 
     fun notify(s: String) {
-        // Glass ON par notify wala toast bhi glass pill me —
-        // pehle "Liked status" safed system-jaisa pill aata tha
-        // kyunki ye AyxToast se jaata hi nahi tha (user screenshot).
-        if (AyxNaviSettings.liquidGlass.value) {
-            AyxToast.show(ctx, s, android.widget.Toast.LENGTH_SHORT)
-        } else toast = s
+        AyxToast.show(ctx, s, android.widget.Toast.LENGTH_SHORT)
     }
     // v202: open the swipeable media viewer on message m — the list is EVERY
     // photo+video message of this chat (sent + received, oldest first); the
@@ -4044,6 +4039,43 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         android.widget.Toast.makeText(ctx.applicationContext, message, android.widget.Toast.LENGTH_SHORT).show()
         toast = null
     }
+    if (PartnerTrackerStore.pickerOpen.value) {
+        Box(Modifier.fillMaxSize().zIndex(145f)) {
+            PartnerContactPickerOverlay(
+                initialJids = PartnerTrackerStore.trackedJids.value,
+                onDismiss = { PartnerTrackerStore.pickerOpen.value = false },
+                onSaveRequest = { sel ->
+                    PartnerTrackerStore.pickerOpen.value = false
+                    if (sel.toSet() != PartnerTrackerStore.trackedJids.value.toSet()) {
+                        PartnerTrackerStore.pendingGateJids.value = sel
+                        PartnerTrackerStore.gateRequestSeq.value++
+                    } else {
+                        AyxToast.show(ctx, Lang.t("Partner selection unchanged"), Toast.LENGTH_SHORT)
+                    }
+                },
+            )
+        }
+    }
+    if (PartnerTrackerStore.gateRequestSeq.value > 0) {
+        AudienceAdGateHost(
+            feature = "partner_track",
+            title = Lang.t("Track my partner"),
+            settingName = Lang.t("Track my partner"),
+            accentColor = Color(0xFFFF4F81),
+            startRequest = PartnerTrackerStore.gateRequestSeq.value,
+            onSaveReady = {
+                PartnerTrackerStore.saveTrackedJids(ctx, PartnerTrackerStore.pendingGateJids.value)
+                PartnerTrackerStore.pendingGateJids.value = emptyList()
+                PartnerTrackerStore.gateRequestSeq.value = 0
+                AyxToast.show(ctx, Lang.t("Partner tracking saved"), Toast.LENGTH_SHORT)
+            },
+            onCancelled = {
+                PartnerTrackerStore.pendingGateJids.value = emptyList()
+                PartnerTrackerStore.gateRequestSeq.value = 0
+                AyxToast.show(ctx, Lang.t("Not saved — complete verification to update contacts"), Toast.LENGTH_SHORT)
+            },
+        )
+    }
     if (showMyStatusSheet) {
         MyStatusSheet(
             mine = statuses.filter { it.mine },
@@ -4151,6 +4183,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // Keeping Scaffold (Home + ChatsWithStatus + Settings) mounted behind openChat eliminates the full Home
     // teardown/re-inflation stutter on every chat open and Back press.
     val homeBackdrop = rememberAyxChromeBackdropState()
+    val settingsSubBackdrop = rememberAyxChromeBackdropState()
     val chatBackdrop = rememberAyxChromeBackdropState()
     val activeOverlayChat = openChat?.takeIf { it == AyxSync.AYX_ADMIN_SENDER || isSessionActive }
     // Blur runs permanently, including during the chat slide — no
@@ -4777,8 +4810,16 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 // even one frame made the glass pill vanish and return
                 // (see homeCaptureFrozen note). The chat overlay covers
                 // this header; it does not need to unbind.
-                // On Settings sub-pages (e.g. About/General), do NOT sample SettingsHome's bright Bento cards into the header backdrop.
-                val hdrBackdrop = if (!introVisible && !(screen == "settings" && settingsPage != "home")) homeBackdrop else null
+                // Dedicated backdrop for Settings sub-pages (General, Appearance, About, Track my partner, Style Blur):
+                // keeps full 5dp Header Background Blur working everywhere WITHOUT sampling SettingsHome's bright Bento cards!
+                LaunchedEffect(settingsPage, screen) {
+                    if (screen == "settings" && settingsPage != "home") {
+                        settingsSubBackdrop.version.intValue++
+                    }
+                }
+                val hdrBackdrop = if (!introVisible) {
+                    if (screen == "settings" && settingsPage != "home") settingsSubBackdrop else homeBackdrop
+                } else null
                 CompositionLocalProvider(
                     LocalAyxChromeBackdrop provides hdrBackdrop,
                 ) {
@@ -5471,16 +5512,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     val setDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
                     val setTopH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp
                     val onSubSettings = slotPage != "home"
+                    val activeSetBackdrop = if (!introVisible) (if (onSubSettings) settingsSubBackdrop else homeBackdrop) else null
                     Box(
                         Modifier
                             .fillMaxSize()
                             .background(if (roundSet) AyxUiPrefs.frameBg(setDark) else MaterialTheme.colorScheme.background)
                             .ayxEdgeBlurs(
                                 topStripHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp,
-                                topEnabled = !roundSet && !onSubSettings && ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
+                                topEnabled = !roundSet && ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
                                 topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
-                                backdropState = if (!introVisible && !onSubSettings) homeBackdrop else null,
-                                backdropCaptureEnabled = !roundSet && !onSubSettings && !introVisible &&
+                                backdropState = activeSetBackdrop,
+                                backdropCaptureEnabled = !roundSet && !introVisible &&
                                     (ChatStyle.headerBackgroundBlurDp.value > 0 ||
                                         ChatStyle.roundedBoxBlurDp.value > 0 ||
                                         AyxNaviSettings.liquidGlass.value),
@@ -11031,12 +11073,12 @@ private fun AlbumBubble(
 
 // sub-page title shown in the top app bar (single source of the back arrow)
 private fun settingsTitle(page: String): String = when (page) {
-    "protection" -> "Application protection"; "general" -> "General"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
+    "protection" -> "Application protection"; "general" -> "General"; "partnertrack" -> "Track my partner"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
     "apiconfig" -> "API configuration"; "imageai" -> "Image AI"; "aimemory" -> "AI Memory"; "font" -> "App font"; "emoji" -> "Emoji"
     "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "ui" -> "UI"; "language" -> "Language"; "styleblur" -> "Style Blur"; "bluranim" -> "Blur & Animation"; "animstyle" -> "Animation Style"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "updates" -> "Updates"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
 }
 // parent page for nested back (Wallpaper & Glass Bubbles under Chat Settings; Image AI / AI Memory under AI Assistant; Font / Emoji / Text Animation / Message Motion / Icon Style / Blur & Animation under Appearance; UI directly under Settings Home)
-private fun settingsParent(page: String): String = when (page) { "protection" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; "animstyle" -> "bluranim"; "styleblur" -> "appearance"; "lookfeel" -> "appearance"; else -> "home" }
+private fun settingsParent(page: String): String = when (page) { "protection", "partnertrack" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; "animstyle" -> "bluranim"; "styleblur" -> "appearance"; "lookfeel" -> "appearance"; else -> "home" }
 
 @Composable
 private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient.Settings, page: String, onPage: (String) -> Unit, wallpaperVersion: Int, topInset: Dp = 0.dp,
@@ -11053,7 +11095,8 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
     // already animates on settingsPage (its key includes it), so a second
     // fade stacked on top made every settings open stutter. One transition.
     when (page) {
-            "general" -> SettingsSubPage(topInset) { GeneralSettings(settings, onToggle) { onPage("protection") } }
+            "general" -> SettingsSubPage(topInset) { GeneralSettings(settings, onToggle, openProtection = { onPage("protection") }, openPartner = { onPage("partnertrack") }) }
+            "partnertrack" -> SettingsSubPage(topInset) { PartnerTrackerPage(onOpenPicker = { PartnerTrackerStore.pickerOpen.value = true }) }
             "protection" -> SettingsSubPage(topInset) { ProtectionSettings() }
             "font" -> SettingsSubPage(topInset) { FontSettings(ctx) }
             "emoji" -> SettingsSubPage(topInset) { EmojiSettings(ctx) }
@@ -12980,7 +13023,7 @@ private fun AudienceAdGateDialog(
 }
 
 @Composable
-private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit, openProtection: () -> Unit) {
+private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit, openProtection: () -> Unit, openPartner: () -> Unit = {}) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var refreshTick by remember { mutableStateOf(0) }
@@ -13307,6 +13350,7 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         SettingRow(Icons.Filled.DoneAll, CAT_WALLPAPER, Lang.t("Auto-read messages"), Lang.t("Mark incoming chats as read"), settings.autoRead) { onToggle(JSONObject().put("autoRead", it)) }
         SettingRow(Icons.AutoMirrored.Filled.ArrowForward, CAT_AI, Lang.t("Forwarded tag"), Lang.t("Show the \"Forwarded\" label on forwarded messages"), ChatStyle.showForwardTag.value) { ChatStyle.setShowForwardTag(it) }
     }
+    GeneralSoundSettingsSection()
     SettingsGroup(Lang.t("Background & battery")) {
         SettingRow(Icons.Filled.CloudOff, CAT_AI, Lang.t("Run in background"), Lang.t("Auto-restart the gateway after a reboot / app update. No notification is shown by this switch."), ChatStyle.runBackground.value) { ChatStyle.setRunBackground(it) }
         var keepAliveOn by remember { mutableStateOf(AyxKeepAlive.enabled(ctx)) }
@@ -13326,53 +13370,8 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             }
         }
     }
-    // --- Track my partner (STRICTLY separate contacts only, OFF by default, ad-gated per change) ---
-    var showPartnerPicker by remember { mutableStateOf(false) }
-    var showPartnerDashboard by remember { mutableStateOf(false) }
-    var pendingPartnerSelection by remember { mutableStateOf<List<String>>(emptyList()) }
-    var partnerGateRequest by remember { mutableStateOf(0) }
-    PartnerTrackerSection(
-        onOpenPicker = { showPartnerPicker = true },
-        onOpenDashboard = { showPartnerDashboard = true },
-    )
-    if (showPartnerPicker) {
-        PartnerContactPickerDialog(
-            initialJids = PartnerTrackerStore.trackedJids.value,
-            onDismiss = { showPartnerPicker = false },
-            onSaveRequest = { sel ->
-                showPartnerPicker = false
-                if (sel.toSet() != PartnerTrackerStore.trackedJids.value.toSet()) {
-                    pendingPartnerSelection = sel
-                    partnerGateRequest++
-                } else {
-                    AyxToast.show(ctx, Lang.t("Partner selection unchanged"), Toast.LENGTH_SHORT)
-                }
-            },
-        )
-    }
-    if (showPartnerDashboard) {
-        PartnerTrackerDashboardDialog { showPartnerDashboard = false }
-    }
-    if (partnerGateRequest > 0) {
-        AudienceAdGateHost(
-            feature = "partner_track",
-            title = Lang.t("Track my partner"),
-            settingName = Lang.t("Track my partner"),
-            accentColor = Color(0xFFFF4F81),
-            startRequest = partnerGateRequest,
-            onSaveReady = {
-                PartnerTrackerStore.saveTrackedJids(ctx, pendingPartnerSelection)
-                pendingPartnerSelection = emptyList()
-                partnerGateRequest = 0
-                AyxToast.show(ctx, Lang.t("Partner tracking saved"), Toast.LENGTH_SHORT)
-            },
-            onCancelled = {
-                pendingPartnerSelection = emptyList()
-                partnerGateRequest = 0
-                AyxToast.show(ctx, Lang.t("Not saved — complete verification to update contacts"), Toast.LENGTH_SHORT)
-            },
-        )
-    }
+    // --- Track my partner dedicated sub-page (zero Dialog status-bar bleed) ---
+    PartnerTrackerSection(onOpenPage = openPartner)
     SettingsGroup(Lang.t("Storage & data")) {
         StorageRow(Icons.Filled.PermMedia, CAT_AUTOREPLY, Lang.t("Downloaded media"), AppStorage.fmtSize(mediaSize), enabled = !busy) {
             busy = true

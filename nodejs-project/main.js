@@ -718,8 +718,32 @@ function recordStatusView(id, viewerRaw, tsMs, reactionEmoji, altRaw) {
   else if (!statusViewers[id][key] && prev > 0) statusViewers[id][key] = prev
   if (reactionEmoji !== undefined) {
     if (!statusLikes[id]) statusLikes[id] = {}
-    if (reactionEmoji) statusLikes[id][key] = String(reactionEmoji)
-    else delete statusLikes[id][key]
+    const prevEmoji = statusLikes[id][key] || ''
+    if (reactionEmoji) {
+      statusLikes[id][key] = String(reactionEmoji)
+      if (prevEmoji !== String(reactionEmoji) && _notifClients.size > 0) {
+        try {
+          const stObj = statuses.find(x => x && x.id === id)
+          if (stObj && stObj.mine) {
+            const payload = {
+              kind: 'status_like',
+              statusId: id,
+              chat: key,
+              sender: key,
+              name: nameOf(key) || '',
+              emoji: String(reactionEmoji),
+              text: String(stObj.text || ''),
+              ts: t,
+              id: 'sl:' + id + ':' + key + ':' + String(reactionEmoji),
+            }
+            const line = JSON.stringify(payload) + '\n'
+            for (const res of _notifClients) {
+              try { res.write(line) } catch (_) { _notifClients.delete(res) }
+            }
+          }
+        } catch (_) {}
+      }
+    } else delete statusLikes[id][key]
   }
   if (isNewViewer || reactionEmoji !== undefined) _dataRev++
   if (isNewViewer && (Date.now() - _lastViewerFlushMs) >= 400) flushStatusViewersNow()

@@ -131,23 +131,98 @@ object NotificationHelper {
             .build()
     }
 
-    fun customSoundUri(ctx: Context): Uri =
-        Uri.parse("android.resource://${ctx.packageName}/${R.raw.ayx_notification_sound}")
+    fun customSoundUri(ctx: Context): Uri? = AyxSoundEffects.notifSoundUri(ctx)
+
+    fun rebuildSoundChannels(ctx: Context, oldRev: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = ctx.getSystemService(NotificationManager::class.java) ?: return
+            runCatching { mgr.deleteNotificationChannel("messages_v$oldRev") }
+            runCatching { mgr.deleteNotificationChannel("ayx_status_likes_v$oldRev") }
+            ensureChannel(ctx)
+            ensureStatusLikesChannel(ctx)
+        }
+    }
 
     fun ensureChannel(ctx: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val mgr = ctx.getSystemService(NotificationManager::class.java)
             runCatching { mgr.deleteNotificationChannel(LEGACY_CHANNEL) }
-            if (mgr.getNotificationChannel(CHANNEL) == null) {
-                val ch = NotificationChannel(CHANNEL, "Messages", NotificationManager.IMPORTANCE_HIGH)
-                val attrs = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-                ch.setSound(customSoundUri(ctx), attrs)
+            val chId = AyxSoundEffects.notifChannelId(ctx)
+            if (mgr.getNotificationChannel(chId) == null) {
+                val ch = NotificationChannel(chId, "Messages", NotificationManager.IMPORTANCE_HIGH)
+                val uri = customSoundUri(ctx)
+                if (uri != null) {
+                    val attrs = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_COMMUNICATION_INSTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    ch.setSound(uri, attrs)
+                } else {
+                    ch.setSound(null, null)
+                }
                 mgr.createNotificationChannel(ch)
             }
         }
+    }
+
+    fun ensureStatusLikesChannel(ctx: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = ctx.getSystemService(NotificationManager::class.java)
+            val chId = AyxSoundEffects.notifLikesChannelId(ctx)
+            if (mgr.getNotificationChannel(chId) == null) {
+                val ch = NotificationChannel(chId, "Status likes", NotificationManager.IMPORTANCE_HIGH)
+                val uri = customSoundUri(ctx)
+                if (uri != null) {
+                    val attrs = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    ch.setSound(uri, attrs)
+                } else {
+                    ch.setSound(null, null)
+                }
+                mgr.createNotificationChannel(ch)
+            }
+        }
+    }
+
+    /** Status-bar notification (NOT a toast) when someone likes your status. */
+    fun notifyStatusLike(
+        ctx: Context,
+        viewerJid: String,
+        viewerName: String,
+        emoji: String,
+        statusCaption: String,
+        dp: Bitmap?,
+        accountId: String = "1",
+    ) {
+        ensureStatusLikesChannel(ctx)
+        val id = ("status_like_${accountId}_$viewerJid").hashCode()
+        val openIntent = Intent(ctx, MainActivity::class.java)
+            .putExtra(EXTRA_OPEN_AYX_UPDATES, true)
+            .putExtra(EXTRA_OPEN_AYX_TAB, 2)
+            .putExtra(EXTRA_OPEN_ACCOUNT, accountId)
+            .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+        val openPending = PendingIntent.getActivity(
+            ctx, id, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val avatar = dp ?: initialAvatarBitmap(viewerName)
+        val body = if (statusCaption.isNotBlank()) statusCaption else "Tap to view your status"
+        val n = NotificationCompat.Builder(ctx, AyxSoundEffects.notifLikesChannelId(ctx))
+            .setSmallIcon(notifIcon(ctx))
+            .setContentTitle("$viewerName liked your status ${emoji.ifBlank { "❤️" }}")
+            .setContentText(body)
+            .setLargeIcon(avatar)
+            .setColor(NOTIF_COLOR)
+            .setAutoCancel(true)
+            .setContentIntent(openPending)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .apply {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) setSound(customSoundUri(ctx))
+            }
+            .build()
+        try { NotificationManagerCompat.from(ctx).notify(id, n) } catch (_: SecurityException) {}
     }
 
     fun ensureUpdatesChannel(ctx: Context) {
@@ -318,7 +393,7 @@ object NotificationHelper {
             style.setConversationTitle(name)
             style.setGroupConversation(true)
         }
-        val n = NotificationCompat.Builder(ctx, CHANNEL)
+        val n = NotificationCompat.Builder(ctx, AyxSoundEffects.notifChannelId(ctx))
             .setSmallIcon(notifIcon(ctx))
             .setContentTitle(name)
             .setContentText(bodyText)

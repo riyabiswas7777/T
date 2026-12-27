@@ -412,19 +412,32 @@ class NodeService : Service() {
                             if (t.startsWith("{") && !t.contains("\"hb\"")) {
                                 try {
                                     val o = JSONObject(t)
-                                    handleIncoming(
-                                        accountId = accountId,
-                                        chat = o.optString("chat"),
-                                        name = o.optString("name"),
-                                        text = o.optString("text"),
-                                        mediaType = o.optString("mediaType").ifEmpty { null },
-                                        ts = o.optLong("ts", 0),
-                                        id = o.optString("id").ifEmpty { null },
-                                        skipOpenChat = skipOpenChat,
-                                        chatName = o.optString("chatName").ifEmpty { null },
-                                        sender = o.optString("sender").ifEmpty { null },
-                                        alt = o.optString("alt").ifEmpty { null },
-                                    )
+                                    if (o.optString("kind") == "status_like") {
+                                        val viewerJid = o.optString("sender").ifBlank { o.optString("chat") }
+                                        val rawName = o.optString("name")
+                                        val emoji = o.optString("emoji", "❤️")
+                                        val stText = o.optString("text", "")
+                                        ContactStore.ensureDeviceContactsLoaded(applicationContext)
+                                        val vName = ContactStore.nameFor(viewerJid)?.takeIf { it.isNotBlank() }
+                                            ?: rawName.takeIf { it.isNotBlank() }
+                                            ?: if (viewerJid.endsWith("@lid")) "Someone" else "+${viewerJid.substringBefore("@")}"
+                                        val dp = GatewayClient.dpCachedBytes(viewerJid, port)?.let { MediaTools.decodeDisplayBitmap(it, 192) }
+                                        NotificationHelper.notifyStatusLike(applicationContext, viewerJid, vName, emoji, stText, dp, accountId)
+                                    } else {
+                                        handleIncoming(
+                                            accountId = accountId,
+                                            chat = o.optString("chat"),
+                                            name = o.optString("name"),
+                                            text = o.optString("text"),
+                                            mediaType = o.optString("mediaType").ifEmpty { null },
+                                            ts = o.optLong("ts", 0),
+                                            id = o.optString("id").ifEmpty { null },
+                                            skipOpenChat = skipOpenChat,
+                                            chatName = o.optString("chatName").ifEmpty { null },
+                                            sender = o.optString("sender").ifEmpty { null },
+                                            alt = o.optString("alt").ifEmpty { null },
+                                        )
+                                    }
                                 } catch (_: Exception) {}
                             }
                         }
