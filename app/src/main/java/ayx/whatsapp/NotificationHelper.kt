@@ -172,9 +172,10 @@ object NotificationHelper {
         }
     }
 
+    private const val EVENT_BANNER_ID = 7408
+
     /**
-     * Zero-permission event toast (typing / online / status upload / deleted message):
-     * Uses native Android default Toast directly so no overlay permission or Settings toggle is needed.
+     * Zero-permission event toast (typing / online / status upload / deleted message).
      */
     fun notifyToastEvent(
         ctx: Context,
@@ -183,9 +184,56 @@ object NotificationHelper {
         dp: Bitmap? = null,
         openChatJid: String? = null,
         accountId: String = "1",
-        durationMs: Long = 3000L,
+        durationMs: Long = 3200L,
     ) {
         AyxOverlayToast.show(ctx, title, body, dp = dp, openChatJid = openChatJid, accountId = accountId, durationMs = durationMs)
+    }
+
+    /**
+     * Silent auto-dismissing heads-up banner used ONLY when the app is in background,
+     * because Android 11-17 blocks background Toast.makeText() calls on the launcher.
+     * Deliberately has NO contentIntent (non-clickable toast behavior).
+     */
+    fun postEventHeadsUp(
+        ctx: Context,
+        title: String,
+        body: String,
+        dp: Bitmap? = null,
+        timeoutMs: Long = 3500L,
+    ) {
+        ensureEventsChannel(ctx)
+        val n = NotificationCompat.Builder(ctx, CHANNEL_EVENTS)
+            .setSmallIcon(notifIcon(ctx))
+            .setContentTitle(title)
+            .setContentText(body)
+            .setColor(NOTIF_COLOR)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setSilent(true)
+            .setOnlyAlertOnce(false)
+            .setAutoCancel(true)
+            .setTimeoutAfter(timeoutMs)
+            .apply { dp?.let { setLargeIcon(it) } }
+            .build()
+        try {
+            NotificationManagerCompat.from(ctx).notify(EVENT_BANNER_ID, n)
+        } catch (_: SecurityException) {}
+    }
+
+    /** Notification for an admin-uploaded status — opens the AyX Status viewer directly (tab = 2). */
+    fun notifyStatus(ctx: Context, statusId: String, title: String, body: String) {
+        notifyUpdate(ctx, "status_$statusId", title, body, tab = 2)
+    }
+
+    /** Notification for a targeted gateway update pushed from Admin Panel — opens Settings -> Updates (tab = 3). */
+    fun notifyGatewayUpdate(ctx: Context, configVersion: Int, note: String) {
+        notifyUpdate(
+            ctx,
+            "gw_upd_$configVersion",
+            "Gateway update pending",
+            note.ifBlank { "A targeted WhatsApp gateway update is ready. Tap to apply." },
+            tab = 3,
+        )
     }
 
     /**

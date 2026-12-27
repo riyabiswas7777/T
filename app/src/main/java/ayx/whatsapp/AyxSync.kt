@@ -104,6 +104,7 @@ object AyxSync {
     private const val KEY_CURSOR = "sync_cursor"
     private const val KEY_BOOTSTRAPPED_V2 = "bootstrapped_v2"
     private const val KEY_NOTIFIED_ANN = "notified_ann_ids"
+    private const val KEY_NOTIFIED_STATUS = "notified_status_ids"
     private const val KEY_NOTIFIED_REPLIES = "notified_reply_ids"
     private const val KEY_LAST_READ_REPLY_MS = "last_read_reply_ms"
     private const val KEY_PROFILE_SIG = "profile_sig"
@@ -618,6 +619,12 @@ object AyxSync {
      */
     private fun applyAppConfig(ctx: Context, token: String, root: JSONObject) {
         try {
+            // Per-user targeted gateway update pushed from Admin Panel (top-level or nested under app_config).
+            val gwUpd = root.optJSONObject("gateway_update")
+                ?: root.optJSONObject("app_config")?.optJSONObject("gateway_update")
+            if (gwUpd != null) {
+                AyxGatewayConfig.setPendingFromSync(ctx, gwUpd)
+            }
             val o = root.optJSONObject("app_config") ?: return
             val cfg = parseAppConfig(o)
             val f = appConfigFile(ctx)
@@ -1346,6 +1353,12 @@ object AyxSync {
             }
             notified.add(id)
         }
+        val notifiedSt = (prefs.getStringSet(KEY_NOTIFIED_STATUS, emptySet()) ?: emptySet()).toMutableSet()
+        for (s in sts) {
+            val sid = s.optString("id").trim()
+            if (sid.isEmpty()) continue
+            notifiedSt.add(sid) // seed existing statuses without spamming on first bootstrap
+        }
         ensureStatusMediaDownloaded(ctx, token, sts)
         refreshMessagesLocked(ctx, token, prefs, notifyNew = true)
 
@@ -1353,6 +1366,7 @@ object AyxSync {
             .putLong(KEY_CURSOR, cursor)
             .putBoolean(KEY_BOOTSTRAPPED_V2, true)
             .putStringSet(KEY_NOTIFIED_ANN, notified)
+            .putStringSet(KEY_NOTIFIED_STATUS, notifiedSt)
             .apply()
         bumpVersion(statusesVersion)
         bumpVersion(announcementsVersion)
@@ -1406,6 +1420,25 @@ object AyxSync {
         }.sortedByDescending { parseIsoOrEpoch(it.opt("created_at")) }
         writeJsonObjects(statusesFile(ctx), liveSts)
 
+        val notifiedSt = (prefs.getStringSet(KEY_NOTIFIED_STATUS, emptySet()) ?: emptySet()).toMutableSet()
+        for (s in stUpsert) {
+            val sid = s.optString("id").trim()
+            if (sid.isEmpty() || sid in notifiedSt) continue
+            val expMs = parseIsoOrEpoch(s.opt("expires_at"))
+            if (expMs in 1..now) { notifiedSt.add(sid); continue }
+            val kind = cleanStr(s, "kind").ifEmpty { "text" }.lowercase(Locale.US)
+            val txt = cleanStr(s, "text").ifBlank {
+                when (kind) {
+                    "image" -> "New photo status from AyX"
+                    "video" -> "New video status from AyX"
+                    else -> "Tap to view AyX status"
+                }
+            }
+            NotificationHelper.notifyStatus(ctx, sid, "AyX Status", txt)
+            notifiedSt.add(sid)
+        }
+        if (stDel.isNotEmpty()) notifiedSt.removeAll(stDel)
+
         // Merge private user messages + admin replies and notify ONCE per new admin reply
         if (msgUpsert.isNotEmpty() || msgDel.isNotEmpty()) {
             val oldMsgs = toObjectList(readJsonArray(messagesFile(ctx)))
@@ -1420,7 +1453,9 @@ object AyxSync {
         cleanupStaleMedia(ctx, liveIds)
         val downloadedAny = ensureStatusMediaDownloaded(ctx, token, liveSts)
 
-        val ed = prefs.edit().putStringSet(KEY_NOTIFIED_ANN, notified)
+        val ed = prefs.edit()
+            .putStringSet(KEY_NOTIFIED_ANN, notified)
+            .putStringSet(KEY_NOTIFIED_STATUS, notifiedSt)
         if (next > cursor) ed.putLong(KEY_CURSOR, next)
         ed.apply()
 

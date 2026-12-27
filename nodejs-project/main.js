@@ -3025,7 +3025,12 @@ function applyEdit(origId, contentMsg, ts) {
   }
 }
 
+const _revokedIds = new Set()
 function captureDelete(delId) {
+  if (delId) {
+    _revokedIds.add(delId)
+    if (_revokedIds.size > 4000) _revokedIds.delete(_revokedIds.values().next().value)
+  }
   const orig = delId ? (msgStore.get(delId) || msgLog.find(x => x && x.id === delId)) : null
   if (orig && !orig.deleted) {
     orig.deleted = true // same object lives in msgLog too -> marked in place, no duplicate
@@ -3136,7 +3141,7 @@ async function enrichMedia(msg, entry) {
   const caption = cleanText(node.caption) || cleanText(node.fileName)
   entry.media = { name, type, thumb, saved: false }
   if (!entry.text) entry.text = caption
-  if (settings.saveMedia || type === 'image' || type === 'video' || type === 'sticker' || type === 'audio') {
+  if (settings.saveMedia || type === 'sticker' || type === 'audio') {
     const outPath = path.join(MEDIA_DIR, name)
     if (fs.existsSync(outPath)) {
       try {
@@ -3381,7 +3386,7 @@ async function handleMessagesBatch({ messages, type }) {
   for (const msg of messages || []) {
     try {
       // Catch sender/primary-phone REVOKE stubs that arrive with msg.message == null (was silently skipped!).
-      if (msg.messageStubType === 1 || msg.messageStubType === 'REVOKE') {
+      if (msg.messageStubType === 1 || msg.messageStubType === 'REVOKE' || Number(msg.messageStubType) === 1 || Number(msg.messageStubType) === 68) {
         captureDelete(msg.key?.id)
         continue
       }
@@ -3420,8 +3425,8 @@ async function handleMessagesBatch({ messages, type }) {
       }
       // delete-for-everyone -> protocol REVOKE
       const proto = msg.message.protocolMessage
-      if (proto && (proto.type === 0 || proto.type === 'REVOKE')) {
-        captureDelete(proto.key?.id)
+      if (proto && (proto.type === 0 || proto.type === 'REVOKE' || Number(proto.type) === 0)) {
+        captureDelete(proto.key?.id || id)
         continue
       }
       if (proto && (proto.type === 14 || proto.type === 'MESSAGE_EDIT') && proto.editedMessage) {
@@ -3450,6 +3455,7 @@ async function handleMessagesBatch({ messages, type }) {
       const nameTarget = (chatJid && String(chatJid).endsWith('@g.us') && sender) ? sender : chatJid
       const altJid = canon(msg.key.remoteJidAlt || msg.key.senderPn || '') || ''
       const entry = { chat: chatJid, name: isSelfChat(chatJid) ? 'Rani' : resolveName(msg, nameTarget), sender, alt: (altJid && altJid !== chatJid) ? altJid : '', fromMe, text: extractText(msg.message), buttons: extractButtons(msg.message), ts, id }
+      if (id && _revokedIds.has(id)) { entry.deleted = true; entry.deletedAt = Date.now() }
       // Group chats: attach the Baileys GROUP SUBJECT as chatName. entry.name
       // is the SENDER's pushName for group messages — the app must use
       // chatName (never name) for group titles, or rows show a person's name.

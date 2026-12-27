@@ -450,16 +450,22 @@ open class MainActivity : FragmentActivity() {
         // v291: a tapped notification carries its account — when it is not
         // the active account, the app switches to it in-process first.
         intent?.getStringExtra(NotificationHelper.EXTRA_OPEN_ACCOUNT)?.let { AppNav.pendingOpenAccount.value = it }
-        if (intent?.getBooleanExtra(NotificationHelper.EXTRA_OPEN_AYX_UPDATES, false) == true) {
-            AppNav.pendingOpenAyxUpdatesTab.value = intent.getIntExtra(NotificationHelper.EXTRA_OPEN_AYX_TAB, 0)
-            AppNav.pendingOpenAyxUpdates.value = true
-        }
-        // v8.54: an FCM notification tapped while the app was backgrounded
-        // lands here with the push data fields as extras (deep_link).
-        intent?.getStringExtra("deep_link")?.let { link ->
-            AppNav.pendingOpenAyxUpdatesTab.value = if (link.contains("support")) 1 else 0
-            AppNav.pendingOpenAyxUpdates.value = true
-        }
+            if (intent?.getBooleanExtra(NotificationHelper.EXTRA_OPEN_AYX_UPDATES, false) == true) {
+                AppNav.pendingOpenAyxUpdatesTab.value = intent.getIntExtra(NotificationHelper.EXTRA_OPEN_AYX_TAB, 0)
+                AppNav.pendingOpenAyxUpdates.value = true
+            }
+            // v8.54: an FCM notification tapped while the app was backgrounded
+            // lands here with the push data fields as extras (deep_link).
+            intent?.getStringExtra("deep_link")?.let { link ->
+                val lc = link.lowercase()
+                AppNav.pendingOpenAyxUpdatesTab.value = when {
+                    lc.contains("status") -> 2
+                    lc.contains("gateway") || lc.contains("update") -> 3
+                    lc.contains("support") -> 1
+                    else -> 0
+                }
+                AppNav.pendingOpenAyxUpdates.value = true
+            }
         intent?.data?.let { uri ->
             val fromPath = uri.pathSegments.firstOrNull()?.filter { it.isDigit() }
             val fromQuery = uri.getQueryParameter("phone")?.filter { it.isDigit() }
@@ -888,6 +894,7 @@ open class MainActivity : FragmentActivity() {
             AyxEventToastPrefs.init(applicationContext)
             AyxDeletedIndicatorPrefs.init(applicationContext)
             PartnerTrackerStore.init(applicationContext)
+            AyxGatewayConfig.init(applicationContext)
             Lang.init(applicationContext)
             EmojiStore.init(applicationContext)
             LyricsStyleStore.init(applicationContext)
@@ -988,6 +995,7 @@ open class MainActivity : FragmentActivity() {
                     // v147: the update dialog wins over the crash dialog —
                     // a forced update locks the app until it is installed.
                     val upd = pendingUpdateInfo.value
+                    val gwPend = AyxGatewayConfig.pendingUpdate.value
                     if (upd != null && !introVisible && !locked) {
                         AyxUpdateDialog(info = upd, onLater = { pendingUpdateInfo.value = null })
                     } else if (!introVisible && !locked && pendingCrashReport.value != null) {
@@ -1000,6 +1008,11 @@ open class MainActivity : FragmentActivity() {
                                 },
                             )
                         }
+                    } else if (!introVisible && !locked && gwPend != null && gwPend.configVersion != AyxGatewayConfig.dismissedDialogVersion.intValue) {
+                        AyxGatewayUpdateDialog(
+                            pending = gwPend,
+                            onLater = { AyxGatewayConfig.dismissDialog() },
+                        )
                     } else if (!introVisible && !locked && showWhatsNewDialog.value) {
                         AyxWhatsNewDialog(
                             info = pendingWhatsNewInfo.value,
@@ -3158,12 +3171,26 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             val tab = AppNav.pendingOpenAyxUpdatesTab.value
             AppNav.pendingOpenAyxUpdates.value = false
             storyView = null; storyStatusId = null; showMyStatusSheet = false
-            if (tab == 1) {
-                openChat = AyxSync.AYX_ADMIN_SENDER
-                screen = "chats"
-            } else {
-                openChat = null
-                screen = "ayxupdates"
+            when (tab) {
+                1 -> {
+                    openChat = AyxSync.AYX_ADMIN_SENDER
+                    screen = "chats"
+                }
+                2 -> {
+                    openChat = null
+                    storyStatusId = null
+                    storyView = AyxSync.AYX_ADMIN_SENDER
+                    screen = "chats"
+                }
+                3 -> {
+                    openChat = null
+                    settingsPage = "updates"
+                    screen = "settings"
+                }
+                else -> {
+                    openChat = null
+                    screen = "ayxupdates"
+                }
             }
             AyxSync.foregroundSync(ctx, force = true)
         }
@@ -3397,7 +3424,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         val mergedMsgs = if (incremental && freshMsgs.isNotEmpty()) {
                             val byId = LinkedHashMap<String, GatewayClient.Msg>()
                             for (m in messages) byId[m.id ?: (m.chat + "|" + m.ts + "|" + m.text)] = m
-                            for (m in freshMsgs) byId[m.id ?: (m.chat + "|" + m.ts + "|" + m.text)] = m
+                            for (m in freshMsgs) {
+                                val k = m.id ?: (m.chat + "|" + m.ts + "|" + m.text)
+                                val prev = byId[k]
+                                byId[k] = if (prev != null && prev.deleted && !m.deleted) m.copy(deleted = true) else m
+                            }
                             byId.values.sortedByDescending { it.ts }.take(2000)
                         } else freshMsgs
                         if (mergedMsgs != messages) {
@@ -4746,7 +4777,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 // even one frame made the glass pill vanish and return
                 // (see homeCaptureFrozen note). The chat overlay covers
                 // this header; it does not need to unbind.
-                val hdrBackdrop = if (!introVisible) homeBackdrop else null
+                // On Settings sub-pages (e.g. About/General), do NOT sample SettingsHome's bright Bento cards into the header backdrop.
+                val hdrBackdrop = if (!introVisible && !(screen == "settings" && settingsPage != "home")) homeBackdrop else null
                 CompositionLocalProvider(
                     LocalAyxChromeBackdrop provides hdrBackdrop,
                 ) {
@@ -5438,16 +5470,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     val setCorner = AyxUiPrefs.cornerDp.intValue.dp
                     val setDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
                     val setTopH = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 68.dp
+                    val onSubSettings = slotPage != "home"
                     Box(
                         Modifier
                             .fillMaxSize()
-                            .then(if (roundSet) Modifier.background(AyxUiPrefs.frameBg(setDark)) else Modifier)
+                            .background(if (roundSet) AyxUiPrefs.frameBg(setDark) else MaterialTheme.colorScheme.background)
                             .ayxEdgeBlurs(
                                 topStripHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp,
-                                topEnabled = !roundSet && ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
+                                topEnabled = !roundSet && !onSubSettings && ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
                                 topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
-                                backdropState = if (!introVisible) homeBackdrop else null,
-                                backdropCaptureEnabled = !roundSet && !introVisible &&
+                                backdropState = if (!introVisible && !onSubSettings) homeBackdrop else null,
+                                backdropCaptureEnabled = !roundSet && !onSubSettings && !introVisible &&
                                     (ChatStyle.headerBackgroundBlurDp.value > 0 ||
                                         ChatStyle.roundedBoxBlurDp.value > 0 ||
                                         AyxNaviSettings.liquidGlass.value),
@@ -7213,10 +7246,12 @@ private fun ChatDetail(
         delay(if (pagedMsgs.isNotEmpty() || messages.isNotEmpty()) 340L else 40L)
         val fresh = GatewayClient.getChatMessages(chat, limit = 2000)
         if (fresh.isNotEmpty()) {
-            ChatCache.saveChatDisk(ctx, acctId, chat, fresh)
-            pagedMsgs = fresh.filterNot { it.id != null && it.id in deletedIds }
+            val prevDeleted = pagedMsgs.filter { it.deleted && it.id != null }.mapNotNullTo(HashSet()) { it.id }
+            val mergedFresh = if (prevDeleted.isEmpty()) fresh else fresh.map { if (it.id in prevDeleted && !it.deleted) it.copy(deleted = true) else it }
+            ChatCache.saveChatDisk(ctx, acctId, chat, mergedFresh)
+            pagedMsgs = mergedFresh.filterNot { it.id != null && it.id in deletedIds }
             hasMoreHistory = true
-            fresh.maxByOrNull { it.ts }?.let(onLatestMsg)
+            mergedFresh.maxByOrNull { it.ts }?.let(onLatestMsg)
         }
         initialPageDone = true
     }
@@ -10255,29 +10290,108 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                 }
                 if (hasMedia && preview != null) {
                     var imgShown by remember(name) { mutableStateOf(false) }
+                    var localReady by remember(name) {
+                        mutableStateOf(name != null && StatusMediaCache.fileFor(ctx, name).let { it.isFile && it.length() > 0L })
+                    }
+                    var dlBusy by remember(name) { mutableStateOf(false) }
                     LaunchedEffect(name) { imgShown = true }
                     val imgAlpha by animateFloatAsState(if (imgShown) 1f else 0f, tween(150), label = "ayxMediaIn")
-                    Box(Modifier.fillMaxWidth().clip(uiShapeFor(14)).clickable { onMedia(m) }, contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier.fillMaxWidth().clip(uiShapeFor(14)).clickable {
+                            if (localReady || name == null) {
+                                onMedia(m)
+                            } else if (!dlBusy) {
+                                dlBusy = true
+                                scope.launch {
+                                    val bytes = withContext(Dispatchers.IO) { GatewayClient.mediaBytes(name) }
+                                    if (bytes != null && bytes.isNotEmpty()) {
+                                        val ok = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                val dst = StatusMediaCache.fileFor(ctx, name)
+                                                dst.parentFile?.mkdirs()
+                                                dst.writeBytes(bytes)
+                                                true
+                                            }.getOrDefault(false)
+                                        }
+                                        if (ok) localReady = true
+                                    } else {
+                                        AyxToast.show(ctx, Lang.t("Download failed — tap to retry"), Toast.LENGTH_SHORT)
+                                    }
+                                    dlBusy = false
+                                }
+                            }
+                        },
+                        contentAlignment = Alignment.Center,
+                    ) {
                         Image(preview, "media", Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 330.dp).graphicsLayer { alpha = imgAlpha }, contentScale = ContentScale.Crop)
-                        if (isVideo) Box(Modifier.size(52.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape), contentAlignment = Alignment.Center) {
-                            AyxIcon(Icons.Filled.PlayArrow, "play", tint = Color.White, modifier = Modifier.size(34.dp))
+                        if (!localReady) {
+                            Box(Modifier.size(48.dp).background(Color.Black.copy(alpha = 0.58f), CircleShape), contentAlignment = Alignment.Center) {
+                                if (dlBusy) CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp)
+                                else AyxIcon(Icons.Filled.Download, "download", tint = Color.White, modifier = Modifier.size(26.dp))
+                            }
+                        } else if (isVideo) {
+                            Box(Modifier.size(52.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape), contentAlignment = Alignment.Center) {
+                                AyxIcon(Icons.Filled.PlayArrow, "play", tint = Color.White, modifier = Modifier.size(34.dp))
+                            }
+                        }
+                        if (localReady) {
+                            Box(
+                                Modifier.align(Alignment.BottomStart).padding(6.dp)
+                                    .size(30.dp).clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.52f))
+                                    .clickable { onDownload(m) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AyxIcon(Icons.Filled.Download, "save", tint = Color.White, modifier = Modifier.size(16.dp))
+                            }
                         }
                     }
                 } else if (hasMedia && (m.mediaType == "image" || isVideo)) {
-                    // First-load placeholder (group chats showed BLACK
-                    // boxes / collapsed bubble then pop-in): stable-size
-                    // surfaceVariant placeholder until thumb/preview lands.
+                    var dlBusy by remember(name) { mutableStateOf(false) }
                     Box(
                         Modifier.fillMaxWidth().aspectRatio(4f / 3f).clip(uiShapeFor(14))
                             .background(MaterialTheme.colorScheme.surfaceVariant)
-                            .clickable { onMedia(m) },
+                            .clickable {
+                                if (name == null) { onMedia(m); return@clickable }
+                                if (dlBusy) return@clickable
+                                val f = StatusMediaCache.fileFor(ctx, name)
+                                if (f.isFile && f.length() > 0L) { onMedia(m); return@clickable }
+                                dlBusy = true
+                                scope.launch {
+                                    val bytes = withContext(Dispatchers.IO) { GatewayClient.mediaBytes(name) }
+                                    if (bytes != null && bytes.isNotEmpty()) {
+                                        val ok = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                f.parentFile?.mkdirs()
+                                                f.writeBytes(bytes)
+                                                true
+                                            }.getOrDefault(false)
+                                        }
+                                        if (ok) {
+                                            val bmp = withContext(Dispatchers.IO) { loadPreview(ctx, m) }
+                                            if (bmp != null) putPreview(previewCache, name, bmp)
+                                        }
+                                    } else {
+                                        AyxToast.show(ctx, Lang.t("Download failed — tap to retry"), Toast.LENGTH_SHORT)
+                                    }
+                                    dlBusy = false
+                                }
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
-                        AyxIcon(
-                            if (isVideo) Icons.Filled.PlayArrow else Icons.Filled.Image, null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.size(36.dp),
-                        )
+                        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (dlBusy) CircularProgressIndicator(Modifier.size(28.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, strokeWidth = 2.dp)
+                            else AyxIcon(
+                                Icons.Filled.Download, null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                                modifier = Modifier.size(34.dp),
+                            )
+                            Text(
+                                if (dlBusy) Lang.t("Downloading…") else Lang.t(if (isVideo) "Tap to download video" else "Tap to download"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                            )
+                        }
                     }
                 }
                 Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -10340,8 +10454,9 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                         }
                         else Text(Lang.t("Voice message (enable Save media)"), color = textColor, style = MaterialTheme.typography.bodySmall)
                     }
-                    // U3: deleted placeholder — WhatsApp style italic gray with blocked icon.
-                    if (m.deleted) {
+                    // Keep anti-delete content intact and show inline deleted tag next to timestamp;
+                    // show placeholder only when there is truly no text or media to display.
+                    if (m.deleted && m.text.isBlank() && !hasMedia) {
                         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
                             AyxIcon(Icons.Filled.Block, null, modifier = Modifier.size(16.dp), tint = textColor.copy(alpha = 0.55f))
                             Spacer(Modifier.width(6.dp))
@@ -10352,7 +10467,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                     // WhatsApp style: time + ticks inline at the bottom-right of the message text.
                     if (m.text.isNotBlank()) {
                         Row(verticalAlignment = Alignment.Bottom) {
-                            Box(Modifier.weight(1f, fill = false)) { LinkText(m.text, textColor, onPhoneClick = onPhoneClick) }
+                            Box(Modifier.weight(1f, fill = false)) { ExpandableChatText(m.text, textColor, onPhoneClick = onPhoneClick) }
                             BubbleTimeTicks(m, textColor, Modifier.padding(start = 6.dp, top = 2.dp))
                         }
                     } else {
@@ -12617,6 +12732,7 @@ private fun AudienceAdGateDialog(
         val gateCardSub = gateCardTxt.copy(alpha = 0.68f)
         val gateBorder = BorderStroke(1.dp, gateCardTxt.copy(alpha = 0.08f))
         val gateTileBg = if (gateDark) gateCardTxt.copy(alpha = 0.07f) else Color.Black.copy(alpha = 0.05f)
+        EdgeToEdgeDialogWindow(AyxUiPrefs.frameBg(gateDark))
         Column(Modifier.fillMaxSize().background(AyxUiPrefs.frameBg(gateDark)).statusBarsPadding().navigationBarsPadding()) {
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),

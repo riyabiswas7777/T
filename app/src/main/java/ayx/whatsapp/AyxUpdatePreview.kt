@@ -382,6 +382,61 @@ fun UpdatesSettingsPage() {
         }
     }
 
+    // Targeted per-user gateway update pushed from Admin Panel ("Update pending" card).
+    val gwPending = AyxGatewayConfig.pendingUpdate.value
+    val gwApplying = AyxGatewayConfig.applying.value
+    if (gwPending != null) {
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = updCardBg,
+            border = BorderStroke(1.dp, AYX_GREEN.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(
+                        Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(AYX_GREEN.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AyxIcon(Icons.Filled.SystemUpdate, null, tint = AYX_GREEN, modifier = Modifier.size(22.dp))
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(Lang.t("Gateway update pending"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = updCardTxt)
+                        Text(
+                            if (gwPending.waVersionLabel.isNotBlank()) "Config v${gwPending.configVersion} · WA ${gwPending.waVersionLabel}"
+                            else "Config v${gwPending.configVersion}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AYX_GREEN,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                if (gwPending.note.isNotBlank()) {
+                    Text(gwPending.note, style = MaterialTheme.typography.bodySmall, color = updCardTxt.copy(alpha = 0.72f))
+                }
+                Button(
+                    onClick = {
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) { AyxGatewayConfig.applyPending(ctx) }
+                            if (ok) {
+                                withContext(Dispatchers.IO) { GatewayClient.reconnect() }
+                                AyxToast.show(ctx, Lang.t("Gateway updated & reconnecting"), android.widget.Toast.LENGTH_SHORT)
+                            } else {
+                                AyxToast.show(ctx, Lang.t("Gateway update failed — retry"), android.widget.Toast.LENGTH_SHORT)
+                            }
+                        }
+                    },
+                    enabled = !gwApplying,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN, contentColor = Color.White),
+                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                ) {
+                    Text(if (gwApplying) Lang.t("Applying…") else Lang.t("Apply update"), fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+
     if (info != null && (info.highlights.isNotEmpty() || info.changelog.isNotBlank())) {
         SettingsGroup(Lang.t("Latest release notes")) {
             Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -444,5 +499,88 @@ fun UpdatesSettingsPage() {
 
     if (showPreview) {
         AyxWhatsNewDialog(info = info, onDismiss = { showPreview = false })
+    }
+}
+
+/**
+ * Dialog shown when Admin Panel pushes a targeted gateway update specifically to this user.
+ * Dismissing keeps it visible as "Gateway update pending" inside Settings -> Updates.
+ */
+@Composable
+fun AyxGatewayUpdateDialog(
+    pending: AyxGatewayConfig.PendingGatewayUpdate,
+    onLater: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val scheme = MaterialTheme.colorScheme
+    val applying = AyxGatewayConfig.applying.value
+    val cardBg = AyxCustomThemeStore.settingsUiColorOrNull() ?: dialogBg()
+    val cardTxt = AyxCustomThemeStore.settingsTextColorOrNull() ?: scheme.onSurface
+    val cardSub = cardTxt.copy(alpha = 0.68f)
+
+    Dialog(
+        onDismissRequest = onLater,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = cardBg,
+            border = BorderStroke(1.dp, AYX_GREEN.copy(alpha = 0.35f)),
+            tonalElevation = 0.dp,
+            modifier = Modifier.fillMaxWidth().widthIn(max = 420.dp).padding(horizontal = 22.dp),
+        ) {
+            Column(
+                Modifier.padding(22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    Modifier.size(56.dp).clip(CircleShape).background(AYX_GREEN.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AyxIcon(Icons.Filled.SystemUpdate, null, tint = AYX_GREEN, modifier = Modifier.size(28.dp))
+                }
+                Text(Lang.t("Gateway update pending"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = cardTxt, textAlign = TextAlign.Center)
+                Surface(shape = CircleShape, color = cardTxt.copy(alpha = 0.08f)) {
+                    Text(
+                        if (pending.waVersionLabel.isNotBlank()) "Config v${pending.configVersion} · WA ${pending.waVersionLabel}"
+                        else "Config v${pending.configVersion}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AYX_GREEN,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                    )
+                }
+                Text(
+                    pending.note.ifBlank { Lang.t("A targeted WhatsApp connection update was pushed for your device. Tap Update now to apply and reconnect.") },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cardSub,
+                    textAlign = TextAlign.Center,
+                )
+                Button(
+                    onClick = {
+                        scope.launch {
+                            val ok = withContext(Dispatchers.IO) { AyxGatewayConfig.applyPending(ctx) }
+                            if (ok) {
+                                withContext(Dispatchers.IO) { GatewayClient.reconnect() }
+                                AyxToast.show(ctx, Lang.t("Gateway updated & reconnecting"), android.widget.Toast.LENGTH_SHORT)
+                            } else {
+                                AyxToast.show(ctx, Lang.t("Gateway update failed — retry"), android.widget.Toast.LENGTH_SHORT)
+                            }
+                        }
+                    },
+                    enabled = !applying,
+                    shape = CircleShape,
+                    colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN, contentColor = Color.White),
+                    modifier = Modifier.fillMaxWidth().height(48.dp),
+                ) {
+                    Text(if (applying) Lang.t("Applying…") else Lang.t("Update now"), fontWeight = FontWeight.Bold)
+                }
+                TextButton(onClick = onLater, enabled = !applying) {
+                    Text(Lang.t("Later"), color = cardSub)
+                }
+            }
+        }
     }
 }

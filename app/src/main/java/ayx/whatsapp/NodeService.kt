@@ -547,12 +547,21 @@ class NodeService : Service() {
                     val now = System.currentTimeMillis()
                     if (wantPresence) {
                         val msgs = GatewayClient.getMessagesOn(port)
-                        val targets = msgs.groupBy { it.chat }
-                            .filterKeys { it.endsWith("@s.whatsapp.net") && it != AyxSync.AYX_ADMIN_SENDER }
+                        val chatLookup = runCatching { GatewayClient.getChats() }.getOrDefault(emptyList())
+                        val recentFromMsgs = msgs.groupBy { it.chat }
+                            .filterKeys { it != AyxSync.AYX_ADMIN_SENDER && !it.endsWith("@g.us") && it != "status@broadcast" }
                             .mapValues { (_, ms) -> ms.maxOf { it.ts } }
                             .entries.sortedByDescending { it.value }.take(20).map { it.key }
+                        val recentFromChats = chatLookup
+                            .filter { it.jid != AyxSync.AYX_ADMIN_SENDER && !it.jid.endsWith("@g.us") && it.jid != "status@broadcast" }
+                            .sortedByDescending { it.lastTs }.take(15).map { it.jid }
+                        val explicit = buildList {
+                            addAll(PartnerTrackerStore.trackedJids.value)
+                            if (AyxEventToastPrefs.onlineEnabled.value && !AyxEventToastPrefs.onlineAll.value) addAll(AyxEventToastPrefs.onlineJids.value)
+                            if (AyxEventToastPrefs.typingEnabled.value && !AyxEventToastPrefs.typingAll.value) addAll(AyxEventToastPrefs.typingJids.value)
+                        }
+                        val targets = (explicit + recentFromMsgs + recentFromChats).distinct().take(40)
                         if (targets.isNotEmpty()) {
-                            val chatLookup = runCatching { GatewayClient.getChats() }.getOrDefault(emptyList())
                             val map = GatewayClient.getPresences(targets)
                             for ((jid, next) in map) {
                                 // Record even 1-second flashes into Partner Tracker cache.

@@ -11,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -86,6 +87,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -499,7 +501,7 @@ fun AyxSupportChatScreen(
         ) {
             wallpaper?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
-                Box(Modifier.weight(1f).fillMaxWidth()) {
+                Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
                     if (timeline.isEmpty()) {
                         Box(Modifier.fillMaxSize().padding(top = topClear, bottom = 80.dp, start = 24.dp, end = 24.dp), contentAlignment = Alignment.Center) {
                             StyledSurface(
@@ -947,7 +949,7 @@ private fun AyxChatBubbleItem(
                     }
                 }
                 if (item.text.isNotBlank()) {
-                    LinkText(item.text, spec.second, onPhoneClick = onPhoneClick)
+                    ExpandableChatText(item.text, spec.second, onPhoneClick = onPhoneClick)
                 }
                 Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
@@ -1393,6 +1395,57 @@ fun AyxAnnouncementsScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+private fun computeCollapsedChatText(text: String): String? {
+    // Diagnostic / crash reports cut cleanly right after "since last update" line.
+    val diagIdx = text.indexOf("since last update", ignoreCase = true)
+    if (diagIdx >= 0 && text.length > diagIdx + 24) {
+        val lineEnd = text.indexOf('\n', startIndex = diagIdx).let { if (it < 0) text.length else it }
+        if (lineEnd < text.length - 12) return text.substring(0, lineEnd).trimEnd()
+    }
+    val lines = text.split('\n')
+    if (lines.size > 10) {
+        return lines.take(10).joinToString("\n").take(360).trimEnd()
+    }
+    if (text.length > 340) {
+        val cut = text.lastIndexOf(' ', 340).let { if (it > 180) it else 340 }
+        return text.substring(0, cut).trimEnd()
+    }
+    return null
+}
+
+/** Smooth expandable message text with "See more" / "See less" for long messages & diagnostic logs. */
+@Composable
+internal fun ExpandableChatText(
+    text: String,
+    color: Color,
+    onPhoneClick: ((String) -> Unit)? = null,
+) {
+    val collapsed = remember(text) { computeCollapsedChatText(text) }
+    var expanded by remember(text) { mutableStateOf(false) }
+    if (collapsed == null) {
+        LinkText(text, color, onPhoneClick = onPhoneClick)
+    } else {
+        Column(
+            modifier = Modifier.animateContentSize(
+                animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
+            ),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            LinkText(if (expanded) text else "$collapsed…", color, onPhoneClick = onPhoneClick)
+            Text(
+                text = if (expanded) Lang.t("See less") else Lang.t("See more"),
+                color = if (color.luminance() > 0.5f) Color(0xFF8CC5FF) else IOS_BLUE,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { expanded = !expanded }
+                    .padding(vertical = 2.dp, horizontal = 2.dp),
+            )
         }
     }
 }

@@ -1788,11 +1788,9 @@ object GatewayClient {
                     mediaName = md?.optString("name")?.ifEmpty { null },
                     mediaType = normalizeMediaType(md?.optString("type")?.ifEmpty { null }, md?.optString("name")?.ifEmpty { null }),
                     thumb = md?.optString("thumb")?.ifEmpty { null },
-                    // v288 ANTI-DELETE (user order 2026-11-16 02:27 IST): a deleted
-                    // message is NEVER hidden — the gateway's deleted flag is ignored
-                    // so the original text/media always renders (status, chat,
-                    // image, video, anything). v287 had this backwards.
-                    deleted = false,
+                    // Preserve gateway deleted flag so AyxInlineDeletedTag renders beside the
+                    // timestamp while anti-delete still keeps the original message text/media visible.
+                    deleted = m.optBoolean("deleted", false),
                     id = m.optString("id").ifEmpty { null },
                     reaction = m.optString("reaction").ifEmpty { null },
                     sender = m.optString("sender").ifEmpty { null },

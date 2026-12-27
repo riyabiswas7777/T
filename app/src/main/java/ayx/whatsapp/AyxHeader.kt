@@ -2237,20 +2237,11 @@ object AyxAppState {
  * outside the app, zero tap handlers, zero overlay permissions, zero in-app pill).
  */
 object AyxToast {
-    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-
     fun show(ctx: Context, msg: CharSequence, duration: Int) {
         val text = msg.toString()
         if (text.isBlank()) return
-        val dur = if (duration == android.widget.Toast.LENGTH_LONG) {
-            android.widget.Toast.LENGTH_LONG
-        } else {
-            android.widget.Toast.LENGTH_SHORT
-        }
-        val appCtx = ctx.applicationContext
-        mainHandler.post {
-            runCatching { android.widget.Toast.makeText(appCtx, text, dur).show() }
-        }
+        val durationMs = if (duration == android.widget.Toast.LENGTH_LONG) 3500L else 2800L
+        AyxOverlayToast.show(ctx, "WhatsAyX", text, durationMs = durationMs)
     }
 }
 

@@ -46,7 +46,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -434,6 +439,7 @@ fun PartnerContactPickerDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        EdgeToEdgeDialogWindow(AyxUiPrefs.frameBg(dark))
         Column(
             Modifier.fillMaxSize().background(AyxUiPrefs.frameBg(dark)).statusBarsPadding().navigationBarsPadding(),
         ) {
@@ -573,6 +579,7 @@ fun PartnerTrackerDashboardDialog(onClose: () -> Unit) {
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        EdgeToEdgeDialogWindow(AyxUiPrefs.frameBg(dark))
         Column(
             Modifier.fillMaxSize().background(AyxUiPrefs.frameBg(dark)).statusBarsPadding().navigationBarsPadding(),
         ) {
@@ -778,6 +785,26 @@ fun PartnerTrackerDashboardDialog(onClose: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+/** Forces full-screen Compose Dialogs edge-to-edge with an opaque background so parent text never peeks behind status bar. */
+@Composable
+internal fun EdgeToEdgeDialogWindow(bgColor: Color) {
+    val view = LocalView.current
+    val argb = bgColor.toArgb()
+    DisposableEffect(view, argb) {
+        val window = (view.parent as? DialogWindowProvider)?.window
+        if (window != null) {
+            window.setLayout(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            window.setDimAmount(0f)
+            window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(argb))
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+        }
+        onDispose {}
     }
 }
 

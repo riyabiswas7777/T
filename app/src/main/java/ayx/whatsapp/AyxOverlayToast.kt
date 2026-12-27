@@ -7,8 +7,11 @@ import android.os.Looper
 import android.widget.Toast
 
 /**
- * Zero-permission default Android Toast wrapper — no SYSTEM_ALERT_WINDOW, no Settings toggle.
- * Delegates straight to android.widget.Toast so toasts appear cleanly both inside and outside the app.
+ * Zero-permission event toast helper:
+ * - Foreground: native Android Toast.makeText (zero in-app pill, zero tap action).
+ * - Background: Android 11-17 blocks background Toast.makeText, so post a silent,
+ *   auto-dismissing high-priority heads-up banner on CHANNEL_EVENTS so online / typing /
+ *   status / delete alerts actually show on the default launcher & outside the app.
  */
 object AyxOverlayToast {
     private val handler = Handler(Looper.getMainLooper())
@@ -32,10 +35,22 @@ object AyxOverlayToast {
             body.isNotBlank() -> body
             else -> title.ifBlank { "WhatsAyX" }
         }
-        val dur = if (durationMs >= 3200L) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
         val appCtx = ctx.applicationContext
-        handler.post {
-            runCatching { Toast.makeText(appCtx, text, dur).show() }
+        if (AyxAppState.isForeground) {
+            val dur = if (durationMs >= 3200L) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+            handler.post {
+                runCatching { Toast.makeText(appCtx, text, dur).show() }
+            }
+        } else {
+            runCatching {
+                NotificationHelper.postEventHeadsUp(
+                    ctx = appCtx,
+                    title = title.ifBlank { "WhatsAyX" },
+                    body = body.ifBlank { text },
+                    dp = dp,
+                    timeoutMs = durationMs.coerceIn(2500L, 4500L),
+                )
+            }
         }
     }
 }
