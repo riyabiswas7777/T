@@ -3213,10 +3213,11 @@ async function enrichMedia(msg, entry) {
   }
 }
 
-// keep the media cache from growing forever: cap total size, delete oldest first,
-// but NEVER touch files newer than 25h so live statuses (24h) and recent chats survive
-const MEDIA_CAP_BYTES = 300 * 1024 * 1024
-const MEDIA_PROTECT_MS = 25 * 3600 * 1000
+// keep the media cache from growing forever: cap total size (120 MB), delete oldest first,
+// keep recent 12h so live statuses survive without bloating internal storage to GBs.
+const MEDIA_CAP_BYTES = 120 * 1024 * 1024
+const MEDIA_PROTECT_MS = 12 * 3600 * 1000
+setTimeout(() => { try { pruneMediaDir() } catch (_) {} }, 10000)
 function pruneMediaDir() {
   try {
     const files = fs.readdirSync(MEDIA_DIR).map(f => {

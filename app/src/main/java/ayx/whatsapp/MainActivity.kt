@@ -10365,11 +10365,31 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                         },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Image(preview, "media", Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 330.dp).graphicsLayer { alpha = imgAlpha }, contentScale = ContentScale.Crop)
+                        Image(
+                            preview,
+                            "media",
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 160.dp, max = 330.dp)
+                                .graphicsLayer { alpha = imgAlpha }
+                                .then(if (!localReady) Modifier.safeBlur(14.dp) else Modifier),
+                            contentScale = ContentScale.Crop,
+                        )
                         if (!localReady) {
-                            Box(Modifier.size(48.dp).background(Color.Black.copy(alpha = 0.58f), CircleShape), contentAlignment = Alignment.Center) {
-                                if (dlBusy) CircularProgressIndicator(Modifier.size(24.dp), color = Color.White, strokeWidth = 2.dp)
-                                else AyxIcon(Icons.Filled.Download, "download", tint = Color.White, modifier = Modifier.size(26.dp))
+                            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.22f)))
+                            Surface(
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.88f),
+                                shadowElevation = 2.dp,
+                                modifier = Modifier.size(50.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (dlBusy) {
+                                        CircularProgressIndicator(Modifier.size(24.dp), color = Color(0xFF121316), strokeWidth = 2.5.dp)
+                                    } else {
+                                        AyxIcon(Icons.Filled.Download, "download", tint = Color(0xFF121316), modifier = Modifier.size(24.dp))
+                                    }
+                                }
                             }
                         } else if (isVideo) {
                             Box(Modifier.size(52.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape), contentAlignment = Alignment.Center) {
@@ -10378,13 +10398,13 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                         }
                         if (localReady) {
                             Box(
-                                Modifier.align(Alignment.BottomStart).padding(6.dp)
-                                    .size(30.dp).clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.52f))
+                                Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                                    .size(34.dp).clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.56f))
                                     .clickable { onDownload(m) },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                AyxIcon(Icons.Filled.Download, "save", tint = Color.White, modifier = Modifier.size(16.dp))
+                                AyxIcon(Icons.Filled.Download, "save", tint = Color.White, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -10861,9 +10881,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                         if (m.edited) Text(Lang.t("edited"), style = MaterialTheme.typography.labelSmall, fontStyle = FontStyle.Italic,
                             color = if (m.fromMe) Color.White.copy(alpha = 0.6f) else textColor.copy(alpha = 0.55f))
                         if (m.mediaName != null) {
-                            IconButton(onClick = { onDownload(m) }, modifier = Modifier.size(22.dp)) {
-                                AyxIcon(Icons.Filled.Download, "download", modifier = Modifier.size(15.dp), tint = if (m.fromMe) Color.White else textColor)
-                            }
+                            // Download button lives on the right corner of the image/video itself (no duplicate beside Share).
                             IconButton(onClick = { onShare(m) }, modifier = Modifier.size(22.dp)) {
                                 AyxIcon(Icons.Filled.Share, "share", modifier = Modifier.size(15.dp), tint = if (m.fromMe) Color.White else textColor)
                             }
@@ -10941,11 +10959,14 @@ private fun AlbumCell(
     onLongClick: () -> Unit,
 ) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     val name = item.mediaName
+    var localReady by remember(name) {
+        mutableStateOf(name != null && StatusMediaCache.fileFor(ctx, name).let { it.isFile && it.length() > 0L })
+    }
+    var dlBusy by remember(name) { mutableStateOf(false) }
     LaunchedEffect(name) {
         if (name != null && !previewCache.containsKey(name)) {
-            // Fetch gate inside loadPreview bounds concurrency; no
-            // delay storm on group open.
             putPreview(previewCache, name, loadPreview(ctx, item))
         }
     }
@@ -10956,17 +10977,69 @@ private fun AlbumCell(
         }
     }
     val preview = (name?.let { previewCache[it] }) ?: thumbDecoded
-    Box(modifier.clip(uiShapeFor(8)).background(MaterialTheme.colorScheme.surfaceVariant)
-        .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onClick, onLongClick = onLongClick),
-        contentAlignment = Alignment.Center) {
+    Box(
+        modifier.clip(uiShapeFor(8)).background(MaterialTheme.colorScheme.surfaceVariant)
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {
+                    if (localReady || name == null) {
+                        onClick()
+                    } else if (!dlBusy) {
+                        dlBusy = true
+                        scope.launch {
+                            val bytes = withContext(Dispatchers.IO) { GatewayClient.mediaBytes(name) }
+                            if (bytes != null && bytes.isNotEmpty()) {
+                                val ok = withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        val dst = StatusMediaCache.fileFor(ctx, name)
+                                        dst.parentFile?.mkdirs()
+                                        dst.writeBytes(bytes)
+                                        true
+                                    }.getOrDefault(false)
+                                }
+                                if (ok) localReady = true
+                            } else {
+                                AyxToast.show(ctx, Lang.t("Download failed — tap to retry"), Toast.LENGTH_SHORT)
+                            }
+                            dlBusy = false
+                        }
+                    }
+                },
+                onLongClick = onLongClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
         if (preview != null) {
             var cellShown by remember(name) { mutableStateOf(false) }
             LaunchedEffect(name) { cellShown = true }
             val cellAlpha by animateFloatAsState(if (cellShown) 1f else 0f, tween(150), label = "ayxCellIn")
-            Image(preview, "media", Modifier.fillMaxSize().graphicsLayer { alpha = cellAlpha }, contentScale = ContentScale.Crop)
-        } else AyxIcon(Icons.Filled.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
-        if (item.mediaType == "video") Box(Modifier.size(34.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape), contentAlignment = Alignment.Center) {
-            AyxIcon(Icons.Filled.PlayArrow, "play", tint = Color.White, modifier = Modifier.size(22.dp))
+            Image(
+                preview,
+                "media",
+                Modifier.fillMaxSize().graphicsLayer { alpha = cellAlpha }.then(if (!localReady) Modifier.safeBlur(14.dp) else Modifier),
+                contentScale = ContentScale.Crop,
+            )
+        } else {
+            AyxIcon(Icons.Filled.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
+        }
+        if (!localReady && name != null && plusCount <= 0) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.20f)))
+            Surface(
+                shape = CircleShape,
+                color = Color.White.copy(alpha = 0.88f),
+                shadowElevation = 2.dp,
+                modifier = Modifier.size(42.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (dlBusy) CircularProgressIndicator(Modifier.size(20.dp), color = Color(0xFF121316), strokeWidth = 2.dp)
+                    else AyxIcon(Icons.Filled.Download, "download", tint = Color(0xFF121316), modifier = Modifier.size(20.dp))
+                }
+            }
+        } else if (item.mediaType == "video" && plusCount <= 0) {
+            Box(Modifier.size(34.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape), contentAlignment = Alignment.Center) {
+                AyxIcon(Icons.Filled.PlayArrow, "play", tint = Color.White, modifier = Modifier.size(22.dp))
+            }
         }
         if (plusCount > 0) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)), contentAlignment = Alignment.Center) {
@@ -11073,12 +11146,12 @@ private fun AlbumBubble(
 
 // sub-page title shown in the top app bar (single source of the back arrow)
 private fun settingsTitle(page: String): String = when (page) {
-    "protection" -> "Application protection"; "general" -> "General"; "partnertrack" -> "Track my partner"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
+    "protection" -> "Application protection"; "general" -> "General"; "sound" -> "Sound"; "partnertrack" -> "Track my partner"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
     "apiconfig" -> "API configuration"; "imageai" -> "Image AI"; "aimemory" -> "AI Memory"; "font" -> "App font"; "emoji" -> "Emoji"
     "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "ui" -> "UI"; "language" -> "Language"; "styleblur" -> "Style Blur"; "bluranim" -> "Blur & Animation"; "animstyle" -> "Animation Style"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "updates" -> "Updates"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
 }
 // parent page for nested back (Wallpaper & Glass Bubbles under Chat Settings; Image AI / AI Memory under AI Assistant; Font / Emoji / Text Animation / Message Motion / Icon Style / Blur & Animation under Appearance; UI directly under Settings Home)
-private fun settingsParent(page: String): String = when (page) { "protection", "partnertrack" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; "animstyle" -> "bluranim"; "styleblur" -> "appearance"; "lookfeel" -> "appearance"; else -> "home" }
+private fun settingsParent(page: String): String = when (page) { "protection" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; "animstyle" -> "bluranim"; "styleblur" -> "appearance"; "lookfeel" -> "appearance"; else -> "home" }
 
 @Composable
 private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient.Settings, page: String, onPage: (String) -> Unit, wallpaperVersion: Int, topInset: Dp = 0.dp,
@@ -11095,7 +11168,8 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
     // already animates on settingsPage (its key includes it), so a second
     // fade stacked on top made every settings open stutter. One transition.
     when (page) {
-            "general" -> SettingsSubPage(topInset) { GeneralSettings(settings, onToggle, openProtection = { onPage("protection") }, openPartner = { onPage("partnertrack") }) }
+            "general" -> SettingsSubPage(topInset) { GeneralSettings(settings, onToggle, openProtection = { onPage("protection") }) }
+            "sound" -> SettingsSubPage(topInset) { SoundSettingsPage() }
             "partnertrack" -> SettingsSubPage(topInset) { PartnerTrackerPage(onOpenPicker = { PartnerTrackerStore.pickerOpen.value = true }) }
             "protection" -> SettingsSubPage(topInset) { ProtectionSettings() }
             "font" -> SettingsSubPage(topInset) { FontSettings(ctx) }
@@ -11266,6 +11340,8 @@ private fun SettingsHome(
             add(AyxSettingsItem("ai", Icons.Filled.AutoAwesome, AyxBadgeShape.COOKIE_12, 2, "AI Assistant", "AI replies, groups and language"))
             add(AyxSettingsItem("chat", Icons.Filled.Chat, AyxBadgeShape.PENTAGON, 0, "Chat", "Wallpaper, bubble style and header"))
             add(AyxSettingsItem("appearance", Icons.Filled.Palette, AyxBadgeShape.COOKIE_9, 2, "Appearance", "Theme, palette and font"))
+            add(AyxSettingsItem("sound", Icons.Filled.Notifications, AyxBadgeShape.COOKIE_4, 0, "Sound", "Custom received, send & notification sounds"))
+            add(AyxSettingsItem("partnertrack", Icons.Filled.Favorite, AyxBadgeShape.FLOWER, 1, "Track my partner", "Online arrival & departure times"))
             add(AyxSettingsItem("language", Icons.Filled.Language, AyxBadgeShape.SUNNY, 1, "Language", langName))
             add(AyxSettingsItem("sync", Icons.Filled.Sync, AyxBadgeShape.COOKIE_4, 2, "Sync", "Drive backup of API keys & prompts"))
             add(AyxSettingsItem("updates", Icons.Filled.SystemUpdate, AyxBadgeShape.COOKIE_9, 0, "Updates", "Latest release and What's New preview"))
@@ -13023,7 +13099,7 @@ private fun AudienceAdGateDialog(
 }
 
 @Composable
-private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit, openProtection: () -> Unit, openPartner: () -> Unit = {}) {
+private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit, openProtection: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var refreshTick by remember { mutableStateOf(0) }
@@ -13350,7 +13426,6 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
         SettingRow(Icons.Filled.DoneAll, CAT_WALLPAPER, Lang.t("Auto-read messages"), Lang.t("Mark incoming chats as read"), settings.autoRead) { onToggle(JSONObject().put("autoRead", it)) }
         SettingRow(Icons.AutoMirrored.Filled.ArrowForward, CAT_AI, Lang.t("Forwarded tag"), Lang.t("Show the \"Forwarded\" label on forwarded messages"), ChatStyle.showForwardTag.value) { ChatStyle.setShowForwardTag(it) }
     }
-    GeneralSoundSettingsSection()
     SettingsGroup(Lang.t("Background & battery")) {
         SettingRow(Icons.Filled.CloudOff, CAT_AI, Lang.t("Run in background"), Lang.t("Auto-restart the gateway after a reboot / app update. No notification is shown by this switch."), ChatStyle.runBackground.value) { ChatStyle.setRunBackground(it) }
         var keepAliveOn by remember { mutableStateOf(AyxKeepAlive.enabled(ctx)) }
@@ -13370,8 +13445,6 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
             }
         }
     }
-    // --- Track my partner dedicated sub-page (zero Dialog status-bar bleed) ---
-    PartnerTrackerSection(onOpenPage = openPartner)
     SettingsGroup(Lang.t("Storage & data")) {
         StorageRow(Icons.Filled.PermMedia, CAT_AUTOREPLY, Lang.t("Downloaded media"), AppStorage.fmtSize(mediaSize), enabled = !busy) {
             busy = true

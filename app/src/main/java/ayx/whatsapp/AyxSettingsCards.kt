@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RoundedCorner
 import androidx.compose.material.icons.filled.Share
@@ -152,7 +153,32 @@ fun AyxSettingsCardsGrid(
                 )
             }
         }
-        // Row 2: Wide AI Assistant card
+        // Row 2: Sound | Track my partner (directly under Appearance)
+        CardPairRow(112.dp) {
+            BentoCard(
+                icon = Icons.Filled.Notifications,
+                title = "Sound",
+                sub = "Custom tones",
+                badgeShape = AyxBadgeShape.COOKIE_4,
+                tone = 0,
+                spin = spin,
+                reduce = reduce,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                onClick = { onOpen("sound") },
+            )
+            BentoCard(
+                icon = Icons.Filled.Favorite,
+                title = "Track my partner",
+                sub = "Online times",
+                badgeShape = AyxBadgeShape.FLOWER,
+                tone = 2,
+                spin = spin,
+                reduce = reduce,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                onClick = { onOpen("partnertrack") },
+            )
+        }
+        // Row 3: Wide AI Assistant card
         BentoCard(
             icon = Icons.Filled.AutoAwesome,
             title = "AI Assistant",

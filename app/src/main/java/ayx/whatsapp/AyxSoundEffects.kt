@@ -12,18 +12,28 @@ import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -391,14 +401,14 @@ object AyxSoundEffects {
 }
 
 /**
- * Settings -> General -> Sounds section:
- * Custom audio picker, default/custom ON-OFF toggle, Preview & Reset for all 3 slots:
+ * Dedicated Settings -> Sound page (moved out of General, placed right beneath Appearance).
+ * Clean tonal hero summary + 3 sleek audio slot cards:
  *  - Message received sound
  *  - Message send sound
  *  - Notification sound
  */
 @Composable
-fun GeneralSoundSettingsSection() {
+fun SoundSettingsPage() {
     val ctx = LocalContext.current
     LaunchedEffect(Unit) { AyxSoundEffects.init(ctx) }
     var pickingSlot by remember { mutableStateOf<String?>(null) }
@@ -411,104 +421,182 @@ fun GeneralSoundSettingsSection() {
         }
     }
 
-    SettingsGroup(Lang.t("Sounds")) {
-        SoundSlotRow(
-            title = Lang.t("Message received sound"),
-            enabled = AyxSoundEffects.recvEnabled.value,
-            customName = AyxSoundEffects.recvCustomName.value,
-            hasCustom = AyxSoundEffects.hasCustom("recv"),
-            onToggle = { AyxSoundEffects.setSlotEnabled(ctx, "recv", it) },
-            onPick = { pickingSlot = "recv"; audioPicker.launch(arrayOf("audio/*")) },
-            onPreview = { AyxSoundEffects.preview(ctx, "recv") },
-            onReset = {
-                AyxSoundEffects.resetToDefault(ctx, "recv")
-                AyxToast.show(ctx, Lang.t("Restored default received sound"), Toast.LENGTH_SHORT)
-            },
-        )
-        UiDivider()
-        SoundSlotRow(
-            title = Lang.t("Message send sound"),
-            enabled = AyxSoundEffects.sendEnabled.value,
-            customName = AyxSoundEffects.sendCustomName.value,
-            hasCustom = AyxSoundEffects.hasCustom("send"),
-            onToggle = { AyxSoundEffects.setSlotEnabled(ctx, "send", it) },
-            onPick = { pickingSlot = "send"; audioPicker.launch(arrayOf("audio/*")) },
-            onPreview = { AyxSoundEffects.preview(ctx, "send") },
-            onReset = {
-                AyxSoundEffects.resetToDefault(ctx, "send")
-                AyxToast.show(ctx, Lang.t("Restored default send sound"), Toast.LENGTH_SHORT)
-            },
-        )
-        UiDivider()
-        SoundSlotRow(
-            title = Lang.t("Notification sound"),
-            enabled = AyxSoundEffects.notifEnabled.value,
-            customName = AyxSoundEffects.notifCustomName.value,
-            hasCustom = AyxSoundEffects.hasCustom("notif"),
-            onToggle = { AyxSoundEffects.setSlotEnabled(ctx, "notif", it) },
-            onPick = { pickingSlot = "notif"; audioPicker.launch(arrayOf("audio/*")) },
-            onPreview = { AyxSoundEffects.preview(ctx, "notif") },
-            onReset = {
-                AyxSoundEffects.resetToDefault(ctx, "notif")
-                AyxToast.show(ctx, Lang.t("Restored default notification sound"), Toast.LENGTH_SHORT)
-            },
-        )
+    val recvOn = AyxSoundEffects.recvEnabled.value
+    val sendOn = AyxSoundEffects.sendEnabled.value
+    val notifOn = AyxSoundEffects.notifEnabled.value
+    val activeCount = listOf(recvOn, sendOn, notifOn).count { it }
+    val cardBg = AyxCustomThemeStore.settingsUiColorOrNull() ?: MaterialTheme.colorScheme.surfaceContainer
+    val cardTxt = AyxCustomThemeStore.settingsTextColorOrNull() ?: MaterialTheme.colorScheme.onSurface
+    val cardSub = cardTxt.copy(alpha = 0.66f)
+    val borderCol = cardTxt.copy(alpha = 0.08f)
+
+    Surface(
+        shape = RoundedCornerShape(26.dp),
+        color = cardBg,
+        border = BorderStroke(1.dp, borderCol),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(
+                    Modifier
+                        .size(46.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AyxIcon(Icons.Filled.Notifications, null, tint = MaterialTheme.colorScheme.primary)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(Lang.t("Sound & Alerts"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = cardTxt)
+                    Text(
+                        Lang.f("%s/3 sounds active · pick custom MP3/WAV/OGG or mute", activeCount),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cardSub,
+                    )
+                }
+            }
+        }
     }
+
+    SoundSlotCard(
+        title = Lang.t("Message received sound"),
+        subtitle = Lang.t("Plays inside chat when a new message arrives"),
+        enabled = recvOn,
+        customName = AyxSoundEffects.recvCustomName.value,
+        hasCustom = AyxSoundEffects.hasCustom("recv"),
+        cardBg = cardBg,
+        cardTxt = cardTxt,
+        cardSub = cardSub,
+        borderCol = borderCol,
+        onToggle = { AyxSoundEffects.setSlotEnabled(ctx, "recv", it) },
+        onPick = { pickingSlot = "recv"; audioPicker.launch(arrayOf("audio/*")) },
+        onPreview = { AyxSoundEffects.preview(ctx, "recv") },
+        onReset = {
+            AyxSoundEffects.resetToDefault(ctx, "recv")
+            AyxToast.show(ctx, Lang.t("Restored default received sound"), Toast.LENGTH_SHORT)
+        },
+    )
+
+    SoundSlotCard(
+        title = Lang.t("Message send sound"),
+        subtitle = Lang.t("Plays when you send text, voice notes or stickers"),
+        enabled = sendOn,
+        customName = AyxSoundEffects.sendCustomName.value,
+        hasCustom = AyxSoundEffects.hasCustom("send"),
+        cardBg = cardBg,
+        cardTxt = cardTxt,
+        cardSub = cardSub,
+        borderCol = borderCol,
+        onToggle = { AyxSoundEffects.setSlotEnabled(ctx, "send", it) },
+        onPick = { pickingSlot = "send"; audioPicker.launch(arrayOf("audio/*")) },
+        onPreview = { AyxSoundEffects.preview(ctx, "send") },
+        onReset = {
+            AyxSoundEffects.resetToDefault(ctx, "send")
+            AyxToast.show(ctx, Lang.t("Restored default send sound"), Toast.LENGTH_SHORT)
+        },
+    )
+
+    SoundSlotCard(
+        title = Lang.t("Notification sound"),
+        subtitle = Lang.t("Used for message & status-like notifications in background"),
+        enabled = notifOn,
+        customName = AyxSoundEffects.notifCustomName.value,
+        hasCustom = AyxSoundEffects.hasCustom("notif"),
+        cardBg = cardBg,
+        cardTxt = cardTxt,
+        cardSub = cardSub,
+        borderCol = borderCol,
+        onToggle = { AyxSoundEffects.setSlotEnabled(ctx, "notif", it) },
+        onPick = { pickingSlot = "notif"; audioPicker.launch(arrayOf("audio/*")) },
+        onPreview = { AyxSoundEffects.preview(ctx, "notif") },
+        onReset = {
+            AyxSoundEffects.resetToDefault(ctx, "notif")
+            AyxToast.show(ctx, Lang.t("Restored default notification sound"), Toast.LENGTH_SHORT)
+        },
+    )
 }
 
 @Composable
-private fun SoundSlotRow(
+private fun SoundSlotCard(
     title: String,
+    subtitle: String,
     enabled: Boolean,
     customName: String,
     hasCustom: Boolean,
+    cardBg: Color,
+    cardTxt: Color,
+    cardSub: Color,
+    borderCol: Color,
     onToggle: (Boolean) -> Unit,
     onPick: () -> Unit,
     onPreview: () -> Unit,
     onReset: () -> Unit,
 ) {
-    Column(
-        Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = cardBg,
+        border = BorderStroke(1.dp, borderCol),
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        Column(
+            Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Column(Modifier.weight(1f).padding(end = 10.dp)) {
-                Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                Text(
-                    when {
-                        !enabled -> Lang.t("Sound OFF (muted)")
-                        hasCustom && customName.isNotBlank() -> Lang.f("Custom: %s", customName)
-                        else -> Lang.t("Default built-in sound")
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = cardTxt)
+                    Text(subtitle, style = MaterialTheme.typography.bodySmall, color = cardSub)
+                }
+                Switch(checked = enabled, onCheckedChange = onToggle)
             }
-            Switch(checked = enabled, onCheckedChange = onToggle)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = onPick,
-                shape = CircleShape,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-            ) { Text(Lang.t("Choose audio"), style = MaterialTheme.typography.labelMedium) }
-            OutlinedButton(
-                onClick = onPreview,
-                enabled = enabled,
-                shape = CircleShape,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-            ) { Text(Lang.t("Play"), style = MaterialTheme.typography.labelMedium) }
-            if (hasCustom) {
-                TextButton(
-                    onClick = onReset,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                ) { Text(Lang.t("Reset"), style = MaterialTheme.typography.labelMedium) }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = cardTxt.copy(alpha = 0.06f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        when {
+                            !enabled -> Lang.t("Muted (OFF)")
+                            hasCustom && customName.isNotBlank() -> Lang.f("Custom: %s", customName)
+                            else -> Lang.t("Built-in default chime")
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = if (!enabled) cardSub else MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onPick,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                ) { Text(Lang.t("Choose audio"), style = MaterialTheme.typography.labelMedium) }
+                OutlinedButton(
+                    onClick = onPreview,
+                    enabled = enabled,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                ) { Text(Lang.t("Play"), style = MaterialTheme.typography.labelMedium) }
+                if (hasCustom) {
+                    TextButton(
+                        onClick = onReset,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) { Text(Lang.t("Reset"), style = MaterialTheme.typography.labelMedium) }
+                }
             }
         }
     }
