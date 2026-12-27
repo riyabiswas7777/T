@@ -66,6 +66,8 @@ class NodeService : Service() {
         SetName.init(applicationContext)
         ContactStore.init(applicationContext)
         GroupNameStore.init(applicationContext)
+        AyxEventToastPrefs.init(applicationContext)
+        AyxDeletedIndicatorPrefs.init(applicationContext)
         scope.launch { ContactStore.ensureDeviceContactsLoaded(applicationContext) }
         runningInstance = this
         NodeBridge.nativeInit(applicationContext)
@@ -274,6 +276,16 @@ class NodeService : Service() {
     private var gw2DownSince = 0L   // only touched by the fallback loop
     private val notifLock = Any()
     private val notifiedIds = LinkedHashSet<String>()
+    private val bgToastLock = Any()
+    private val bgSeenStatusIds = HashSet<String>()
+    private val bgSeenDeletedIds = HashSet<String>()
+    private val bgTypingState = HashMap<String, Boolean>()
+    private val bgOnlineState = HashMap<String, Boolean>()
+    private val bgTypingAt = HashMap<String, Long>()
+    private val bgOnlineAt = HashMap<String, Long>()
+    @Volatile private var bgStatusSeeded = false
+    @Volatile private var bgMsgSeeded = false
+    @Volatile private var bgEventLoopStarted = false
 
     private fun watermark(accountId: String): Long = if (accountId == "2") lastTs2 else lastTs
 
@@ -460,6 +472,7 @@ class NodeService : Service() {
         // v291: BOTH accounts are live (account 1 :8765 in this process,
         // account 2 :8766 in :gateway2) — stream both.
         streamAccount("1", NodeRuntime.PORT, skipOpenChat = true)
+        startBackgroundEventToasts()
         scope.launch {
             while (isActive) {
                 try {
@@ -502,6 +515,135 @@ class NodeService : Service() {
                 // Time-gated inside AyxSync.tick; fail-open, never throws.
                 runCatching { AyxSync.tick(applicationContext) }
                 delay(15000)
+            }
+        }
+    }
+
+    /**
+     * Background event toasts (Typing / Online / Status upload / Deleted message)
+     * so white floating pill toasts (or silent heads-up fallback) fire even when
+     * WhatsAyX is closed or minimized.
+     */
+    private fun startBackgroundEventToasts() {
+        if (bgEventLoopStarted) return
+        bgEventLoopStarted = true
+        scope.launch {
+            var tick = 0
+            while (isActive) {
+                delay(4500L)
+                tick++
+                if (AyxAppState.isForeground) continue
+                AyxEventToastPrefs.init(applicationContext)
+                val wantPresence = AyxEventToastPrefs.typingEnabled.value || AyxEventToastPrefs.onlineEnabled.value
+                val wantStatus = AyxEventToastPrefs.statusEnabled.value
+                val wantDelete = AyxEventToastPrefs.deleteEnabled.value
+                if (!wantPresence && !wantStatus && !wantDelete) continue
+                val acctId = AccountStore.activeId()
+                val port = GatewayClient.portForAccount(acctId)
+                runCatching {
+                    val now = System.currentTimeMillis()
+                    if (wantPresence) {
+                        val msgs = GatewayClient.getMessagesOn(port)
+                        val targets = msgs.groupBy { it.chat }
+                            .filterKeys { it.endsWith("@s.whatsapp.net") && it != AyxSync.AYX_ADMIN_SENDER }
+                            .mapValues { (_, ms) -> ms.maxOf { it.ts } }
+                            .entries.sortedByDescending { it.value }.take(20).map { it.key }
+                        if (targets.isNotEmpty()) {
+                            val map = GatewayClient.getPresences(targets)
+                            for ((jid, next) in map) {
+                                val nm = ContactStore.nameFor(jid)?.takeIf { it.isNotBlank() }
+                                    ?: jid.substringBefore("@").ifBlank { "Contact" }
+                                val typingNow = next.state == "composing" || next.state == "recording"
+                                var fireTyping = false
+                                var fireOnline = false
+                                synchronized(bgToastLock) {
+                                    val wasTyping = bgTypingState[jid] == true
+                                    bgTypingState[jid] = typingNow
+                                    if (typingNow && !wasTyping && AyxEventToastPrefs.typingEnabled.value &&
+                                        AyxEventToastPrefs.matches(AyxEventToastPrefs.typingAll.value, AyxEventToastPrefs.typingJids.value, jid) &&
+                                        now - (bgTypingAt[jid] ?: 0L) >= 15_000L
+                                    ) {
+                                        bgTypingAt[jid] = now
+                                        fireTyping = true
+                                    }
+                                    val wasOnline = bgOnlineState[jid] == true
+                                    bgOnlineState[jid] = next.online
+                                    if (next.online && !wasOnline && AyxEventToastPrefs.onlineEnabled.value &&
+                                        AyxEventToastPrefs.matches(AyxEventToastPrefs.onlineAll.value, AyxEventToastPrefs.onlineJids.value, jid) &&
+                                        now - (bgOnlineAt[jid] ?: 0L) >= 30_000L
+                                    ) {
+                                        bgOnlineAt[jid] = now
+                                        fireOnline = true
+                                    }
+                                }
+                                if (fireTyping || fireOnline) {
+                                    val dp = GatewayClient.dpCachedBytes(jid, port)?.let { MediaTools.decodeDisplayBitmap(it, 128) }
+                                    if (fireTyping) {
+                                        NotificationHelper.notifyToastEvent(
+                                            applicationContext,
+                                            nm,
+                                            Lang.f("is %s…", if (next.state == "recording") "recording" else "typing"),
+                                            dp = dp,
+                                            openChatJid = jid,
+                                            accountId = acctId,
+                                        )
+                                    } else {
+                                        NotificationHelper.notifyToastEvent(
+                                            applicationContext,
+                                            nm,
+                                            Lang.t("is online now"),
+                                            dp = dp,
+                                            openChatJid = jid,
+                                            accountId = acctId,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (wantStatus && tick % 2 == 0) {
+                        val sts = GatewayClient.getStatuses()
+                        synchronized(bgToastLock) {
+                            if (!bgStatusSeeded) {
+                                bgStatusSeeded = true
+                                for (st in sts) st.id?.let { bgSeenStatusIds.add(it) }
+                            } else {
+                                val newSt = sts.firstOrNull { st ->
+                                    !st.mine && !st.deleted && st.id != null && bgSeenStatusIds.add(st.id) &&
+                                        AyxEventToastPrefs.matches(AyxEventToastPrefs.statusAll.value, AyxEventToastPrefs.statusJids.value, st.sender)
+                                }
+                                if (newSt != null) {
+                                    val nm = ContactStore.nameFor(newSt.sender)?.takeIf { it.isNotBlank() }
+                                        ?: newSt.name.takeIf { it.isNotBlank() }
+                                        ?: newSt.sender.substringBefore("@")
+                                    val dp = GatewayClient.dpCachedBytes(newSt.sender, port)?.let { MediaTools.decodeDisplayBitmap(it, 128) }
+                                    NotificationHelper.notifyToastEvent(applicationContext, nm, Lang.t("posted a new status"), dp = dp, accountId = acctId)
+                                }
+                            }
+                        }
+                    }
+                    if (wantDelete && tick % 2 == 1) {
+                        val ms = GatewayClient.getMessagesOn(port)
+                        synchronized(bgToastLock) {
+                            if (!bgMsgSeeded) {
+                                bgMsgSeeded = true
+                                for (m in ms) if (m.deleted && m.id != null) bgSeenDeletedIds.add(m.id)
+                            } else {
+                                val del = ms.firstOrNull { m ->
+                                    m.deleted && !m.fromMe && m.id != null && bgSeenDeletedIds.add(m.id) &&
+                                        AyxEventToastPrefs.matches(AyxEventToastPrefs.deleteAll.value, AyxEventToastPrefs.deleteJids.value, m.chat)
+                                }
+                                if (del != null) {
+                                    val nm = ContactStore.nameFor(del.sender ?: del.chat)?.takeIf { it.isNotBlank() }
+                                        ?: del.name.takeIf { it.isNotBlank() }
+                                        ?: del.chat.substringBefore("@")
+                                    val dp = GatewayClient.dpCachedBytes(del.sender ?: del.chat, port)?.let { MediaTools.decodeDisplayBitmap(it, 128) }
+                                    NotificationHelper.notifyToastEvent(applicationContext, nm, Lang.t("deleted a message"), dp = dp, openChatJid = del.chat, accountId = acctId)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

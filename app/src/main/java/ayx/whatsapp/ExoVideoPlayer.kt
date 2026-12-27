@@ -112,7 +112,19 @@ fun ExoVideoPlayer(
         runCatching { player.repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF }
     }
     DisposableEffect(Unit) {
-        onDispose { runCatching { player.release() } }
+        onDispose {
+            // Detach video surface & silence synchronously so Back / swipe-back exits smoothly;
+            // defer MediaCodec teardown past the transition animation so the UI thread never stalls.
+            runCatching {
+                player.clearVideoSurface()
+                player.volume = 0f
+                player.playWhenReady = false
+                player.pause()
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                runCatching { player.stop(); player.release() }
+            }, 480L)
+        }
     }
     // S1: pause when the app goes to background (home button / switch app).
     // Without this, the audio keeps playing because the composition is NOT

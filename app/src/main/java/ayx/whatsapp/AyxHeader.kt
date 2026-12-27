@@ -2159,15 +2159,33 @@ fun Modifier.ayxStatusLiquidGlass(
  * toast Android 11+ par style nahi hota, isliye Glass ke liye
  * apna host hai jo MainActivity root me laga hai.
  */
+object AyxAppState {
+    @Volatile var isForeground: Boolean = false
+}
+
 object AyxToast {
     var message by mutableStateOf<String?>(null)
     var seq by mutableIntStateOf(0)
     var long by mutableStateOf(false)
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
     fun show(ctx: Context, msg: CharSequence, duration: Int) {
-        message = msg.toString()
-        long = duration == android.widget.Toast.LENGTH_LONG
-        seq++
+        val text = msg.toString()
+        val isLong = duration == android.widget.Toast.LENGTH_LONG
+        mainHandler.post {
+            message = text
+            long = isLong
+            seq++
+        }
+        // Outside-app white floating pill toast (falls back to heads-up banner if overlay permission missing).
+        if (!AyxAppState.isForeground) {
+            NotificationHelper.notifyToastEvent(
+                ctx = ctx.applicationContext,
+                title = "WhatsAyX",
+                body = text,
+                durationMs = if (isLong) 3600L else 2800L,
+            )
+        }
     }
 }
 

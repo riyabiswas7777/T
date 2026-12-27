@@ -699,6 +699,7 @@ open class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        AyxAppState.isForeground = true
         AyxMotion.refreshReducedMotion(this)
         if (startupReady) {
             if (locked && contentOpened && !waitingForUnlock) {
@@ -707,6 +708,11 @@ open class MainActivity : FragmentActivity() {
             }
             resumeGateway()
         }
+    }
+
+    override fun onPause() {
+        AyxAppState.isForeground = false
+        super.onPause()
     }
 
     private fun resumeGateway() {
@@ -863,7 +869,7 @@ open class MainActivity : FragmentActivity() {
         // Eagerly initialize Compose state holders on the Main thread before IO threads start
         // so background snapshot mutations can never lazily construct state in a newer snapshot.
         CrashReporter; ThemeStore; LookFeelStore; FontStore; UiStyleStore; ChatStyle; GlassBubblesStore
-        AyxHeaderSettings; AyxNaviSettings; AyxUiPrefs; AyxEventToastPrefs; EmojiStore; LyricsStyleStore; IconStyleSettings
+        AyxHeaderSettings; AyxNaviSettings; AyxUiPrefs; AyxEventToastPrefs; AyxDeletedIndicatorPrefs; EmojiStore; LyricsStyleStore; IconStyleSettings
         ayx.whatsapp.ui.UiAnimationSettings; AccountStore; YouTubeMusicClient; ContactStore; StatusData
         StatusFlags; ChatFlags; SetName; GroupNameStore; GroupReadStore; TextAnimSettings
         MessageMotionSettings; IosSelectionSettings; MotionBlurSettings; PinnedStore; TranslateStore; ChatPhotos; AyxSync; AppNav
@@ -880,6 +886,7 @@ open class MainActivity : FragmentActivity() {
             AyxNaviSettings.init(applicationContext)
             AyxUiPrefs.init(applicationContext)
             AyxEventToastPrefs.init(applicationContext)
+            AyxDeletedIndicatorPrefs.init(applicationContext)
             Lang.init(applicationContext)
             EmojiStore.init(applicationContext)
             LyricsStyleStore.init(applicationContext)
@@ -2962,31 +2969,45 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     LaunchedEffect(openChat) { loadChatWp(openChat); NodeService.currentOpenChat = openChat; openChat?.let { NotificationHelper.cancel(ctx, it, AccountStore.activeId()) } }
     val toastTypingAt = remember { HashMap<String, Long>() }
     val toastOnlineAt = remember { HashMap<String, Long>() }
+    val toastTypingState = remember { HashMap<String, Boolean>() }
+    val toastOnlineState = remember { HashMap<String, Boolean>() }
     val toastSeenStatusIds = remember { HashSet<String>() }
     val toastSeenDeletedIds = remember { HashSet<String>() }
     var toastStatusSeeded by remember { mutableStateOf(false) }
     var toastMsgSeeded by remember { mutableStateOf(false) }
-    fun maybeFirePresenceToast(jid: String, prev: GatewayClient.Presence?, next: GatewayClient.Presence) {
+    fun maybeFirePresenceToast(jid: String, next: GatewayClient.Presence) {
         if (jid.endsWith("@g.us") || jid == "status@broadcast" || jid == AyxSync.AYX_ADMIN_SENDER) return
         val now = System.currentTimeMillis()
         val name = ContactStore.nameFor(jid)?.takeIf { it.isNotBlank() }
             ?: jid.substringBefore("@").takeIf { it.isNotBlank() } ?: "Contact"
         val isTypingNow = next.state == "composing" || next.state == "recording"
-        val wasTyping = prev?.state == "composing" || prev?.state == "recording"
+        val wasTyping = toastTypingState[jid] == true
+        toastTypingState[jid] = isTypingNow
         if (isTypingNow && !wasTyping && AyxEventToastPrefs.typingEnabled.value &&
             AyxEventToastPrefs.matches(AyxEventToastPrefs.typingAll.value, AyxEventToastPrefs.typingJids.value, jid)
         ) {
-            if (now - (toastTypingAt[jid] ?: 0L) >= 20_000L) {
+            if (now - (toastTypingAt[jid] ?: 0L) >= 15_000L) {
                 toastTypingAt[jid] = now
-                AyxToast.show(ctx, Lang.f("%s is %s…", name, if (next.state == "recording") "recording" else "typing"), Toast.LENGTH_SHORT)
+                val body = Lang.f("is %s…", if (next.state == "recording") "recording" else "typing")
+                if (AyxAppState.isForeground) {
+                    AyxToast.show(ctx, "$name $body", Toast.LENGTH_SHORT)
+                } else {
+                    NotificationHelper.notifyToastEvent(ctx, name, body, openChatJid = jid, accountId = AccountStore.activeId())
+                }
             }
         }
-        if (next.online && prev?.online != true && AyxEventToastPrefs.onlineEnabled.value &&
+        val wasOnline = toastOnlineState[jid] == true
+        toastOnlineState[jid] = next.online
+        if (next.online && !wasOnline && AyxEventToastPrefs.onlineEnabled.value &&
             AyxEventToastPrefs.matches(AyxEventToastPrefs.onlineAll.value, AyxEventToastPrefs.onlineJids.value, jid)
         ) {
-            if (now - (toastOnlineAt[jid] ?: 0L) >= 45_000L) {
+            if (now - (toastOnlineAt[jid] ?: 0L) >= 30_000L) {
                 toastOnlineAt[jid] = now
-                AyxToast.show(ctx, Lang.f("%s is online", name), Toast.LENGTH_SHORT)
+                if (AyxAppState.isForeground) {
+                    AyxToast.show(ctx, Lang.f("%s is online", name), Toast.LENGTH_SHORT)
+                } else {
+                    NotificationHelper.notifyToastEvent(ctx, name, Lang.t("is online now"), openChatJid = jid, accountId = AccountStore.activeId())
+                }
             }
         }
     }
@@ -2996,11 +3017,10 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         if (c != null && !c.endsWith("@g.us") && c != "status@broadcast" && c != AyxSync.AYX_ADMIN_SENDER) {
             delay(120L)   // fast initial presence check on open
             while (openChat == c) {
-                val prev = chatPresence
                 val next = GatewayClient.getPresence(c)
                 chatPresence = next
                 listPresence[c] = next
-                if (prev != null) maybeFirePresenceToast(c, prev, next)
+                maybeFirePresenceToast(c, next)
                 delay(1200)
             }
         }
@@ -3017,9 +3037,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             runCatching {
                 val map = GatewayClient.getPresences(targets)
                 for ((jid, next) in map) {
-                    val prev = listPresence[jid]
                     listPresence[jid] = next
-                    if (prev != null) maybeFirePresenceToast(jid, prev, next)
+                    maybeFirePresenceToast(jid, next)
                 }
             }
             delay(if (openChat == null) 2500L else 5000L)
@@ -3868,19 +3887,31 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             statuses = StatusData.merge(GatewayClient.getStatuses())
         }
     }
+    val chatSwipeBack = remember { mutableFloatStateOf(0f) }
+    val statusSwipeBack = remember { mutableFloatStateOf(0f) }
+    var chatExitedBySwipe by remember { mutableStateOf(false) }
+    var statusExitedBySwipe by remember { mutableStateOf(false) }
+    LaunchedEffect(openChat) { if (openChat != null) chatExitedBySwipe = false; chatSwipeBack.floatValue = 0f }
+    LaunchedEffect(storyView) { if (storyView != null) statusExitedBySwipe = false; statusSwipeBack.floatValue = 0f }
+
+    // Interactive dim scrim behind StatusViewer during right-swipe-back
+    if (storyView != null && statusSwipeBack.floatValue > 0.001f) {
+        Box(
+            Modifier.fillMaxSize().zIndex(99f).graphicsLayer {
+                alpha = ((1f - statusSwipeBack.floatValue) * 0.42f).coerceIn(0f, 0.42f)
+            }.background(Color.Black),
+        )
+    }
     Box(Modifier.zIndex(100f)) {
     AnimatedContent(
         targetState = storyView,
         transitionSpec = {
-            // Selected style hi status open-back me bhi; sender
-            // change (swipe) forward direction.
-            val tx = if (LookFeelStore.disableAnimations.value)
+            if (LookFeelStore.disableAnimations.value || (targetState == null && statusExitedBySwipe))
                 EnterTransition.None togetherWith ExitTransition.None
             else ayxTransitionFor(
                 UiAnimationSettings.animationStyle.value,
                 backwards = targetState == null && initialState != null,
-            )
-            tx.using(SizeTransform(clip = true) { _, _ -> snap() })
+            ).using(SizeTransform(clip = true) { _, _ -> snap() })
         },
         label = "storyViewerOverlay",
     ) { shownSender ->
@@ -3927,7 +3958,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 onOpenAyxChat = { storyView = null; storyStatusId = null; openChat = AyxSync.AYX_ADMIN_SENDER; screen = "chats" },
                 onOpenAyxUpdates = { storyView = null; storyStatusId = null; openChat = null; screen = "ayxupdates" },
                 onClose = { storyView = null; storyStatusId = null },
-                startStatusId = storyStatusId
+                startStatusId = storyStatusId,
+                swipeBackProgress = statusSwipeBack,
+                onSwipeDismiss = {
+                    statusExitedBySwipe = true
+                    storyView = null
+                    storyStatusId = null
+                    statusSwipeBack.floatValue = 0f
+                },
             )
         }
     }
@@ -4052,17 +4090,23 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // Blur runs permanently, including during the chat slide — no
     // pause/resume flicker. Lag is handled inside ayxEdgeBlurs
     // (quarter-resolution strips, cached pill slices).
+    // Interactive dim scrim behind ChatDetail during right-swipe-back
+    if (activeOverlayChat != null && chatSwipeBack.floatValue > 0.001f) {
+        Box(
+            Modifier.fillMaxSize().zIndex(24f).graphicsLayer {
+                alpha = ((1f - chatSwipeBack.floatValue) * 0.36f).coerceIn(0f, 0.36f)
+            }.background(Color.Black),
+        )
+    }
     AnimatedContent(
         targetState = activeOverlayChat,
         transitionSpec = {
-            // Selected style hi chat/group open-back me bhi.
-            val tx = if (LookFeelStore.disableAnimations.value)
+            if (LookFeelStore.disableAnimations.value || (targetState == null && chatExitedBySwipe))
                 EnterTransition.None togetherWith ExitTransition.None
             else ayxTransitionFor(
                 UiAnimationSettings.animationStyle.value,
                 backwards = targetState == null && initialState != null,
-            )
-            tx.using(SizeTransform(clip = true) { _, _ -> snap() })
+            ).using(SizeTransform(clip = true) { _, _ -> snap() })
         },
         modifier = Modifier.fillMaxSize().zIndex(25f),
         label = "openChatOverlay",
@@ -4070,8 +4114,21 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         if (slotChat == null) {
             Box(Modifier.fillMaxSize())
         } else {
+            val swipeDensity = LocalDensity.current
             CompositionLocalProvider(LocalAyxChromeBackdrop provides chatBackdrop) {
-            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+            Box(
+                Modifier.fillMaxSize().graphicsLayer {
+                    translationX = chatSwipeBack.floatValue * size.width
+                },
+            ) {
+                if (chatSwipeBack.floatValue > 0.001f) {
+                    Box(
+                        Modifier.width(16.dp).fillMaxHeight()
+                            .offset { IntOffset(-with(swipeDensity) { 16.dp.roundToPx() }, 0) }
+                            .background(Brush.horizontalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.28f)))),
+                    )
+                }
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                 Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {})
                 if (slotChat == AyxSync.AYX_ADMIN_SENDER) {
                     AyxSupportChatScreen(
@@ -4390,7 +4447,13 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             }
                         },
                         onOpenAiSettings = { openChat = null; settingsPage = "apiconfig"; screen = "settings" },
-                        onSwipeExitToHome = { markChatRead(slotChat); openChat = null },
+                        swipeBackProgress = chatSwipeBack,
+                        onSwipeExitToHome = {
+                            markChatRead(slotChat)
+                            chatExitedBySwipe = true
+                            openChat = null
+                            chatSwipeBack.floatValue = 0f
+                        },
                     )
                     val ocBlocked = slotChat in blockedJids
                     ChatGlassHeader(
@@ -4415,6 +4478,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         onSelectAll = { selActions?.selectAll?.invoke() },
                     )
                 }
+            }
             }
             }
         }
@@ -4445,6 +4509,12 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     }
     val fabBackdrop = if (!introVisible && isSessionActive && screen == "chats") homeBackdrop else null
     Scaffold(
+        modifier = Modifier.graphicsLayer {
+            val chatP = if (activeOverlayChat != null && chatSwipeBack.floatValue > 0.001f) 1f - chatSwipeBack.floatValue else 0f
+            val stP = if (storyView != null && statusSwipeBack.floatValue > 0.001f) 1f - statusSwipeBack.floatValue else 0f
+            val parallax = maxOf(chatP, stP)
+            translationX = -parallax * size.width * 0.28f
+        },
         floatingActionButton = {},
         bottomBar = {},   // Home/Status nav + AyX-paired FAB are rendered together at bottom (see below)
         topBar = {
@@ -6905,6 +6975,7 @@ private fun ChatDetail(
     freezeLastSeenOn: Boolean = false,
     onSendImOnline: (String, String) -> Unit = { _, _ -> },
     onOpenAiSettings: () -> Unit = {},
+    swipeBackProgress: androidx.compose.runtime.MutableFloatState? = null,
     onSwipeExitToHome: () -> Unit = {},
 ) {
     val clipboard = LocalClipboardManager.current
@@ -7535,7 +7606,10 @@ private fun ChatDetail(
     val chatDensity = LocalDensity.current
     val fallbackRoundTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 72.dp + (if (hasPinnedMsgs) 66.dp else 0.dp)
     val roundSheetTop = if (measuredHeaderHeightPx > 0) with(chatDensity) { measuredHeaderHeightPx.toDp() } + 2.dp else fallbackRoundTop
-    var backSwipeX by remember(chat) { mutableStateOf(0f) }
+    val swipeExitScope = rememberCoroutineScope()
+    val localBackSwipe = remember(chat) { mutableFloatStateOf(0f) }
+    val backSwipeState = swipeBackProgress ?: localBackSwipe
+    val screenWidthPx = LocalConfiguration.current.screenWidthDp.let { with(chatDensity) { it.dp.toPx() } }.coerceAtLeast(360f)
     Box(
         Modifier.fillMaxSize()
             .then(if (roundChat) Modifier.background(AyxUiPrefs.frameBg(chatDark)) else Modifier)
@@ -7545,28 +7619,47 @@ private fun ChatDetail(
                         val down = awaitFirstDown(requireUnconsumed = false)
                         var overSlop = 0f
                         val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                            // Only claim LEFT swipe (< 0) for exiting back to Home; leave RIGHT swipe to MessageBubble reply!
-                            if (over < 0f) {
+                            // Interactive RIGHT swipe (> 0) drags Chat rightward revealing live Home underneath!
+                            // LEFT swipe (< 0) stays unconsumed for MessageBubble reply arrow.
+                            if (over > 0f) {
                                 overSlop = over
                                 change.consume()
                             }
                         }
-                        if (drag != null && overSlop < 0f) {
-                            backSwipeX = (backSwipeX + overSlop).coerceIn(-220f, 0f)
+                        if (drag != null && overSlop > 0f) {
+                            var accPx = (backSwipeState.floatValue * screenWidthPx + overSlop).coerceIn(0f, screenWidthPx)
+                            backSwipeState.floatValue = (accPx / screenWidthPx).coerceIn(0f, 1f)
                             val finished = horizontalDrag(drag.id) { change ->
                                 val amt = change.position.x - change.previousPosition.x
-                                if (backSwipeX < 0f || amt < -6f) {
+                                if (accPx > 0f || amt > 0f) {
                                     change.consume()
-                                    backSwipeX = (backSwipeX + amt).coerceIn(-220f, 0f)
+                                    accPx = (accPx + amt).coerceIn(0f, screenWidthPx)
+                                    backSwipeState.floatValue = (accPx / screenWidthPx).coerceIn(0f, 1f)
                                 }
                             }
-                            if (finished && backSwipeX < -120f) onSwipeExitToHome()
-                            backSwipeX = 0f
+                            val finalFrac = backSwipeState.floatValue
+                            if (finished && finalFrac >= 0.28f) {
+                                swipeExitScope.launch {
+                                    androidx.compose.animation.core.animate(
+                                        initialValue = finalFrac,
+                                        targetValue = 1f,
+                                        animationSpec = tween(170, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+                                    ) { v, _ -> backSwipeState.floatValue = v }
+                                    onSwipeExitToHome()
+                                }
+                            } else {
+                                swipeExitScope.launch {
+                                    androidx.compose.animation.core.animate(
+                                        initialValue = finalFrac,
+                                        targetValue = 0f,
+                                        animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
+                                    ) { v, _ -> backSwipeState.floatValue = v }
+                                }
+                            }
                         }
                     }
                 }
-            }
-            .graphicsLayer { translationX = backSwipeX * 0.45f },
+            },
     ) {
       Box(
           Modifier
@@ -9879,14 +9972,15 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
     val msgHaptic = LocalHapticFeedback.current
     val swipeAnim = remember(m.id) { Animatable(0f) }
     var replyArmed by remember(m.id) { mutableStateOf(false) }
-    val swipeProgress = (swipeAnim.value / 68f).coerceIn(0f, 1f)
+    val swipeProgress = (-swipeAnim.value / 68f).coerceIn(0f, 1f)
+    val isDeletedVisual = m.deleted || remember(m.chat, m.id, m.deleted) { DeletedMsgs.isAntiDeleted(ctx, m.chat, m.id) }
     Box(Modifier.fillMaxWidth()) {
-        // AyX circular curved reply arrow indicator on the left when right-swiping a message.
-        if (swipeAnim.value > 4f) {
+        // Circular curved reply arrow indicator on the RIGHT edge when left-swiping a message.
+        if (swipeAnim.value < -4f) {
             Box(
                 Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = (6f + swipeProgress * 10f).dp)
+                    .align(Alignment.CenterEnd)
+                    .padding(end = (6f + swipeProgress * 10f).dp)
                     .size(34.dp)
                     .graphicsLayer {
                         val sc = 0.45f + swipeProgress * 0.6f
@@ -9919,34 +10013,34 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                 val down = awaitFirstDown(requireUnconsumed = false)
                 var overSlop = 0f
                 val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
-                    // RIGHT swipe (> 0): claim for reply arrow. LEFT swipe (< 0): leave unconsumed so ChatDetail exits to Home!
-                    if (over > 0f) {
+                    // LEFT swipe (< 0): claim for reply arrow on RIGHT edge. RIGHT swipe (> 0): leave for ChatDetail swipe-back!
+                    if (over < 0f) {
                         overSlop = over
                         change.consume()
                     }
                 }
-                if (drag != null && overSlop > 0f) {
-                    val startNext = (swipeAnim.value + overSlop).coerceIn(0f, 118f)
-                    if (startNext >= 58f && !replyArmed) {
+                if (drag != null && overSlop < 0f) {
+                    val startNext = (swipeAnim.value + overSlop).coerceIn(-118f, 0f)
+                    if (startNext <= -58f && !replyArmed) {
                         replyArmed = true
                         runCatching { msgHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
                     }
                     msgSwipeScope.launch { swipeAnim.snapTo(startNext) }
                     val finished = horizontalDrag(drag.id) { change ->
                         val amt = change.position.x - change.previousPosition.x
-                        if (amt > 0f || swipeAnim.value > 0f) {
+                        if (amt < 0f || swipeAnim.value < 0f) {
                             change.consume()
-                            val next = (swipeAnim.value + amt).coerceIn(0f, 118f)
-                            if (next >= 58f && !replyArmed) {
+                            val next = (swipeAnim.value + amt).coerceIn(-118f, 0f)
+                            if (next <= -58f && !replyArmed) {
                                 replyArmed = true
                                 runCatching { msgHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-                            } else if (next < 58f) {
+                            } else if (next > -58f) {
                                 replyArmed = false
                             }
                             msgSwipeScope.launch { swipeAnim.snapTo(next) }
                         }
                     }
-                    if (finished && swipeAnim.value >= 58f) onReply(m)
+                    if (finished && swipeAnim.value <= -58f) onReply(m)
                     replyArmed = false
                     msgSwipeScope.launch { swipeAnim.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 460f)) }
                 }
@@ -10043,16 +10137,19 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                         )
                     }
                 }
+                if (isDeletedVisual) AyxDeletedBadge(alignEnd = m.fromMe)
             }
         } else {
         val useGlass = GlassBubblesStore.isActiveFor(m.fromMe)
+        val isVisualMediaBubble = hasMedia && (m.mediaType == "image" || isVideo)
         val bubbleMod = Modifier
-            .widthIn(max = 290.dp)
+            .then(if (isVisualMediaBubble) Modifier.widthIn(min = 248.dp, max = 264.dp) else Modifier.widthIn(max = 290.dp))
             .then(
                 if (useGlass) Modifier.ayxGlassBubble(shape, bubbleColor, m.fromMe, dark, MaterialTheme.colorScheme.primary, glarePhase)
                 else Modifier
             )
             .combinedClickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = { if (selMode) onToggleSelect(m) }, onDoubleClick = { if (!selMode) onTranslate(m) }, onLongClick = { if (!selMode) onLongClick(m) })
+        Column(horizontalAlignment = if (m.fromMe) Alignment.End else Alignment.Start) {
         Surface(color = if (useGlass) Color.Transparent else bubbleColor, shape = shape, modifier = bubbleMod) {
             Column(Modifier.padding(4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (m.forwarded && !m.deleted && ChatStyle.showForwardTag.value) {
@@ -10108,8 +10205,8 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                     var imgShown by remember(name) { mutableStateOf(false) }
                     LaunchedEffect(name) { imgShown = true }
                     val imgAlpha by animateFloatAsState(if (imgShown) 1f else 0f, tween(150), label = "ayxMediaIn")
-                    Box(Modifier.clip(uiShapeFor(14)).clickable { onMedia(m) }, contentAlignment = Alignment.Center) {
-                        Image(preview, "media", Modifier.width(248.dp).heightIn(min = 160.dp, max = 330.dp).graphicsLayer { alpha = imgAlpha }, contentScale = ContentScale.Crop)
+                    Box(Modifier.fillMaxWidth().clip(uiShapeFor(14)).clickable { onMedia(m) }, contentAlignment = Alignment.Center) {
+                        Image(preview, "media", Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 330.dp).graphicsLayer { alpha = imgAlpha }, contentScale = ContentScale.Crop)
                         if (isVideo) Box(Modifier.size(52.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape), contentAlignment = Alignment.Center) {
                             AyxIcon(Icons.Filled.PlayArrow, "play", tint = Color.White, modifier = Modifier.size(34.dp))
                         }
@@ -10119,7 +10216,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                     // boxes / collapsed bubble then pop-in): stable-size
                     // surfaceVariant placeholder until thumb/preview lands.
                     Box(
-                        Modifier.width(260.dp).aspectRatio(4f / 3f).clip(uiShapeFor(14))
+                        Modifier.fillMaxWidth().aspectRatio(4f / 3f).clip(uiShapeFor(14))
                             .background(MaterialTheme.colorScheme.surfaceVariant)
                             .clickable { onMedia(m) },
                         contentAlignment = Alignment.Center,
@@ -10565,6 +10662,8 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                     }
                 }
             }
+        }
+        if (isDeletedVisual) AyxDeletedBadge(alignEnd = m.fromMe)
         }
         }
     }
@@ -11345,62 +11444,115 @@ private fun StatusCard(status: GatewayClient.Status) {
         else -> "Engine " + (if (liveStatus.reachable) "up" else "down") + " · " + liveStatus.connection + " · linked " + (if (liveStatus.registered) "yes" else "no")
     }
     val dot = when { connected -> OK_GREEN; liveStatus.needRelogin -> ERR_RED; liveStatus.hasQr -> WARN_AMBER; liveStatus.connection == "connecting" -> WARN_AMBER; else -> ERR_RED }
+    val badgeText = when {
+        connected -> "ONLINE"
+        liveStatus.needRelogin -> "EXPIRED"
+        liveStatus.hasQr -> "QR READY"
+        liveStatus.registered -> "SYNCING"
+        else -> "OFFLINE"
+    }
+    val statusIcon = when {
+        connected -> Icons.Filled.CheckCircle
+        liveStatus.hasQr -> Icons.Filled.QrCode2
+        liveStatus.needRelogin -> Icons.Filled.CloudOff
+        liveStatus.registered -> Icons.Filled.Sync
+        else -> Icons.Filled.CloudOff
+    }
+    val isDarkCard = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val cardBg = if (isDarkCard) Color(0xFF14161A) else MaterialTheme.colorScheme.surfaceContainer
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var reconnecting by remember { mutableStateOf(false) }
     var relinking by remember { mutableStateOf(false) }
-    StyledSurface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(16.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            PulseDot(dot)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(Lang.t(title), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium)
-                Text(Lang.t(subtitle),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            // v298: dead session — "Relink" runs the app's existing unlink
-            // flow (GatewayClient.logout wipes the dead auth, same as About
-            // → "Unlink / reset"); the status poll then flips the app to
-            // the link/QR screen on its own. No "Reconnect" here: retrying
-            // a dead session is exactly what kept it stuck.
-            if (!connected && (liveStatus.needRelogin || is403Repeat) && liveStatus.reachable) {
-                Spacer(Modifier.width(6.dp))
-                TextButton(
-                    onClick = {
-                        relinking = true
-                        scope.launch {
-                            try {
-                                GatewayClient.logout()
-                                ChatCache.clear(ctx)
-                                SessionMigration.purgePublic(ctx)
-                            } catch (_: Exception) {}
-                            relinking = false
-                        }
-                    },
-                    enabled = !relinking,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+    Surface(
+        shape = RoundedCornerShape(26.dp),
+        color = cardBg,
+        border = BorderStroke(1.dp, dot.copy(alpha = if (connected) 0.28f else 0.34f)),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    Modifier.size(44.dp).clip(CircleShape).background(dot.copy(alpha = 0.16f)),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Text(if (relinking) "..." else Lang.t("Relink"), style = MaterialTheme.typography.bodySmall, color = ERR_RED)
+                    AyxIcon(statusIcon, null, tint = dot, modifier = Modifier.size(22.dp))
                 }
-            }
-            // v223: Manual reconnect button when stuck in "Reconnecting..."
-            // (not when the session is dead or a QR is waiting).
-            if (!connected && liveStatus.registered && liveStatus.reachable && !liveStatus.needRelogin && !liveStatus.hasQr) {
-                Spacer(Modifier.width(8.dp))
-                Button(
-                    onClick = {
-                        reconnecting = true
-                        scope.launch {
-                            try {
-                                GatewayClient.reconnect()
-                            } catch (_: Exception) {}
-                            reconnecting = false
+                Spacer(Modifier.width(12.dp))
+                Column(Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(Lang.t(title), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                        Box(
+                            Modifier
+                                .clip(CircleShape)
+                                .background(dot.copy(alpha = 0.16f))
+                                .border(0.6.dp, dot.copy(alpha = 0.42f), CircleShape)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Box(Modifier.size(6.dp).clip(CircleShape).background(dot))
+                                Text(badgeText, color = dot, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+                            }
                         }
-                    },
-                    enabled = !reconnecting,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Text(if (reconnecting) "..." else Lang.t("Reconnect"), style = MaterialTheme.typography.bodySmall)
+                    }
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        Lang.t(subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!connected && (liveStatus.needRelogin || is403Repeat) && liveStatus.reachable) {
+                    Spacer(Modifier.width(8.dp))
+                    Surface(
+                        onClick = {
+                            if (!relinking) {
+                                relinking = true
+                                scope.launch {
+                                    try {
+                                        GatewayClient.logout()
+                                        ChatCache.clear(ctx)
+                                        SessionMigration.purgePublic(ctx)
+                                    } catch (_: Exception) {}
+                                    relinking = false
+                                }
+                            }
+                        },
+                        shape = CircleShape,
+                        color = ERR_RED.copy(alpha = 0.16f),
+                        border = BorderStroke(0.8.dp, ERR_RED.copy(alpha = 0.4f)),
+                    ) {
+                        Text(
+                            if (relinking) "..." else Lang.t("Relink"),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ERR_RED,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+                if (!connected && liveStatus.registered && liveStatus.reachable && !liveStatus.needRelogin && !liveStatus.hasQr) {
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            reconnecting = true
+                            scope.launch {
+                                try {
+                                    GatewayClient.reconnect()
+                                } catch (_: Exception) {}
+                                reconnecting = false
+                            }
+                        },
+                        enabled = !reconnecting,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                    ) {
+                        Text(if (reconnecting) "..." else Lang.t("Reconnect"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    }
                 }
             }
         }
@@ -14814,6 +14966,8 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
     }
     // Material Theme Expressive presets + full Custom Theme editor (header, nav bar, settings UI, bg, accent, text)
     AyxCustomThemeSection()
+    // Deleted / anti-deleted message icon + custom label under bubble
+    AyxDeletedIndicatorSettings()
     // Image 5: Settings page layout toggle (List | Cards) & AyX Loading shapes (8 morphing sets).
     SettingsGroup(Lang.t("Settings & Loading")) {
         AyxSettingsLayoutPicker()
@@ -21421,6 +21575,8 @@ private fun StatusViewer(
     onOpenAyxUpdates: () -> Unit = {},
     onClose: () -> Unit,
     startStatusId: String? = null,
+    swipeBackProgress: androidx.compose.runtime.MutableFloatState? = null,
+    onSwipeDismiss: (() -> Unit)? = null,
 ) {
     val groups = remember(statuses) {
         statuses.groupBy { it.sender }.entries
@@ -21458,6 +21614,12 @@ private fun StatusViewer(
         }
     }
 
+    val stDensity = LocalDensity.current
+    val stWidthPx = LocalConfiguration.current.screenWidthDp.let { with(stDensity) { it.dp.toPx() } }.coerceAtLeast(360f)
+    val localStSwipe = remember { mutableFloatStateOf(0f) }
+    val stSwipeState = swipeBackProgress ?: localStSwipe
+    val edgeHandlePx = with(stDensity) { 38.dp.toPx() }
+
     ForceLightSystemBarIcons()
     BackHandler {
         when {
@@ -21468,7 +21630,60 @@ private fun StatusViewer(
         }
     }
 
-    Box(Modifier.fullscreenOverlay().background(Color.Black)) {
+    Box(
+        Modifier.fullscreenOverlay().graphicsLayer {
+            translationX = stSwipeState.floatValue * size.width
+        },
+    ) {
+        if (stSwipeState.floatValue > 0.001f) {
+            Box(
+                Modifier.width(16.dp).fillMaxHeight()
+                    .offset { IntOffset(-with(stDensity) { 16.dp.roundToPx() }, 0) }
+                    .background(Brush.horizontalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.34f)))),
+            )
+        }
+        Box(
+            Modifier.fillMaxSize().background(Color.Black)
+                .pointerInput(modalOpen, activePageBlocksSwipe, held, userPager.currentPage) {
+                    if (!modalOpen && !activePageBlocksSwipe && !held && userPager.currentPage == 0) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var overSlop = 0f
+                            val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                                // On the first user status, interactive RIGHT swipe pulls StatusViewer off-screen!
+                                if (over > 0f) { overSlop = over; change.consume() }
+                            }
+                            if (drag != null && overSlop > 0f) {
+                                var accPx = (stSwipeState.floatValue * stWidthPx + overSlop).coerceIn(0f, stWidthPx)
+                                stSwipeState.floatValue = (accPx / stWidthPx).coerceIn(0f, 1f)
+                                val finished = horizontalDrag(drag.id) { change ->
+                                    val amt = change.position.x - change.previousPosition.x
+                                    if (accPx > 0f || amt > 0f) {
+                                        change.consume()
+                                        accPx = (accPx + amt).coerceIn(0f, stWidthPx)
+                                        stSwipeState.floatValue = (accPx / stWidthPx).coerceIn(0f, 1f)
+                                    }
+                                }
+                                val f = stSwipeState.floatValue
+                                if (finished && f >= 0.28f) {
+                                    pagerScope.launch {
+                                        androidx.compose.animation.core.animate(f, 1f, animationSpec = tween(170, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { v, _ ->
+                                            stSwipeState.floatValue = v
+                                        }
+                                        (onSwipeDismiss ?: onClose).invoke()
+                                    }
+                                } else {
+                                    pagerScope.launch {
+                                        androidx.compose.animation.core.animate(f, 0f, animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f)) { v, _ ->
+                                            stSwipeState.floatValue = v
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+        ) {
         HorizontalPager(
             state = userPager,
             beyondViewportPageCount = 1,
@@ -21510,6 +21725,51 @@ private fun StatusViewer(
                     else if (delta > 0) onClose()
                 },
                 onClose = onClose,
+            )
+        }
+
+        // Left-edge swipe-back handle when on user page > 0 (lets middle-screen swipes keep flipping users!)
+        if (!modalOpen && !activePageBlocksSwipe && !held && userPager.currentPage > 0) {
+            Box(
+                Modifier.align(Alignment.CenterStart).width(36.dp).fillMaxHeight()
+                    .pointerInput(userPager.currentPage) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            if (down.position.x <= edgeHandlePx) {
+                                var overSlop = 0f
+                                val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                                    if (over > 0f) { overSlop = over; change.consume() }
+                                }
+                                if (drag != null && overSlop > 0f) {
+                                    var accPx = (stSwipeState.floatValue * stWidthPx + overSlop).coerceIn(0f, stWidthPx)
+                                    stSwipeState.floatValue = (accPx / stWidthPx).coerceIn(0f, 1f)
+                                    val finished = horizontalDrag(drag.id) { change ->
+                                        val amt = change.position.x - change.previousPosition.x
+                                        if (accPx > 0f || amt > 0f) {
+                                            change.consume()
+                                            accPx = (accPx + amt).coerceIn(0f, stWidthPx)
+                                            stSwipeState.floatValue = (accPx / stWidthPx).coerceIn(0f, 1f)
+                                        }
+                                    }
+                                    val f = stSwipeState.floatValue
+                                    if (finished && f >= 0.28f) {
+                                        pagerScope.launch {
+                                            androidx.compose.animation.core.animate(f, 1f, animationSpec = tween(170, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f))) { v, _ ->
+                                                stSwipeState.floatValue = v
+                                            }
+                                            (onSwipeDismiss ?: onClose).invoke()
+                                        }
+                                    } else {
+                                        pagerScope.launch {
+                                            androidx.compose.animation.core.animate(f, 0f, animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f)) { v, _ ->
+                                                stSwipeState.floatValue = v
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
             )
         }
 
@@ -21689,6 +21949,7 @@ private fun StatusViewer(
         viewersIds?.let { ids ->
             StatusViewersSheet(ids, dpCache, onClose = { viewersIds = null })
         }
+        }
     }
 }
 
@@ -21798,13 +22059,9 @@ private fun StatusUserPage(
     DisposableEffect(exoPlayer) {
         val pl = exoPlayer
         onDispose {
-            // Pause & mute synchronously so Back starts immediately; release MediaCodec
-            // after the exit animation completes (eliminates Status video Back lag).
+            // Synchronously detach surface & silence; ExoVideoPlayer handles deferred MediaCodec release.
             if (pl != null) {
-                runCatching { pl.volume = 0f; pl.playWhenReady = false; pl.pause() }
-                android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-                    runCatching { pl.stop(); pl.release() }
-                }, 280L)
+                runCatching { pl.clearVideoSurface(); pl.volume = 0f; pl.playWhenReady = false; pl.pause() }
             }
         }
     }

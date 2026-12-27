@@ -104,6 +104,11 @@ object DeletedMsgs {
         return parsed
     }
 
+    fun isAntiDeleted(ctx: Context, chat: String, id: String?): Boolean {
+        if (id.isNullOrBlank()) return false
+        return getForChat(ctx, chat).any { it.id == id }
+    }
+
     fun clearChat(ctx: Context, chat: String) {
         prefs(ctx).edit().remove(chat).apply()
         memCache.remove(chat)

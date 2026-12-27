@@ -13,7 +13,6 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -108,8 +107,11 @@ fun AyxSettingsCardsGrid(
         Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Row 1: Tall Appearance hero card + General / UI stacked right column
-        CardPairRow(196.dp) {
+        // Row 1: Tall Appearance hero card + General / UI stacked right column (explicit height avoids IntrinsicSize collapsing UI to 0dp!)
+        Row(
+            Modifier.fillMaxWidth().height(228.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             BentoCard(
                 icon = Icons.Filled.Palette,
                 title = "Appearance",
@@ -134,7 +136,7 @@ fun AyxSettingsCardsGrid(
                     tone = 0,
                     spin = spin,
                     reduce = reduce,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 94.dp),
+                    modifier = Modifier.fillMaxWidth().weight(1f),
                     onClick = { onOpen("general") },
                 )
                 BentoCard(
@@ -163,7 +165,7 @@ fun AyxSettingsCardsGrid(
             onClick = { onOpen("ai") },
         )
         // Row 3: Chat | Language
-        CardPairRow(94.dp) {
+        CardPairRow(112.dp) {
             BentoCard(
                 icon = Icons.Filled.Chat,
                 title = "Chat",
@@ -188,7 +190,7 @@ fun AyxSettingsCardsGrid(
             )
         }
         // Row 4: Sync | Updates
-        CardPairRow(94.dp) {
+        CardPairRow(112.dp) {
             BentoCard(
                 icon = Icons.Filled.Sync,
                 title = "Sync",
@@ -213,7 +215,7 @@ fun AyxSettingsCardsGrid(
             )
         }
         // Row 5: Broadcast | About
-        CardPairRow(94.dp) {
+        CardPairRow(112.dp) {
             BentoCard(
                 icon = Icons.Filled.Share,
                 title = "Broadcast",
@@ -268,7 +270,7 @@ fun AyxSettingsCardsGrid(
 @Composable
 private fun CardPairRow(minHeight: Dp, content: @Composable RowScope.() -> Unit) {
     Row(
-        Modifier.fillMaxWidth().height(IntrinsicSize.Max).heightIn(min = minHeight),
+        Modifier.fillMaxWidth().height(minHeight),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         content = content,
     )

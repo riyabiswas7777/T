@@ -75,6 +75,7 @@ object NotificationHelper {
 
     /** AyX Group system channel — dedicated "AyX updates" announcements, NOT a chat. */
     const val CHANNEL_UPDATES = "ayx_updates"
+    const val CHANNEL_EVENTS = "ayx_events"
     const val EXTRA_OPEN_AYX_UPDATES = "open_ayx_updates"
     const val EXTRA_OPEN_AYX_TAB = "open_ayx_tab"
 
@@ -156,6 +157,64 @@ object NotificationHelper {
                 mgr.createNotificationChannel(NotificationChannel(CHANNEL_UPDATES, "AyX updates", NotificationManager.IMPORTANCE_HIGH))
             }
         }
+    }
+
+    fun ensureEventsChannel(ctx: Context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = ctx.getSystemService(NotificationManager::class.java)
+            if (mgr.getNotificationChannel(CHANNEL_EVENTS) == null) {
+                val ch = NotificationChannel(CHANNEL_EVENTS, "Activity toasts", NotificationManager.IMPORTANCE_HIGH)
+                ch.setSound(null, null)
+                ch.enableVibration(false)
+                ch.setShowBadge(false)
+                mgr.createNotificationChannel(ch)
+            }
+        }
+    }
+
+    /**
+     * Event toast (typing / online / status upload / deleted message):
+     * Shows the crisp white iOS-style floating pill outside the app when
+     * Display over other apps is granted; falls back to a silent heads-up
+     * banner notification otherwise so background events are never missed.
+     */
+    fun notifyToastEvent(
+        ctx: Context,
+        title: String,
+        body: String,
+        dp: Bitmap? = null,
+        openChatJid: String? = null,
+        accountId: String = "1",
+        durationMs: Long = 3000L,
+    ) {
+        if (AyxOverlayToast.isEnabled(ctx) && AyxOverlayToast.hasPermission(ctx)) {
+            AyxOverlayToast.show(ctx, title, body, dp = dp, openChatJid = openChatJid, accountId = accountId, durationMs = durationMs)
+            return
+        }
+        ensureEventsChannel(ctx)
+        val id = ("ayx_ev_" + (openChatJid ?: title)).hashCode()
+        val openIntent = Intent(ctx, MainActivity::class.java).apply {
+            if (openChatJid != null) {
+                putExtra("openChat", openChatJid)
+                putExtra(EXTRA_OPEN_ACCOUNT, accountId)
+            }
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+        val openPending = PendingIntent.getActivity(ctx, id, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val avatar = dp ?: if (openChatJid != null) initialAvatarBitmap(title) else null
+        val n = NotificationCompat.Builder(ctx, CHANNEL_EVENTS)
+            .setSmallIcon(notifIcon(ctx))
+            .setContentTitle(title.ifBlank { "WhatsAyX" })
+            .setContentText(body)
+            .setColor(NOTIF_COLOR)
+            .setAutoCancel(true)
+            .setSilent(true)
+            .setTimeoutAfter(4500L)
+            .setContentIntent(openPending)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .apply { avatar?.let { setLargeIcon(it) } }
+            .build()
+        try { NotificationManagerCompat.from(ctx).notify(id, n) } catch (_: SecurityException) {}
     }
 
     /**
