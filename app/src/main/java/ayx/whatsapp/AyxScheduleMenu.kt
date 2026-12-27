@@ -371,7 +371,7 @@ fun AiEditorDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        XgramLoadingIndicatorView(size = 24.dp, color = Color.White)
+                        AyxLoadingIndicator(size = 24.dp, color = Color.White)
                         Text(Lang.t("Rewriting…"), color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp)
                     }
                 }

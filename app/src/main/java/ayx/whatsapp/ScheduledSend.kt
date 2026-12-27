@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.util.Log
+import androidx.work.BackoffPolicy
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -230,11 +231,12 @@ object ScheduledSend {
         val delayMs = (item.at - System.currentTimeMillis()).coerceAtLeast(0L)
         val req = OneTimeWorkRequestBuilder<ScheduledSendWorker>()
             .setInitialDelay(delayMs, TimeUnit.MILLISECONDS)
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
             .setInputData(workDataOf("itemId" to item.id))
             .addTag("scheduled-send")
             .build()
         WorkManager.getInstance(ctx).enqueueUniqueWork(
-            workName(item.id), ExistingWorkPolicy.KEEP, req,
+            workName(item.id), ExistingWorkPolicy.REPLACE, req,
         )
         val am = ctx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
         val pi = alarmPendingIntent(ctx, item.id)
@@ -258,6 +260,7 @@ object ScheduledSend {
 
     fun enqueueFireNow(ctx: Context, id: String) {
         val req = OneTimeWorkRequestBuilder<ScheduledSendWorker>()
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30L, TimeUnit.SECONDS)
             .setInputData(workDataOf("itemId" to id))
             .addTag("scheduled-send")
             .build()
@@ -266,6 +269,17 @@ object ScheduledSend {
         WorkManager.getInstance(ctx).enqueueUniqueWork(
             workName(id), ExistingWorkPolicy.REPLACE, req,
         )
+    }
+
+    private fun isTransientError(err: String): Boolean {
+        val e = err.lowercase(Locale.US)
+        return e.isBlank() ||
+            e.contains("connect") || e.contains("reconnect") ||
+            e.contains("timeout") || e.contains("timed out") ||
+            e.contains("socket") || e.contains("closed") ||
+            e.contains("offline") || e.contains("network") ||
+            e.contains("busy") || e.contains("econn") ||
+            e.contains("409") || e.contains("503")
     }
 
     // ---------------------------------------------------------- fire worker
@@ -277,24 +291,50 @@ object ScheduledSend {
             GatewayAuth.init(ctx)
             val item = get(ctx, id) ?: return Result.success()
             if (item.state != State.PENDING) return Result.success()
-            // Fired early (alarm/clock skew): wait for the real time via
-            // a fresh delay instead of sending early.
+            // Fired early (alarm/clock skew): re-arm for exact target time instead of sending early.
             val waitMs = item.at - System.currentTimeMillis()
-            if (waitMs > 90_000L) {
+            if (waitMs > 15_000L) {
                 arm(ctx, item)
                 return Result.success()
             }
             if (!atomicClaim(ctx, id)) return Result.success()
-            // Gateway may be cold after reboot/kill: start it and give it
-            // a bounded window to come up before sending.
+
+            // Wake NodeService in background and WAIT until the WhatsApp socket is truly "open"
+            // (never send prematurely while only registered=true or connection=close!).
             runCatching { NodeService.start(ctx) }
-            var gatewayUp = false
-            repeat(20) {
-                if (gatewayUp) return@repeat
-                gatewayUp = runCatching { GatewayClient.status().registered }.getOrDefault(false) ||
-                    runCatching { GatewayClient.getSettings(); true }.getOrDefault(false)
-                if (!gatewayUp) delay(3000L)
+            var socketOpen = false
+            var needRelogin = false
+            repeat(24) {
+                val st = runCatching { GatewayClient.status() }.getOrNull()
+                if (st != null && st.needRelogin) {
+                    needRelogin = true
+                    return@repeat
+                }
+                if (st != null && st.registered && st.connection == "open") {
+                    socketOpen = true
+                    return@repeat
+                }
+                delay(2500L)
             }
+            if (needRelogin) {
+                update(ctx, id) { it.copy(state = State.FAILED, error = "Session expired — scan QR again, then reschedule.") }
+                Reschedule.notifySimple(
+                    ctx,
+                    if (item.kind == Kind.MESSAGE) "Scheduled message failed" else "Scheduled status failed",
+                    "Session expired — scan QR again, then reschedule.",
+                    tag = "scheduled_$id",
+                )
+                return Result.failure()
+            }
+            if (!socketOpen) {
+                // Keep queued cleanly offline and retry automatically via WorkManager backoff (no false failure!).
+                releaseClaim(ctx, id)
+                return if (runAttemptCount < 12) Result.retry() else {
+                    arm(ctx, item.copy(at = System.currentTimeMillis() + 5 * 60_000L))
+                    Result.success()
+                }
+            }
+
             val ok: Boolean
             val error: String
             when (item.kind) {
@@ -309,8 +349,7 @@ object ScheduledSend {
                     when (outcome) {
                         is GatewayClient.SendOutcome.Sent -> { ok = true; error = "" }
                         is GatewayClient.SendOutcome.Queued -> {
-                            // Connection down: hand to the normal outbox so
-                            // it goes out when reconnected, never lost.
+                            // Keep offline inside SendQueue so it delivers seamlessly on reconnect.
                             SendQueue.enqueue(ctx, item.jid, item.text,
                                 item.quotedId.ifBlank { null }, "sched-${item.id}")
                             ok = true; error = ""
@@ -318,7 +357,7 @@ object ScheduledSend {
                         is GatewayClient.SendOutcome.NeedRelogin -> {
                             ok = false; error = "Session expired — scan QR again, then reschedule."
                         }
-                        null -> { ok = false; error = "Send failed" }
+                        null -> { ok = false; error = "connection error" }
                     }
                 }
                 Kind.STATUS -> {
@@ -326,14 +365,16 @@ object ScheduledSend {
                     if (!file.exists() || file.length() == 0L) {
                         ok = false; error = "Scheduled status file is missing."
                     } else {
+                        // cleanupFile=false so a transient failure NEVER deletes the scheduled file before retry!
                         val res = runCatching {
                             GatewayClient.postStatusFile(
                                 item.mediaType, file, item.caption, item.audience,
                                 item.jids, item.songTitle, item.songArtist,
+                                cleanupFile = false,
                             )
                         }.getOrNull()
                         ok = res?.first == true
-                        error = if (ok) "" else (res?.second ?: "Status upload failed")
+                        error = if (ok) "" else (res?.second ?: "Status upload connection error")
                         if (ok) runCatching { file.delete() }
                     }
                 }
@@ -347,7 +388,10 @@ object ScheduledSend {
                     tag = "scheduled_$id",
                 )
                 Result.success()
-            } else if (runAttemptCount < 3) {
+            } else if (isTransientError(error) && runAttemptCount < 10) {
+                releaseClaim(ctx, id)
+                Result.retry()
+            } else if (!isTransientError(error) && runAttemptCount < 3) {
                 releaseClaim(ctx, id)
                 Result.retry()
             } else {
@@ -368,8 +412,12 @@ class ScheduledSendReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         val ctx = context.applicationContext
         when (intent?.action) {
-            ACTION_FIRE -> intent.getStringExtra("itemId")?.let {
-                ScheduledSend.enqueueFireNow(ctx, it)
+            ACTION_FIRE -> {
+                // Immediately wake NodeService so the WhatsApp socket connects in parallel with WorkManager.
+                runCatching { NodeService.start(ctx) }
+                intent.getStringExtra("itemId")?.let {
+                    ScheduledSend.enqueueFireNow(ctx, it)
+                }
             }
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED,
             "android.intent.action.QUICKBOOT_POWERON" -> ScheduledSend.rearmAll(ctx)

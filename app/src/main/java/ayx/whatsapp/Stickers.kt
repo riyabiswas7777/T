@@ -940,7 +940,7 @@ fun StickerPickerDrawer(
                         ) {
                             AnimatedStickerImage(file = f, modifier = Modifier.fillMaxSize().padding(4.dp))
                             if (busyKey == cs.filePath) {
-                                XgramLoadingIndicatorView(size = 22.dp)
+                                AyxLoadingIndicator(size = 22.dp)
                             }
                             Box(
                                 Modifier
@@ -1094,7 +1094,7 @@ private fun FileStickerCell(
                 Text(Lang.t("Retry"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f))
             }
         } else {
-            XgramLoadingIndicatorView(size = 20.dp)
+            AyxLoadingIndicator(size = 20.dp)
         }
         if (isFav) {
             Box(
@@ -1110,7 +1110,7 @@ private fun FileStickerCell(
             }
         }
         if (sending) {
-            XgramLoadingIndicatorView(size = 24.dp)
+            AyxLoadingIndicator(size = 24.dp)
         }
     }
 }
@@ -1145,10 +1145,10 @@ private fun BundledStickerCell(
         if (f != null && f.isFile && f.length() > 64L) {
             AnimatedStickerImage(file = f, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)).padding(2.dp))
         } else {
-            XgramLoadingIndicatorView(size = 20.dp)
+            AyxLoadingIndicator(size = 20.dp)
         }
         if (sending) {
-            XgramLoadingIndicatorView(size = 24.dp)
+            AyxLoadingIndicator(size = 24.dp)
         }
     }
 }

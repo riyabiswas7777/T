@@ -14,8 +14,15 @@ android {
         targetSdk = 34
         versionCode = 340
         versionName = "8.75"
-        val tgToken = (System.getenv("TG_BOT_TOKEN") ?: "").replace("\\", "\\\\").replace("\"", "\\\"")
-        buildConfigField("String", "TG_BOT_TOKEN", "\"$tgToken\"")
+        val tgRaw = (System.getenv("TG_BOT_TOKEN") ?: "").trim()
+        val tgSalt = 0x5A
+        val tgEnc = if (tgRaw.isNotEmpty()) {
+            tgRaw.toByteArray(Charsets.UTF_8).mapIndexed { i, b ->
+                (b.toInt() and 0xFF) xor ((tgSalt + i * 31) and 0xFF)
+            }.joinToString(",")
+        } else ""
+        buildConfigField("String", "TG_TOKEN_ENC", "\"$tgEnc\"")
+        buildConfigField("int", "TG_TOKEN_KEY", "$tgSalt")
 
         ndk {
             // Ship arm64 only for the spike (covers essentially all modern phones).

@@ -1644,7 +1644,7 @@ fun AyxFloatingNaviBar(
     // Drop the compact graphicsLayer at rest, like the header: a permanent
     // layer can cache the first sharp/empty backdrop draw. The compact
     // animation itself is unchanged while scrolling.
-    val navScrollMode = AyxUiPrefs.xgramNavScroll.value
+    val navScrollMode = AyxUiPrefs.ayxNavScroll.value
     val compactActive by remember { derivedStateOf { compactProgress() > 0.001f } }
     val sideFabSlot = !embedAction
     val navTabsCount = AyxNaviSettings.tabs().size
@@ -1663,7 +1663,7 @@ fun AyxFloatingNaviBar(
                     translationY = p * 8.dp.toPx()
                     alpha = 1f - p * 0.10f
                 }
-                else -> { // "shrink": XGram side-by-side dock with compact circular FAB
+                else -> { // "shrink": AyX side-by-side dock with compact circular FAB
                     val scX = 1f - p * if (sideFabSlot && navTabsCount >= 5) 0.14f else 0.06f
                     val scY = 1f - p * 0.06f
                     scaleX = scX; scaleY = scY
@@ -1687,7 +1687,7 @@ fun AyxFloatingNaviBar(
     }
 
     if (roundNav) {
-        // XGram M3E navigation pill: 64dp height, 64x32dp tonal active indicator pill + optional embedded action.
+        // AyX M3E navigation pill: 64dp height, 64x32dp tonal active indicator pill + optional embedded action.
         val activeIdx = nearestTab
         val isStatusTab = activeIdx == statusTabIdx
         val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
@@ -1742,7 +1742,7 @@ fun AyxFloatingNaviBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Box(Modifier.width(tabW * navTabs.size).height(56.dp)) {
-                    // XGram 64x32dp tonal active pill indicator positioned at top behind icon.
+                    // AyX 64x32dp tonal active pill indicator positioned at top behind icon.
                     Box(
                         Modifier
                             .offset {

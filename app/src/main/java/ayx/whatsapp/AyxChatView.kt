@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -89,6 +90,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.ImageBitmap
@@ -963,7 +965,8 @@ private fun AyxChatBubbleItem(
 }
 
 /**
- * Polished Settings -> Feedback ticket submission screen: upload screenshot + type issue -> Create ticket -> opens AyX chat.
+ * Redesigned Settings -> Feedback ticket submission screen: category tag chips,
+ * framed issue editor, crisp screenshot/video preview, and direct AyX support chat handoff.
  */
 @Composable
 fun FeedbackTicketScreen(
@@ -974,6 +977,8 @@ fun FeedbackTicketScreen(
     val scope = rememberCoroutineScope()
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { AyxSync.refreshConfigNow(ctx) } }
 
+    val categories = remember { listOf("Bug", "UI / Design", "Crash", "Feature", "Other") }
+    var selectedCategory by remember { mutableStateOf("Bug") }
     var issue by remember { mutableStateOf("") }
     var mediaUri by remember { mutableStateOf<Uri?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -995,59 +1000,109 @@ fun FeedbackTicketScreen(
         return
     }
 
+    // Modern Hero Banner
     StyledSurface(
-        shape = uiShapeFor(26),
+        shape = uiShapeFor(28),
         color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
-            Modifier.padding(18.dp),
+            Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            ayxGreen.copy(alpha = 0.16f),
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.08f),
+                            Color.Transparent,
+                        ),
+                    ),
+                )
+                .padding(18.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Surface(
-                modifier = Modifier.size(48.dp),
-                shape = CircleShape,
-                color = ayxGreen.copy(alpha = 0.16f),
+            Box(
+                Modifier
+                    .size(54.dp)
+                    .clip(ayxBadgeShape(AyxBadgeShape.FLOWER))
+                    .background(ayxGreen.copy(alpha = 0.20f)),
+                contentAlignment = Alignment.Center,
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    AyxIcon(Icons.Filled.BugReport, null, tint = ayxGreen, modifier = Modifier.size(24.dp))
-                }
+                AyxIcon(Icons.Filled.SupportAgent, null, tint = ayxGreen, modifier = Modifier.size(28.dp))
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(Lang.t("Report an issue"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(Lang.t("AyX Help & Feedback"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(
-                    Lang.t("Describe your problem with an optional screenshot. Your AyX support chat opens right after."),
+                    Lang.t("Share a bug, glitch, or idea. Your ticket opens directly in AyX support chat."),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Row(
+                    Modifier.padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(ayxGreen))
+                    Text(
+                        Lang.f("WhatsAyX v%s · Direct support", BuildConfig.VERSION_NAME),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ayxGreen,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
     }
 
+    // Topic chips
     StyledSurface(
         shape = uiShapeFor(26),
         color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                Lang.t("TOPIC"),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
+            )
+            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                itemsIndexed(categories) { _, cat ->
+                    val sel = selectedCategory == cat
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (sel) ayxGreen else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, if (sel) ayxGreen else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+                        modifier = Modifier.clickable(enabled = !busy) { selectedCategory = cat },
+                    ) {
+                        Text(
+                            Lang.t(cat),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                            color = if (sel) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(2.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    Lang.t("DESCRIBE YOUR ISSUE"),
+                    Lang.t("DETAILS"),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                ) {
+                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                     Text(
                         Lang.f("%s/2000", issue.length),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
                     )
                 }
             }
@@ -1055,12 +1110,12 @@ fun FeedbackTicketScreen(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .clip(uiShapeFor(16))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f))
+                    .clip(uiShapeFor(18))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f))
                     .border(
-                        1.dp,
-                        if (issue.isNotBlank()) ayxGreen.copy(alpha = 0.45f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-                        uiShapeFor(16),
+                        1.2.dp,
+                        if (issue.isNotBlank()) ayxGreen.copy(alpha = 0.5f) else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                        uiShapeFor(18),
                     )
                     .padding(horizontal = 14.dp, vertical = 14.dp),
             ) {
@@ -1081,7 +1136,7 @@ fun FeedbackTicketScreen(
                         Box {
                             if (issue.isEmpty()) {
                                 Text(
-                                    Lang.t("What happened? Include steps or details…"),
+                                    Lang.t("What happened? Include steps or what you expected…"),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -1091,9 +1146,18 @@ fun FeedbackTicketScreen(
                     },
                 )
             }
+        }
+    }
 
+    // Attachment card
+    StyledSurface(
+        shape = uiShapeFor(26),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
-                Lang.t("ATTACHMENT (OPTIONAL)"),
+                Lang.t("SCREENSHOT OR VIDEO (OPTIONAL)"),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.SemiBold,
@@ -1104,24 +1168,28 @@ fun FeedbackTicketScreen(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clip(uiShapeFor(16))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.6f))
-                        .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), uiShapeFor(16))
+                        .clip(uiShapeFor(18))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f))
+                        .border(1.dp, ayxGreen.copy(alpha = 0.25f), uiShapeFor(18))
                         .clickable(enabled = !busy) {
                             picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
                         }
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                        .padding(horizontal = 14.dp, vertical = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Surface(Modifier.size(40.dp), shape = CircleShape, color = ayxGreen.copy(alpha = 0.14f)) {
-                        Box(contentAlignment = Alignment.Center) {
-                            AyxIcon(Icons.Filled.Image, null, tint = ayxGreen, modifier = Modifier.size(20.dp))
-                        }
+                    Box(
+                        Modifier
+                            .size(44.dp)
+                            .clip(ayxBadgeShape(AyxBadgeShape.COOKIE_6))
+                            .background(ayxGreen.copy(alpha = 0.16f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        AyxIcon(Icons.Filled.Image, null, tint = ayxGreen, modifier = Modifier.size(22.dp))
                     }
-                    Column(Modifier.weight(1f)) {
-                        Text(Lang.t("Upload screenshot or video"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                        Text(Lang.t("PNG, JPG, WebP or MP4 · max 25 MB"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(Lang.t("Add screenshot or screen recording"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text(Lang.t("PNG, JPG, WebP or MP4 · up to 25 MB"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             } else {
@@ -1136,8 +1204,8 @@ fun FeedbackTicketScreen(
                     Box(
                         Modifier
                             .fillMaxWidth()
-                            .height(176.dp)
-                            .clip(uiShapeFor(16))
+                            .height(180.dp)
+                            .clip(uiShapeFor(18))
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -1145,17 +1213,17 @@ fun FeedbackTicketScreen(
                         else AyxIcon(Icons.Filled.Image, null, tint = ayxGreen, modifier = Modifier.size(34.dp))
                         if (isVid) {
                             Box(
-                                Modifier.size(44.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)),
+                                Modifier.size(46.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.58f)),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                AyxIcon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(26.dp))
+                                AyxIcon(Icons.Filled.PlayArrow, null, tint = Color.White, modifier = Modifier.size(28.dp))
                             }
                         }
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(fileName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                         OutlinedButton(onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }, enabled = !busy, shape = uiShapeFor(18)) {
-                            Text(Lang.t("Change"))
+                            Text(Lang.t("Replace"))
                         }
                         OutlinedButton(onClick = { mediaUri = null }, enabled = !busy, shape = uiShapeFor(18)) {
                             Text(Lang.t("Remove"))
@@ -1186,17 +1254,18 @@ fun FeedbackTicketScreen(
         onClick = {
             busy = true
             errorMsg = ""
-            val txt = issue.trim()
+            val bodyRaw = issue.trim()
+            val txt = if (bodyRaw.isNotBlank()) "[$selectedCategory] $bodyRaw" else "[$selectedCategory] Attached screenshot/video"
             val uri = mediaUri
             scope.launch {
                 val res = withContext(Dispatchers.IO) {
-                    AyxSync.sendUserMessage(ctx, body = txt, kind = "bug", mediaUri = uri)
+                    AyxSync.sendUserMessage(ctx, body = txt, kind = if (selectedCategory == "Feature") "feature" else "bug", mediaUri = uri)
                 }
                 busy = false
                 if (res.first) {
                     issue = ""
                     mediaUri = null
-                    AyxToast.show(ctx, Lang.t(Lang.t("Ticket created")), Toast.LENGTH_SHORT)
+                    AyxToast.show(ctx, Lang.t("Ticket created"), Toast.LENGTH_SHORT)
                     onTicketCreated()
                 } else if (res.second == "feedback_unavailable") {
                     errorMsg = Lang.t("Currently unavailable")
@@ -1207,21 +1276,21 @@ fun FeedbackTicketScreen(
             }
         },
         enabled = canSubmit,
-        shape = uiShapeFor(26),
+        shape = uiShapeFor(28),
         colors = ButtonDefaults.buttonColors(
             containerColor = ayxGreen,
             contentColor = Color.White,
             disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             disabledContentColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.42f),
         ),
-        modifier = Modifier.fillMaxWidth().height(52.dp),
+        modifier = Modifier.fillMaxWidth().height(54.dp),
     ) {
         if (busy) {
-            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+            AyxLoadingIndicator(size = 20.dp, color = Color.White)
             Spacer(Modifier.width(10.dp))
-            Text(Lang.t("Creating ticket…"), fontWeight = FontWeight.Bold)
+            Text(Lang.t("Submitting ticket…"), fontWeight = FontWeight.Bold)
         } else {
-            Text(Lang.t("Create ticket"), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text(Lang.t("Submit ticket"), fontWeight = FontWeight.Bold, fontSize = 15.sp)
         }
     }
 }

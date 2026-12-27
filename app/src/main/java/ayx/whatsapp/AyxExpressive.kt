@@ -70,10 +70,10 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Pure-Compose port of XGram's Material 3 Expressive visual primitives
- * (XgramShapes, XgramSettingsHomeIcons, XgramWavyProgress) — zero extra AAR bloat.
+ * Pure-Compose port of AyX's Material 3 Expressive visual primitives
+ * Pure-Compose Material 3 Expressive visual primitives (zero extra AAR bloat).
  */
-enum class XgramBadgeShape {
+enum class AyxBadgeShape {
     CLOVER_4, COOKIE_6, COOKIE_12, FLOWER, PENTAGON, COOKIE_9, SUNNY, COOKIE_4, SOFT_BURST
 }
 
@@ -125,47 +125,47 @@ private fun roundedPentagonShape(): Shape = GenericShape { size, _ ->
     close()
 }
 
-fun xgramBadgeShape(kind: XgramBadgeShape): Shape = when (kind) {
-    XgramBadgeShape.CLOVER_4 -> polarShape(lobes = 4, amp = 0.14f, rotationDeg = -45f, power = 0.85f)
-    XgramBadgeShape.COOKIE_6 -> polarShape(lobes = 6, amp = 0.09f, rotationDeg = -90f, power = 0.9f)
-    XgramBadgeShape.COOKIE_12 -> polarShape(lobes = 12, amp = 0.075f, rotationDeg = -90f, power = 1.0f)
-    XgramBadgeShape.FLOWER -> polarShape(lobes = 8, amp = 0.15f, rotationDeg = -90f, power = 0.72f)
-    XgramBadgeShape.PENTAGON -> roundedPentagonShape()
-    XgramBadgeShape.COOKIE_9 -> polarShape(lobes = 9, amp = 0.095f, rotationDeg = -90f, power = 0.95f)
-    XgramBadgeShape.SUNNY -> polarShape(lobes = 8, amp = 0.10f, rotationDeg = -90f, power = 1.2f)
-    XgramBadgeShape.COOKIE_4 -> polarShape(lobes = 4, amp = 0.11f, rotationDeg = -45f, power = 0.75f)
-    XgramBadgeShape.SOFT_BURST -> polarShape(lobes = 10, amp = 0.115f, rotationDeg = -90f, power = 1.35f)
+fun ayxBadgeShape(kind: AyxBadgeShape): Shape = when (kind) {
+    AyxBadgeShape.CLOVER_4 -> polarShape(lobes = 4, amp = 0.14f, rotationDeg = -45f, power = 0.85f)
+    AyxBadgeShape.COOKIE_6 -> polarShape(lobes = 6, amp = 0.09f, rotationDeg = -90f, power = 0.9f)
+    AyxBadgeShape.COOKIE_12 -> polarShape(lobes = 12, amp = 0.075f, rotationDeg = -90f, power = 1.0f)
+    AyxBadgeShape.FLOWER -> polarShape(lobes = 8, amp = 0.15f, rotationDeg = -90f, power = 0.72f)
+    AyxBadgeShape.PENTAGON -> roundedPentagonShape()
+    AyxBadgeShape.COOKIE_9 -> polarShape(lobes = 9, amp = 0.095f, rotationDeg = -90f, power = 0.95f)
+    AyxBadgeShape.SUNNY -> polarShape(lobes = 8, amp = 0.10f, rotationDeg = -90f, power = 1.2f)
+    AyxBadgeShape.COOKIE_4 -> polarShape(lobes = 4, amp = 0.11f, rotationDeg = -45f, power = 0.75f)
+    AyxBadgeShape.SOFT_BURST -> polarShape(lobes = 10, amp = 0.115f, rotationDeg = -90f, power = 1.35f)
 }
 
-/** Expressive segmented row shape inside XGram Settings card stacks (2dp gap, 24dp outer corners). */
-fun xgramSegmentedRowShape(index: Int, count: Int): Shape = when {
+/** Expressive segmented row shape inside AyX Settings card stacks (2dp gap, 24dp outer corners). */
+fun ayxSegmentedRowShape(index: Int, count: Int): Shape = when {
     count <= 1 -> RoundedCornerShape(24.dp)
     index == 0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
     index == count - 1 -> RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
     else -> RoundedCornerShape(6.dp)
 }
 
-/** Deterministic XGram M3E badge shape across all Settings sub-pages (Image 4 style). */
-fun xgramShapeForKey(key: String): XgramBadgeShape {
-    val all = XgramBadgeShape.values()
+/** Deterministic AyX M3E badge shape across all Settings sub-pages (Image 4 style). */
+fun ayxShapeForKey(key: String): AyxBadgeShape {
+    val all = AyxBadgeShape.values()
     val h = (key.hashCode() and 0x7FFFFFFF)
     return all[h % all.size]
 }
 
-/** Deterministic XGram M3E monochrome container tone (0=dark charcoal, 1=white, 2=slate). */
-fun xgramToneForKey(key: String): Int {
+/** Deterministic AyX M3E monochrome container tone (0=dark charcoal, 1=white, 2=slate). */
+fun ayxToneForKey(key: String): Int {
     val h = (key.hashCode() and 0x7FFFFFFF)
     return (h / 7) % 3
 }
 
 /**
- * XGram Settings row icon badge matching the monochrome Expressive container alternation
+ * AyX Settings row icon badge matching the monochrome Expressive container alternation
  * (0 = dark charcoal / primary off, 1 = crisp white / high contrast, 2 = soft slate).
  */
 @Composable
-fun XgramSettingsIconBadge(
+fun AyxSettingsIconBadge(
     icon: ImageVector,
-    badgeShape: XgramBadgeShape,
+    badgeShape: AyxBadgeShape,
     tone: Int,
     size: Dp = 44.dp,
 ) {
@@ -183,7 +183,7 @@ fun XgramSettingsIconBadge(
             else -> Color(0xFFE9EDF2) to Color(0xFF1A1C1E)
         }
     }
-    val shape = remember(badgeShape) { xgramBadgeShape(badgeShape) }
+    val shape = remember(badgeShape) { ayxBadgeShape(badgeShape) }
     Box(
         modifier = Modifier
             .size(size)
@@ -196,19 +196,19 @@ fun XgramSettingsIconBadge(
 }
 
 /**
- * Direct Compose port of XGram's Material 3 Expressive circular wavy progress ring
- * (XgramWavyProgress.java): traveling sine wave (15dp wavelength, 4dp end gaps,
- * 1000ms wave period, 1500ms turn, 3000ms sweep breath).
+ * Direct Compose port of AyX's Material 3 Expressive circular wavy progress ring
+ * Direct Compose port of Material 3 Expressive circular wavy progress ring:
+ * traveling sine wave (15dp wavelength, 4dp end gaps, 1000ms wave period).
  */
 @Composable
-fun XgramWavyProgressRing(
+fun AyxWavyProgressRing(
     modifier: Modifier = Modifier,
     progress: Float? = null,
     indicatorColor: Color = Color.White,
     trackColor: Color = Color.White.copy(alpha = 0.28f),
     strokeWidth: Dp = 3.dp,
 ) {
-    val inf = rememberInfiniteTransition(label = "xgramWavy")
+    val inf = rememberInfiniteTransition(label = "ayxWavy")
     val wavePhase by inf.animateFloat(
         initialValue = 0f,
         targetValue = (2.0 * PI).toFloat(),
@@ -290,11 +290,11 @@ fun XgramWavyProgressRing(
 }
 
 /**
- * XGram-style chat upload bubble: shows actual local image/video thumbnail preview
+ * AyX-style chat upload bubble: shows actual local image/video thumbnail preview
  * behind a dark frosted scrim with the traveling wavy circular progress ring.
  */
 @Composable
-fun XgramMediaUploadBubble(
+fun AyxMediaUploadBubble(
     uri: Uri,
     mediaType: String,
 ) {
@@ -308,7 +308,7 @@ fun XgramMediaUploadBubble(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            XgramWavyProgressRing(
+            AyxWavyProgressRing(
                 modifier = Modifier.size(22.dp),
                 indicatorColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 trackColor = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.25f),
@@ -376,7 +376,7 @@ fun XgramMediaUploadBubble(
                 modifier = Modifier.size(44.dp),
             )
         }
-        // Centered XGram Expressive circular wavy loader disc
+        // Centered AyX Expressive circular wavy loader disc
         Box(
             Modifier
                 .size(58.dp)
@@ -384,14 +384,14 @@ fun XgramMediaUploadBubble(
                 .background(Color.Black.copy(alpha = 0.56f)),
             contentAlignment = Alignment.Center,
         ) {
-            XgramWavyProgressRing(
+            AyxWavyProgressRing(
                 modifier = Modifier.size(42.dp),
                 indicatorColor = Color.White,
                 trackColor = Color.White.copy(alpha = 0.28f),
                 strokeWidth = 3.2.dp,
             )
         }
-        // Compact bottom-right XGram upload status pill
+        // Compact bottom-right AyX upload status pill
         Box(
             Modifier
                 .align(Alignment.BottomEnd)

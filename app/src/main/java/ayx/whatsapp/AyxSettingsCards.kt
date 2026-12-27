@@ -35,7 +35,9 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.RoundedCorner
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -67,12 +69,12 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.collectLatest
 
-// Exact scroll & spring constants from XGram's XgramSettingsHome.kt (Image 6).
+// Scroll & spring constants for the Settings Cards bento grid.
 private const val TURN_PER_DP = 0.16f
 private const val SPIN_OUT_STIFFNESS = 26f
 
 /**
- * Pure-Compose port of XGram's Settings Cards bento grid (Image 6):
+ * Pure-Compose port of AyX's Settings Cards bento grid (Image 6):
  *  - Alternating tonal monochrome cards (dark charcoal, slate, crisp stone)
  *  - Giant cropped M3E watermark shape in upper-right corner turning with page scroll
  *  - Tactile press spring (scale 0.95f, corner 28dp -> 18dp, watermark turn +24°)
@@ -80,7 +82,7 @@ private const val SPIN_OUT_STIFFNESS = 26f
  *  - Original WhatsAyX section names, no profile photo in header
  */
 @Composable
-fun XgramSettingsCardsGrid(
+fun AyxSettingsCardsGrid(
     listState: LazyListState,
     showFeedback: Boolean,
     langName: String,
@@ -112,7 +114,7 @@ fun XgramSettingsCardsGrid(
                 icon = Icons.Filled.Palette,
                 title = "Appearance",
                 sub = "Theme, font, motion",
-                badgeShape = XgramBadgeShape.COOKIE_9,
+                badgeShape = AyxBadgeShape.COOKIE_9,
                 tone = 1,
                 spin = spin,
                 reduce = reduce,
@@ -128,7 +130,7 @@ fun XgramSettingsCardsGrid(
                     icon = Icons.Filled.Tune,
                     title = "General",
                     sub = null,
-                    badgeShape = XgramBadgeShape.CLOVER_4,
+                    badgeShape = AyxBadgeShape.CLOVER_4,
                     tone = 0,
                     spin = spin,
                     reduce = reduce,
@@ -139,7 +141,7 @@ fun XgramSettingsCardsGrid(
                     icon = Icons.Filled.RoundedCorner,
                     title = "UI",
                     sub = null,
-                    badgeShape = XgramBadgeShape.COOKIE_6,
+                    badgeShape = AyxBadgeShape.COOKIE_6,
                     tone = 2,
                     spin = spin,
                     reduce = reduce,
@@ -153,7 +155,7 @@ fun XgramSettingsCardsGrid(
             icon = Icons.Filled.AutoAwesome,
             title = "AI Assistant",
             sub = "AI replies, groups and language",
-            badgeShape = XgramBadgeShape.COOKIE_12,
+            badgeShape = AyxBadgeShape.COOKIE_12,
             tone = 0,
             spin = spin,
             reduce = reduce,
@@ -166,7 +168,7 @@ fun XgramSettingsCardsGrid(
                 icon = Icons.Filled.Chat,
                 title = "Chat",
                 sub = null,
-                badgeShape = XgramBadgeShape.PENTAGON,
+                badgeShape = AyxBadgeShape.PENTAGON,
                 tone = 2,
                 spin = spin,
                 reduce = reduce,
@@ -177,7 +179,7 @@ fun XgramSettingsCardsGrid(
                 icon = Icons.Filled.Language,
                 title = "Language",
                 sub = langName,
-                badgeShape = XgramBadgeShape.SUNNY,
+                badgeShape = AyxBadgeShape.SUNNY,
                 tone = 1,
                 spin = spin,
                 reduce = reduce,
@@ -185,13 +187,13 @@ fun XgramSettingsCardsGrid(
                 onClick = { onOpen("language") },
             )
         }
-        // Row 4: Sync | Broadcast
+        // Row 4: Sync | Updates
         CardPairRow(94.dp) {
             BentoCard(
                 icon = Icons.Filled.Sync,
                 title = "Sync",
                 sub = null,
-                badgeShape = XgramBadgeShape.COOKIE_4,
+                badgeShape = AyxBadgeShape.COOKIE_4,
                 tone = 1,
                 spin = spin,
                 reduce = reduce,
@@ -199,48 +201,60 @@ fun XgramSettingsCardsGrid(
                 onClick = { onOpen("sync") },
             )
             BentoCard(
+                icon = Icons.Filled.SystemUpdate,
+                title = "Updates",
+                sub = "v${BuildConfig.VERSION_NAME}",
+                badgeShape = AyxBadgeShape.COOKIE_9,
+                tone = 2,
+                spin = spin,
+                reduce = reduce,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                onClick = { onOpen("updates") },
+            )
+        }
+        // Row 5: Broadcast | About
+        CardPairRow(94.dp) {
+            BentoCard(
                 icon = Icons.Filled.Share,
                 title = "Broadcast",
                 sub = null,
-                badgeShape = XgramBadgeShape.SOFT_BURST,
+                badgeShape = AyxBadgeShape.SOFT_BURST,
                 tone = 2,
                 spin = spin,
                 reduce = reduce,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 onClick = { onOpen("broadcast") },
             )
-        }
-        // Row 5: About | Support Development
-        CardPairRow(94.dp) {
             BentoCard(
                 icon = Icons.Filled.Info,
                 title = "About",
                 sub = null,
-                badgeShape = XgramBadgeShape.COOKIE_6,
+                badgeShape = AyxBadgeShape.COOKIE_6,
                 tone = 0,
                 spin = spin,
                 reduce = reduce,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 onClick = { onOpen("about") },
             )
-            BentoCard(
-                icon = Icons.Filled.Favorite,
-                title = "Support Development",
-                sub = null,
-                badgeShape = XgramBadgeShape.COOKIE_12,
-                tone = 2,
-                spin = spin,
-                reduce = reduce,
-                modifier = Modifier.weight(1f).fillMaxHeight(),
-                onClick = { onOpen("support") },
-            )
         }
+        // Row 6: Support Development
+        BentoCard(
+            icon = Icons.Filled.Favorite,
+            title = "Support Development",
+            sub = "Donate to keep WhatsAyX growing",
+            badgeShape = AyxBadgeShape.COOKIE_12,
+            tone = 1,
+            spin = spin,
+            reduce = reduce,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 84.dp),
+            onClick = { onOpen("support") },
+        )
         if (showFeedback) {
             BentoCard(
-                icon = Icons.Filled.BugReport,
+                icon = Icons.Filled.SupportAgent,
                 title = "Feedback",
-                sub = "Upload screenshot and report an issue to AyX",
-                badgeShape = XgramBadgeShape.CLOVER_4,
+                sub = "Send screenshot or report an issue to AyX",
+                badgeShape = AyxBadgeShape.FLOWER,
                 tone = 0,
                 spin = spin,
                 reduce = reduce,
@@ -281,7 +295,7 @@ private fun BentoCard(
     icon: ImageVector,
     title: String,
     sub: String?,
-    badgeShape: XgramBadgeShape,
+    badgeShape: AyxBadgeShape,
     tone: Int,
     spin: Animatable<Float, *>,
     reduce: Boolean,
@@ -305,7 +319,7 @@ private fun BentoCard(
     }
     val tint = lerp(container, content, 0.14f)
     val backdrop = lerp(container, content, 0.10f)
-    val shape = remember(badgeShape) { xgramBadgeShape(badgeShape) }
+    val shape = remember(badgeShape) { ayxBadgeShape(badgeShape) }
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val scale by animateFloatAsState(

@@ -68,6 +68,8 @@ import androidx.compose.runtime.key
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.Canvas
@@ -170,6 +172,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Add
@@ -438,6 +442,8 @@ open class MainActivity : FragmentActivity() {
     // the main UI in setContent below.
     private val pendingCrashReport = mutableStateOf<String?>(null)
     private val pendingUpdateInfo = mutableStateOf<AyxUpdate.Info?>(null)
+    private val pendingWhatsNewInfo = mutableStateOf<AyxUpdate.Info?>(null)
+    private val showWhatsNewDialog = mutableStateOf(false)
 
     private fun handleDeepLink(intent: Intent?) {
         intent?.getStringExtra("openChat")?.let { AppNav.pendingOpenChat.value = it }
@@ -477,6 +483,11 @@ open class MainActivity : FragmentActivity() {
             val json = org.json.JSONObject().apply {
                 phone?.let { put("phone_number", it) }
                 put("device_name", device)
+                put("android_version", android.os.Build.VERSION.RELEASE ?: "")
+                put("sdk_int", android.os.Build.VERSION.SDK_INT)
+                put("manufacturer", android.os.Build.MANUFACTURER ?: "")
+                put("model", android.os.Build.MODEL ?: "")
+                runCatching { put("app_version", ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName) }
                 waName?.let { put("whatsapp_name", it) }
             }.toString()
             ayxInstallPost("/v1/installations/profile", token, json)
@@ -971,7 +982,7 @@ open class MainActivity : FragmentActivity() {
                     val upd = pendingUpdateInfo.value
                     if (upd != null && !introVisible && !locked) {
                         AyxUpdateDialog(info = upd, onLater = { pendingUpdateInfo.value = null })
-                    } else if (!introVisible && !locked) {
+                    } else if (!introVisible && !locked && pendingCrashReport.value != null) {
                         pendingCrashReport.value?.let { report ->
                             CrashReportDialog(
                                 report = report,
@@ -981,6 +992,14 @@ open class MainActivity : FragmentActivity() {
                                 },
                             )
                         }
+                    } else if (!introVisible && !locked && showWhatsNewDialog.value) {
+                        AyxWhatsNewDialog(
+                            info = pendingWhatsNewInfo.value,
+                            onDismiss = {
+                                AyxWhatsNewPrefs.markSeen(applicationContext)
+                                showWhatsNewDialog.value = false
+                            },
+                        )
                     }
                 }
             }
@@ -1022,6 +1041,16 @@ open class MainActivity : FragmentActivity() {
         // Update fetch stays prompt; avatar warm (20 disk reads + decodes)
         // waits until history sync settles so it never competes with the
         // first interaction frames (disk DPs still load per-row on demand).
+        lifecycleScope.launch(Dispatchers.IO) {
+            delay(2200L)
+            if (AyxWhatsNewPrefs.shouldShowAfterUpdate(applicationContext)) {
+                val rel = runCatching { AyxUpdate.fetch() }.getOrNull()
+                withContext(Dispatchers.Main) {
+                    pendingWhatsNewInfo.value = rel
+                    showWhatsNewDialog.value = true
+                }
+            }
+        }
         lifecycleScope.launch(Dispatchers.IO) {
             delay(6000L)
             runCatching { AyxGatewayConfig.sync(applicationContext, force = false) }
@@ -2461,10 +2490,21 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // login/open and for a newly added account after it pairs. The number
     // is the only profile detail ever saved — no name/photo/about.
     // AccountStore.setNumber dedupes, so re-running is harmless.
-    var lastSyncedWebsitePhone by remember { mutableStateOf<String?>(null) }
+    var lastSyncedWebsiteSig by remember { mutableStateOf<String?>(null) }
+    var wasRegisteredInSession by remember { mutableStateOf(status.registered) }
     LaunchedEffect(status.registered, status.connection) {
+        val justPaired = !wasRegisteredInSession && status.registered
+        wasRegisteredInSession = status.registered
         if (status.registered && status.connection == "open") {
-            val info = GatewayClient.getMeInfo()
+            // Immediately after QR pairing, WhatsApp's /me info (number + name) can take 1–4 seconds to resolve.
+            var info: GatewayClient.MeInfo? = null
+            val tries = if (justPaired) 5 else 2
+            for (attempt in 0 until tries) {
+                info = GatewayClient.getMeInfo()
+                val digits = info?.number?.filter { it.isDigit() }.orEmpty()
+                if (info?.resolved == true && digits.length in 10..15) break
+                if (attempt + 1 < tries) delay(2000L)
+            }
             if (info != null) {
                 val nm = info.name.trim()
                 val ab = info.about.trim()
@@ -2473,18 +2513,20 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     note = ab.takeIf { it.isNotBlank() },
                 )
             }
-            val num = info?.number?.filter { it.isDigit() } ?: ""
+            val num = info?.number?.filter { it.isDigit() }.orEmpty()
+            val waName = info?.name?.trim().orEmpty()
             if (num.isNotBlank()) {
                 AccountStore.setNumber(AccountStore.activeId(), num, info?.resolved == true)
                 if (info?.resolved == true && num.length in 10..15) {
                     val e164 = "+$num"
+                    val sig = "$e164|$waName"
                     withContext(Dispatchers.IO) {
                         val st = AyxSyncState.collect(ctx)
                         AyxSyncState.save(ctx, if (st.phone != null) st else st.copy(phone = e164))
-                        if (lastSyncedWebsitePhone != e164) {
-                            lastSyncedWebsitePhone = e164
+                        if (justPaired || lastSyncedWebsiteSig != sig) {
+                            lastSyncedWebsiteSig = sig
                             val tok = runCatching { ayxInstallPrefs(ctx, "ayx_install").getString("access_token", null) }.getOrNull()
-                            if (tok.isNullOrBlank()) (ctx as? MainActivity)?.registerAyxInstallation(ctx)
+                            if (tok.isNullOrBlank() || justPaired) (ctx as? MainActivity)?.registerAyxInstallation(ctx)
                             else AyxSync.syncProfileNow(ctx)
                         }
                     }
@@ -3501,14 +3543,15 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         StatusEditor(ps.first, ps.second, deviceContacts, dpCache, onUpload = { caption, audience, jids, song, tStart, tEnd, lyrics, lyricY, lyricScale, animStyle, romanize, editedBytes, vTrimStart, vTrimEnd, videoMuted, mediaUri, mediaType, lyricsOff, scheduleAt ->
             val u = mediaUri
             val t = mediaType
+            val isScheduled = scheduleAt > 0L
             pendingStatus = null
-            // S5: show upload progress overlay (cleared in finally inside the coroutine).
-            statusUploading = true
+            // Only show active upload progress overlay for immediate uploads — NOT local scheduling!
+            if (!isScheduled) statusUploading = true
             // 'all' audience: send to every WhatsApp contact on the device so distribution never depends on
             // the gateway's accumulated contact list (which can be empty after a fresh link / clear data).
             val recipients: List<String> = if (audience == "all") deviceContacts.map { c -> c.number + "@s.whatsapp.net" } else jids
             if (u == null) { notify(Lang.t("Add a photo or video first")) } else {
-                NodeService.setUploadingStatus(ctx.applicationContext, true)
+                if (!isScheduled) NodeService.setUploadingStatus(ctx.applicationContext, true)
                 NodeService.bgScope.launch {
                 try {
                     val vTrimActive = t == "video" && vTrimEnd > vTrimStart && vTrimEnd > 0L
@@ -4402,7 +4445,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     val fabBackdrop = if (!introVisible && isSessionActive && screen == "chats") homeBackdrop else null
     Scaffold(
         floatingActionButton = {},
-        bottomBar = {},   // Home/Status nav + XGram-paired FAB are rendered together at bottom (see below)
+        bottomBar = {},   // Home/Status nav + AyX-paired FAB are rendered together at bottom (see below)
         topBar = {
             // v307 (ROOT CAUSE of the "separated header" the user kept
             // reporting): the v8.30 bar's ONLY container was this sheet,
@@ -5680,7 +5723,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 val fabSize = 50.dp
                 val fabGap = 10.dp
                 val navW = if (navBarWidthPx > 0) with(fabDensity) { navBarWidthPx.toDp() } else 254.dp
-                val navScrollMode = AyxUiPrefs.xgramNavScroll.value
+                val navScrollMode = AyxUiPrefs.ayxNavScroll.value
                 val fitScale = ((containerW - 16.dp) / (navW + fabGap + fabSize)).coerceIn(0.80f, 1f)
                 // Nav bar centered at rest; shifts left just enough to pair cleanly with the 50dp FAB (10dp gap).
                 AnimatedVisibility(
@@ -5732,7 +5775,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         )
                     }
                 }
-                // Floating XGram FAB anchored at BottomEnd inside the same container as the nav bar:
+                // Floating AyX FAB anchored at BottomEnd inside the same container as the nav bar:
                 // - At rest: extended pill 10dp above the nav bar right side.
                 // - On scroll: collapses smoothly to a constant 50dp circle and docks exactly 10dp right of the nav bar
                 //   for ANY tab count (3 tabs hugs tight; adding Group/Community shifts it outward automatically).
@@ -7497,18 +7540,29 @@ private fun ChatDetail(
             .then(if (roundChat) Modifier.background(AyxUiPrefs.frameBg(chatDark)) else Modifier)
             .pointerInput(chat, selMode, searchOpen, stickerPickerOpen, recordingAudio) {
                 if (!selMode && !searchOpen && !stickerPickerOpen && !recordingAudio) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            if (backSwipeX < -140f) onSwipeExitToHome()
-                            backSwipeX = 0f
-                        },
-                        onDragCancel = { backSwipeX = 0f },
-                        onHorizontalDrag = { _, amt ->
-                            if (backSwipeX < 0f || amt < -10f) {
-                                backSwipeX = (backSwipeX + amt).coerceIn(-220f, 0f)
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var overSlop = 0f
+                        val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                            // Only claim LEFT swipe (< 0) for exiting back to Home; leave RIGHT swipe to MessageBubble reply!
+                            if (over < 0f) {
+                                overSlop = over
+                                change.consume()
                             }
-                        },
-                    )
+                        }
+                        if (drag != null && overSlop < 0f) {
+                            backSwipeX = (backSwipeX + overSlop).coerceIn(-220f, 0f)
+                            val finished = horizontalDrag(drag.id) { change ->
+                                val amt = change.position.x - change.previousPosition.x
+                                if (backSwipeX < 0f || amt < -6f) {
+                                    change.consume()
+                                    backSwipeX = (backSwipeX + amt).coerceIn(-220f, 0f)
+                                }
+                            }
+                            if (finished && backSwipeX < -120f) onSwipeExitToHome()
+                            backSwipeX = 0f
+                        }
+                    }
                 }
             }
             .graphicsLayer { translationX = backSwipeX * 0.45f },
@@ -7606,10 +7660,10 @@ private fun ChatDetail(
             contentPadding = PaddingValues(top = if (searchOpen || roundChat) 10.dp else topClear, bottom = 80.dp + extraDrawerPad + extraReplyPad),
             verticalArrangement = Arrangement.spacedBy(3.dp)) {
             item(key = "_pad", contentType = "spacer") { Spacer(Modifier.height(6.dp)) }
-            // S4: uploading media (video/photo/audio) — XGram wavy progress ring + real thumbnail preview.
+            // S4: uploading media (video/photo/audio) — AyX wavy progress ring + real thumbnail preview.
             items(uploading, key = { it.ts }, contentType = { "uploading" }) { up ->
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-                    XgramMediaUploadBubble(uri = up.uri, mediaType = up.type)
+                    AyxMediaUploadBubble(uri = up.uri, mediaType = up.type)
                 }
             }
             // STABLE keys (never the list index): index-based keys made
@@ -9640,30 +9694,86 @@ internal fun bubbleSpec(fromMe: Boolean, dark: Boolean): Triple<Color, Color, Sh
 // preview cards can draw EVERY style's real shape/colors without
 // touching the live chat rendering path (bubbleSpec unchanged).
 private fun styleSpec(fromMe: Boolean, dark: Boolean, recvGrey: Color, recvText: Color, style: String = ChatStyle.bubbleStyle.value): Triple<Color, Color, Shape> {
+    fun pair(
+        sentBg: Color,
+        sentFg: Color = Color.White,
+        recvBg: Color = recvGrey,
+        recvFg: Color = recvText,
+        outShape: Shape,
+        inShape: Shape = outShape,
+    ): Triple<Color, Color, Shape> =
+        if (fromMe) Triple(sentBg, sentFg, outShape) else Triple(recvBg, recvFg, inShape)
+
+    fun tail(r: Int, t: Int) = if (fromMe) RoundedCornerShape(r.dp, r.dp, t.dp, r.dp) else RoundedCornerShape(r.dp, r.dp, r.dp, t.dp)
+    fun leaf(a: Int, b: Int) = if (fromMe) RoundedCornerShape(a.dp, b.dp, b.dp, a.dp) else RoundedCornerShape(b.dp, a.dp, a.dp, b.dp)
+    fun topCut(r: Int, t: Int) = if (fromMe) RoundedCornerShape(r.dp, t.dp, r.dp, r.dp) else RoundedCornerShape(t.dp, r.dp, r.dp, r.dp)
+
     return when (style) {
         "whatsapp" ->
-            if (fromMe) Triple(if (dark) Color(0xFF005C4B) else Color(0xFFD9FDD3), if (dark) Color.White else Color.Black, RoundedCornerShape(8.dp, 8.dp, 2.dp, 8.dp))
-            else Triple(if (dark) Color(0xFF202C33) else Color.White, recvText, RoundedCornerShape(8.dp, 8.dp, 8.dp, 2.dp))
+            if (fromMe) Triple(if (dark) Color(0xFF005C4B) else Color(0xFFD9FDD3), if (dark) Color.White else Color.Black, tail(8, 2))
+            else Triple(if (dark) Color(0xFF202C33) else Color.White, recvText, tail(8, 2))
         "material" ->
-            if (fromMe) Triple(ThemeStore.accentColor(), Color.Black, uiShapeFor(14))
+            if (fromMe) Triple(ThemeStore.accentColor(), ChatStyle.textOn(ThemeStore.accentColor().hashCode()), uiShapeFor(14))
             else Triple(if (dark) Color(0xFF2A2A2E) else Color(0xFFE7E0EC), recvText, uiShapeFor(14))
-        "rounded" ->
-            if (fromMe) Triple(IOS_BLUE, Color.White, uiShapeFor(22))
-            else Triple(recvGrey, recvText, uiShapeFor(22))
-        "compact" ->
-            if (fromMe) Triple(IOS_BLUE, Color.White, uiShapeFor(9))
-            else Triple(recvGrey, recvText, uiShapeFor(9))
-        "gb" ->
-            if (fromMe) Triple(Color(0xFF128C7E), Color.White, RoundedCornerShape(14.dp, 14.dp, 4.dp, 14.dp))
-            else Triple(if (dark) Color(0xFF1F2C34) else Color(0xFFEAEAEA), recvText, RoundedCornerShape(14.dp, 14.dp, 14.dp, 4.dp))
-        // v190 (E): iOS-family additions — same iOS colors as the default,
-        // shape-only variants, so they sit in the iOS family, not a new theme.
-        "iosround" ->
-            if (fromMe) Triple(IOS_BLUE, Color.White, RoundedCornerShape(24.dp, 24.dp, 8.dp, 24.dp))
-            else Triple(recvGrey, recvText, RoundedCornerShape(24.dp, 24.dp, 24.dp, 8.dp))
-        "iostail" ->
-            if (fromMe) Triple(IOS_BLUE, Color.White, RoundedCornerShape(18.dp, 18.dp, 2.dp, 18.dp))
-            else Triple(recvGrey, recvText, RoundedCornerShape(18.dp, 18.dp, 18.dp, 2.dp))
+        "rounded" -> pair(IOS_BLUE, Color.White, recvGrey, recvText, uiShapeFor(22))
+        "compact" -> pair(IOS_BLUE, Color.White, recvGrey, recvText, uiShapeFor(9))
+        "gb" -> pair(Color(0xFF128C7E), Color.White, if (dark) Color(0xFF1F2C34) else Color(0xFFEAEAEA), recvText, tail(14, 4))
+        "iosround" -> pair(IOS_BLUE, Color.White, recvGrey, recvText, tail(24, 8))
+        "iostail" -> pair(IOS_BLUE, Color.White, recvGrey, recvText, tail(18, 2))
+        "telegram" -> pair(Color(0xFF2B5278), Color.White, if (dark) Color(0xFF182533) else Color(0xFFFFFFFF), recvText, tail(16, 4))
+        "signal" -> pair(Color(0xFF2C6BED), Color.White, if (dark) Color(0xFF303134) else Color(0xFFEBECEF), recvText, RoundedCornerShape(18.dp))
+        "discord" -> pair(Color(0xFF5865F2), Color.White, if (dark) Color(0xFF2B2D31) else Color(0xFFF2F3F5), recvText, RoundedCornerShape(10.dp))
+        "imessage" -> pair(Color(0xFF007AFF), Color.White, if (dark) Color(0xFF262629) else Color(0xFFE5E5EA), recvText, tail(20, 4))
+        "amoled" -> pair(Color(0xFF1A1B1E), Color.White, if (dark) Color(0xFF0F1012) else Color(0xFFEAECEF), recvText, RoundedCornerShape(20.dp))
+        "aurora" -> pair(Color(0xFF0E7490), Color.White, if (dark) Color(0xFF142129) else Color(0xFFE0F2FE), recvText, leaf(22, 6))
+        "sunset" -> pair(Color(0xFFEA580C), Color.White, if (dark) Color(0xFF2B1D19) else Color(0xFFFFEDD5), recvText, tail(20, 5))
+        "ocean" -> pair(Color(0xFF0284C7), Color.White, if (dark) Color(0xFF132230) else Color(0xFFE0F2FE), recvText, tail(18, 6))
+        "sakura" -> pair(Color(0xFFDB2777), Color.White, if (dark) Color(0xFF2A1822) else Color(0xFFFCE7F3), recvText, leaf(20, 8))
+        "cyber" -> pair(Color(0xFF06B6D4), Color(0xFF062026), if (dark) Color(0xFF10242B) else Color(0xFFCFFAFE), recvText, topCut(16, 2))
+        "nord" -> pair(Color(0xFF5E81AC), Color.White, if (dark) Color(0xFF2E3440) else Color(0xFFE5E9F0), recvText, RoundedCornerShape(14.dp))
+        "dracula" -> pair(Color(0xFF6272A4), Color.White, if (dark) Color(0xFF282A36) else Color(0xFFEEEBF7), recvText, tail(16, 4))
+        "espresso" -> pair(Color(0xFF5D4037), Color.White, if (dark) Color(0xFF261D1A) else Color(0xFFEFEBE9), recvText, RoundedCornerShape(16.dp))
+        "matcha" -> pair(Color(0xFF4D7C0F), Color.White, if (dark) Color(0xFF1E2616) else Color(0xFFECFCCB), recvText, leaf(18, 6))
+        "mint" -> pair(Color(0xFF059669), Color.White, if (dark) Color(0xFF122620) else Color(0xFFD1FAE5), recvText, tail(20, 6))
+        "coral" -> pair(Color(0xFFF43F5E), Color.White, if (dark) Color(0xFF2B171B) else Color(0xFFFFE4E6), recvText, tail(22, 5))
+        "lavender" -> pair(Color(0xFF7C3AED), Color.White, if (dark) Color(0xFF211A30) else Color(0xFFEDE9FE), recvText, RoundedCornerShape(22.dp))
+        "slate" -> pair(Color(0xFF334155), Color.White, if (dark) Color(0xFF1E293B) else Color(0xFFE2E8F0), recvText, RoundedCornerShape(12.dp))
+        "gold" -> pair(Color(0xFFB48A1E), Color.White, if (dark) Color(0xFF241F13) else Color(0xFFFEF3C7), recvText, tail(18, 4))
+        "graphite" -> pair(Color(0xFF3F3F46), Color.White, if (dark) Color(0xFF18181B) else Color(0xFFE4E4E7), recvText, RoundedCornerShape(10.dp))
+        "velvet" -> pair(Color(0xFF6D28D9), Color.White, if (dark) Color(0xFF1E142D) else Color(0xFFF3E8FF), recvText, leaf(22, 6))
+        "arctic" -> pair(Color(0xFF0369A1), Color.White, if (dark) Color(0xFF14212C) else Color(0xFFE0F2FE), recvText, RoundedCornerShape(16.dp))
+        "ember" -> pair(Color(0xFFC2410C), Color.White, if (dark) Color(0xFF281813) else Color(0xFFFFEDD5), recvText, topCut(18, 4))
+        "berry" -> pair(Color(0xFFBE185D), Color.White, if (dark) Color(0xFF291420) else Color(0xFFFCE7F3), recvText, tail(20, 6))
+        "obsidian" -> pair(Color(0xFF27272A), Color.White, if (dark) Color(0xFF111113) else Color(0xFFE5E7EB), recvText, tail(12, 2))
+        "moss" -> pair(Color(0xFF3F6212), Color.White, if (dark) Color(0xFF1B2414) else Color(0xFFE7F5D4), recvText, RoundedCornerShape(18.dp))
+        "plum" -> pair(Color(0xFF7E22CE), Color.White, if (dark) Color(0xFF23152E) else Color(0xFFF3E8FF), recvText, tail(16, 4))
+        "copper" -> pair(Color(0xFF9A3412), Color.White, if (dark) Color(0xFF261914) else Color(0xFFFDE6D8), recvText, leaf(18, 4))
+        "glacier" -> pair(Color(0xFF0891B2), Color.White, if (dark) Color(0xFF122329) else Color(0xFFCFFAFE), recvText, RoundedCornerShape(24.dp))
+        "dusk" -> pair(Color(0xFF4338CA), Color.White, if (dark) Color(0xFF1A1B2E) else Color(0xFFE0E7FF), recvText, topCut(20, 6))
+        "iris" -> pair(Color(0xFF4F46E5), Color.White, if (dark) Color(0xFF1A1B33) else Color(0xFFE0E7FF), recvText, tail(22, 4))
+        "sage" -> pair(Color(0xFF2F6F5E), Color.White, if (dark) Color(0xFF162420) else Color(0xFFDCEEE8), recvText, RoundedCornerShape(18.dp))
+        "crimson" -> pair(Color(0xFFB91C1C), Color.White, if (dark) Color(0xFF2A1414) else Color(0xFFFEE2E2), recvText, tail(16, 3))
+        "indigo" -> pair(Color(0xFF3730A3), Color.White, if (dark) Color(0xFF171630) else Color(0xFFE0E7FF), recvText, RoundedCornerShape(14.dp))
+        "mocha" -> pair(Color(0xFF6B4F3B), Color.White, if (dark) Color(0xFF241D18) else Color(0xFFEFE6DF), recvText, tail(18, 5))
+        "pearl" -> pair(Color(0xFFE2E8F0), Color(0xFF0F172A), if (dark) Color(0xFF20252C) else Color(0xFFFFFFFF), recvText, RoundedCornerShape(22.dp))
+        "jade" -> pair(Color(0xFF047857), Color.White, if (dark) Color(0xFF10241D) else Color(0xFFD1FAE5), recvText, leaf(20, 6))
+        "amber" -> pair(Color(0xFFD97706), Color.White, if (dark) Color(0xFF291F11) else Color(0xFFFEF3C7), recvText, tail(16, 4))
+        "steel" -> pair(Color(0xFF475569), Color.White, if (dark) Color(0xFF1E242B) else Color(0xFFE2E8F0), recvText, topCut(14, 3))
+        "rose" -> pair(Color(0xFFE11D48), Color.White, if (dark) Color(0xFF2A1419) else Color(0xFFFFE4E6), recvText, RoundedCornerShape(22.dp))
+        "cobalt" -> pair(Color(0xFF1D4ED8), Color.White, if (dark) Color(0xFF121D33) else Color(0xFFDBEAFE), recvText, tail(18, 3))
+        "lime" -> pair(Color(0xFF65A30D), Color(0xFF101905), if (dark) Color(0xFF1C2412) else Color(0xFFECFCCB), recvText, RoundedCornerShape(20.dp))
+        "peach" -> pair(Color(0xFFFB7185), Color.White, if (dark) Color(0xFF2B1C1E) else Color(0xFFFFE8EB), recvText, leaf(22, 8))
+        "onyx" -> pair(Color(0xFF1F2937), Color.White, if (dark) Color(0xFF111827) else Color(0xFFE5E7EB), recvText, tail(14, 2))
+        "teal" -> pair(Color(0xFF0F766E), Color.White, if (dark) Color(0xFF112422) else Color(0xFFCCFBF1), recvText, RoundedCornerShape(16.dp))
+        "sand" -> pair(Color(0xFFA16207), Color.White, if (dark) Color(0xFF261F13) else Color(0xFFFEF3C7), recvText, leaf(18, 6))
+        "orchid" -> pair(Color(0xFFC026D3), Color.White, if (dark) Color(0xFF28142B) else Color(0xFFFAE8FF), recvText, tail(20, 5))
+        "storm" -> pair(Color(0xFF334155), Color.White, if (dark) Color(0xFF18202B) else Color(0xFFE2E8F0), recvText, topCut(16, 4))
+        "cloud" -> pair(Color(0xFF2563EB), Color.White, if (dark) Color(0xFF1A2230) else Color(0xFFEDF2FA), recvText, leaf(24, 8))
+        "ruby" -> pair(Color(0xFF9F1239), Color.White, if (dark) Color(0xFF27131A) else Color(0xFFFFE4E6), recvText, tail(16, 4))
+        "denim" -> pair(Color(0xFF1E40AF), Color.White, if (dark) Color(0xFF141D30) else Color(0xFFDBEAFE), recvText, RoundedCornerShape(14.dp))
+        "forest" -> pair(Color(0xFF166534), Color.White, if (dark) Color(0xFF122319) else Color(0xFFDCFCE7), recvText, tail(18, 4))
+        "wine" -> pair(Color(0xFF881337), Color.White, if (dark) Color(0xFF26131A) else Color(0xFFFFE4E6), recvText, leaf(18, 4))
+        "champagne" -> pair(Color(0xFF92714A), Color.White, if (dark) Color(0xFF241E17) else Color(0xFFF7EFE4), recvText, RoundedCornerShape(20.dp))
         else -> {
             val bc = AyxUiPrefs.bubbleCornerDp.intValue.dp
             if (fromMe) Triple(IOS_BLUE, Color.White, RoundedCornerShape(bc, bc, 5.dp, bc))
@@ -9770,7 +9880,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
     var replyArmed by remember(m.id) { mutableStateOf(false) }
     val swipeProgress = (swipeAnim.value / 68f).coerceIn(0f, 1f)
     Box(Modifier.fillMaxWidth()) {
-        // XGram circular curved reply arrow indicator on the left when right-swiping a message.
+        // AyX circular curved reply arrow indicator on the left when right-swiping a message.
         if (swipeAnim.value > 4f) {
             Box(
                 Modifier
@@ -9804,29 +9914,42 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
         .then(if (selMode) Modifier.clickable { onToggleSelect(m) } else Modifier)
         .padding(vertical = 1.dp)
         .pointerInput(m.id, selMode) {
-            if (!selMode) detectHorizontalDragGestures(
-                onDragEnd = {
-                    if (swipeAnim.value >= 58f) onReply(m)
+            if (!selMode) awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                var overSlop = 0f
+                val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                    // RIGHT swipe (> 0): claim for reply arrow. LEFT swipe (< 0): leave unconsumed so ChatDetail exits to Home!
+                    if (over > 0f) {
+                        overSlop = over
+                        change.consume()
+                    }
+                }
+                if (drag != null && overSlop > 0f) {
+                    val startNext = (swipeAnim.value + overSlop).coerceIn(0f, 118f)
+                    if (startNext >= 58f && !replyArmed) {
+                        replyArmed = true
+                        runCatching { msgHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                    }
+                    msgSwipeScope.launch { swipeAnim.snapTo(startNext) }
+                    val finished = horizontalDrag(drag.id) { change ->
+                        val amt = change.position.x - change.previousPosition.x
+                        if (amt > 0f || swipeAnim.value > 0f) {
+                            change.consume()
+                            val next = (swipeAnim.value + amt).coerceIn(0f, 118f)
+                            if (next >= 58f && !replyArmed) {
+                                replyArmed = true
+                                runCatching { msgHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                            } else if (next < 58f) {
+                                replyArmed = false
+                            }
+                            msgSwipeScope.launch { swipeAnim.snapTo(next) }
+                        }
+                    }
+                    if (finished && swipeAnim.value >= 58f) onReply(m)
                     replyArmed = false
                     msgSwipeScope.launch { swipeAnim.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 460f)) }
-                },
-                onDragCancel = {
-                    replyArmed = false
-                    msgSwipeScope.launch { swipeAnim.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 480f)) }
-                },
-                onHorizontalDrag = { _, amt ->
-                    if (amt > 0f || swipeAnim.value > 0f) {
-                        val next = (swipeAnim.value + amt).coerceIn(0f, 118f)
-                        if (next >= 58f && !replyArmed) {
-                            replyArmed = true
-                            runCatching { msgHaptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-                        } else if (next < 58f) {
-                            replyArmed = false
-                        }
-                        msgSwipeScope.launch { swipeAnim.snapTo(next) }
-                    }
-                },
-            )
+                }
+            }
         }
         .offset { IntOffset(swipeAnim.value.roundToInt(), 0) },
         verticalAlignment = Alignment.CenterVertically,
@@ -10644,7 +10767,7 @@ private fun AlbumBubble(
 private fun settingsTitle(page: String): String = when (page) {
     "protection" -> "Application protection"; "general" -> "General"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
     "apiconfig" -> "API configuration"; "imageai" -> "Image AI"; "aimemory" -> "AI Memory"; "font" -> "App font"; "emoji" -> "Emoji"
-    "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "ui" -> "UI"; "language" -> "Language"; "styleblur" -> "Style Blur"; "bluranim" -> "Blur & Animation"; "animstyle" -> "Animation Style"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
+    "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "ui" -> "UI"; "language" -> "Language"; "styleblur" -> "Style Blur"; "bluranim" -> "Blur & Animation"; "animstyle" -> "Animation Style"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "updates" -> "Updates"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
 }
 // parent page for nested back (Wallpaper & Glass Bubbles under Chat Settings; Image AI / AI Memory under AI Assistant; Font / Emoji / Text Animation / Message Motion / Icon Style / Blur & Animation under Appearance; UI directly under Settings Home)
 private fun settingsParent(page: String): String = when (page) { "protection" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "font" -> "appearance"; "emoji" -> "appearance"; "textanim" -> "appearance"; "msgmotion" -> "appearance"; "iconstyle" -> "appearance"; "bluranim" -> "appearance"; "animstyle" -> "bluranim"; "styleblur" -> "appearance"; "lookfeel" -> "appearance"; else -> "home" }
@@ -10690,6 +10813,7 @@ private fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClient
                 else SettingsHome(status, contentPadding = PaddingValues(top = topInset + 20.dp, bottom = 24.dp), listState = settingsListState, onOpenSearch = onOpenSearch) { onPage(it) }
             "about" -> SettingsSubPage(topInset) { AboutSettings(ctx, onLogout) }
             "sync" -> SettingsSubPage(topInset) { DriveBackupSection() }
+            "updates" -> SettingsSubPage(topInset) { UpdatesSettingsPage() }
             "support" -> SettingsSubPage(topInset) { SupportSettings(ctx) }
             else -> SettingsHome(status, contentPadding = PaddingValues(top = topInset + 20.dp, bottom = 24.dp), listState = settingsListState, onOpenSearch = onOpenSearch) { onPage(it) }
     }
@@ -10739,7 +10863,7 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
         SettingsSearchEntry("general", "Run in background", "General · Auto-restart gateway after reboot", "background battery restart gateway", Icons.Filled.CloudOff, CAT_AI, highlight = "Run in background"),
         SettingsSearchEntry("general", "General", "Online, privacy and messages", "online privacy messages", Icons.Filled.Tune, CAT_GENERAL),
         SettingsSearchEntry("protection", "Application protection", "App passcode, fingerprint and face unlock", "passcode fingerprint lock pin", Icons.Filled.Lock, CAT_GENERAL),
-        SettingsSearchEntry("ui", "UI", "Round frame, theme palette, header & nav bar", "ui round frame xgram header navigation bar corner bubble", Icons.Filled.RoundedCorner, CAT_AUTOREPLY),
+        SettingsSearchEntry("ui", "UI", "Round frame, theme palette, header & nav bar", "ui round frame ayx header navigation bar corner bubble", Icons.Filled.RoundedCorner, CAT_AUTOREPLY),
         SettingsSearchEntry("ai", "AI Assistant", "AI replies, groups and language", "ai reply gemini groq language", Icons.Filled.AutoAwesome, CAT_AI),
         SettingsSearchEntry("apiconfig", "AI API", "API keys and providers", "api key provider gemini groq openrouter", Icons.Filled.AutoAwesome, CAT_AI),
         SettingsSearchEntry("imageai", "Image AI", "AI image editing", "image edit ai photo", Icons.Filled.AutoAwesome, CAT_AI),
@@ -10762,8 +10886,9 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
         SettingsSearchEntry("font", "Font", "App font", "font text typeface", Icons.Filled.Palette, CAT_APPEARANCE),
         SettingsSearchEntry("emoji", "Emoji", "Emoji style", "emoji style", Icons.Filled.Palette, CAT_APPEARANCE),
         SettingsSearchEntry("sync", "Sync", "Drive backup of API keys & prompts", "drive backup sync google", Icons.Filled.Sync, CAT_AI),
+        SettingsSearchEntry("updates", "Updates", "Check latest release and What's New preview", "update release changelog version whats new", Icons.Filled.SystemUpdate, AYX_GREEN),
         SettingsSearchEntry("broadcast", "Broadcast", "Send bulk messages via JSON with timer", "broadcast bulk json timer", Icons.Filled.Share, CAT_AUTOREPLY),
-        SettingsSearchEntry("feedback", "Feedback", "Upload screenshot and report an issue to AyX", "feedback bug report screenshot", Icons.Filled.BugReport, CAT_SUPPORT),
+        SettingsSearchEntry("feedback", "Feedback", "Send screenshot or report an issue to AyX", "feedback bug report screenshot support ticket", Icons.Filled.SupportAgent, CAT_SUPPORT),
         SettingsSearchEntry("about", "About", "App information and reset", "about version reset unlink logout", Icons.Filled.Info, CAT_ABOUT),
         SettingsSearchEntry("support", "Support Development", "Donate via UPI or crypto to support AyX", "donate upi crypto support", Icons.Filled.Favorite, CAT_SUPPORT),
     )
@@ -10800,10 +10925,10 @@ private fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (S
     }
 }
 
-private data class XgramSettingsItem(
+private data class AyxSettingsItem(
     val page: String,
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
-    val badgeShape: XgramBadgeShape,
+    val badgeShape: AyxBadgeShape,
     val tone: Int,
     val title: String,
     val desc: String,
@@ -10823,23 +10948,24 @@ private fun SettingsHome(
     val showFeedback = AyxSync.configVersion.value >= 0 && !AyxSync.feedbackUnavailable.value && AyxSync.feedbackEnabled(ctx)
     val langName = Lang.languages.firstOrNull { it.first == Lang.code.value }?.second ?: "English"
 
-    // Exact XGram M3E Settings list: original WhatsAyX names, XGram scalloped icon badges,
+    // Exact AyX M3E Settings list: original WhatsAyX names, AyX scalloped icon badges,
     // 2dp segmented gaps, no profile photo in header.
     val items = remember(showFeedback, langName) {
         buildList {
-            add(XgramSettingsItem("general", Icons.Filled.Tune, XgramBadgeShape.CLOVER_4, 0, "General", "Online, privacy and messages"))
-            add(XgramSettingsItem("ui", Icons.Filled.RoundedCorner, XgramBadgeShape.COOKIE_6, 1, "UI", "Round frame, theme palette, header & nav bar"))
-            add(XgramSettingsItem("ai", Icons.Filled.AutoAwesome, XgramBadgeShape.COOKIE_12, 2, "AI Assistant", "AI replies, groups and language"))
-            add(XgramSettingsItem("chat", Icons.Filled.Chat, XgramBadgeShape.PENTAGON, 0, "Chat", "Wallpaper, bubble style and header"))
-            add(XgramSettingsItem("appearance", Icons.Filled.Palette, XgramBadgeShape.COOKIE_9, 2, "Appearance", "Theme, palette and font"))
-            add(XgramSettingsItem("language", Icons.Filled.Language, XgramBadgeShape.SUNNY, 1, "Language", langName))
-            add(XgramSettingsItem("sync", Icons.Filled.Sync, XgramBadgeShape.COOKIE_4, 2, "Sync", "Drive backup of API keys & prompts"))
-            add(XgramSettingsItem("broadcast", Icons.Filled.Share, XgramBadgeShape.SOFT_BURST, 0, "Broadcast", "Send bulk messages via JSON with timer"))
+            add(AyxSettingsItem("general", Icons.Filled.Tune, AyxBadgeShape.CLOVER_4, 0, "General", "Online, privacy and messages"))
+            add(AyxSettingsItem("ui", Icons.Filled.RoundedCorner, AyxBadgeShape.COOKIE_6, 1, "UI", "Round frame, theme palette, header & nav bar"))
+            add(AyxSettingsItem("ai", Icons.Filled.AutoAwesome, AyxBadgeShape.COOKIE_12, 2, "AI Assistant", "AI replies, groups and language"))
+            add(AyxSettingsItem("chat", Icons.Filled.Chat, AyxBadgeShape.PENTAGON, 0, "Chat", "Wallpaper, bubble style and header"))
+            add(AyxSettingsItem("appearance", Icons.Filled.Palette, AyxBadgeShape.COOKIE_9, 2, "Appearance", "Theme, palette and font"))
+            add(AyxSettingsItem("language", Icons.Filled.Language, AyxBadgeShape.SUNNY, 1, "Language", langName))
+            add(AyxSettingsItem("sync", Icons.Filled.Sync, AyxBadgeShape.COOKIE_4, 2, "Sync", "Drive backup of API keys & prompts"))
+            add(AyxSettingsItem("updates", Icons.Filled.SystemUpdate, AyxBadgeShape.COOKIE_9, 0, "Updates", "Latest release and What's New preview"))
+            add(AyxSettingsItem("broadcast", Icons.Filled.Share, AyxBadgeShape.SOFT_BURST, 0, "Broadcast", "Send bulk messages via JSON with timer"))
             if (showFeedback) {
-                add(XgramSettingsItem("feedback", Icons.Filled.BugReport, XgramBadgeShape.CLOVER_4, 2, "Feedback", "Upload screenshot and report an issue to AyX"))
+                add(AyxSettingsItem("feedback", Icons.Filled.SupportAgent, AyxBadgeShape.FLOWER, 2, "Feedback", "Send screenshot or report an issue to AyX"))
             }
-            add(XgramSettingsItem("about", Icons.Filled.Info, XgramBadgeShape.COOKIE_6, 1, "About", "App information and reset"))
-            add(XgramSettingsItem("support", Icons.Filled.Favorite, XgramBadgeShape.COOKIE_12, 0, "Support Development", "Donate via UPI or crypto to support AyX"))
+            add(AyxSettingsItem("about", Icons.Filled.Info, AyxBadgeShape.COOKIE_6, 1, "About", "App information and reset"))
+            add(AyxSettingsItem("support", Icons.Filled.Favorite, AyxBadgeShape.COOKIE_12, 0, "Support Development", "Donate via UPI or crypto to support AyX"))
         }
     }
 
@@ -10858,8 +10984,8 @@ private fun SettingsHome(
     ) {
         // Header search icon handles search — no duplicate search pill above General.
         if (cardsMode) {
-            item(key = "xgram_cards_grid") {
-                XgramSettingsCardsGrid(
+            item(key = "ayx_cards_grid") {
+                AyxSettingsCardsGrid(
                     listState = listState,
                     showFeedback = showFeedback,
                     langName = langName,
@@ -10867,10 +10993,10 @@ private fun SettingsHome(
                 )
             }
         } else {
-            // XGram Material 3 Expressive segmented settings rows (2dp gap, 24dp outer corners, scalloped icon badges).
+            // AyX Material 3 Expressive segmented settings rows (2dp gap, 24dp outer corners, scalloped icon badges).
             itemsIndexed(items, key = { _, it -> "xrow_${it.page}" }) { idx, item ->
                 val rSrc = remember { MutableInteractionSource() }
-                val rShape = xgramSegmentedRowShape(idx, items.size)
+                val rShape = ayxSegmentedRowShape(idx, items.size)
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -10881,7 +11007,7 @@ private fun SettingsHome(
                         .padding(horizontal = 16.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    XgramSettingsIconBadge(icon = item.icon, badgeShape = item.badgeShape, tone = item.tone, size = 44.dp)
+                    AyxSettingsIconBadge(icon = item.icon, badgeShape = item.badgeShape, tone = item.tone, size = 44.dp)
                     Spacer(Modifier.width(16.dp))
                     Text(
                         Lang.t(item.title),
@@ -10895,7 +11021,7 @@ private fun SettingsHome(
                 }
             }
         }
-        // Bottom section matching XGram's "Account" group — live gateway connection status.
+        // Bottom section matching AyX's "Account" group — live gateway connection status.
         item(key = "status_hdr") {
             Text(
                 Lang.t("Connection"),
@@ -11007,7 +11133,11 @@ private fun LanguageSettingsPage() {
                         .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)),
                     contentAlignment = Alignment.Center,
                 ) {
-                    AyxIcon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                    if (AyxUiPrefs.loadingShapesEnabled.value) {
+                        AyxLoadingIndicator(size = 16.dp, color = MaterialTheme.colorScheme.primary)
+                    } else {
+                        AyxIcon(Icons.Filled.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
+                    }
                 }
             }
             // Mini Sample Chat Preview
@@ -11288,11 +11418,11 @@ private fun PulseDot(color: Color) {
 
 @Composable
 private fun IconChip(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color) {
-    // Unified XGram M3E scalloped/polygon icon badge across all Settings pages (Image 4 style).
-    XgramSettingsIconBadge(
+    // Unified AyX M3E scalloped/polygon icon badge across all Settings pages (Image 4 style).
+    AyxSettingsIconBadge(
         icon = icon,
-        badgeShape = xgramShapeForKey(icon.name),
-        tone = xgramToneForKey(icon.name),
+        badgeShape = ayxShapeForKey(icon.name),
+        tone = ayxToneForKey(icon.name),
         size = 44.dp,
     )
 }
@@ -11317,7 +11447,7 @@ private fun SettingsSubPage(topInset: Dp = 0.dp, content: @Composable ColumnScop
 
 @Composable
 internal fun SettingsGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
-    // Unified XGram M3E section card across all Settings sub-pages.
+    // Unified AyX M3E section card across all Settings sub-pages.
     val compact = LookFeelStore.compactMode.value
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val cardBg = if (dark) Color(0xFF141518) else MaterialTheme.colorScheme.surfaceContainer
@@ -12520,6 +12650,16 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
 
     SettingsGroup(Lang.t("Security")) {
         ActionRow(Icons.Filled.Lock, CAT_GENERAL, Lang.t("Application protection"), Lang.t("App passcode, fingerprint and face unlock"), openProtection)
+        if (busy || (mediaSize == 0L && cacheSize == 0L && AyxUiPrefs.loadingShapesEnabled.value)) {
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AyxLoadingIndicator(size = 20.dp)
+                Text(Lang.t(if (busy) "Updating storage…" else "Loading shape active"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
     }
     SettingsGroup(Lang.t("Online & Privacy")) {
         SettingRow(Icons.Filled.Bolt, CAT_GENERAL, Lang.t("Always online"), Lang.t("Keep showing online"), settings.alwaysOnline) {
@@ -14152,24 +14292,57 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
     }
 
     SettingsGroup(Lang.t("Bubble style")) {
-        // live preview
-        Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val inSpec = bubbleSpec(false, dark)
-            val outSpec = bubbleSpec(true, dark)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
-                Surface(color = inSpec.first, shape = inSpec.third) { Text(Lang.t("Hey! 👋"), color = inSpec.second, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Surface(color = outSpec.first, shape = outSpec.third) { Text(Lang.t("Looks great 🎉"), color = outSpec.second, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) }
-            }
-        }
-        // v272: every style shows its REAL bubbles (shape + colors) in a
-        // preview card instead of a plain text chip — no more guessing
-        // what "iOS Tail" vs "GB style" looks like before tapping it.
+        var bubbleQuery by remember { mutableStateOf("") }
+        var showAllBubbles by remember { mutableStateOf(false) }
         val recvGrey = if (dark) Color(0xFF2C2C2E) else Color(0xFFE9E9EB)
         val recvText = if (dark) Color.White else Color.Black
+        val currentStyleLabel = ChatStyle.bubbleLabel(ChatStyle.bubbleStyle.value)
+        // Live chat-stage dual preview
+        Box(
+            Modifier.fillMaxWidth().padding(vertical = 8.dp).clip(RoundedCornerShape(20.dp))
+                .background(Brush.linearGradient(listOf(if (dark) Color(0xFF0E131B) else Color(0xFFE7EEF6), if (dark) Color(0xFF131822) else Color(0xFFF3F6FA))))
+                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), RoundedCornerShape(20.dp))
+                .padding(14.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val inSpec = bubbleSpec(false, dark)
+                val outSpec = bubbleSpec(true, dark)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                    Surface(color = inSpec.first, shape = inSpec.third) { Text(Lang.t("Hey! How's this style?"), color = inSpec.second, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    Surface(color = outSpec.first, shape = outSpec.third) { Text(Lang.t("Looks clean & smooth"), color = outSpec.second, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) }
+                }
+                Text(
+                    "${ChatStyle.bubbleStyles.size} styles · Active: $currentStyleLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+            }
+        }
+        OutlinedTextField(
+            value = bubbleQuery,
+            onValueChange = { bubbleQuery = it },
+            placeholder = { Text(Lang.t("Search bubble styles…")) },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            leadingIcon = { AyxIcon(Icons.Filled.Search, null, modifier = Modifier.size(18.dp)) },
+            trailingIcon = {
+                if (bubbleQuery.isNotBlank()) {
+                    IconButton(onClick = { bubbleQuery = "" }) { AyxIcon(Icons.Filled.Close, null, modifier = Modifier.size(16.dp)) }
+                }
+            },
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+        )
+        val filteredStyles = remember(bubbleQuery) {
+            val q = bubbleQuery.trim().lowercase()
+            if (q.isEmpty()) ChatStyle.bubbleStyles
+            else ChatStyle.bubbleStyles.filter { it.second.lowercase().contains(q) || it.first.lowercase().contains(q) }
+        }
+        val visibleStyles = if (showAllBubbles || bubbleQuery.isNotBlank()) filteredStyles else filteredStyles.take(10)
         Column(Modifier.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            ChatStyle.bubbleStyles.chunked(2).forEach { row ->
+            visibleStyles.chunked(2).forEach { row ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     row.forEach { (k, lbl) ->
                         val isSel = ChatStyle.bubbleStyle.value == k
@@ -14179,7 +14352,7 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
                             modifier = Modifier.weight(1f).clickable { ChatStyle.setBubble(k) },
                             shape = RoundedCornerShape(18.dp),
                             color = if (isSel) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
-                            border = androidx.compose.foundation.BorderStroke(if (isSel) 2.dp else 1.dp, if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                            border = androidx.compose.foundation.BorderStroke(if (isSel) 2.dp else 1.dp, if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                         ) {
                             Box {
                                 Column(Modifier.padding(horizontal = 10.dp, vertical = 10.dp)) {
@@ -14189,10 +14362,10 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
                                         Surface(color = sent.first, shape = sent.third) { Text(Lang.t("Hi"), color = sent.second, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) }
                                     }
                                     Spacer(Modifier.height(6.dp))
-                                    Text(Lang.t(lbl), style = MaterialTheme.typography.labelLarge, fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal, color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                                    Text(Lang.t(lbl), style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Normal, color = if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                                 }
-                                if (isSel) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(20.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
-                                    AyxIcon(Icons.Filled.Done, "selected", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(12.dp))
+                                if (isSel) Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(18.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary), contentAlignment = Alignment.Center) {
+                                    AyxIcon(Icons.Filled.Done, "selected", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(11.dp))
                                 }
                             }
                         }
@@ -14200,24 +14373,74 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
                     if (row.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
+            if (bubbleQuery.isBlank() && filteredStyles.size > 10) {
+                OutlinedButton(
+                    onClick = { showAllBubbles = !showAllBubbles },
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(if (showAllBubbles) Lang.t("Show fewer styles") else Lang.f("Show all %s bubble styles", filteredStyles.size))
+                }
+            }
         }
     }
 
     SettingsGroup(Lang.t("Bubble color")) {
-        Text(Lang.t("Sent (right side)"), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp, start = 2.dp))
-        // v275: live bubble preview — the picked color as a real bubble
-        // in the current style, right where you pick it.
-        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.End) {
-            val spec = bubbleSpec(true, dark)
-            Surface(color = spec.first, shape = spec.third) { Text(Lang.t("Hi"), color = spec.second, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) }
+        var editingSent by remember { mutableStateOf(true) }
+        val activeColor = if (editingSent) ChatStyle.sentColor.value else ChatStyle.recvColor.value
+        val activeHex = if (activeColor == 0) "Auto" else "#%06X".format(activeColor and 0xFFFFFF)
+
+        // Unified live conversation preview
+        Box(
+            Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(18.dp))
+                .background(if (dark) Color(0xFF0E1219) else Color(0xFFEDF1F7))
+                .border(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), RoundedCornerShape(18.dp))
+                .padding(12.dp),
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Start) {
+                    val spec = bubbleSpec(false, dark)
+                    Surface(color = spec.first, shape = spec.third) { Text(Lang.t("Received preview"), color = spec.second, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) }
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    val spec = bubbleSpec(true, dark)
+                    Surface(color = spec.first, shape = spec.third) { Text(Lang.t("Sent preview"), color = spec.second, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) }
+                }
+            }
         }
-        BubbleColorRow(ChatStyle.sentColor.value) { ChatStyle.setSentColor(it) }
-        Text(Lang.t("Received (left side)"), style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp, start = 2.dp))
-        Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalArrangement = Arrangement.Start) {
-            val spec = bubbleSpec(false, dark)
-            Surface(color = spec.first, shape = spec.third) { Text(Lang.t("Hey"), color = spec.second, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) }
+
+        // Segmented Sent | Received tab control
+        Row(
+            Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp).height(42.dp)
+                .clip(RoundedCornerShape(21.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                .padding(3.dp),
+        ) {
+            listOf(true to "Sent (right)", false to "Received (left)").forEach { (isSent, lbl) ->
+                val sel = editingSent == isSent
+                Box(
+                    Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(18.dp))
+                        .background(if (sel) MaterialTheme.colorScheme.primary else Color.Transparent)
+                        .clickable { editingSent = isSent },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(Lang.t(lbl), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = if (sel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
-        BubbleColorRow(ChatStyle.recvColor.value) { ChatStyle.setRecvColor(it) }
+
+        Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("${Lang.t("Current")}: $activeHex", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
+            if (activeColor != 0) {
+                TextButton(onClick = { if (editingSent) ChatStyle.setSentColor(0) else ChatStyle.setRecvColor(0) }) {
+                    Text(Lang.t("Reset to default"))
+                }
+            }
+        }
+
+        BubbleColorRow(activeColor) { picked ->
+            if (editingSent) ChatStyle.setSentColor(picked) else ChatStyle.setRecvColor(picked)
+        }
         Spacer(Modifier.height(4.dp))
     }
 
@@ -14230,59 +14453,6 @@ private fun ChatSettings(onOpenWallpaper: () -> Unit, onOpenGlassBubbles: () -> 
             value = if (AyxNaviSettings.naviStyle.value == "new") "New" else "Classic",
             onClick = onOpenAppearance,
         )
-    }
-
-    SettingsGroup(Lang.t("Chat input box transparency")) {
-        val previewInputAlpha = ChatStyle.inputBarAlphaFloat()
-        Box(
-            Modifier.fillMaxWidth().padding(top = 10.dp).clip(RoundedCornerShape(16.dp))
-                .background(Brush.linearGradient(listOf(Color(0xFF0E1B2A), Color(0xFF1A2A3A), Color(0xFF0F2420))))
-                .padding(12.dp)
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    Surface(shape = RoundedCornerShape(16.dp), color = IOS_BLUE.copy(alpha = 0.85f)) {
-                        Text(Lang.t("Type box preview ✨"), color = Color.White, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = previewInputAlpha))
-                        .then(if (previewInputAlpha < 0.95f) Modifier.border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(24.dp)) else Modifier)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AyxIcon(Icons.Filled.Add, null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Text(Lang.f("Message (%s%)", ChatStyle.inputBarAlphaPct.value), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                    Box(Modifier.size(28.dp).clip(CircleShape).background(IOS_BLUE.copy(alpha = 0.85f)), contentAlignment = Alignment.Center) {
-                        AyxIcon(Icons.AutoMirrored.Filled.Send, null, tint = Color.White, modifier = Modifier.size(15.dp))
-                    }
-                }
-            }
-        }
-        Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(Lang.t("Type box opacity"), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                Text(Lang.f("%s%", ChatStyle.inputBarAlphaPct.value), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-            }
-            Slider(
-                value = ChatStyle.inputBarAlphaPct.value.toFloat(),
-                onValueChange = { ChatStyle.setInputBarAlphaPct(it.toInt()) },
-                valueRange = 10f..100f,
-            )
-            val steps = listOf(15, 30, 50, 70, 90, 100)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                steps.forEach { pct ->
-                    FilterChip(
-                        selected = ChatStyle.inputBarAlphaPct.value == pct,
-                        onClick = { ChatStyle.setInputBarAlphaPct(pct) },
-                        label = { Text(if (pct == 100) Lang.t("Solid") else "$pct%") },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
     }
 
 }
@@ -14619,11 +14789,11 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             onClick = onOpenLookFeel,
         )
     }
-    // Image 5: Settings page layout toggle (List | Cards) & XGram Loading shapes (8 morphing sets).
+    // Image 5: Settings page layout toggle (List | Cards) & AyX Loading shapes (8 morphing sets).
     SettingsGroup(Lang.t("Settings & Loading")) {
-        XgramSettingsHomeLayoutPicker()
+        AyxSettingsLayoutPicker()
         UiDivider()
-        XgramLoadingShapesPicker()
+        AyxLoadingShapesPicker()
     }
     SettingsGroup(Lang.t(Lang.t("effects"))) {
         UiNavRow(
@@ -15840,28 +16010,54 @@ private fun TextAnimationSettings() {
     }
     if (spec != null) {
         var draft by remember(openSel) { mutableStateOf(spec.current) }
-        AlertDialog(tonalElevation = 0.dp, 
+        var search by remember(openSel) { mutableStateOf("") }
+        val filtered = remember(spec.options, search) {
+            val q = search.trim().lowercase()
+            spec.options.mapIndexed { idx, lbl -> idx to lbl }
+                .filter { q.isEmpty() || it.second.lowercase().contains(q) }
+        }
+        AlertDialog(tonalElevation = 0.dp,
             onDismissRequest = { openSel = null },
             containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
             titleContentColor = MaterialTheme.colorScheme.onSurface,
             textContentColor = MaterialTheme.colorScheme.onSurface,
             title = { Text(spec.title) },
             text = {
-                Column {
-                    spec.options.forEachIndexed { i, lbl ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { draft = i }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = draft == i,
-                                onClick = { draft = i },
-                            )
-                            Text(Lang.t(lbl), style = MaterialTheme.typography.bodyLarge)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (spec.options.size > 10) {
+                        OutlinedTextField(
+                            value = search,
+                            onValueChange = { search = it },
+                            placeholder = { Text(Lang.t("Search styles…")) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    androidx.compose.foundation.lazy.LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                    ) {
+                        items(filtered, key = { it.first }) { (i, lbl) ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        draft = i
+                                        spec.apply(i) // live-updates preview immediately
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(
+                                    selected = draft == i,
+                                    onClick = {
+                                        draft = i
+                                        spec.apply(i)
+                                    },
+                                )
+                                Text(Lang.t(lbl), style = MaterialTheme.typography.bodyLarge)
+                            }
                         }
                     }
                 }
@@ -15970,28 +16166,54 @@ private fun MessageMotionSettingsPage() {
     }
     if (spec != null) {
         var draft by remember(openSel) { mutableStateOf(spec.current) }
-        AlertDialog(tonalElevation = 0.dp, 
+        var search by remember(openSel) { mutableStateOf("") }
+        val filtered = remember(spec.options, search) {
+            val q = search.trim().lowercase()
+            spec.options.mapIndexed { idx, lbl -> idx to lbl }
+                .filter { q.isEmpty() || it.second.lowercase().contains(q) }
+        }
+        AlertDialog(tonalElevation = 0.dp,
             onDismissRequest = { openSel = null },
             containerColor = dialogBg().copy(alpha = ayxDialogAlpha()),
             titleContentColor = MaterialTheme.colorScheme.onSurface,
             textContentColor = MaterialTheme.colorScheme.onSurface,
             title = { Text(spec.title) },
             text = {
-                Column {
-                    spec.options.forEachIndexed { i, lbl ->
-                        Row(
-                            Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { draft = i }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            RadioButton(
-                                selected = draft == i,
-                                onClick = { draft = i },
-                            )
-                            Text(Lang.t(lbl), style = MaterialTheme.typography.bodyLarge)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (spec.options.size > 10) {
+                        OutlinedTextField(
+                            value = search,
+                            onValueChange = { search = it },
+                            placeholder = { Text(Lang.t("Search styles…")) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    androidx.compose.foundation.lazy.LazyColumn(
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                    ) {
+                        items(filtered, key = { it.first }) { (i, lbl) ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        draft = i
+                                        spec.apply(i) // live-updates preview immediately
+                                    }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                RadioButton(
+                                    selected = draft == i,
+                                    onClick = {
+                                        draft = i
+                                        spec.apply(i)
+                                    },
+                                )
+                                Text(Lang.t(lbl), style = MaterialTheme.typography.bodyLarge)
+                            }
                         }
                     }
                 }
@@ -16027,10 +16249,10 @@ internal fun UiToggleRow(
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        XgramSettingsIconBadge(
+        AyxSettingsIconBadge(
             icon = icon,
-            badgeShape = xgramShapeForKey(icon.name),
-            tone = xgramToneForKey(icon.name),
+            badgeShape = ayxShapeForKey(icon.name),
+            tone = ayxToneForKey(icon.name),
             size = 44.dp,
         )
         Spacer(Modifier.width(14.dp))
@@ -16060,10 +16282,10 @@ private fun UiNavRow(
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        XgramSettingsIconBadge(
+        AyxSettingsIconBadge(
             icon = icon,
-            badgeShape = xgramShapeForKey(icon.name),
-            tone = xgramToneForKey(icon.name),
+            badgeShape = ayxShapeForKey(icon.name),
+            tone = ayxToneForKey(icon.name),
             size = 44.dp,
         )
         Spacer(Modifier.width(14.dp))
@@ -22371,7 +22593,7 @@ private fun StatusUserPage(
 private fun ProfileScreen(
     myJid: String?,
     savedName: String,
-    savedNote: String,
+    @Suppress("UNUSED_PARAMETER") savedNote: String,
     dpUploading: Boolean,
     dpVersion: Int,
     hasDp: Boolean?,
@@ -22379,70 +22601,21 @@ private fun ProfileScreen(
     onPickPhoto: () -> Unit,
     onRemovePhoto: () -> Unit,
     onSaveName: (String) -> Unit,
-    onSaveNote: (String) -> Unit,
+    @Suppress("UNUSED_PARAMETER") onSaveNote: (String) -> Unit,
     topPadding: androidx.compose.ui.unit.Dp = 0.dp,
     bottomPadding: androidx.compose.ui.unit.Dp = 0.dp,
 ) {
     var showNameDlg by remember { mutableStateOf(false) }
     var showRemoveDpDlg by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf(savedName) }
-    var noteDraft by remember { mutableStateOf(savedNote) }
-    var showNoteDlg by remember { mutableStateOf(false) }
     LaunchedEffect(savedName) {
         if (name.isBlank() && savedName.isNotBlank()) name = savedName
     }
-    LaunchedEffect(savedNote) { noteDraft = savedNote }
     val number = myJid?.substringBefore("@")?.let { if (it.isNotEmpty() && it.all(Char::isDigit)) "+$it" else it } ?: ""
-    val noteBubbleBg = MaterialTheme.colorScheme.surfaceContainerHigh
-    val noteBubbleBorder = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = topPadding + 20.dp, bottom = bottomPadding + 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Spacer(Modifier.height(10.dp))
-        // Instagram Notes style floating bubble with two trailing thought circles over the DP avatar
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = topPadding + 28.dp, bottom = bottomPadding + 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Spacer(Modifier.height(16.dp))
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(contentAlignment = Alignment.TopCenter) {
-                Surface(
-                    shape = RoundedCornerShape(22.dp),
-                    color = noteBubbleBg,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, noteBubbleBorder),
-                    shadowElevation = 0.dp,
-                    modifier = Modifier
-                        .widthIn(min = 96.dp, max = 230.dp)
-                        .clip(RoundedCornerShape(22.dp))
-                        .clickable { noteDraft = savedNote; showNoteDlg = true },
-                ) {
-                    Text(
-                        // Thought bubble = NOTE (pehle galti se naam dikhta tha).
-                        text = savedNote.ifBlank { Lang.t("Add a note") },
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (savedNote.isNotBlank()) FontWeight.Medium else FontWeight.Normal,
-                        color = if (savedNote.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                    )
-                }
-            }
-            // Thought dots overlapping the top-left of the avatar
-            Box(Modifier.width(126.dp).height(12.dp)) {
-                Box(
-                    Modifier
-                        .offset(x = 24.dp, y = (-3).dp)
-                        .size(13.dp)
-                        .clip(CircleShape)
-                        .background(noteBubbleBg)
-                        .border(0.75.dp, noteBubbleBorder, CircleShape),
-                )
-                Box(
-                    Modifier
-                        .offset(x = 34.dp, y = 7.dp)
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(noteBubbleBg)
-                        .border(0.75.dp, noteBubbleBorder, CircleShape),
-                )
-            }
             Box(contentAlignment = Alignment.BottomEnd) {
                 Box(Modifier.size(126.dp).clip(CircleShape).clickable(enabled = !dpUploading) { onPickPhoto() }) {
                     key(myJid, dpVersion) {
@@ -22536,59 +22709,6 @@ private fun ProfileScreen(
                         TextButton(onClick = { showRemoveDpDlg = false }) { Text(Lang.t("Cancel")) }
                         Button(onClick = { showRemoveDpDlg = false; onRemovePhoto() }, shape = uiShapeFor(20),
                             colors = ButtonDefaults.buttonColors(containerColor = AYX_RED, contentColor = Color.White)) { Text(Lang.t("Remove"), fontWeight = FontWeight.Bold) }
-                    }
-                }
-            }
-        }
-    }
-    if (showNoteDlg) {
-        Dialog(onDismissRequest = { showNoteDlg = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Surface(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                shape = uiShapeFor(24),
-                color = dialogBg(),
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)),
-                tonalElevation = 0.dp,
-                shadowElevation = 0.dp,
-            ) {
-                Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Surface(Modifier.size(38.dp), shape = CircleShape, color = AYX_GREEN.copy(alpha = 0.16f)) {
-                            Box(contentAlignment = Alignment.Center) {
-                                AyxIcon(Icons.Filled.Edit, null, tint = AYX_GREEN, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text(Lang.t("Your Note"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(Lang.t("Syncs to your WhatsApp About"), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Text(Lang.f("%s/139", noteDraft.length), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    OutlinedTextField(
-                        value = noteDraft,
-                        onValueChange = { if (it.length <= 139) noteDraft = it },
-                        placeholder = { Text(Lang.t("Share a quick note…")) },
-                        maxLines = 3,
-                        shape = uiShapeFor(16),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = AYX_GREEN,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f),
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (savedNote.isNotBlank()) {
-                            TextButton(onClick = { showNoteDlg = false; onSaveNote("") }) {
-                                Text(Lang.t("Clear"), color = AYX_RED)
-                            }
-                        }
-                        Spacer(Modifier.weight(1f))
-                        TextButton(onClick = { showNoteDlg = false }) { Text(Lang.t("Cancel")) }
-                        Button(
-                            onClick = { showNoteDlg = false; onSaveNote(noteDraft.trim()) },
-                            shape = uiShapeFor(20),
-                            colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN, contentColor = Color.White),
-                        ) { Text(Lang.t("Save"), fontWeight = FontWeight.Bold) }
                     }
                 }
             }

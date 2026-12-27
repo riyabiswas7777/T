@@ -55,6 +55,7 @@ const STATUS_VIEWERS_FILE = path.join(DATA_DIR, 'status-viewers.json')
 const STATUS_LIKES_FILE = path.join(DATA_DIR, 'status-likes.json')
 const MY_STATUS_LIKES_FILE = path.join(DATA_DIR, 'my-status-likes.json')
 const STATUS_RAW_FILE = path.join(DATA_DIR, 'status-raw.json')
+const STATUS_AUDIENCE_FILE = path.join(DATA_DIR, 'status-audiences.json')
 const PROFILE_FILE = path.join(DATA_DIR, 'profile.json')
 const PRESENCE_FILE = path.join(DATA_DIR, 'presence.json')
 const AIMEM_FILE = path.join(DATA_DIR, 'aimemory.json')
@@ -345,6 +346,26 @@ function loadRawStoreDisk() {
 const _statusRawOrder = []
 let _statusRawDirty = false
 let _statusRawTimer = null
+let _statusAudiences = {}
+try {
+  if (fs.existsSync(STATUS_AUDIENCE_FILE)) {
+    const parsed = JSON.parse(fs.readFileSync(STATUS_AUDIENCE_FILE, 'utf8'))
+    if (parsed && typeof parsed === 'object') _statusAudiences = parsed
+  }
+} catch (_) {}
+function rememberStatusAudience(id, jids) {
+  if (!id || !Array.isArray(jids) || !jids.length) return
+  try {
+    _statusAudiences[id] = Array.from(new Set(jids.filter(Boolean))).slice(0, 600)
+    const keys = Object.keys(_statusAudiences)
+    if (keys.length > 120) {
+      for (const old of keys.slice(0, keys.length - 120)) delete _statusAudiences[old]
+    }
+    const tmp = STATUS_AUDIENCE_FILE + '.tmp'
+    fs.writeFileSync(tmp, JSON.stringify(_statusAudiences))
+    fs.renameSync(tmp, STATUS_AUDIENCE_FILE)
+  } catch (_) {}
+}
 function storeStatusRaw(id, key, message) {
   if (!id || !key || !message) return
   try {
@@ -4549,7 +4570,7 @@ app.post('/status/post_raw', (req, res) => {
           const id = (r && r.key && r.key.id) || null
           diag.push('id=' + id)
           markSocketActive()
-          if (id) storeRawSent(id, r.key, r.message)
+          if (id) { storeStatusRaw(id, r.key, r.message); storeRawSent(id, r.key, r.message); rememberStatusAudience(id, jids) }
           try {
             const mediaName = 'own_' + (id || Date.now()) + ext
             fs.copyFileSync(tmpPath, path.join(MEDIA_DIR, mediaName))
@@ -6240,7 +6261,7 @@ app.post('/status/post', async (req, res) => {
         const id = (r && r.key && r.key.id) || null
         diag.push('id=' + id)
         markSocketActive()
-        if (id) { storeStatusRaw(id, r.key, r.message); storeRawSent(id, r.key, r.message) }
+        if (id) { storeStatusRaw(id, r.key, r.message); storeRawSent(id, r.key, r.message); rememberStatusAudience(id, jids) }
         try {
           fs.mkdirSync(MEDIA_DIR, { recursive: true })
           const ext = type === 'video' ? '.mp4' : '.jpg'
@@ -6298,7 +6319,7 @@ app.post('/status/text', async (req, res) => {
     const jids = collectStatusAudience(audience, selJids)
     const r = await sendStatusWithUploadRetry({ text }, { statusJidList: jids, broadcast: true, backgroundColor: bg, font })
     const id = (r && r.key && r.key.id) || null
-    if (id) { storeStatusRaw(id, r.key, r.message); storeRawSent(id, r.key, r.message) }   // A+: was uncapped; unified 2000 cap + disk backup
+    if (id) { storeStatusRaw(id, r.key, r.message); storeRawSent(id, r.key, r.message); rememberStatusAudience(id, jids) }   // A+: was uncapped; unified 2000 cap + disk backup
     const meJid = (sock && sock.user && sock.user.id) || 'me'
     statuses = statuses.filter(x => !(x.mine && x.id === id))
     statuses.unshift({ sender: meJid, name: 'My Status', mine: true, id, text, ts: Date.now(), bg })
@@ -7177,18 +7198,54 @@ app.post('/status/delete', async (req, res) => {
     }
     let ok = false, err = ''
     try {
-      // Baileys relayMessage('status@broadcast', ...) leaves participantsList EMPTY unless statusJidList is passed,
-      // so without statusJidList the REVOKE stanza never even reaches the user's own primary phone!
-      const revokeJids = collectStatusAudience('all', [])
+      // Combine exact stored audience used at upload time + current contacts + own PN & LID
+      // so the REVOKE stanza reaches both official WhatsApp on the primary phone and viewers.
+      const savedAud = Array.isArray(_statusAudiences[id]) ? _statusAudiences[id] : []
+      const allAud = collectStatusAudience('all', [])
+      const revokeSet = new Set([...savedAud, ...allAud])
       const meLid = baseJid(sock.user && sock.user.lid)
       const mePn = canon(baseJid(sock.user && sock.user.id))
-      if (meLid && !revokeJids.includes(meLid)) revokeJids.push(meLid)
-      if (mePn && !revokeJids.includes(mePn)) revokeJids.push(mePn)
-      if (key.participant && !revokeJids.includes(baseJid(key.participant))) revokeJids.push(baseJid(key.participant))
-      await sock.sendMessage('status@broadcast', { delete: key }, { statusJidList: revokeJids, broadcast: true })
-      markSocketActive()
-      ok = true
-      log('status delete sent → WhatsApp:', id, 'recipients=' + revokeJids.length, raw ? '(stored key)' : '(built key)')
+      if (meLid) revokeSet.add(meLid)
+      if (mePn) revokeSet.add(mePn)
+      if (key.participant) revokeSet.add(baseJid(key.participant))
+      const revokeJids = Array.from(revokeSet).filter(Boolean)
+
+      const keysToRevoke = []
+      if (mine) {
+        const seenParticipants = new Set()
+        const pushOwn = (p) => {
+          const normP = p ? baseJid(p) : ''
+          if (seenParticipants.has(normP)) return
+          seenParticipants.add(normP)
+          const k = { remoteJid: 'status@broadcast', id, fromMe: true }
+          if (normP) k.participant = normP
+          keysToRevoke.push(k)
+        }
+        // Try exact stored participant first, then alternate own PN/LID so WhatsApp matches whichever key it indexed.
+        if (key.participant) pushOwn(key.participant)
+        if (mePn) pushOwn(mePn)
+        if (meLid) pushOwn(meLid)
+        if (!keysToRevoke.length) pushOwn('')
+      } else {
+        keysToRevoke.push(key)
+      }
+
+      let sentCount = 0
+      for (const rk of keysToRevoke) {
+        try {
+          await sock.sendMessage('status@broadcast', { delete: rk }, { statusJidList: revokeJids, broadcast: true })
+          sentCount++
+        } catch (innerErr) {
+          err = (innerErr && innerErr.message) || err || 'delete failed'
+          log('status delete attempt err:', rk.participant || 'none', err)
+        }
+      }
+      if (sentCount > 0) {
+        markSocketActive()
+        ok = true
+        err = ''
+        log('status delete sent → WhatsApp:', id, 'keys=' + sentCount, 'recipients=' + revokeJids.length, raw ? '(stored key)' : '(built key)')
+      }
     }
     catch (e) { err = (e && e.message) || 'delete failed'; log('status delete err:', err) }
     // SD2: prune ONLY on success. The old code dropped the status entry AND the
@@ -7202,6 +7259,7 @@ app.post('/status/delete', async (req, res) => {
         statusDeleted = statusDeleted.filter(x => !(x && x.id === id))
         saveStatusDeletedDebounced()
       } else if (gone) tombstoneStatus(gone)
+      try { delete _statusAudiences[id]; fs.writeFileSync(STATUS_AUDIENCE_FILE, JSON.stringify(_statusAudiences)) } catch (_) {}
       try { rawStore.delete(id) } catch (_) {}
     }
     res.json({ ok, error: err })
@@ -7318,7 +7376,7 @@ app.post('/status/repost', async (req, res) => {
     const r = await sendStatusWithUploadRetry(content, { statusJidList: jids, broadcast: true, backgroundColor: outMediaType ? '#000000' : bg, font: 3 })
     const newId = (r && r.key && r.key.id) || null
     markSocketActive()
-    if (newId) { storeStatusRaw(newId, r.key, r.message); storeRawSent(newId, r.key, r.message) }
+    if (newId) { storeStatusRaw(newId, r.key, r.message); storeRawSent(newId, r.key, r.message); rememberStatusAudience(newId, jids) }
     try {
       const meJid = (sock && sock.user && sock.user.id) || 'me'
       if (mn && outMediaType) {

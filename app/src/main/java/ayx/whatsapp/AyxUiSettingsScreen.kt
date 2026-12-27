@@ -55,8 +55,8 @@ import kotlin.math.roundToInt
 
 /**
  * Settings -> Appearance -> UI
- * Implements XGram M3E theme tokens + exact Image 1/2 solid-top header frame with
- * rounded-top-corner content sheet, pinned bar pill, XGram 64x32 nav indicator,
+ * Implements AyX M3E theme tokens + exact Image 1/2 solid-top header frame with
+ * rounded-top-corner content sheet, pinned bar pill, AyX 64x32 nav indicator,
  * scroll behavior modes, bubble corner slider, and low-end device auto-lock.
  */
 @Composable
@@ -68,8 +68,8 @@ fun AyxUiSettingsScreen() {
     val bubbleCornerDp by AyxUiPrefs.bubbleCornerDp
     val headerStyle by AyxUiPrefs.headerStyle
     val navStyle by AyxUiPrefs.navStyle
-    val xgramTheme by AyxUiPrefs.xgramTheme
-    val navScroll by AyxUiPrefs.xgramNavScroll
+    val ayxTheme by AyxUiPrefs.ayxTheme
+    val navScroll by AyxUiPrefs.ayxNavScroll
     val showNavBar by AyxUiPrefs.showNavBar
     val roundBarAction by AyxUiPrefs.roundBarAction
     val applyHome by AyxUiPrefs.applyHome
@@ -110,7 +110,7 @@ fun AyxUiSettingsScreen() {
         }
     }
 
-    // Live interactive preview matching Image 1 & Image 2 + XGram M3E nav bar
+    // Live interactive preview matching Image 1 & Image 2 + AyX M3E nav bar
     SettingsGroup(Lang.t("Live Preview")) {
         Column(
             Modifier
@@ -244,15 +244,15 @@ fun AyxUiSettingsScreen() {
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            items(XGRAM_PALETTES, key = { it.id }) { p ->
-                val sel = xgramTheme == p.id
+            items(AYX_FRAME_PALETTES, key = { it.id }) { p ->
+                val sel = ayxTheme == p.id
                 Column(
                     Modifier
                         .width(78.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .background(if (sel) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color.Transparent)
                         .border(1.dp, if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f), RoundedCornerShape(18.dp))
-                        .clickable { AyxUiPrefs.setXgramTheme(p.id) }
+                        .clickable { AyxUiPrefs.setAyxTheme(p.id) }
                         .padding(vertical = 8.dp, horizontal = 6.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -323,9 +323,9 @@ fun AyxUiSettingsScreen() {
             Text(Lang.t("Navigation bar on scroll"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(selected = navScroll == "hide", onClick = { AyxUiPrefs.setXgramNavScroll("hide") }, label = { Text(Lang.t("Hide")) })
-                FilterChip(selected = navScroll == "shrink", onClick = { AyxUiPrefs.setXgramNavScroll("shrink") }, label = { Text(Lang.t("Shrink")) })
-                FilterChip(selected = navScroll == "collapse", onClick = { AyxUiPrefs.setXgramNavScroll("collapse") }, label = { Text(Lang.t("Compact")) })
+                FilterChip(selected = navScroll == "hide", onClick = { AyxUiPrefs.setAyxNavScroll("hide") }, label = { Text(Lang.t("Hide")) })
+                FilterChip(selected = navScroll == "shrink", onClick = { AyxUiPrefs.setAyxNavScroll("shrink") }, label = { Text(Lang.t("Shrink")) })
+                FilterChip(selected = navScroll == "collapse", onClick = { AyxUiPrefs.setAyxNavScroll("collapse") }, label = { Text(Lang.t("Compact")) })
             }
         }
     }

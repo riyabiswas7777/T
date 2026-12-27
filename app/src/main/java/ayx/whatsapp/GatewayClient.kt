@@ -764,7 +764,7 @@ object GatewayClient {
     // peak memory is ~16 KB no matter how big the video is. The gateway
     // receives the exact same JSON it already expects (express.json
     // limit is 256mb), so NO gateway change is needed.
-    suspend fun postStatusFile(type: String, file: java.io.File, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = "", thumbB64: String = ""): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+    suspend fun postStatusFile(type: String, file: java.io.File, caption: String, audience: String, jids: List<String>, songTitle: String = "", songArtist: String = "", thumbB64: String = "", cleanupFile: Boolean = true): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val localId = "local_${System.currentTimeMillis()}"
         val fileBytes = runCatching { file.length() }.getOrDefault(0L)
         trackUploadLocal(StatusUploadInfo(localId, type, "pending", "uploading", caption.take(60), fileBytes, jids.size))
@@ -773,7 +773,7 @@ object GatewayClient {
             val bodyObj = JSONObject()
                 .put("type", type)
                 .put("filePath", file.absolutePath)
-                .put("cleanupFile", true)
+                .put("cleanupFile", cleanupFile)
                 .put("caption", caption)
                 .put("audience", audience)
                 .put("jids", arr)

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cstdio>
 #include <cctype>
+#include <dirent.h>
 #include <unistd.h>
 #include <pthread.h>
 #include <android/log.h>
@@ -122,8 +123,11 @@ static bool has_hook_artifact() {
         "frida-agent",
         "frida-gadget",
         "libfrida",
+        "gum-js-loop",
+        "linjector",
         "xposedbridge",
         "libxposed",
+        "edxposed",
         "lsposed",
         "libsubstrate",
     };
@@ -139,6 +143,30 @@ static bool has_hook_artifact() {
         if (found) break;
     }
     std::fclose(f);
+    if (found) return true;
+
+    // Also detect active Frida runtime threads in /proc/self/task/*/comm.
+    DIR* dir = ::opendir("/proc/self/task");
+    if (!dir) return false;
+    struct dirent* ent;
+    while ((ent = ::readdir(dir)) != nullptr) {
+        if (ent->d_name[0] == '.') continue;
+        char path[128];
+        std::snprintf(path, sizeof(path), "/proc/self/task/%s/comm", ent->d_name);
+        FILE* cf = std::fopen(path, "r");
+        if (!cf) continue;
+        char comm[64] = {0};
+        if (std::fgets(comm, sizeof(comm), cf)) {
+            if (str_contains_ci(comm, "gum-js-loop") ||
+                str_contains_ci(comm, "pool-frida") ||
+                str_contains_ci(comm, "gmain-frida")) {
+                found = true;
+            }
+        }
+        std::fclose(cf);
+        if (found) break;
+    }
+    ::closedir(dir);
     return found;
 }
 

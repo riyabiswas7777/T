@@ -8,7 +8,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.graphics.Color
 
-data class XgramPalette(
+data class AyxFramePalette(
     val id: String,
     val name: String,
     val frame: Color,     // Status bar, solid header frame, pure-black backdrop
@@ -17,17 +17,17 @@ data class XgramPalette(
     val chip: Color,      // Pill / indicator / subtle track surface
 )
 
-val XGRAM_PALETTES: List<XgramPalette> = listOf(
-    XgramPalette("default", "Default", Color(0xFF000000), Color(0xFF0A0B0E), Color(0xFF14161B), Color(0xFF1E222A)),
-    XgramPalette("pure_black", "Pure Black", Color(0xFF000000), Color(0xFF000000), Color(0xFF12141A), Color(0xFF1C1F28)),
-    XgramPalette("night_blue", "Night Blue", Color(0xFF0B1220), Color(0xFF0E1729), Color(0xFF162235), Color(0xFF1E2E47)),
-    XgramPalette("ocean", "Ocean", Color(0xFF051216), Color(0xFF081A20), Color(0xFF0E2429), Color(0xFF16363E)),
-    XgramPalette("violet", "Violet", Color(0xFF0E0A17), Color(0xFF130E20), Color(0xFF1B162C), Color(0xFF26203D)),
-    XgramPalette("emerald", "Emerald", Color(0xFF06120D), Color(0xFF091A13), Color(0xFF10241B), Color(0xFF183528)),
+val AYX_FRAME_PALETTES: List<AyxFramePalette> = listOf(
+    AyxFramePalette("default", "Default", Color(0xFF000000), Color(0xFF0A0B0E), Color(0xFF14161B), Color(0xFF1E222A)),
+    AyxFramePalette("pure_black", "Pure Black", Color(0xFF000000), Color(0xFF000000), Color(0xFF12141A), Color(0xFF1C1F28)),
+    AyxFramePalette("night_blue", "Night Blue", Color(0xFF0B1220), Color(0xFF0E1729), Color(0xFF162235), Color(0xFF1E2E47)),
+    AyxFramePalette("ocean", "Ocean", Color(0xFF051216), Color(0xFF081A20), Color(0xFF0E2429), Color(0xFF16363E)),
+    AyxFramePalette("violet", "Violet", Color(0xFF0E0A17), Color(0xFF130E20), Color(0xFF1B162C), Color(0xFF26203D)),
+    AyxFramePalette("emerald", "Emerald", Color(0xFF06120D), Color(0xFF091A13), Color(0xFF10241B), Color(0xFF183528)),
 )
 
 /**
- * Appearance -> UI customization store (Image 1/2 rounded-sheet frame + XGram M3E style).
+ * Appearance -> UI customization store (Image 1/2 rounded-sheet frame + AyX M3E style).
  * Automatically locks older/low-RAM devices (< Android 10 or < 4 GB RAM) to Default UI
  * for guaranteed smooth performance; mid/high devices get full freedom.
  */
@@ -40,12 +40,12 @@ object AyxUiPrefs {
 
     val roundUiEnabled = mutableStateOf(false)
     val cornerDp = mutableIntStateOf(26)             // 0..36dp top curve of content sheet (Image 1/2)
-    val bubbleCornerDp = mutableIntStateOf(18)       // 8..28dp XGram bubble corner radius
+    val bubbleCornerDp = mutableIntStateOf(18)       // 8..28dp AyX bubble corner radius
     val headerStyle = mutableStateOf("default")      // "default" | "glass" | "round"
     val navStyle = mutableStateOf("default")         // "default" | "glass" | "round"
-    val xgramTheme = mutableStateOf("pure_black")    // XGRAM_PALETTES id
-    val xgramNavScroll = mutableStateOf("shrink")    // "shrink" | "collapse" | "hide"
-    val xgramQuickSwitches = mutableStateOf(true)
+    val ayxTheme = mutableStateOf("pure_black")    // AYX_PALETTES id
+    val ayxNavScroll = mutableStateOf("shrink")    // "shrink" | "collapse" | "hide"
+    val ayxQuickSwitches = mutableStateOf(true)
     val showNavBar = mutableStateOf(true)
     val roundBarAction = mutableStateOf(false)
     val applyHome = mutableStateOf(true)
@@ -55,7 +55,8 @@ object AyxUiPrefs {
     val showHeaderSubtitle = mutableStateOf(true)
     val showHeaderSearch = mutableStateOf(true)
     val settingsHomeLayout = mutableStateOf("list")  // "list" | "cards" (Image 5/6)
-    val loadingShapes = mutableIntStateOf(0)         // 0..7 XGram Loading shapes (Image 5)
+    val loadingShapesEnabled = mutableStateOf(true)
+    val loadingShapes = mutableIntStateOf(0)         // 0..7 AyX Loading shapes (Image 5)
 
     private var prefs: SharedPreferences? = null
 
@@ -91,9 +92,9 @@ object AyxUiPrefs {
         bubbleCornerDp.intValue = p.getInt("bubbleCornerDp", 18).coerceIn(8, 28)
         headerStyle.value = if (locked) "default" else (p.getString("headerStyle", "default") ?: "default")
         navStyle.value = if (locked) "default" else (p.getString("navStyle", "default") ?: "default")
-        xgramTheme.value = p.getString("xgramTheme", "pure_black") ?: "pure_black"
-        xgramNavScroll.value = p.getString("xgramNavScroll", "shrink") ?: "shrink"
-        xgramQuickSwitches.value = p.getBoolean("xgramQuickSwitches", true)
+        ayxTheme.value = p.getString("xgramTheme", "pure_black") ?: "pure_black"
+        ayxNavScroll.value = p.getString("xgramNavScroll", "shrink") ?: "shrink"
+        ayxQuickSwitches.value = p.getBoolean("xgramQuickSwitches", true)
         showNavBar.value = p.getBoolean("showNavBar", true)
         roundBarAction.value = p.getBoolean("roundBarActionV2", false)
         applyHome.value = p.getBoolean("applyHome", true)
@@ -103,6 +104,7 @@ object AyxUiPrefs {
         showHeaderSubtitle.value = p.getBoolean("showHeaderSubtitle", true)
         showHeaderSearch.value = p.getBoolean("showHeaderSearch", true)
         settingsHomeLayout.value = p.getString("settingsHomeLayout", "list") ?: "list"
+        loadingShapesEnabled.value = p.getBoolean("loadingShapesEnabled", true)
         loadingShapes.intValue = p.getInt("loadingShapes", 0).coerceIn(0, 7)
     }
 
@@ -113,9 +115,9 @@ object AyxUiPrefs {
             ?.putInt("bubbleCornerDp", bubbleCornerDp.intValue)
             ?.putString("headerStyle", headerStyle.value)
             ?.putString("navStyle", navStyle.value)
-            ?.putString("xgramTheme", xgramTheme.value)
-            ?.putString("xgramNavScroll", xgramNavScroll.value)
-            ?.putBoolean("xgramQuickSwitches", xgramQuickSwitches.value)
+            ?.putString("xgramTheme", ayxTheme.value)
+            ?.putString("xgramNavScroll", ayxNavScroll.value)
+            ?.putBoolean("xgramQuickSwitches", ayxQuickSwitches.value)
             ?.putBoolean("showNavBar", showNavBar.value)
             ?.putBoolean("roundBarActionV2", roundBarAction.value)
             ?.putBoolean("applyHome", applyHome.value)
@@ -125,6 +127,7 @@ object AyxUiPrefs {
             ?.putBoolean("showHeaderSubtitle", showHeaderSubtitle.value)
             ?.putBoolean("showHeaderSearch", showHeaderSearch.value)
             ?.putString("settingsHomeLayout", settingsHomeLayout.value)
+            ?.putBoolean("loadingShapesEnabled", loadingShapesEnabled.value)
             ?.putInt("loadingShapes", loadingShapes.intValue)
             ?.apply()
     }
@@ -143,9 +146,9 @@ object AyxUiPrefs {
         if (deviceLockedToDefault.value && v != "default") return
         navStyle.value = v; save()
     }
-    fun setXgramTheme(v: String) { xgramTheme.value = v; save() }
-    fun setXgramNavScroll(v: String) { xgramNavScroll.value = v; save() }
-    fun setXgramQuickSwitches(v: Boolean) { xgramQuickSwitches.value = v; save() }
+    fun setAyxTheme(v: String) { ayxTheme.value = v; save() }
+    fun setAyxNavScroll(v: String) { ayxNavScroll.value = v; save() }
+    fun setAyxQuickSwitches(v: Boolean) { ayxQuickSwitches.value = v; save() }
     fun setShowNavBar(v: Boolean) { showNavBar.value = v; save() }
     fun setRoundBarAction(v: Boolean) { roundBarAction.value = v; save() }
     fun setApplyHome(v: Boolean) { applyHome.value = v; save() }
@@ -155,18 +158,19 @@ object AyxUiPrefs {
     fun setShowHeaderSubtitle(v: Boolean) { showHeaderSubtitle.value = v; save() }
     fun setShowHeaderSearch(v: Boolean) { showHeaderSearch.value = v; save() }
     fun setSettingsHomeLayout(v: String) { settingsHomeLayout.value = if (v == "cards") "cards" else "list"; save() }
+    fun setLoadingShapesEnabled(v: Boolean) { loadingShapesEnabled.value = v; save() }
     fun setLoadingShapes(v: Int) { loadingShapes.intValue = v.coerceIn(0, 7); save() }
 
-    fun activePalette(): XgramPalette =
-        XGRAM_PALETTES.firstOrNull { it.id == xgramTheme.value } ?: XGRAM_PALETTES[1]
+    fun activePalette(): AyxFramePalette =
+        AYX_FRAME_PALETTES.firstOrNull { it.id == ayxTheme.value } ?: AYX_FRAME_PALETTES[1]
 
     /** Solid edge-to-edge frame behind status bar, header, and pinned bar (Image 1/2). */
     fun frameBg(dark: Boolean): Color = if (dark) activePalette().frame else Color(0xFFF3F4F8)
 
-    /** Elevated card/pinned-bar fill matching XGram M3E surface hierarchy. */
+    /** Elevated card/pinned-bar fill matching AyX M3E surface hierarchy. */
     fun cardBg(dark: Boolean): Color = if (dark) activePalette().card else Color(0xFFFFFFFF)
 
-    /** Chip / active pill / track surface matching XGram M3E surface hierarchy. */
+    /** Chip / active pill / track surface matching AyX M3E surface hierarchy. */
     fun chipBg(dark: Boolean): Color = if (dark) activePalette().chip else Color(0xFFE6EAF2)
 
     /** True when the Image 1/2 solid-header + rounded-top-sheet UI applies to [screenKind]. */
@@ -194,7 +198,7 @@ object AyxUiPrefs {
         }
     }
 
-    /** True when the bottom navigation bar renders in XGram Round style (disabling glass nav). */
+    /** True when the bottom navigation bar renders in AyX Round style (disabling glass nav). */
     fun useRoundNavBar(): Boolean {
         if (deviceLockedToDefault.value) return false
         return (roundUiEnabled.value && applyHome.value) || navStyle.value == "round"

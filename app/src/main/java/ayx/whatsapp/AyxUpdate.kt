@@ -39,12 +39,21 @@ import java.net.URL
  * an update check could not run.
  */
 object AyxUpdate {
+    data class Highlight(
+        val title: String,
+        val desc: String = "",
+        val icon: String = "",
+    )
+
     data class Info(
         val versionCode: Int,
         val versionName: String,
         val apkUrl: String,
         val changelog: String,
         val force: Boolean,
+        val icon: String = "",
+        val releasedAt: String = "",
+        val highlights: List<Highlight> = emptyList(),
     )
 
     // The site host is derived from the pinned API base (api.imayx.in ->
@@ -109,12 +118,26 @@ object AyxUpdate {
             val o = JSONObject(body)
             val code = o.optInt("versionCode", -1)
             if (code <= 0) return null
+            val hlArr = o.optJSONArray("highlights")
+            val highlights = ArrayList<Highlight>()
+            if (hlArr != null) {
+                for (i in 0 until hlArr.length()) {
+                    val h = hlArr.optJSONObject(i) ?: continue
+                    val t = h.optString("title").trim()
+                    if (t.isNotBlank()) {
+                        highlights.add(Highlight(t, h.optString("desc").trim(), h.optString("icon").trim()))
+                    }
+                }
+            }
             return Info(
                 versionCode = code,
                 versionName = o.optString("versionName").ifBlank { code.toString() },
                 apkUrl = o.optString("apkUrl").ifBlank { updatePageUrl() },
                 changelog = o.optString("changelog").trim(),
-                force = o.optBoolean("force", false),   // v311: was true — a release JSON without "force" made the dialog un-dismissable
+                force = o.optBoolean("force", false),
+                icon = o.optString("icon").trim(),
+                releasedAt = o.optString("releasedAt").trim(),
+                highlights = highlights,
             )
         } finally {
             conn.disconnect()

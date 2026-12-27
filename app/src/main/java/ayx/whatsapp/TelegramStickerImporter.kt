@@ -6,8 +6,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Movie
+import android.graphics.ImageFormat
 import android.graphics.Rect
 import android.graphics.RectF
+import android.graphics.YuvImage
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
@@ -89,7 +94,7 @@ data class StickerImportResult(
  * Fast parallel Telegram / ZIP sticker pack importer:
  *  - Preserves animated WebP & GIF bytes verbatim; converts .webm video stickers
  *    using exact frame-index decoding (API 28+ getFrameAtIndex) so animations survive!
- *  - Uses TG_BOT_TOKEN from CI BuildConfig env (if set) or user's encrypted override.
+ *  - Uses XOR-masked TG_TOKEN_ENC/TG_TOKEN_KEY from CI BuildConfig (no plaintext token).
  *  - Supports parallel download + convert (6x faster than sequential) & zip-slip safety.
  */
 object TelegramStickerImporter {
@@ -106,7 +111,25 @@ object TelegramStickerImporter {
     fun extractPackName(input: String): String? =
         TG_PACK_REGEX.find(input.trim())?.groupValues?.getOrNull(1)
 
-    fun hasEnvBotToken(): Boolean = runCatching { BuildConfig.TG_BOT_TOKEN.isNotBlank() }.getOrDefault(false)
+    fun hasEnvBotToken(): Boolean = runCatching { BuildConfig.TG_TOKEN_ENC.isNotBlank() }.getOrDefault(false)
+
+    private fun decodeEnvBotToken(ctx: Context): String {
+        if (!runCatching { AyxIntegrity.ok(ctx) }.getOrDefault(false)) return ""
+        val enc = runCatching { BuildConfig.TG_TOKEN_ENC.trim() }.getOrDefault("")
+        if (enc.isBlank()) return ""
+        val salt = runCatching { BuildConfig.TG_TOKEN_KEY }.getOrDefault(0x5A)
+        return runCatching {
+            val parts = enc.split(",")
+            val bytes = ByteArray(parts.size)
+            for (i in parts.indices) {
+                val masked = parts[i].trim().toInt()
+                bytes[i] = (masked xor ((salt + i * 31) and 0xFF)).toByte()
+            }
+            val decoded = String(bytes, Charsets.UTF_8).trim()
+            bytes.fill(0)
+            decoded
+        }.getOrDefault("")
+    }
 
     private fun tokenPrefs(ctx: Context) = runCatching {
         EncryptedSharedPreferences.create(
@@ -119,9 +142,9 @@ object TelegramStickerImporter {
     }.getOrNull()
 
     fun getBotToken(ctx: Context): String {
-        val saved = tokenPrefs(ctx)?.getString(KEY_BOT_TOKEN, "")?.trim().orEmpty()
-        if (saved.isNotBlank()) return saved
-        return runCatching { BuildConfig.TG_BOT_TOKEN.trim() }.getOrDefault("")
+        val envTok = decodeEnvBotToken(ctx)
+        if (envTok.isNotBlank()) return envTok
+        return tokenPrefs(ctx)?.getString(KEY_BOT_TOKEN, "")?.trim().orEmpty()
     }
 
     fun saveBotToken(ctx: Context, token: String) {
@@ -254,7 +277,7 @@ object TelegramStickerImporter {
                 val titleNote = if (!ogTitle.isNullOrBlank()) " (\"$ogTitle\")" else ""
                 return@withContext StickerImportResult(
                     false,
-                    message = "Found Telegram pack '$tgPack'$titleNote. Paste your @BotFather token once below, OR tap 'Pick .zip' to import an exported sticker .zip.",
+                    message = "Found pack '$tgPack'$titleNote, but link import isn't configured in this build yet. Use '.zip' to import an exported sticker pack.",
                 )
             }
             if (botToken.trim().isNotBlank()) saveBotToken(ctx, botToken.trim())
@@ -552,8 +575,8 @@ object TelegramStickerImporter {
         if (raw.isEmpty()) return@runCatching null
         when (ext) {
             ".webp" -> {
-                // Keep animated WebP verbatim so animation is NEVER stripped.
-                if (countAnimatedWebPFrames(raw) > 1) return@runCatching raw
+                // Keep animated WebP verbatim up to 1.4 MB so animation is NEVER stripped.
+                if (countAnimatedWebPFrames(raw) > 1 && raw.size <= 1_400_000) return@runCatching raw
                 if (raw.size <= MAX_WEBP_BYTES) {
                     val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                     BitmapFactory.decodeByteArray(raw, 0, raw.size, o)
@@ -618,11 +641,220 @@ object TelegramStickerImporter {
     }
 
     /**
-     * Decodes distinct VP9 WebM video frames using API 28+ getFrameAtIndex() so
-     * single-keyframe Telegram video stickers stay genuinely animated (instead of
-     * repeating frame 0 via OPTION_CLOSEST_SYNC).
+     * Decodes VP9/VP8 WebM video stickers sequentially via MediaExtractor + MediaCodec
+     * first so single-keyframe Telegram stickers ALWAYS produce genuinely animated
+     * distinct frames; falls back to MediaMetadataRetriever when codec decode fails.
      */
     private fun videoFileToAnimatedWebP(videoFile: File): ByteArray? {
+        val codecResult = runCatching { decodeWebmFramesWithCodec(videoFile, maxFrames = 10) }.getOrNull()
+        val sampled = if (codecResult != null && hasDistinctFrames(codecResult.first)) {
+            codecResult.first
+        } else {
+            codecResult?.first?.forEach { runCatching { it.recycle() } }
+            val mmrRes = runCatching { decodeWebmFramesWithMmr(videoFile, maxFrames = 10) }.getOrNull()
+            mmrRes?.first
+        }
+        val durMs = codecResult?.second?.takeIf { it > 0L }
+            ?: runCatching {
+                val m = MediaMetadataRetriever()
+                try {
+                    m.setDataSource(videoFile.absolutePath)
+                    m.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
+                } finally { runCatching { m.release() } }
+            }.getOrNull()?.coerceIn(400L, 4000L)
+            ?: 2200L
+
+        if (sampled.isNullOrEmpty()) return null
+        val attempts = listOf(
+            Triple(10, 512, 34),
+            Triple(8, 512, 26),
+            Triple(8, 384, 32),
+            Triple(6, 384, 24),
+            Triple(5, 320, 26),
+            Triple(4, 256, 22),
+        )
+        var lastMuxed: ByteArray? = null
+        try {
+            for ((targetCount, sz, q) in attempts) {
+                val count = min(targetCount, sampled.size)
+                if (count < 2) break
+                val frames = ArrayList<ByteArray>(count)
+                val stepMs = (durMs / count).toInt().coerceIn(55, 240)
+                for (i in 0 until count) {
+                    val srcIdx = if (count == sampled.size) i else (i * (sampled.size - 1)) / (count - 1)
+                    val rawBmp = sampled[srcIdx]
+                    val canvasBmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
+                    val c = Canvas(canvasBmp)
+                    val scale = min(sz.toFloat() / rawBmp.width, sz.toFloat() / rawBmp.height)
+                    val dw = rawBmp.width * scale
+                    val dh = rawBmp.height * scale
+                    c.drawBitmap(rawBmp, Rect(0, 0, rawBmp.width, rawBmp.height), RectF((sz - dw) / 2f, (sz - dh) / 2f, (sz + dw) / 2f, (sz + dh) / 2f), null)
+                    val out = ByteArrayOutputStream()
+                    if (compressWebP(canvasBmp, q, out, lossy = true)) extractFrameChunk(out.toByteArray())?.let { frames.add(it) }
+                    canvasBmp.recycle()
+                }
+                if (frames.size >= 2) {
+                    val muxed = muxAnimatedWebP(frames, sz, sz, stepMs)
+                    if (muxed != null && validateAnimatedWebP(muxed, frames.size, sz, sz)) {
+                        lastMuxed = muxed
+                        if (muxed.size <= MAX_WEBP_BYTES) return muxed
+                    }
+                }
+            }
+            return lastMuxed
+        } finally {
+            sampled.forEach { runCatching { it.recycle() } }
+        }
+    }
+
+    private fun hasDistinctFrames(frames: List<Bitmap>): Boolean {
+        if (frames.size < 2) return false
+        val first = frames[0]
+        val w = first.width
+        val h = first.height
+        val pts = listOf(
+            w / 4 to h / 4, w / 2 to h / 4, 3 * w / 4 to h / 4,
+            w / 4 to h / 2, w / 2 to h / 2, 3 * w / 4 to h / 2,
+            w / 4 to 3 * h / 4, w / 2 to 3 * h / 4, 3 * w / 4 to 3 * h / 4,
+        )
+        val base = pts.map { (x, y) -> first.getPixel(x.coerceIn(0, w - 1), y.coerceIn(0, h - 1)) }
+        for (i in 1 until frames.size) {
+            val f = frames[i]
+            if (f.width != w || f.height != h) return true
+            for (pIdx in pts.indices) {
+                val (x, y) = pts[pIdx]
+                if (f.getPixel(x.coerceIn(0, w - 1), y.coerceIn(0, h - 1)) != base[pIdx]) return true
+            }
+        }
+        return false
+    }
+
+    private fun decodeWebmFramesWithCodec(videoFile: File, maxFrames: Int): Pair<ArrayList<Bitmap>, Long>? {
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        val collected = ArrayList<Bitmap>(maxFrames)
+        try {
+            extractor.setDataSource(videoFile.absolutePath)
+            var trackIndex = -1
+            var format: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val f = extractor.getTrackFormat(i)
+                val mime = f.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/")) {
+                    trackIndex = i
+                    format = f
+                    break
+                }
+            }
+            if (trackIndex < 0 || format == null) return null
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
+            extractor.selectTrack(trackIndex)
+            val durUs = if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                format.getLong(MediaFormat.KEY_DURATION).coerceIn(400_000L, 4_000_000L)
+            } else 2_200_000L
+            val stepUs = (durUs / maxFrames).coerceAtLeast(50_000L)
+
+            val mc = MediaCodec.createDecoderByType(mime)
+            codec = mc
+            mc.configure(format, null, null, 0)
+            mc.start()
+
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            var nextSampleUs = 0L
+            var safetySpins = 0
+            while (!outputDone && collected.size < maxFrames && safetySpins < 400) {
+                safetySpins++
+                if (!inputDone) {
+                    val inIdx = mc.dequeueInputBuffer(10_000L)
+                    if (inIdx >= 0) {
+                        val inBuf = mc.getInputBuffer(inIdx)
+                        val size = if (inBuf != null) extractor.readSampleData(inBuf, 0) else -1
+                        if (size < 0) {
+                            mc.queueInputBuffer(inIdx, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            mc.queueInputBuffer(inIdx, 0, size, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                val outIdx = mc.dequeueOutputBuffer(info, 15_000L)
+                if (outIdx >= 0) {
+                    if (info.size > 0 && info.presentationTimeUs >= nextSampleUs) {
+                        val img = runCatching { mc.getOutputImage(outIdx) }.getOrNull()
+                        if (img != null) {
+                            val bmp = runCatching { yuvImageToBitmap(img) }.getOrNull()
+                            runCatching { img.close() }
+                            if (bmp != null) {
+                                collected.add(bmp)
+                                nextSampleUs = info.presentationTimeUs + stepUs
+                            }
+                        }
+                    }
+                    mc.releaseOutputBuffer(outIdx, false)
+                    if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputDone = true
+                }
+            }
+            return if (collected.size >= 2) collected to (durUs / 1000L) else {
+                collected.forEach { runCatching { it.recycle() } }
+                null
+            }
+        } catch (_: Exception) {
+            collected.forEach { runCatching { it.recycle() } }
+            return null
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            runCatching { extractor.release() }
+        }
+    }
+
+    private fun yuvImageToBitmap(image: android.media.Image): Bitmap? {
+        val w = image.width
+        val h = image.height
+        if (w <= 0 || h <= 0 || image.planes.size < 3) return null
+        val yPlane = image.planes[0]
+        val uPlane = image.planes[1]
+        val vPlane = image.planes[2]
+        val ySize = w * h
+        val uvSize = w * h / 2
+        val nv21 = ByteArray(ySize + uvSize)
+
+        val yBuf = yPlane.buffer
+        val yRowStride = yPlane.rowStride
+        val yPixStride = yPlane.pixelStride
+        var dst = 0
+        for (row in 0 until h) {
+            val rowOff = row * yRowStride
+            for (col in 0 until w) {
+                nv21[dst++] = yBuf.get(rowOff + col * yPixStride)
+            }
+        }
+
+        val uBuf = uPlane.buffer
+        val vBuf = vPlane.buffer
+        val uRowStride = uPlane.rowStride
+        val uPixStride = uPlane.pixelStride
+        val vRowStride = vPlane.rowStride
+        val vPixStride = vPlane.pixelStride
+        val halfH = h / 2
+        val halfW = w / 2
+        for (row in 0 until halfH) {
+            for (col in 0 until halfW) {
+                nv21[dst++] = vBuf.get(row * vRowStride + col * vPixStride)
+                nv21[dst++] = uBuf.get(row * uRowStride + col * uPixStride)
+            }
+        }
+        val yuv = YuvImage(nv21, ImageFormat.NV21, w, h, null)
+        val out = ByteArrayOutputStream()
+        if (!yuv.compressToJpeg(Rect(0, 0, w, h), 85, out)) return null
+        val jpg = out.toByteArray()
+        return BitmapFactory.decodeByteArray(jpg, 0, jpg.size)
+    }
+
+    private fun decodeWebmFramesWithMmr(videoFile: File, maxFrames: Int): Pair<ArrayList<Bitmap>, Long>? {
         val mmr = MediaMetadataRetriever()
         return try {
             mmr.setDataSource(videoFile.absolutePath)
@@ -630,16 +862,6 @@ object TelegramStickerImporter {
             val frameCountMeta = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_FRAME_COUNT)?.toIntOrNull() ?: 0
             } else 0
-
-            val attempts = listOf(
-                Triple(8, 512, 34),
-                Triple(6, 512, 24),
-                Triple(6, 384, 30),
-                Triple(5, 320, 26),
-                Triple(4, 256, 24),
-            )
-            // Decode base bitmaps once at the first preset's max frame count, then downscale/recompress cleanly if needed.
-            val maxFrames = 8
             val sampled = ArrayList<Bitmap>(maxFrames)
             for (i in 0 until maxFrames) {
                 val rawBmp: Bitmap? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && frameCountMeta >= 2) {
@@ -652,40 +874,7 @@ object TelegramStickerImporter {
                 }
                 if (rawBmp != null) sampled.add(rawBmp)
             }
-            if (sampled.isEmpty()) return null
-
-            var lastMuxed: ByteArray? = null
-            try {
-                for ((targetCount, sz, q) in attempts) {
-                    val count = min(targetCount, sampled.size)
-                    if (count < 2) break
-                    val frames = ArrayList<ByteArray>(count)
-                    val stepMs = (durMs / count).toInt().coerceIn(70, 260)
-                    for (i in 0 until count) {
-                        val srcIdx = if (count == sampled.size) i else (i * (sampled.size - 1)) / (count - 1)
-                        val rawBmp = sampled[srcIdx]
-                        val canvasBmp = Bitmap.createBitmap(sz, sz, Bitmap.Config.ARGB_8888)
-                        val c = Canvas(canvasBmp)
-                        val scale = min(sz.toFloat() / rawBmp.width, sz.toFloat() / rawBmp.height)
-                        val dw = rawBmp.width * scale
-                        val dh = rawBmp.height * scale
-                        c.drawBitmap(rawBmp, Rect(0, 0, rawBmp.width, rawBmp.height), RectF((sz - dw) / 2f, (sz - dh) / 2f, (sz + dw) / 2f, (sz + dh) / 2f), null)
-                        val out = ByteArrayOutputStream()
-                        if (compressWebP(canvasBmp, q, out, lossy = true)) extractFrameChunk(out.toByteArray())?.let { frames.add(it) }
-                        canvasBmp.recycle()
-                    }
-                    if (frames.size >= 2) {
-                        val muxed = muxAnimatedWebP(frames, sz, sz, stepMs)
-                        if (muxed != null) {
-                            lastMuxed = muxed
-                            if (muxed.size <= MAX_WEBP_BYTES) return muxed
-                        }
-                    }
-                }
-                lastMuxed
-            } finally {
-                sampled.forEach { runCatching { it.recycle() } }
-            }
+            if (sampled.isEmpty()) null else sampled to durMs
         } finally {
             runCatching { mmr.release() }
         }
@@ -752,7 +941,7 @@ object TelegramStickerImporter {
 
 /**
  * Clean single-row-footer Telegram / ZIP sticker import dialog.
- * Automatically uses BuildConfig.TG_BOT_TOKEN (from CI secret) when available.
+ * Clean single-row-footer Telegram / ZIP sticker import dialog (no Bot Token prompt).
  */
 @Composable
 fun TelegramStickerImportDialog(
@@ -762,9 +951,7 @@ fun TelegramStickerImportDialog(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    val hasEnv = remember { TelegramStickerImporter.hasEnvBotToken() }
     var urlText by remember { mutableStateOf("") }
-    var botToken by remember { mutableStateOf(if (hasEnv) "" else TelegramStickerImporter.getBotToken(ctx)) }
     var busy by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf("") }
@@ -776,8 +963,6 @@ fun TelegramStickerImportDialog(
             urlText = clip
         }
     }
-
-    val isTgLink = TelegramStickerImporter.extractPackName(urlText) != null
 
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -816,24 +1001,6 @@ fun TelegramStickerImportDialog(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (!hasEnv && (isTgLink || botToken.isNotBlank())) {
-                    OutlinedTextField(
-                        value = botToken,
-                        onValueChange = { botToken = it; errorText = "" },
-                        label = { Text(Lang.t("Telegram Bot Token (@BotFather)")) },
-                        placeholder = { Text("123456:ABC...") },
-                        singleLine = true,
-                        enabled = !busy,
-                        visualTransformation = PasswordVisualTransformation(),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Text(
-                        Lang.t("Saved encrypted on your phone — needed once for t.me links."),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
                 if (busy) {
                     Row(
                         Modifier
@@ -843,7 +1010,7 @@ fun TelegramStickerImportDialog(
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        XgramLoadingIndicatorView(size = 24.dp)
+                        AyxLoadingIndicator(size = 24.dp)
                         Spacer(Modifier.width(10.dp))
                         Text(statusText.ifBlank { Lang.t("Working…") }, style = MaterialTheme.typography.bodySmall)
                     }
@@ -878,7 +1045,7 @@ fun TelegramStickerImportDialog(
                             errorText = ""
                             statusText = "Starting…"
                             scope.launch {
-                                val res = TelegramStickerImporter.importFromUrl(ctx, urlText, botToken) { st ->
+                                val res = TelegramStickerImporter.importFromUrl(ctx, urlText, "") { st ->
                                     statusText = st
                                 }
                                 busy = false

@@ -140,7 +140,7 @@ fun AyxDateTimePickerHost() {
     val req = AyxPickerRequests.active.value ?: return
     when (req) {
         is AyxPickerRequests.Req.DateOnly -> {
-            XgramScheduleDialog(
+            AyxScheduleDialog(
                 modeDateOnly = true,
                 title = req.title,
                 initCal = Calendar.getInstance().apply {
@@ -160,7 +160,7 @@ fun AyxDateTimePickerHost() {
             )
         }
         is AyxPickerRequests.Req.DateTime -> {
-            XgramScheduleDialog(
+            AyxScheduleDialog(
                 modeDateOnly = false,
                 title = req.title,
                 initCal = Calendar.getInstance().apply {
@@ -187,7 +187,7 @@ fun AyxDateTimePickerHost() {
  *    tall hour/minute wheel drums + stacked am/pm pills, Back + dynamic white Send pill.
  */
 @Composable
-private fun XgramScheduleDialog(
+private fun AyxScheduleDialog(
     modeDateOnly: Boolean,
     title: String,
     initCal: Calendar,

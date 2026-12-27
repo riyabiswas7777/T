@@ -23,7 +23,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -57,11 +59,10 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Pure-Compose port of XGram's Material 3 Expressive Loading Shapes
- * (XgramLoadingShapes.java + XgramLoadingIndicator.java): 8 morphing shape sets,
+ * Pure-Compose Material 3 Expressive Loading Shapes: 8 morphing shape sets,
  * spring morph (stiffness 200, damping 0.6) every 650 ms, full rotation every 4666 ms.
  */
-object XgramLoadingShapes {
+object AyxLoadingShapes {
     const val MORPH_INTERVAL_MS = 650L
     const val GLOBAL_ROTATION_MS = 4666L
     private const val SAMPLES = 72
@@ -193,14 +194,22 @@ object XgramLoadingShapes {
     }
 }
 
-/** Animated loading indicator driven by the shape picked in Appearance → Loading shapes. */
+/** Animated loading indicator driven by Appearance → Loading shapes (or classic spinner when OFF). */
 @Composable
-fun XgramLoadingIndicatorView(
+fun AyxLoadingIndicator(
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.primary,
     size: Dp = 32.dp,
     setOverride: Int? = null,
 ) {
+    if (setOverride == null && !AyxUiPrefs.loadingShapesEnabled.value) {
+        CircularProgressIndicator(
+            modifier = modifier.size(size),
+            color = color,
+            strokeWidth = (size.value * 0.09f).coerceIn(1.8f, 3.5f).dp,
+        )
+        return
+    }
     val activeSet = setOverride ?: AyxUiPrefs.loadingShapes.intValue
     val ctx = LocalContext.current
     val reduce = AyxMotion.isReducedMotion(ctx)
@@ -216,7 +225,7 @@ fun XgramLoadingIndicatorView(
     val path = remember { Path() }
     Canvas(modifier = modifier.size(size)) {
         val r = this.size.minDimension * 0.44f
-        XgramLoadingShapes.writePath(path, this.size.width * 0.5f, this.size.height * 0.5f, r, elapsedMs, activeSet)
+        AyxLoadingShapes.writePath(path, this.size.width * 0.5f, this.size.height * 0.5f, r, elapsedMs, activeSet)
         drawPath(path, color = color)
     }
 }
@@ -225,7 +234,7 @@ fun XgramLoadingIndicatorView(
  * Image 5: Appearance → Settings page segmented toggle (List | Cards).
  */
 @Composable
-fun XgramSettingsHomeLayoutPicker() {
+fun AyxSettingsLayoutPicker() {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val current = AyxUiPrefs.settingsHomeLayout.value
     val trackBg = if (dark) Color(0xFF0A0B0D) else MaterialTheme.colorScheme.surfaceContainerHighest
@@ -274,16 +283,17 @@ fun XgramSettingsHomeLayoutPicker() {
 }
 
 /**
- * Image 5: Appearance → Loading shapes 4×2 live animated tile grid.
+ * Appearance → Loading shapes toggle + 4×2 live animated tile grid.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun XgramLoadingShapesPicker() {
+fun AyxLoadingShapesPicker() {
+    val enabled = AyxUiPrefs.loadingShapesEnabled.value
     val picked = AyxUiPrefs.loadingShapes.intValue
     val ctx = LocalContext.current
     val reduce = AyxMotion.isReducedMotion(ctx)
     var elapsedMs by remember { mutableLongStateOf(0L) }
-    if (!reduce) {
+    if (enabled && !reduce) {
         LaunchedEffect(Unit) {
             val start = withFrameMillis { it }
             while (true) {
@@ -295,37 +305,51 @@ fun XgramLoadingShapesPicker() {
         Modifier.fillMaxWidth().padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            Lang.t("Loading shapes"),
-            style = MaterialTheme.typography.bodyLarge,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface,
-        )
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            FlowRow(
-                Modifier.fillMaxWidth().selectableGroup(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                maxItemsInEachRow = if (maxWidth >= 600.dp) 8 else 4,
-            ) {
-                for (set in XgramLoadingShapes.names.indices) {
-                    LoadingShapeTile(
-                        label = XgramLoadingShapes.names[set],
-                        setIndex = set,
-                        isPicked = picked == set,
-                        elapsedMs = { elapsedMs },
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        AyxUiPrefs.setLoadingShapes(set)
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text(
+                    Lang.t("Loading shapes"),
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    Lang.t(if (enabled) "Morphing shapes shown across Appearance, General, Language & media" else "Off — using standard circular spinner"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(
+                checked = enabled,
+                onCheckedChange = { AyxUiPrefs.setLoadingShapesEnabled(it) },
+            )
+        }
+        if (enabled) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                FlowRow(
+                    Modifier.fillMaxWidth().selectableGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    maxItemsInEachRow = if (maxWidth >= 600.dp) 8 else 4,
+                ) {
+                    for (set in AyxLoadingShapes.names.indices) {
+                        LoadingShapeTile(
+                            label = AyxLoadingShapes.names[set],
+                            setIndex = set,
+                            isPicked = picked == set,
+                            elapsedMs = { elapsedMs },
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            AyxUiPrefs.setLoadingShapes(set)
+                        }
                     }
                 }
             }
         }
-        Text(
-            Lang.t("What you see while stickers, music, and pages load across the app."),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
     }
 }
 
@@ -378,7 +402,7 @@ private fun LoadingShapeTile(
     ) {
         Canvas(Modifier.size(34.dp)) {
             val r = size.minDimension * 0.43f
-            XgramLoadingShapes.writePath(path, size.width * 0.5f, size.height * 0.5f, r, elapsedMs(), setIndex)
+            AyxLoadingShapes.writePath(path, size.width * 0.5f, size.height * 0.5f, r, elapsedMs(), setIndex)
             drawPath(path, color = fg)
         }
         Text(

@@ -64,6 +64,60 @@ object ChatStyle {
         "rounded" to "Rounded",
         "compact" to "Compact",
         "gb" to "GB style",
+        "telegram" to "Telegram",
+        "signal" to "Signal",
+        "discord" to "Discord",
+        "imessage" to "Messages Pill",
+        "amoled" to "AMOLED Noir",
+        "aurora" to "Aurora",
+        "sunset" to "Sunset",
+        "ocean" to "Ocean",
+        "sakura" to "Sakura",
+        "cyber" to "Cyber Cyan",
+        "nord" to "Nord Frost",
+        "dracula" to "Dracula",
+        "espresso" to "Espresso",
+        "matcha" to "Matcha",
+        "mint" to "Fresh Mint",
+        "coral" to "Coral",
+        "lavender" to "Lavender",
+        "slate" to "Slate Pro",
+        "gold" to "Royal Gold",
+        "graphite" to "Graphite",
+        "velvet" to "Velvet",
+        "arctic" to "Arctic",
+        "ember" to "Ember",
+        "berry" to "Berry",
+        "obsidian" to "Obsidian",
+        "moss" to "Moss",
+        "plum" to "Plum",
+        "copper" to "Copper",
+        "glacier" to "Glacier",
+        "dusk" to "Dusk",
+        "iris" to "Iris",
+        "sage" to "Sage",
+        "crimson" to "Crimson",
+        "indigo" to "Indigo",
+        "mocha" to "Mocha",
+        "pearl" to "Pearl",
+        "jade" to "Jade",
+        "amber" to "Amber",
+        "steel" to "Steel",
+        "rose" to "Rose",
+        "cobalt" to "Cobalt",
+        "lime" to "Lime Pulse",
+        "peach" to "Peach",
+        "onyx" to "Onyx",
+        "teal" to "Deep Teal",
+        "sand" to "Warm Sand",
+        "orchid" to "Orchid",
+        "storm" to "Storm",
+        "cloud" to "Cloud Leaf",
+        "ruby" to "Ruby",
+        "denim" to "Denim",
+        "forest" to "Forest",
+        "wine" to "Wine",
+        "champagne" to "Champagne",
     )
     val blurSteps: List<Int> = listOf(0, 5, 10, 15, 20, 30, 40)
     val homeChromeBlurSteps: List<Int> = listOf(0, 32, 36, 46)
@@ -71,23 +125,38 @@ object ChatStyle {
     val styleBlurSteps: List<Int> =
         listOf(0, 5, 10, 15, 20, 25, 30, 32, 36, 40, 46, 50)
 
-    // swatch palette for the sent/received color pickers (0 = default/auto)
+    // Rich curated palette for Sent / Received pickers (0 = style default)
     val bubblePalette: List<Int> = listOf(
         0,                       // Default (follow style)
         0xFF0A84FF.toInt(),      // iOS blue
+        0xFF2563EB.toInt(),      // Royal blue
         0xFF128C7E.toInt(),      // WA teal
         0xFF005C4B.toInt(),      // WA dark green
-        0xFF7C4DFF.toInt(),      // purple
-        0xFFE91E63.toInt(),      // pink
-        0xFFEF5350.toInt(),      // red
-        0xFFFF9800.toInt(),      // orange
-        0xFF43A047.toInt(),      // green
-        0xFF00ACC1.toInt(),      // cyan
-        0xFF546E7A.toInt(),      // slate
-        0xFF2C2C2E.toInt(),      // dark grey
-        0xFF000000.toInt(),      // v190: black
-        0xFFE9E9EB.toInt(),      // light grey
-        0xFFFFFFFF.toInt(),      // white
+        0xFF10B981.toInt(),      // Emerald
+        0xFF22C55E.toInt(),      // Mint green
+        0xFF43A047.toInt(),      // Leaf green
+        0xFF84CC16.toInt(),      // Lime
+        0xFF00ACC1.toInt(),      // Cyan
+        0xFF06B6D4.toInt(),      // Aqua
+        0xFF38BDF8.toInt(),      // Sky
+        0xFF6366F1.toInt(),      // Indigo
+        0xFF7C4DFF.toInt(),      // Purple
+        0xFFA855F7.toInt(),      // Violet
+        0xFFD946EF.toInt(),      // Orchid
+        0xFFE91E63.toInt(),      // Pink
+        0xFFF43F5E.toInt(),      // Rose
+        0xFFEF5350.toInt(),      // Red
+        0xFFDC2626.toInt(),      // Crimson
+        0xFFF97316.toInt(),      // Tangerine
+        0xFFFF9800.toInt(),      // Orange
+        0xFFF59E0B.toInt(),      // Amber
+        0xFFD4AF37.toInt(),      // Gold
+        0xFF795548.toInt(),      // Mocha
+        0xFF546E7A.toInt(),      // Slate
+        0xFF2C2C2E.toInt(),      // Dark grey
+        0xFF000000.toInt(),      // AMOLED black
+        0xFFE9E9EB.toInt(),      // Light grey
+        0xFFFFFFFF.toInt(),      // Pure white
     )
 
     fun init(ctx: Context) {
