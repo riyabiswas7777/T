@@ -2994,44 +2994,35 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
         chatPresence = null
         val c = openChat
         if (c != null && !c.endsWith("@g.us") && c != "status@broadcast" && c != AyxSync.AYX_ADMIN_SENDER) {
-            delay(420L)   // let the open slide land before the first presence round-trip
+            delay(120L)   // fast initial presence check on open
             while (openChat == c) {
                 val prev = chatPresence
                 val next = GatewayClient.getPresence(c)
                 chatPresence = next
+                listPresence[c] = next
                 if (prev != null) maybeFirePresenceToast(c, prev, next)
-                delay(2000)
+                delay(1200)
             }
         }
     }
-    // v278: chat-list presence rotation — runs only while the list is
-    // visible (openChat == null). Most-recent 1:1 chats first, one request
-    // per 1.5 s so the gateway sees the same load as the open-chat poll.
-    // A full cycle for 40 chats is ~60 s + 5 s pause; online/offline and
-    // last seen change slowly, so that freshness is enough for the list.
-    LaunchedEffect(openChat) {
-        // Boot-quiet: presence requests compete with Baileys history sync
-        // for gateway + CPU during the first seconds; rows fill in after.
-        while (openChat == null) {
-            while (ayxBootQuiet() && openChat == null) delay(1000L)
-            if (openChat != null) break
+    // Fast bulk presence sync: keeps Home & recent 1:1 chats live via one lightweight
+    // GET /presences?sub=... call (2.5s on Home, 5s while inside a chat — never stops!).
+    LaunchedEffect(Unit) {
+        while (true) {
+            while (ayxBootQuiet()) delay(700L)
             val targets = messages.groupBy { it.chat }
                 .filterKeys { it.endsWith("@s.whatsapp.net") }
                 .mapValues { (_, ms) -> ms.maxOf { it.ts } }
-                .entries.sortedByDescending { it.value }.take(40).map { it.key }
-            for (jid in targets) {
-                if (openChat != null) break
-                while ((homePagerScrolling || ayxBootQuiet()) && openChat == null) delay(120L)
-                if (openChat != null) break
-                runCatching {
+                .entries.sortedByDescending { it.value }.take(25).map { it.key }
+            runCatching {
+                val map = GatewayClient.getPresences(targets)
+                for ((jid, next) in map) {
                     val prev = listPresence[jid]
-                    val next = GatewayClient.getPresence(jid)
                     listPresence[jid] = next
                     if (prev != null) maybeFirePresenceToast(jid, prev, next)
                 }
-                delay(1500)
             }
-            delay(5000)
+            delay(if (openChat == null) 2500L else 5000L)
         }
     }
     // v291 (FIX 2): IN-PROCESS account switch — the user never ordered
@@ -4108,7 +4099,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         derivedStateOf { optimistic.filter { it.chat == slotChat } }
                     }
                     val slotUploading by remember(slotChat) {
-                        derivedStateOf { uploading.filter { it.chat == slotChat } }
+                        derivedStateOf {
+                            uploading.filter { up ->
+                                up.chat == slotChat && !slotMessages.any { m ->
+                                    m.fromMe && m.mediaType == up.type &&
+                                        m.ts >= up.ts - 5_000L && (m.ts - up.ts) < 90_000L
+                                }
+                            }
+                        }
                     }
                     val slotQueued by remember(slotChat) {
                         derivedStateOf { slotOptimistic.count { it.queued } }
@@ -4161,6 +4159,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                             val (bThumb, bW, bH) = withContext(Dispatchers.IO) { MediaTools.sendThumbnail(ctx, buri, btype) }
                                             GatewayClient.sendMediaStream(mjid, input, btype, queryName(ctx, buri) ?: "file", if (idx == 0) caption else "", albumId, batch.size, thumbB64 = bThumb, mediaWidth = bW, mediaHeight = bH)
                                             sentCount++
+                                            uploading.remove(up)
                                         }
                                     } catch (e: Exception) { failCount++ }
                                     finally { uploading.remove(up) }
@@ -4191,6 +4190,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                         try {
                                             val (mThumb, mW, mH) = withContext(Dispatchers.IO) { MediaTools.sendThumbnail(ctx, muri, mtypeSend) }
                                             GatewayClient.sendMediaStream(mjid, input, mtypeSend, queryName(ctx, muri) ?: "file", mcap, viewOnce = voSend, thumbB64 = mThumb, mediaWidth = mW, mediaHeight = mH)
+                                            uploading.remove(up)
                                             notify(if (voSend) Lang.t("sent (view once)") else Lang.t("sent"))
                                             runCatching { messages = GatewayClient.getMessages() }
                                         } finally {
@@ -4293,6 +4293,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                         seconds = vn.durationSec,
                                         waveformB64 = vn.waveformB64,
                                     )
+                                    uploading.remove(up)
                                     runCatching { messages = GatewayClient.getMessages() }
                                     notify(Lang.t("sent"))
                                 } catch (e: Exception) {
@@ -6403,7 +6404,7 @@ private fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitma
     var menuChat by remember { mutableStateOf<String?>(null) }
     var menuChatAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var mutePick by remember { mutableStateOf<String?>(null) }
-    val blurDp by animateDpAsState(if (IosSelectionSettings.enabled.value && (menuChat != null || mutePick != null)) 11.dp else 0.dp, label = "homeblur")
+    val blurDp = 0.dp // Zero blur reallocation behind IosContextOverlay to prevent long-press blinking
 
     // v268: blur ONLY when actually blurring (long-press menu open).
     // An unconditional .blur(0.dp) still routes the scrolling list
@@ -6999,7 +7000,7 @@ private fun ChatDetail(
     // U2: selMode/selIds are hoisted (parent params) so the glass header renders selection mode.
     // blur the chat behind the long-press action sheet (iOS-style selection;
     // part of that effect, so it only applies while the setting is on)
-    val menuBlur by animateDpAsState(if (reactMsg != null) 11.dp else 0.dp, label = "msgblur")
+    val menuBlur = 0.dp // Zero blur reallocation behind IosContextOverlay to prevent long-press blinking
     // message translation (double-tap). Ask the target language once, then translate directly.
     val transScope = rememberCoroutineScope()
     var askTransFor by remember { mutableStateOf<GatewayClient.Msg?>(null) }
@@ -8714,7 +8715,7 @@ private fun ChatGlassHeader(
     var menu by remember { mutableStateOf(false) }
     val pillOn = ChatStyle.headerPillEnabled.value
     val pillShape = uiShapeFor(24)
-    val pillBg = MaterialTheme.colorScheme.surface.copy(alpha = ChatStyle.headerAlpha())
+    val pillBg = (AyxCustomThemeStore.headerColorOrNull() ?: MaterialTheme.colorScheme.surface).copy(alpha = ChatStyle.headerAlpha())
 
     val pinned = PinnedStore.pinnedMessages(jid)
     var activePinIdx by remember(jid) { mutableStateOf(0) }
@@ -10108,7 +10109,7 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                     LaunchedEffect(name) { imgShown = true }
                     val imgAlpha by animateFloatAsState(if (imgShown) 1f else 0f, tween(150), label = "ayxMediaIn")
                     Box(Modifier.clip(uiShapeFor(14)).clickable { onMedia(m) }, contentAlignment = Alignment.Center) {
-                        Image(preview, "media", Modifier.widthIn(min = 220.dp, max = 280.dp).heightIn(max = 340.dp).graphicsLayer { alpha = imgAlpha }, contentScale = ContentScale.Crop)
+                        Image(preview, "media", Modifier.width(248.dp).heightIn(min = 160.dp, max = 330.dp).graphicsLayer { alpha = imgAlpha }, contentScale = ContentScale.Crop)
                         if (isVideo) Box(Modifier.size(52.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape), contentAlignment = Alignment.Center) {
                             AyxIcon(Icons.Filled.PlayArrow, "play", tint = Color.White, modifier = Modifier.size(34.dp))
                         }
@@ -12961,6 +12962,28 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
                 ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
         }
+        UiDivider()
+        var overlayToastOn by remember { mutableStateOf(AyxOverlayToast.isEnabled(ctx)) }
+        val canOverlay = AyxOverlayToast.hasPermission(ctx)
+        SettingRow(
+            Icons.Filled.Notifications,
+            Color(0xFF4DD0C4),
+            Lang.t("iOS white toast outside app"),
+            Lang.t(if (canOverlay) "Floating white pill banner over other apps when messages arrive" else "Tap to allow 'Display over other apps' for white toast outside app"),
+            overlayToastOn && canOverlay,
+        ) { wantOn ->
+            if (wantOn && !AyxOverlayToast.hasPermission(ctx)) {
+                runCatching {
+                    ctx.startActivity(
+                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + ctx.packageName))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            } else {
+                overlayToastOn = wantOn
+                AyxOverlayToast.setEnabled(ctx, wantOn)
+            }
+        }
     }
     SettingsGroup(Lang.t("Storage & data")) {
         StorageRow(Icons.Filled.PermMedia, CAT_AUTOREPLY, Lang.t("Downloaded media"), AppStorage.fmtSize(mediaSize), enabled = !busy) {
@@ -14789,6 +14812,8 @@ private fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -
             onClick = onOpenLookFeel,
         )
     }
+    // Material Theme Expressive presets + full Custom Theme editor (header, nav bar, settings UI, bg, accent, text)
+    AyxCustomThemeSection()
     // Image 5: Settings page layout toggle (List | Cards) & AyX Loading shapes (8 morphing sets).
     SettingsGroup(Lang.t("Settings & Loading")) {
         AyxSettingsLayoutPicker()
@@ -17743,7 +17768,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
     var menuAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var myStatusMenuAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var showMyStatusMenu by remember { mutableStateOf(false) }
-    val statusBlurDp by animateDpAsState(if (IosSelectionSettings.enabled.value && (menuSender != null || showMyStatusMenu)) 11.dp else 0.dp, label = "statusblur")
+    val statusBlurDp = 0.dp // Zero blur reallocation behind IosContextOverlay to prevent long-press blinking
 
     LazyColumn(
         Modifier.fillMaxSize().clipToBounds().motionBlur(listState).then(if (statusBlurDp > 0.dp) Modifier.safeBlur(statusBlurDp) else Modifier),

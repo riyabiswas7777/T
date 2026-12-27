@@ -193,6 +193,7 @@ object NotificationHelper {
             .apply { largeIcon?.let { setLargeIcon(it) } }
             .build()
         try { NotificationManagerCompat.from(ctx).notify(id, n) } catch (_: SecurityException) {}
+        AyxOverlayToast.show(ctx, title, body, dp = largeIcon, openChatJid = null)
     }
 
     /**
@@ -257,6 +258,8 @@ object NotificationHelper {
             }
             .build()
         try { NotificationManagerCompat.from(ctx).notify(id, n) } catch (_: SecurityException) {}
+        // Outside-app iOS-style white floating pill toast (when overlay permission granted).
+        AyxOverlayToast.show(ctx, name, bodyText, dp = avatar, openChatJid = jid, accountId = accountId)
     }
 
     fun cancel(ctx: Context, jid: String, accountId: String = "1") {

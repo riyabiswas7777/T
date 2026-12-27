@@ -14,6 +14,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -61,6 +62,7 @@ internal fun ensureWhatsAyxThemeStores(context: Context) {
     FontStore.init(appCtx)
     UiStyleStore.init(appCtx)
     IconStyleSettings.init(appCtx)
+    AyxCustomThemeStore.init(appCtx)
 }
 
 /**
@@ -79,7 +81,9 @@ fun WhatsAyxTheme(content: @Composable () -> Unit) {
         ThemeStore.accentColor()
     }
     val materialYou = LookFeelStore.materialYou.value
-    val scheme = remember(theme, palette.id, materialYou, accent, dark) {
+    val customOn = AyxCustomThemeStore.enabled.value
+    val customSig = "${AyxCustomThemeStore.headerColor.intValue}|${AyxCustomThemeStore.navBarColor.intValue}|${AyxCustomThemeStore.settingsUiColor.intValue}|${AyxCustomThemeStore.backgroundColor.intValue}|${AyxCustomThemeStore.accentColor.intValue}|${AyxCustomThemeStore.textColor.intValue}"
+    val baseScheme = remember(theme, palette.id, materialYou, accent, dark) {
         lookFeelScheme(
             theme = theme,
             palette = palette,
@@ -89,6 +93,10 @@ fun WhatsAyxTheme(content: @Composable () -> Unit) {
             dark = dark,
         )
     }
+    val scheme = remember(baseScheme, customOn, customSig) {
+        AyxCustomThemeStore.applyToScheme(baseScheme)
+    }
+    val resolvedDark = scheme.background.luminance() < 0.5f
     val perfHigh = LookFeelStore.resolvedPerf(appCtx) != "lite" || LookFeelStore.smoothMotion.value
     val appFam = FontStore.appFamily(appCtx)
     val appTypo = remember(appFam) { FontStore.typographyFor(appFam) }
@@ -96,7 +104,7 @@ fun WhatsAyxTheme(content: @Composable () -> Unit) {
         MaterialTheme(colorScheme = scheme, typography = appTypo, shapes = rememberUiShapes()) {
             val view = LocalView.current
             val windowBgArgb = MaterialTheme.colorScheme.background.toArgb()
-            LaunchedEffect(view, dark, windowBgArgb, perfHigh) {
+            LaunchedEffect(view, resolvedDark, windowBgArgb, perfHigh) {
                 val activity = view.context as? Activity ?: return@LaunchedEffect
                 val window = activity.window
                 WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -108,8 +116,8 @@ fun WhatsAyxTheme(content: @Composable () -> Unit) {
                     window.isNavigationBarContrastEnforced = false
                 }
                 WindowCompat.getInsetsController(window, view).apply {
-                    isAppearanceLightStatusBars = !dark
-                    isAppearanceLightNavigationBars = !dark
+                    isAppearanceLightStatusBars = !resolvedDark
+                    isAppearanceLightNavigationBars = !resolvedDark
                 }
                 try {
                     val attrs = window.attributes

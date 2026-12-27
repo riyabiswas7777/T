@@ -448,18 +448,19 @@ fun IosContextOverlay(
 ) {
     val density = LocalDensity.current
 
-    var shown by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { shown = true }
-    val pop by animateFloatAsState(
-        targetValue = if (shown) 1f else 0f,
-        animationSpec = if (pluginStyle) spring(dampingRatio = 0.85f, stiffness = 380f)
-            else spring(dampingRatio = 0.92f, stiffness = 320f),
-        label = "iosCtxPop",
-    )
+    val popAnim = remember { androidx.compose.animation.core.Animatable(0.01f) }
+    LaunchedEffect(Unit) {
+        popAnim.animateTo(
+            targetValue = 1f,
+            animationSpec = if (pluginStyle) spring(dampingRatio = 0.88f, stiffness = 420f)
+            else tween(175, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        )
+    }
+    val pop = popAnim.value
     fun stag(start: Float, end: Float): Float = ((pop - start) / (end - start)).coerceIn(0f, 1f)
     val pillP = stag(0f, 0.58f)
-    val copyP = stag(0.08f, 0.78f)
-    val menuP = stag(0.22f, 1f)
+    val copyP = stag(0.04f, 0.65f)
+    val menuP = stag(0.14f, 1f)
     val originX = if (alignEnd) 1f else 0f
 
     val estRowH = 44
@@ -498,16 +499,14 @@ fun IosContextOverlay(
             win?.let { w ->
                 w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
                 w.setDimAmount(0f)
-                // No FLAG_BLUR_BEHIND: window blur covers the whole window
-                // including status bar + header, which read as a dark band
-                // over the header. The gradient scrim below dims only the
-                // content area and leaves header/nav zones natural.
+                w.setWindowAnimations(0)
+                w.setBackgroundDrawableResource(android.R.color.transparent)
                 if (Build.VERSION.SDK_INT >= 31) {
                     w.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                 }
             }
         }
-        val scrimMax = (if (anchored) 0.26f else 0.32f) * pop.coerceIn(0f, 1f)
+        val scrimMax = (if (anchored) 0.36f else 0.42f) * pop.coerceIn(0f, 1f)
         Box(
             Modifier
                 .fillMaxSize()
@@ -575,9 +574,9 @@ fun IosContextOverlay(
                     Modifier
                         .onSizeChanged { previewHPx = it.height }
                         .graphicsLayer {
-                            scaleX = (if (pluginStyle) 0.94f else 0.97f) + (if (pluginStyle) 0.06f else 0.03f) * copyP
-                            scaleY = (if (pluginStyle) 0.94f else 0.97f) + (if (pluginStyle) 0.06f else 0.03f) * copyP
-                            alpha = copyP
+                            scaleX = (if (pluginStyle) 0.96f else 0.98f) + (if (pluginStyle) 0.04f else 0.02f) * copyP
+                            scaleY = (if (pluginStyle) 0.96f else 0.98f) + (if (pluginStyle) 0.04f else 0.02f) * copyP
+                            alpha = 0.92f + 0.08f * copyP
                             transformOrigin = TransformOrigin(originX, 0.5f)
                         },
                 ) {

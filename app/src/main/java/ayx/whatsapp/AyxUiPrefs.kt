@@ -39,8 +39,8 @@ object AyxUiPrefs {
     val deviceLockReason = mutableStateOf("")
 
     val roundUiEnabled = mutableStateOf(false)
-    val cornerDp = mutableIntStateOf(26)             // 0..36dp top curve of content sheet (Image 1/2)
-    val bubbleCornerDp = mutableIntStateOf(18)       // 8..28dp AyX bubble corner radius
+    val cornerDp = mutableIntStateOf(26)             // 0..50dp top curve of content sheet (full round)
+    val bubbleCornerDp = mutableIntStateOf(18)       // 8..28dp bubble corner radius
     val headerStyle = mutableStateOf("default")      // "default" | "glass" | "round"
     val navStyle = mutableStateOf("default")         // "default" | "glass" | "round"
     val ayxTheme = mutableStateOf("pure_black")    // AYX_PALETTES id
@@ -88,15 +88,15 @@ object AyxUiPrefs {
         deviceLockedToDefault.value = locked
         deviceLockReason.value = reason
         roundUiEnabled.value = if (locked) false else p.getBoolean("roundUiEnabled", false)
-        cornerDp.intValue = p.getInt("cornerDp", 26).coerceIn(0, 36)
+        cornerDp.intValue = p.getInt("cornerDp", 26).coerceIn(0, 50)
         bubbleCornerDp.intValue = p.getInt("bubbleCornerDp", 18).coerceIn(8, 28)
         headerStyle.value = if (locked) "default" else (p.getString("headerStyle", "default") ?: "default")
         navStyle.value = if (locked) "default" else (p.getString("navStyle", "default") ?: "default")
-        ayxTheme.value = p.getString("xgramTheme", "pure_black") ?: "pure_black"
-        ayxNavScroll.value = p.getString("xgramNavScroll", "shrink") ?: "shrink"
-        ayxQuickSwitches.value = p.getBoolean("xgramQuickSwitches", true)
+        ayxTheme.value = p.getString("ayxFrameTheme", "pure_black") ?: "pure_black"
+        ayxNavScroll.value = p.getString("ayxNavScroll", "shrink") ?: "shrink"
+        ayxQuickSwitches.value = p.getBoolean("ayxQuickSwitches", true)
         showNavBar.value = p.getBoolean("showNavBar", true)
-        roundBarAction.value = p.getBoolean("roundBarActionV2", false)
+        roundBarAction.value = false
         applyHome.value = p.getBoolean("applyHome", true)
         applyChat.value = p.getBoolean("applyChat", true)
         applySettings.value = p.getBoolean("applySettings", true)
@@ -115,9 +115,9 @@ object AyxUiPrefs {
             ?.putInt("bubbleCornerDp", bubbleCornerDp.intValue)
             ?.putString("headerStyle", headerStyle.value)
             ?.putString("navStyle", navStyle.value)
-            ?.putString("xgramTheme", ayxTheme.value)
-            ?.putString("xgramNavScroll", ayxNavScroll.value)
-            ?.putBoolean("xgramQuickSwitches", ayxQuickSwitches.value)
+            ?.putString("ayxFrameTheme", ayxTheme.value)
+            ?.putString("ayxNavScroll", ayxNavScroll.value)
+            ?.putBoolean("ayxQuickSwitches", ayxQuickSwitches.value)
             ?.putBoolean("showNavBar", showNavBar.value)
             ?.putBoolean("roundBarActionV2", roundBarAction.value)
             ?.putBoolean("applyHome", applyHome.value)
@@ -136,7 +136,7 @@ object AyxUiPrefs {
         if (deviceLockedToDefault.value) return
         roundUiEnabled.value = v; save()
     }
-    fun setCornerDp(v: Int) { cornerDp.intValue = v.coerceIn(0, 36); save() }
+    fun setCornerDp(v: Int) { cornerDp.intValue = v.coerceIn(0, 50); save() }
     fun setBubbleCornerDp(v: Int) { bubbleCornerDp.intValue = v.coerceIn(8, 28); save() }
     fun setHeaderStyle(v: String) {
         if (deviceLockedToDefault.value && v != "default") return
@@ -164,11 +164,19 @@ object AyxUiPrefs {
     fun activePalette(): AyxFramePalette =
         AYX_FRAME_PALETTES.firstOrNull { it.id == ayxTheme.value } ?: AYX_FRAME_PALETTES[1]
 
-    /** Solid edge-to-edge frame behind status bar, header, and pinned bar (Image 1/2). */
-    fun frameBg(dark: Boolean): Color = if (dark) activePalette().frame else Color(0xFFF3F4F8)
+    /** Solid edge-to-edge frame behind status bar, header, and pinned bar. */
+    fun frameBg(dark: Boolean): Color {
+        val customHdr = AyxCustomThemeStore.headerColorOrNull()
+        if (customHdr != null) return customHdr
+        return if (dark) activePalette().frame else Color(0xFFF3F4F8)
+    }
 
-    /** Elevated card/pinned-bar fill matching AyX M3E surface hierarchy. */
-    fun cardBg(dark: Boolean): Color = if (dark) activePalette().card else Color(0xFFFFFFFF)
+    /** Elevated card/pinned-bar fill matching custom theme or M3E surface hierarchy. */
+    fun cardBg(dark: Boolean): Color {
+        val customSet = AyxCustomThemeStore.settingsUiColorOrNull()
+        if (customSet != null) return customSet
+        return if (dark) activePalette().card else Color(0xFFFFFFFF)
+    }
 
     /** Chip / active pill / track surface matching AyX M3E surface hierarchy. */
     fun chipBg(dark: Boolean): Color = if (dark) activePalette().chip else Color(0xFFE6EAF2)
@@ -215,9 +223,8 @@ object AyxUiPrefs {
         }
     }
 
-    /** True when the action button should live inside the Round nav bar. */
-    fun embedActionInNavBar(): Boolean =
-        showNavBar.value && useRoundNavBar() && roundBarAction.value
+    /** Always keep camera / new-contact FAB floating outside the nav bar with its default scroll animation. */
+    fun embedActionInNavBar(): Boolean = false
 }
 
 /**

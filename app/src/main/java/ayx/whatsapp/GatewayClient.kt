@@ -1613,9 +1613,13 @@ object GatewayClient {
 
     // Saved presence for ALL contacts in one call — loaded once at app
     // start so last seen shows instantly after a restart/update.
-    suspend fun getPresences(): Map<String, Presence> = withContext(Dispatchers.IO) {
+    suspend fun getPresences(subJids: List<String> = emptyList()): Map<String, Presence> = withContext(Dispatchers.IO) {
         try {
-            val o = get("/presences").optJSONObject("presences") ?: return@withContext emptyMap()
+            val qs = if (subJids.isNotEmpty()) {
+                val enc = java.net.URLEncoder.encode(subJids.take(25).joinToString(","), "UTF-8")
+                "?sub=$enc"
+            } else ""
+            val o = get("/presences$qs").optJSONObject("presences") ?: return@withContext emptyMap()
             val out = HashMap<String, Presence>()
             val keys = o.keys()
             while (keys.hasNext()) {

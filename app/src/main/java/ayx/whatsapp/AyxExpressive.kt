@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -351,8 +352,19 @@ fun AyxMediaUploadBubble(
     }
 
     val bubbleCorner = AyxUiPrefs.bubbleCornerDp.intValue.dp
+    val enterAnim = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Unit) {
+        enterAnim.animateTo(1f, tween(220, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+    }
     Box(
         modifier = Modifier
+            .graphicsLayer {
+                val p = enterAnim.value
+                alpha = p
+                translationY = (1f - p) * 34.dp.toPx()
+                val sc = 0.90f + 0.10f * p
+                scaleX = sc; scaleY = sc
+            }
             .width(236.dp)
             .height(210.dp)
             .clip(RoundedCornerShape(bubbleCorner))

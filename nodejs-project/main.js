@@ -2774,7 +2774,7 @@ async function subscribePresenceFor(jid) {
 
 // v8.58: proactive presence subscription for the most recent 1:1 chats.
 // Subscribe regardless of stayOffline so contacts' online/last-seen stays visible.
-async function subscribeRecentPresence(limit = 15) {
+async function subscribeRecentPresence(limit = 30) {
   if (!sock || status.connection !== 'open') return
   const targets = [...chatMap.values()]
     .filter(c => c && c.jid && (String(c.jid).endsWith('@s.whatsapp.net') || String(c.jid).endsWith('@lid')))
@@ -2784,7 +2784,7 @@ async function subscribeRecentPresence(limit = 15) {
   for (const jid of targets) {
     if (!sock || status.connection !== 'open') return
     await subscribePresenceFor(jid)
-    await new Promise(r => setTimeout(r, 700))
+    await new Promise(r => setTimeout(r, 180))
   }
 }
 
@@ -4845,8 +4845,13 @@ app.post('/send', async (req, res) => {
 
 app.post('/foreground', (req, res) => {
   isForeground = !!(req.body && req.body.active)
-  if (isForeground) presenceSubscribed.clear()
-  applyPresence()
+  if (isForeground) {
+    presenceSubscribed.clear()
+    applyPresence()
+    setTimeout(() => { subscribeRecentPresence(25).catch(() => {}) }, 350)
+  } else {
+    applyPresence()
+  }
   res.json({ ok: true, foreground: isForeground })
 })
 
@@ -4875,8 +4880,8 @@ app.get('/presence', async (req, res) => {
   // Freeze ON: re-subscribe on nearly every poll of the open chat — the
   // subscribe snapshot is the only presence refresh an 'unavailable'
   // client gets, so the open chat's online/last seen stays live.
-  const subGapMs = settings.stayOffline ? 8000 : 20000
-  const needSub = status.connection === 'open' && (!lastSub || (now - lastSub > subGapMs) || (!hasReal && now - lastSub > 12000))
+  const subGapMs = settings.stayOffline ? 4000 : 8000
+  const needSub = status.connection === 'open' && (!lastSub || (now - lastSub > subGapMs) || (!hasReal && now - lastSub > 4000))
   if (needSub) await subscribePresenceFor(jid)
   const altLid = lid || pnToLid.get(canon(jid)) || pnToLid.get(baseJid(jid))
   const rawP = presences.get(canon(jid)) || presences.get(baseJid(jid)) || presences.get(jid) || (altLid && (presences.get(altLid) || presences.get(baseJid(altLid)))) || { presence: 'unavailable', lastSeen: null, updatedAt: 0 }
@@ -4896,6 +4901,18 @@ app.get('/presence', async (req, res) => {
 // instead of filling in one-by-one through the list rotation poll.
 app.get('/presences', (req, res) => {
   const now = Date.now()
+  const subRaw = String(req.query.sub || '').trim()
+  if (subRaw && sock && status.connection === 'open') {
+    const subGapMs = settings.stayOffline ? 6000 : 12000
+    const wanted = subRaw.split(',').map(x => x.trim()).filter(Boolean).slice(0, 25)
+    for (const wj of wanted) {
+      const b = baseJid(wj)
+      const lastSub = presenceSubscribed.get(b) || 0
+      if (!lastSub || (now - lastSub > subGapMs)) {
+        subscribePresenceFor(wj).catch(() => {})
+      }
+    }
+  }
   const out = {}
   for (const [jid, rec] of presences) {
     if (!rec) continue

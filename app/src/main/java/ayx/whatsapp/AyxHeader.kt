@@ -1246,10 +1246,11 @@ fun AyxFloatingHeader(
     ) {
         leading()
         if (forcePlain) {
+            val customHdr = AyxCustomThemeStore.headerColorOrNull()
             Box(
                 Modifier.weight(1f).padding(horizontal = 8.dp).height(44.dp)
                     .clip(RoundedCornerShape(corner))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f))
+                    .background((customHdr ?: MaterialTheme.colorScheme.surfaceContainerHigh).copy(alpha = if (customHdr != null) 0.96f else 0.92f))
                     .border(BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)), RoundedCornerShape(corner)),
                 contentAlignment = Alignment.Center,
             ) { center() }
@@ -1692,7 +1693,7 @@ fun AyxFloatingNaviBar(
         val isStatusTab = activeIdx == statusTabIdx
         val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
         val barShape = RoundedCornerShape(corner.coerceAtLeast(24.dp))
-        val barBg = AyxUiPrefs.frameBg(dark)
+        val barBg = AyxCustomThemeStore.navBarColorOrNull() ?: AyxUiPrefs.frameBg(dark)
         val tabW = when { navTabs.size <= 3 -> 74.dp; navTabs.size == 4 -> 64.dp; else -> 56.dp }
         Column(
             modifier = motionMod,
@@ -1852,7 +1853,7 @@ fun AyxFloatingNaviBar(
                         clearGlass = navLiquidBlurDp <= 0f,
                     ) else Modifier.ayxGlassBackdrop(backdrop, navBlurRadius, enabled = navBlurActive)
                 )
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = tintAlpha))
+                .background((AyxCustomThemeStore.navBarColorOrNull() ?: MaterialTheme.colorScheme.surfaceContainerHigh).copy(alpha = tintAlpha))
                 .then(if (liquidGlass) Modifier.background(ayxLiquidGlassBodyColor(backdrop != null)).background(ayxLiquidGlassSheen()) else Modifier)
                 .then(
                     if (liquidGlass) Modifier.border(
@@ -2164,13 +2165,9 @@ object AyxToast {
     var long by mutableStateOf(false)
 
     fun show(ctx: Context, msg: CharSequence, duration: Int) {
-        if (AyxNaviSettings.liquidGlass.value) {
-            message = msg.toString()
-            long = duration == android.widget.Toast.LENGTH_LONG
-            seq++
-        } else {
-            android.widget.Toast.makeText(ctx, msg, duration).show()
-        }
+        message = msg.toString()
+        long = duration == android.widget.Toast.LENGTH_LONG
+        seq++
     }
 }
 
@@ -2178,15 +2175,13 @@ object AyxToast {
 fun AyxGlassToastHost(modifier: Modifier = Modifier) {
     val msg = AyxToast.message
     val seq = AyxToast.seq
+    val liquid = AyxNaviSettings.liquidGlass.value
     LaunchedEffect(seq) {
         if (msg != null) {
-            kotlinx.coroutines.delay(if (AyxToast.long) 3500L else 2000L)
+            kotlinx.coroutines.delay(if (AyxToast.long) 3200L else 2100L)
             if (AyxToast.seq == seq) AyxToast.message = null
         }
     }
-    // Glass crash ke baad toast nahi, DIALOG (user order
-    // 2026-12-22): English me, OK tap par band. Sirf Glass
-    // crash ke liye hai, aam crash par ye nahi aata.
     if (AyxNaviSettings.glassResetNotice.value) {
         AlertDialog(
             onDismissRequest = { AyxNaviSettings.glassResetNotice.value = false },
@@ -2206,30 +2201,36 @@ fun AyxGlassToastHost(modifier: Modifier = Modifier) {
             },
         )
     }
-    // Sirf niche wali patti — poori screen wala Box chat tap/open
-    // ke upar nahi aayega.
     Box(
         modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 104.dp),
         contentAlignment = Alignment.BottomCenter,
     ) {
         AnimatedVisibility(
             visible = msg != null,
-            enter = fadeIn() + slideInVertically { it / 2 },
-            exit = fadeOut() + slideOutVertically { it / 2 },
+            enter = fadeIn(tween(160)) + slideInVertically(tween(200)) { it / 2 },
+            exit = fadeOut(tween(140)) + slideOutVertically(tween(160)) { it / 2 },
         ) {
-            Box(
-                Modifier
-                    .padding(horizontal = 24.dp)
-                    .widthIn(max = 340.dp)
-                    .ayxGlass(RoundedCornerShape(24.dp), headerGate = false)
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
-                contentAlignment = Alignment.Center,
+            // Default iOS-style crisp WHITE pill toast (high contrast anywhere in the app).
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = if (liquid) Color.White.copy(alpha = 0.94f) else Color.White,
+                border = BorderStroke(0.75.dp, Color(0x1A000000)),
+                shadowElevation = 10.dp,
+                modifier = Modifier.padding(horizontal = 24.dp).widthIn(max = 340.dp),
             ) {
-                Text(
-                    msg.orEmpty(),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                Row(
+                    Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFF25D366)))
+                    Text(
+                        msg.orEmpty(),
+                        color = Color(0xFF111113),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
             }
         }
     }

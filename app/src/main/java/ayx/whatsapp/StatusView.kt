@@ -76,6 +76,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -309,7 +310,7 @@ fun MyStatusSheet(
     var menuStatus by remember { mutableStateOf<GatewayClient.StatusItem?>(null) }
     var menuAnchor by remember { mutableStateOf<Rect?>(null) }
     val sheetHaptics = LocalHapticFeedback.current
-    val sheetBlurDp by animateDpAsState(if (IosSelectionSettings.enabled.value && menuStatus != null) 11.dp else 0.dp, label = "myStatusMenuBlur")
+    val sheetBlurDp = 0.dp // Keep zero blur behind IosContextOverlay to avoid RenderEffect layer blink on open/close
 
     LaunchedEffect(Unit) {
         runCatching { GatewayClient.syncStatusUploadsFromGateway() }
@@ -328,19 +329,32 @@ fun MyStatusSheet(
     }
     val totalViews = remember(sorted) { sorted.sumOf { it.viewCount } }
 
+    val darkSheet = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         val win = (LocalView.current.parent as? DialogWindowProvider)?.window
+        val dialogView = LocalView.current
         SideEffect {
             win?.let { w ->
                 w.setGravity(Gravity.BOTTOM)
                 w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
-                w.setDimAmount(0.45f)
+                w.setDimAmount(0f)
+                w.setWindowAnimations(0)
+                w.setBackgroundDrawableResource(android.R.color.transparent)
+                w.statusBarColor = android.graphics.Color.TRANSPARENT
+                w.navigationBarColor = android.graphics.Color.TRANSPARENT
+                if (Build.VERSION.SDK_INT >= 29) {
+                    w.isStatusBarContrastEnforced = false
+                    w.isNavigationBarContrastEnforced = false
+                }
                 if (Build.VERSION.SDK_INT >= 31) {
-                    w.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                    w.attributes = w.attributes.apply { blurBehindRadius = 40 }
+                    w.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                }
+                androidx.core.view.WindowCompat.getInsetsController(w, dialogView).apply {
+                    isAppearanceLightStatusBars = !darkSheet
+                    isAppearanceLightNavigationBars = !darkSheet
                 }
             }
         }

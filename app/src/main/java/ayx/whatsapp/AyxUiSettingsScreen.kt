@@ -286,7 +286,19 @@ fun AyxUiSettingsScreen() {
                 Text(Lang.t("Sheet top roundness"), style = MaterialTheme.typography.bodyLarge)
                 Text("${cornerDp}dp", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
             }
-            Slider(value = cornerDp.toFloat(), onValueChange = { AyxUiPrefs.setCornerDp(it.roundToInt()) }, valueRange = 0f..36f, enabled = !locked)
+            Slider(value = cornerDp.toFloat(), onValueChange = { AyxUiPrefs.setCornerDp(it.roundToInt()) }, valueRange = 0f..50f, enabled = !locked)
+            Spacer(Modifier.height(4.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(0, 16, 26, 38, 50).forEach { r ->
+                    FilterChip(
+                        selected = cornerDp == r,
+                        onClick = { if (!locked) AyxUiPrefs.setCornerDp(r) },
+                        enabled = !locked,
+                        label = { Text("${r}") },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
         UiDivider()
         Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -332,8 +344,6 @@ fun AyxUiSettingsScreen() {
 
     SettingsGroup(Lang.t("Show / Hide")) {
         UiToggleRow(icon = Icons.Filled.ViewAgenda, tint = Color(0xFF82AAFF), title = Lang.t("Show navigation bar"), desc = Lang.t("Hide or show the bottom navigation bar"), checked = showNavBar, onChange = { AyxUiPrefs.setShowNavBar(it) })
-        UiDivider()
-        UiToggleRow(icon = Icons.Filled.SmartButton, tint = Color(0xFF25D366), title = Lang.t("Button inside round bar"), desc = Lang.t("Embed New Contact / Status button inside round bar (turns off scroll FAB)"), checked = roundBarAction, onChange = { AyxUiPrefs.setRoundBarAction(it) })
         UiDivider()
         UiToggleRow(icon = Icons.Filled.Subtitles, tint = Color(0xFFFFB26B), title = Lang.t("Header status / subtitle"), desc = Lang.t("Show online / last seen / member line in header"), checked = showSubtitle, onChange = { AyxUiPrefs.setShowHeaderSubtitle(it) })
         UiDivider()
