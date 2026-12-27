@@ -560,7 +560,7 @@ fun Modifier.ayxGlassBackdrop(
         }
         .drawWithContent {
             val backdropVersion = state.version.intValue
-            if (backdropVersion < 0 || !state.ready || abs(state.originX) > 2f) {
+            if (backdropVersion < 0 || !state.ready) {
                 drawContent()
                 return@drawWithContent
             }
@@ -786,7 +786,7 @@ fun Modifier.ayxLiquidGlassBackdrop(
             val backdropVersion = state.version.intValue
             val w = size.width
             val h = size.height
-            if (backdropVersion < 0 || !state.ready || abs(state.originX) > 2f) {
+            if (backdropVersion < 0 || !state.ready) {
                 if (sliceCache.hasSlice && w > 1f && h > 1f) {
                     runCatching {
                         clipRect(0f, 0f, w, h) {
@@ -1264,11 +1264,7 @@ fun AyxFloatingHeader(
                 contentAlignment = Alignment.Center,
             ) { center() }
         } else {
-            // Keep header center pill frosted enough that scrolled row titles never bleed sharply behind the header title.
-            val pillBlur = blurOverrideDp ?: if (AyxNaviSettings.liquidGlass.value && ChatStyle.headerBackgroundBlurDp.value > 0) {
-                maxOf(ChatStyle.roundedBoxBlurDp.value, 8).coerceAtMost(10)
-            } else null
-            Box(Modifier.weight(1f).padding(horizontal = 8.dp)) { AyxGlassPill(Modifier.fillMaxWidth(), transparent, homeChrome, blurOverrideDp = pillBlur) { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { center() } } }
+            Box(Modifier.weight(1f).padding(horizontal = 8.dp)) { AyxGlassPill(Modifier.fillMaxWidth(), transparent, homeChrome, blurOverrideDp = blurOverrideDp) { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { center() } } }
         }
         Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { trailing() }
     }
@@ -1380,17 +1376,26 @@ fun Modifier.ayxEdgeBlurs(
     val p2 = remember { Paint() }
     val p4 = remember { Paint() }
     val cache = remember { AyxEdgeBlurCache() }
-    val myOrigX = remember { FloatArray(1) }
+    val myOrigX = remember { floatArrayOf(Float.NaN) }
+    val wasSliding = remember { BooleanArray(1) }
+    // Bumped only once when a horizontal slide lands at x == 0 so drawWithContent
+    // runs once to capture strips and bind backdropState (never bumped mid-scroll/slide).
+    val settleTick = remember { mutableIntStateOf(0) }
     val rootMod = if (backdropState != null) {
         this.onGloballyPositioned { coords ->
             val p = coords.positionInRoot()
+            val wasUnknown = myOrigX[0].isNaN()
             myOrigX[0] = p.x
-            // Only update shared origin when this slot is settled (not mid horizontal slide).
             if (abs(p.x) <= 2f) {
                 val moved = backdropState.originX != p.x || backdropState.originY != p.y
                 backdropState.originX = p.x
                 backdropState.originY = p.y
-                if (moved) backdropState.invalidateConsumers()
+                if (wasUnknown || wasSliding[0] || moved) {
+                    wasSliding[0] = false
+                    settleTick.intValue++
+                }
+            } else {
+                wasSliding[0] = true
             }
         }
     } else this
@@ -1505,23 +1510,28 @@ fun Modifier.ayxEdgeBlurs(
         val botRect = Rect(0f, botLayerStartY, w, totalH)
         val botSize = androidx.compose.ui.geometry.Size(w, bRecordH + 2f)
 
+        // Observe settle landing once so strips & backdrop bind immediately at x == 0.
+        if (settleTick.intValue < 0) return@drawWithContent
         val hasTop = tH > 1f && topEffect != null
         val hasBot = bH > 1f && botEffect != null
-        val sliding = backdropState != null && abs(myOrigX[0]) > 2f
-        val frozen = sliding || (freezeCapture && cache.recordedW == w && cache.recordedH == totalH)
+        val haveValidLayer = cache.recordedW == w && cache.recordedH == totalH
+        val posUnknown = backdropState != null && myOrigX[0].isNaN()
+        val sliding = backdropState != null && !posUnknown && abs(myOrigX[0]) > 2f
+        // NEVER freeze an unrecorded layer (prevents black screens when entering a new page mid-slide).
+        val frozen = haveValidLayer && (sliding || freezeCapture)
         if (!frozen) {
         content.record {
             if (backdropBackground.alpha > 0f) drawRect(backdropBackground)
             this@drawWithContent.drawContent()
         }
         backdropState?.let { it.contentGeneration++ }
-        if (hasTop) {
+        if (hasTop && !sliding) {
             topBlurred.record(this, layoutDirection, IntSize(tIntW, tIntH)) {
                 scale(topScale, topScale, Offset.Zero) { drawLayer(content) }
             }
             if (topBlurred.renderEffect !== topEffect) topBlurred.renderEffect = topEffect
         }
-        if (hasBot) {
+        if (hasBot && !sliding) {
             botBlurred.record(this, layoutDirection, IntSize(bIntW, bIntH)) {
                 scale(botScale, botScale, Offset.Zero) {
                     translate(top = -botLayerStartY) { drawLayer(content) }
@@ -1535,7 +1545,7 @@ fun Modifier.ayxEdgeBlurs(
         cache.recordedW = w
         cache.recordedH = totalH
         }
-        if (!sliding) {
+        if (!sliding && !posUnknown) {
             backdropState?.bind(
                 layer = content,
                 topBlur = if (hasTop) topBlurred else null,
@@ -1550,9 +1560,9 @@ fun Modifier.ayxEdgeBlurs(
                 bottomStripScale = botScale,
             )
         }
-        if (!frozen) backdropState?.invalidateConsumers()
+        if (!frozen && !sliding && !posUnknown) backdropState?.invalidateConsumers()
         drawLayer(content)
-        if (overlayEdgeBlur && hasTop && topBlurMask != null) {
+        if (!sliding && overlayEdgeBlur && hasTop && topBlurMask != null) {
             drawIntoCanvas { canvas ->
                 canvas.saveLayer(topRect, p2)
                 val up = 1f / topScale
@@ -1561,7 +1571,7 @@ fun Modifier.ayxEdgeBlurs(
                 canvas.restore()
             }
         }
-        if (overlayEdgeBlur && bottomOverlayEnabled && hasBot && botBlurMask != null) {
+        if (!sliding && overlayEdgeBlur && bottomOverlayEnabled && hasBot && botBlurMask != null) {
             drawIntoCanvas { canvas ->
                 canvas.saveLayer(botRect, p4)
                 translate(top = botLayerStartY) {
