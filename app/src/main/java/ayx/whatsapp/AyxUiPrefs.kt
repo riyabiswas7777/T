@@ -54,7 +54,7 @@ object AyxUiPrefs {
     val applyNewChat = mutableStateOf(true)
     val showHeaderSubtitle = mutableStateOf(true)
     val showHeaderSearch = mutableStateOf(true)
-    val settingsHomeLayout = mutableStateOf("list")  // "list" | "cards" (Image 5/6)
+    val settingsHomeLayout = mutableStateOf("cards") // "list" | "cards" (default Cards style)
     val loadingShapesEnabled = mutableStateOf(true)
     val loadingShapes = mutableIntStateOf(0)         // 0..7 AyX Loading shapes (Image 5)
 
@@ -103,7 +103,7 @@ object AyxUiPrefs {
         applyNewChat.value = p.getBoolean("applyNewChat", true)
         showHeaderSubtitle.value = p.getBoolean("showHeaderSubtitle", true)
         showHeaderSearch.value = p.getBoolean("showHeaderSearch", true)
-        settingsHomeLayout.value = p.getString("settingsHomeLayout", "list") ?: "list"
+        settingsHomeLayout.value = p.getString("settingsHomeLayout", "cards") ?: "cards"
         loadingShapesEnabled.value = p.getBoolean("loadingShapesEnabled", true)
         loadingShapes.intValue = p.getInt("loadingShapes", 0).coerceIn(0, 7)
     }

@@ -86,8 +86,11 @@ object AyxCustomThemeStore {
     val enabled = mutableStateOf(false)
     val activePresetId = mutableStateOf("")
     val headerColor = mutableIntStateOf(0)
+    val headerTextColor = mutableIntStateOf(0)
     val navBarColor = mutableIntStateOf(0)
+    val navTextColor = mutableIntStateOf(0)
     val settingsUiColor = mutableIntStateOf(0)
+    val settingsTextColor = mutableIntStateOf(0)
     val backgroundColor = mutableIntStateOf(0)
     val accentColor = mutableIntStateOf(0)
     val textColor = mutableIntStateOf(0)
@@ -101,8 +104,11 @@ object AyxCustomThemeStore {
         enabled.value = p.getBoolean("enabled", false)
         activePresetId.value = p.getString("presetId", "") ?: ""
         headerColor.intValue = p.getInt("headerColor", 0)
+        headerTextColor.intValue = p.getInt("headerTextColor", 0)
         navBarColor.intValue = p.getInt("navBarColor", 0)
+        navTextColor.intValue = p.getInt("navTextColor", 0)
         settingsUiColor.intValue = p.getInt("settingsUiColor", 0)
+        settingsTextColor.intValue = p.getInt("settingsTextColor", 0)
         backgroundColor.intValue = p.getInt("backgroundColor", 0)
         accentColor.intValue = p.getInt("accentColor", 0)
         textColor.intValue = p.getInt("textColor", 0)
@@ -113,8 +119,11 @@ object AyxCustomThemeStore {
             ?.putBoolean("enabled", enabled.value)
             ?.putString("presetId", activePresetId.value)
             ?.putInt("headerColor", headerColor.intValue)
+            ?.putInt("headerTextColor", headerTextColor.intValue)
             ?.putInt("navBarColor", navBarColor.intValue)
+            ?.putInt("navTextColor", navTextColor.intValue)
             ?.putInt("settingsUiColor", settingsUiColor.intValue)
+            ?.putInt("settingsTextColor", settingsTextColor.intValue)
             ?.putInt("backgroundColor", backgroundColor.intValue)
             ?.putInt("accentColor", accentColor.intValue)
             ?.putInt("textColor", textColor.intValue)
@@ -123,8 +132,11 @@ object AyxCustomThemeStore {
 
     fun setEnabled(v: Boolean) { enabled.value = v; save() }
     fun setHeader(c: Int) { headerColor.intValue = c; activePresetId.value = ""; enabled.value = true; save() }
+    fun setHeaderText(c: Int) { headerTextColor.intValue = c; activePresetId.value = ""; enabled.value = true; save() }
     fun setNavBar(c: Int) { navBarColor.intValue = c; activePresetId.value = ""; enabled.value = true; save() }
+    fun setNavText(c: Int) { navTextColor.intValue = c; activePresetId.value = ""; enabled.value = true; save() }
     fun setSettingsUi(c: Int) { settingsUiColor.intValue = c; activePresetId.value = ""; enabled.value = true; save() }
+    fun setSettingsText(c: Int) { settingsTextColor.intValue = c; activePresetId.value = ""; enabled.value = true; save() }
     fun setBackground(c: Int) { backgroundColor.intValue = c; activePresetId.value = ""; enabled.value = true; save() }
     fun setAccent(c: Int) { accentColor.intValue = c; activePresetId.value = ""; enabled.value = true; save() }
     fun setText(c: Int) { textColor.intValue = c; activePresetId.value = ""; enabled.value = true; save() }
@@ -145,8 +157,11 @@ object AyxCustomThemeStore {
         enabled.value = false
         activePresetId.value = ""
         headerColor.intValue = 0
+        headerTextColor.intValue = 0
         navBarColor.intValue = 0
+        navTextColor.intValue = 0
         settingsUiColor.intValue = 0
+        settingsTextColor.intValue = 0
         backgroundColor.intValue = 0
         accentColor.intValue = 0
         textColor.intValue = 0
@@ -154,8 +169,11 @@ object AyxCustomThemeStore {
     }
 
     fun headerColorOrNull(): Color? = if (enabled.value && headerColor.intValue != 0) Color(headerColor.intValue) else null
+    fun headerTextColorOrNull(): Color? = if (enabled.value && headerTextColor.intValue != 0) Color(headerTextColor.intValue) else null
     fun navBarColorOrNull(): Color? = if (enabled.value && navBarColor.intValue != 0) Color(navBarColor.intValue) else null
+    fun navTextColorOrNull(): Color? = if (enabled.value && navTextColor.intValue != 0) Color(navTextColor.intValue) else null
     fun settingsUiColorOrNull(): Color? = if (enabled.value && settingsUiColor.intValue != 0) Color(settingsUiColor.intValue) else null
+    fun settingsTextColorOrNull(): Color? = if (enabled.value && settingsTextColor.intValue != 0) Color(settingsTextColor.intValue) else null
     fun backgroundColorOrNull(): Color? = if (enabled.value && backgroundColor.intValue != 0) Color(backgroundColor.intValue) else null
     fun accentColorOrNull(): Color? = if (enabled.value && accentColor.intValue != 0) Color(accentColor.intValue) else null
     fun textColorOrNull(): Color? = if (enabled.value && textColor.intValue != 0) Color(textColor.intValue) else null
@@ -220,20 +238,26 @@ fun AyxCustomThemeSection() {
     val on by AyxCustomThemeStore.enabled
     val presetId by AyxCustomThemeStore.activePresetId
     val hdrC = AyxCustomThemeStore.headerColor.intValue
+    val hdrTxtC = AyxCustomThemeStore.headerTextColor.intValue
     val navC = AyxCustomThemeStore.navBarColor.intValue
+    val navTxtC = AyxCustomThemeStore.navTextColor.intValue
     val setC = AyxCustomThemeStore.settingsUiColor.intValue
+    val setTxtC = AyxCustomThemeStore.settingsTextColor.intValue
     val bgC = AyxCustomThemeStore.backgroundColor.intValue
     val accC = AyxCustomThemeStore.accentColor.intValue
     val txtC = AyxCustomThemeStore.textColor.intValue
 
-    val tabs = remember { listOf("Header", "Nav Bar", "Settings", "Background", "Accent", "Text") }
+    val tabs = remember { listOf("Header", "Header Text", "Nav Bar", "Nav Text", "Settings", "Settings Text", "Background", "Accent", "Text") }
     var selectedTab by remember { mutableStateOf("Header") }
     var hexInput by remember { mutableStateOf("") }
 
     val activeVal = when (selectedTab) {
         "Header" -> hdrC
+        "Header Text" -> hdrTxtC
         "Nav Bar" -> navC
+        "Nav Text" -> navTxtC
         "Settings" -> setC
+        "Settings Text" -> setTxtC
         "Background" -> bgC
         "Accent" -> accC
         else -> txtC
@@ -241,8 +265,11 @@ fun AyxCustomThemeSection() {
     fun setTarget(c: Int) {
         when (selectedTab) {
             "Header" -> AyxCustomThemeStore.setHeader(c)
+            "Header Text" -> AyxCustomThemeStore.setHeaderText(c)
             "Nav Bar" -> AyxCustomThemeStore.setNavBar(c)
+            "Nav Text" -> AyxCustomThemeStore.setNavText(c)
             "Settings" -> AyxCustomThemeStore.setSettingsUi(c)
+            "Settings Text" -> AyxCustomThemeStore.setSettingsText(c)
             "Background" -> AyxCustomThemeStore.setBackground(c)
             "Accent" -> AyxCustomThemeStore.setAccent(c)
             else -> AyxCustomThemeStore.setText(c)
@@ -250,11 +277,14 @@ fun AyxCustomThemeSection() {
     }
 
     val pHdr = if (on && hdrC != 0) Color(hdrC) else MaterialTheme.colorScheme.surfaceContainerHigh
+    val pHdrTxt = if (on && hdrTxtC != 0) Color(hdrTxtC) else if (pHdr.luminance() > 0.5f) Color(0xFF111827) else Color.White
     val pNav = if (on && navC != 0) Color(navC) else MaterialTheme.colorScheme.surfaceContainerHigh
+    val pNavTxt = if (on && navTxtC != 0) Color(navTxtC) else (if (pNav.luminance() > 0.5f) Color(0xFF111827) else Color.White).copy(alpha = 0.72f)
     val pSet = if (on && setC != 0) Color(setC) else MaterialTheme.colorScheme.surfaceContainer
     val pBg = if (on && bgC != 0) Color(bgC) else MaterialTheme.colorScheme.background
     val pAcc = if (on && accC != 0) Color(accC) else MaterialTheme.colorScheme.primary
     val pTxt = if (on && txtC != 0) Color(txtC) else if (pBg.luminance() > 0.5f) Color(0xFF111827) else Color.White
+    val pSetTxt = if (on && setTxtC != 0) Color(setTxtC) else pTxt
 
     SettingsGroup(Lang.t("Material & Custom Theme")) {
         // Master toggle + Reset
@@ -294,7 +324,7 @@ fun AyxCustomThemeSection() {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text("WhatsAyX", color = if (pHdr.luminance() > 0.5f) Color(0xFF111827) else Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                Text("WhatsAyX", color = pHdrTxt, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 Box(Modifier.size(18.dp).clip(CircleShape).background(pAcc))
             }
             Row(
@@ -311,8 +341,8 @@ fun AyxCustomThemeSection() {
                     AyxIcon(Icons.Filled.Settings, null, tint = pAcc, modifier = Modifier.size(16.dp))
                 }
                 Column(Modifier.weight(1f)) {
-                    Text("Settings card", color = pTxt, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    Text("Header, nav & UI preview", color = pTxt.copy(alpha = 0.65f), fontSize = 10.sp)
+                    Text("Settings card", color = pSetTxt, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Header, nav & UI preview", color = pSetTxt.copy(alpha = 0.65f), fontSize = 10.sp)
                 }
             }
             Row(
@@ -326,7 +356,7 @@ fun AyxCustomThemeSection() {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 AyxIcon(Icons.Filled.Home, null, tint = pAcc, modifier = Modifier.size(16.dp))
-                AyxIcon(Icons.Filled.Settings, null, tint = (if (pNav.luminance() > 0.5f) Color(0xFF111827) else Color.White).copy(alpha = 0.65f), modifier = Modifier.size(16.dp))
+                AyxIcon(Icons.Filled.Settings, null, tint = pNavTxt, modifier = Modifier.size(16.dp))
             }
         }
 
@@ -383,7 +413,9 @@ fun AyxCustomThemeSection() {
                     modifier = Modifier.clickable {
                         selectedTab = tab
                         val cur = when (tab) {
-                            "Header" -> hdrC; "Nav Bar" -> navC; "Settings" -> setC
+                            "Header" -> hdrC; "Header Text" -> hdrTxtC
+                            "Nav Bar" -> navC; "Nav Text" -> navTxtC
+                            "Settings" -> setC; "Settings Text" -> setTxtC
                             "Background" -> bgC; "Accent" -> accC; else -> txtC
                         }
                         hexInput = if (cur == 0) "" else "%06X".format(cur and 0xFFFFFF)

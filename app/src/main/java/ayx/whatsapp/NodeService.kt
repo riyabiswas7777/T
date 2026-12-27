@@ -68,6 +68,7 @@ class NodeService : Service() {
         GroupNameStore.init(applicationContext)
         AyxEventToastPrefs.init(applicationContext)
         AyxDeletedIndicatorPrefs.init(applicationContext)
+        PartnerTrackerStore.init(applicationContext)
         scope.launch { ContactStore.ensureDeviceContactsLoaded(applicationContext) }
         runningInstance = this
         NodeBridge.nativeInit(applicationContext)
@@ -534,8 +535,10 @@ class NodeService : Service() {
                 tick++
                 if (AyxAppState.isForeground) continue
                 AyxEventToastPrefs.init(applicationContext)
-                val wantPresence = AyxEventToastPrefs.typingEnabled.value || AyxEventToastPrefs.onlineEnabled.value
-                val wantStatus = AyxEventToastPrefs.statusEnabled.value
+                PartnerTrackerStore.init(applicationContext)
+                val wantPartner = PartnerTrackerStore.enabled.value && PartnerTrackerStore.trackedJids.value.isNotEmpty()
+                val wantPresence = wantPartner || AyxEventToastPrefs.typingEnabled.value || AyxEventToastPrefs.onlineEnabled.value
+                val wantStatus = wantPartner || AyxEventToastPrefs.statusEnabled.value
                 val wantDelete = AyxEventToastPrefs.deleteEnabled.value
                 if (!wantPresence && !wantStatus && !wantDelete) continue
                 val acctId = AccountStore.activeId()
@@ -552,6 +555,8 @@ class NodeService : Service() {
                             val chatLookup = runCatching { GatewayClient.getChats() }.getOrDefault(emptyList())
                             val map = GatewayClient.getPresences(targets)
                             for ((jid, next) in map) {
+                                // Record even 1-second flashes into Partner Tracker cache.
+                                PartnerTrackerStore.onPresenceSample(applicationContext, jid, next)
                                 // Resolve display name; skip raw unresolved @lid numbers so toasts never leak LIDs.
                                 val resolvedName = ContactStore.nameFor(jid)?.takeIf { it.isNotBlank() }
                                     ?: chatLookup.firstOrNull { it.jid == jid }?.let { ch ->

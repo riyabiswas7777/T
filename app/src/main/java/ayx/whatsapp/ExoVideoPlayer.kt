@@ -140,14 +140,13 @@ fun ExoVideoPlayer(
     }
     AndroidView(
         factory = { c ->
-            PlayerView(c).apply {
+            // Use TextureView (via ayx_player_view.xml) so scale/slide/fade exit animations on
+            // StatusViewer and MediaPagerViewer never punch a black SurfaceView hole.
+            val inflated = android.view.LayoutInflater.from(c).inflate(R.layout.ayx_player_view, null, false) as? PlayerView
+                ?: PlayerView(c)
+            inflated.apply {
                 this.player = player
                 useController = showController
-                // FIT, explicitly: a video is letterboxed whole, never
-                // zoom-cropped. (The library default happens to be FIT
-                // today, but nothing in code pinned it — a status baked
-                // at 9:16 on a 9:19.5+ screen is exactly the case where a
-                // zoom/fill surface would eat the frame's edges.)
                 resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
             }
         },

@@ -1641,8 +1641,9 @@ fun AyxFloatingNaviBar(
     val corner = AyxUiPrefs.cornerDp.intValue.dp
     val embedAction = AyxUiPrefs.embedActionInNavBar()
     val navHaptics = LocalHapticFeedback.current
-    val selC = MaterialTheme.colorScheme.primary
-    val dimC = MaterialTheme.colorScheme.onSurface.copy(alpha = if (liquidGlass) 0.55f else 0.74f)
+    val customNavText = AyxCustomThemeStore.navTextColorOrNull()
+    val selC = customNavText ?: MaterialTheme.colorScheme.primary
+    val dimC = customNavText?.copy(alpha = 0.62f) ?: MaterialTheme.colorScheme.onSurface.copy(alpha = if (liquidGlass) 0.55f else 0.74f)
     val pillAlpha = AyxNaviSettings.pillAlpha()
     val backdrop = if (roundNav) null else LocalAyxChromeBackdrop.current
     val navBlurRadius = ayxNavigationBlurRadiusDp()
@@ -2194,14 +2195,12 @@ object AyxToast {
             long = isLong
             seq++
         }
-        // Outside-app white floating pill toast (falls back to heads-up banner if overlay permission missing).
+        // Zero-permission native Android default Toast when app is in background (works everywhere).
         if (!AyxAppState.isForeground) {
-            NotificationHelper.notifyToastEvent(
-                ctx = ctx.applicationContext,
-                title = "WhatsAyX",
-                body = text,
-                durationMs = if (isLong) 3600L else 2800L,
-            )
+            val appCtx = ctx.applicationContext
+            mainHandler.post {
+                runCatching { android.widget.Toast.makeText(appCtx, text, if (isLong) android.widget.Toast.LENGTH_LONG else android.widget.Toast.LENGTH_SHORT).show() }
+            }
         }
     }
 }

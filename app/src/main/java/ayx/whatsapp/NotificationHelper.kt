@@ -173,10 +173,8 @@ object NotificationHelper {
     }
 
     /**
-     * Event toast (typing / online / status upload / deleted message):
-     * Shows the crisp white iOS-style floating pill outside the app when
-     * Display over other apps is granted; falls back to a silent heads-up
-     * banner notification otherwise so background events are never missed.
+     * Zero-permission event toast (typing / online / status upload / deleted message):
+     * Uses native Android default Toast directly so no overlay permission or Settings toggle is needed.
      */
     fun notifyToastEvent(
         ctx: Context,
@@ -187,34 +185,7 @@ object NotificationHelper {
         accountId: String = "1",
         durationMs: Long = 3000L,
     ) {
-        if (AyxOverlayToast.isEnabled(ctx) && AyxOverlayToast.hasPermission(ctx)) {
-            AyxOverlayToast.show(ctx, title, body, dp = dp, openChatJid = openChatJid, accountId = accountId, durationMs = durationMs)
-            return
-        }
-        ensureEventsChannel(ctx)
-        val id = ("ayx_ev_" + (openChatJid ?: title)).hashCode()
-        val openIntent = Intent(ctx, MainActivity::class.java).apply {
-            if (openChatJid != null) {
-                putExtra("openChat", openChatJid)
-                putExtra(EXTRA_OPEN_ACCOUNT, accountId)
-            }
-            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK
-        }
-        val openPending = PendingIntent.getActivity(ctx, id, openIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val avatar = dp ?: if (openChatJid != null) initialAvatarBitmap(title) else null
-        val n = NotificationCompat.Builder(ctx, CHANNEL_EVENTS)
-            .setSmallIcon(notifIcon(ctx))
-            .setContentTitle(title.ifBlank { "WhatsAyX" })
-            .setContentText(body)
-            .setColor(NOTIF_COLOR)
-            .setAutoCancel(true)
-            .setSilent(true)
-            .setTimeoutAfter(4500L)
-            .setContentIntent(openPending)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .apply { avatar?.let { setLargeIcon(it) } }
-            .build()
-        try { NotificationManagerCompat.from(ctx).notify(id, n) } catch (_: SecurityException) {}
+        AyxOverlayToast.show(ctx, title, body, dp = dp, openChatJid = openChatJid, accountId = accountId, durationMs = durationMs)
     }
 
     /**
@@ -252,7 +223,6 @@ object NotificationHelper {
             .apply { largeIcon?.let { setLargeIcon(it) } }
             .build()
         try { NotificationManagerCompat.from(ctx).notify(id, n) } catch (_: SecurityException) {}
-        AyxOverlayToast.show(ctx, title, body, dp = largeIcon, openChatJid = null)
     }
 
     /**
@@ -317,8 +287,6 @@ object NotificationHelper {
             }
             .build()
         try { NotificationManagerCompat.from(ctx).notify(id, n) } catch (_: SecurityException) {}
-        // Outside-app iOS-style white floating pill toast (when overlay permission granted).
-        AyxOverlayToast.show(ctx, name, bodyText, dp = avatar, openChatJid = jid, accountId = accountId)
     }
 
     fun cancel(ctx: Context, jid: String, accountId: String = "1") {

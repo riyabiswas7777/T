@@ -25,8 +25,6 @@
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <!-- v234: notification permission re-added per user order (was removed in v199) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <!-- Optional floating iOS-style white pill toast outside the app -->
-    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <!-- v197: Android 11+ package visibility — without <queries>, intent
          resolution is blind and resolveActivity() returns null even with

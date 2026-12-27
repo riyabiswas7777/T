@@ -3380,6 +3380,11 @@ function handleMessages(ev) {
 async function handleMessagesBatch({ messages, type }) {
   for (const msg of messages || []) {
     try {
+      // Catch sender/primary-phone REVOKE stubs that arrive with msg.message == null (was silently skipped!).
+      if (msg.messageStubType === 1 || msg.messageStubType === 'REVOKE') {
+        captureDelete(msg.key?.id)
+        continue
+      }
       if (!msg.message) continue
       { const hid = msg.key && msg.key.id && !msg.key.fromMe ? (msg.key.remoteJid + '|' + msg.key.id) : null
         if (hid) { if (_handled.has(hid)) continue; _handled.add(hid); if (_handled.size > 3000) _handled.delete(_handled.values().next().value) } }
@@ -3693,17 +3698,20 @@ function handleUpdates(updates) {
   for (const u of updates || []) {
     try {
       const upd = u.update || {}
-      const proto = upd.message?.protocolMessage
-      if ((proto && (proto.type === 0 || proto.type === 'REVOKE'))) {
+      const rawUpdMsg = upd.message ? (unwrapInner(upd.message) || upd.message) : null
+      const proto = rawUpdMsg?.protocolMessage
+      const isRevokeProto = proto && (proto.type === 0 || proto.type === 'REVOKE' || Number(proto.type) === 0)
+      const isRevokeStub = upd.messageStubType === 1 || upd.messageStubType === 'REVOKE' || Number(upd.messageStubType) === 1
+      if (isRevokeProto) {
         captureDelete(proto.key?.id || u.key?.id)
       } else if (proto && (proto.type === 14 || proto.type === 'MESSAGE_EDIT') && proto.editedMessage) {
         applyEdit(proto.key?.id || u.key?.id, proto.editedMessage, Date.now())
-      } else if (upd.message?.editedMessage) {
-        applyEdit(u.key?.id, upd.message.editedMessage, Date.now())
-      } else if (upd.messageStubType === 1 /* REVOKE stub */) {
+      } else if (rawUpdMsg?.editedMessage) {
+        applyEdit(u.key?.id, rawUpdMsg.editedMessage, Date.now())
+      } else if (isRevokeStub) {
         captureDelete(u.key?.id)
-      } else if (u.key?.remoteJid === 'status@broadcast' && upd.message) {
-        ingestStatusMessage({ key: u.key, message: upd.message, messageTimestamp: upd.messageTimestamp || u.messageTimestamp, pushName: u.pushName, userReceipt: upd.userReceipt || u.userReceipt }).catch(() => {})
+      } else if (u.key?.remoteJid === 'status@broadcast' && rawUpdMsg) {
+        ingestStatusMessage({ key: u.key, message: rawUpdMsg, messageTimestamp: upd.messageTimestamp || u.messageTimestamp, pushName: u.pushName, userReceipt: upd.userReceipt || u.userReceipt }).catch(() => {})
       }
       if (u.key?.remoteJid === 'status@broadcast' && u.key?.id && Array.isArray(upd.userReceipt || u.userReceipt)) {
         for (const ur of (upd.userReceipt || u.userReceipt)) {

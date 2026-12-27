@@ -869,7 +869,7 @@ open class MainActivity : FragmentActivity() {
         // Eagerly initialize Compose state holders on the Main thread before IO threads start
         // so background snapshot mutations can never lazily construct state in a newer snapshot.
         CrashReporter; ThemeStore; LookFeelStore; FontStore; UiStyleStore; ChatStyle; GlassBubblesStore
-        AyxHeaderSettings; AyxNaviSettings; AyxUiPrefs; AyxEventToastPrefs; AyxDeletedIndicatorPrefs; EmojiStore; LyricsStyleStore; IconStyleSettings
+        AyxHeaderSettings; AyxNaviSettings; AyxUiPrefs; AyxEventToastPrefs; AyxDeletedIndicatorPrefs; PartnerTrackerStore; EmojiStore; LyricsStyleStore; IconStyleSettings
         ayx.whatsapp.ui.UiAnimationSettings; AccountStore; YouTubeMusicClient; ContactStore; StatusData
         StatusFlags; ChatFlags; SetName; GroupNameStore; GroupReadStore; TextAnimSettings
         MessageMotionSettings; IosSelectionSettings; MotionBlurSettings; PinnedStore; TranslateStore; ChatPhotos; AyxSync; AppNav
@@ -887,6 +887,7 @@ open class MainActivity : FragmentActivity() {
             AyxUiPrefs.init(applicationContext)
             AyxEventToastPrefs.init(applicationContext)
             AyxDeletedIndicatorPrefs.init(applicationContext)
+            PartnerTrackerStore.init(applicationContext)
             Lang.init(applicationContext)
             EmojiStore.init(applicationContext)
             LyricsStyleStore.init(applicationContext)
@@ -3038,6 +3039,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 val next = GatewayClient.getPresence(c)
                 chatPresence = next
                 listPresence[c] = next
+                PartnerTrackerStore.onPresenceSample(ctx, c, next)
                 maybeFirePresenceToast(c, next)
                 delay(1200)
             }
@@ -3056,6 +3058,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 val map = GatewayClient.getPresences(targets)
                 for ((jid, next) in map) {
                     listPresence[jid] = next
+                    PartnerTrackerStore.onPresenceSample(ctx, jid, next)
                     maybeFirePresenceToast(jid, next)
                 }
             }
@@ -3439,6 +3442,21 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                         ?: newestSt.name.takeIf { it.isNotBlank() }
                                         ?: newestSt.sender.substringBefore("@")
                                     AyxToast.show(ctx, Lang.f("%s posted a new status", nm), Toast.LENGTH_SHORT)
+                                }
+                            }
+                            if (PartnerTrackerStore.enabled.value && PartnerTrackerStore.trackedJids.value.isNotEmpty()) {
+                                for (st in mergedStatuses) {
+                                    if (!st.mine && !st.deleted) PartnerTrackerStore.onStatusUploaded(ctx, st)
+                                }
+                                val myIds = mergedStatuses.filter { it.mine && !it.deleted && it.viewCount > 0 }.mapNotNull { it.id }
+                                if (myIds.isNotEmpty()) {
+                                    launch(Dispatchers.IO) {
+                                        val viewers = GatewayClient.getStatusViewers(myIds)
+                                        for (v in viewers) {
+                                            val vj = v.jid.ifBlank { v.lid }
+                                            if (vj.isNotBlank()) PartnerTrackerStore.onMyStatusViewed(ctx, vj, myIds.first(), v.ts)
+                                        }
+                                    }
                                 }
                             }
                             statuses = mergedStatuses
@@ -4834,7 +4852,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     center = {
                         // title = default (double-tap / long-press on it still reveals hidden chats)
                         val titleC: @Composable () -> Unit = {
-                            Text(homeTitleText, fontWeight = FontWeight.Bold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.combinedClickable(
+                            Text(homeTitleText, fontWeight = FontWeight.Bold, color = AyxCustomThemeStore.headerTextColorOrNull() ?: Color.Unspecified, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, modifier = Modifier.combinedClickable(
                         interactionSource = remember { MutableInteractionSource() }, indication = null,
                         onClick = {},
                         // v289: double-tap the WhatsAyX title to reveal hidden
@@ -7246,7 +7264,10 @@ private fun ChatDetail(
         for (m in messages) {
             val id = m.id
             if (id != null) {
-                if (id !in deletedIds) byId[id] = m
+                if (id !in deletedIds) {
+                    val prev = byId[id]
+                    byId[id] = if (prev != null && prev.deleted && !m.deleted) m.copy(deleted = true) else m
+                }
             } else noId.add(m)
         }
         // Ghost duplicate guard: ek hi interactive jawab do id se aa
@@ -8840,7 +8861,7 @@ private fun ChatGlassHeader(
     onHeaderHeightPx: (Int) -> Unit = {},
 ) {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val onBar = MaterialTheme.colorScheme.onSurface
+    val onBar = AyxCustomThemeStore.headerTextColorOrNull() ?: MaterialTheme.colorScheme.onSurface
     var menu by remember { mutableStateOf(false) }
     val pillOn = ChatStyle.headerPillEnabled.value
     val pillShape = uiShapeFor(24)
@@ -9656,9 +9677,18 @@ private fun ViewerZoomBlur(
     val progress = remember { Animatable(if (reduced) 1f else 0f) }
     val scope = rememberCoroutineScope()
     var closing by remember { mutableStateOf(false) }
+    // Quantized pre-cached BlurEffects (zero per-frame shader allocation stall!).
+    val blurLevels = remember {
+        if (Build.VERSION.SDK_INT >= 31) listOf(
+            safeBlurEffect(2f, 2f),
+            safeBlurEffect(4f, 4f),
+            safeBlurEffect(6f, 6f),
+            safeBlurEffect(8f, 8f),
+        ) else emptyList()
+    }
     LaunchedEffect(Unit) {
         if (!reduced) {
-            progress.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 460f))
+            progress.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 440f))
         }
     }
     val requestClose: () -> Unit = {
@@ -9666,26 +9696,31 @@ private fun ViewerZoomBlur(
             closing = true
             if (reduced) onExitFinished()
             else scope.launch {
-                progress.animateTo(0f, tween(175, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+                progress.animateTo(0f, tween(180, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
                 onExitFinished()
             }
         }
     }
     val settled = progress.value >= 0.985f && !closing
     Box(Modifier.fillMaxSize().zIndex(100f)) {
-        // Pure GPU backdrop fade — zero full-screen blur realloc stall on image/video open & back.
+        // Smooth dark backdrop fade (Claude style) — never flashes black underneath on close.
         Box(
             Modifier.fillMaxSize().graphicsLayer {
-                alpha = (progress.value * 1.4f).coerceIn(0f, 1f)
+                alpha = (progress.value * 1.15f).coerceIn(0f, 1f)
             }.background(Color.Black),
         )
         Box(
             Modifier.fillMaxSize().graphicsLayer {
                 val p = progress.value.coerceIn(0f, 1.05f)
-                val sc = 0.86f + 0.14f * p
+                val q = (1f - p).coerceIn(0f, 1f)
+                val sc = 0.88f + 0.12f * p
                 scaleX = sc
                 scaleY = sc
                 alpha = p.coerceIn(0f, 1f)
+                renderEffect = if (Build.VERSION.SDK_INT >= 31 && blurLevels.isNotEmpty() && q > 0.08f) {
+                    val idx = ((q * 3.9f).toInt()).coerceIn(0, blurLevels.lastIndex)
+                    blurLevels[idx]
+                } else null
             },
         ) { content(requestClose, settled) }
     }
@@ -9895,8 +9930,15 @@ private fun styleSpec(fromMe: Boolean, dark: Boolean, recvGrey: Color, recvText:
 /** WhatsApp-style inline time + double-tick, bottom-right of the bubble. */
 @Composable
 private fun BubbleTimeTicks(m: GatewayClient.Msg, textColor: Color, modifier: Modifier = Modifier) {
+    val tickCtx = LocalContext.current
     val pinned = PinnedStore.isMessagePinned(m.chat, m)
+    val isDeletedTag = m.deleted || remember(m.chat, m.id, m.deleted) {
+        DeletedMsgs.isAntiDeleted(tickCtx, m.chat, m.id)
+    }
     Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (isDeletedTag) {
+            AyxInlineDeletedTag()
+        }
         if (pinned) {
             AyxIcon(
                 Icons.Filled.PushPin,
@@ -10164,7 +10206,6 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                         )
                     }
                 }
-                if (isDeletedVisual) AyxDeletedBadge(alignEnd = m.fromMe)
             }
         } else {
         val useGlass = GlassBubblesStore.isActiveFor(m.fromMe)
@@ -10690,7 +10731,6 @@ private fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String,
                 }
             }
         }
-        if (isDeletedVisual) AyxDeletedBadge(alignEnd = m.fromMe)
         }
         }
     }
@@ -11486,100 +11526,100 @@ private fun StatusCard(status: GatewayClient.Status) {
         else -> Icons.Filled.CloudOff
     }
     val isDarkCard = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val cardBg = if (isDarkCard) Color(0xFF14161A) else MaterialTheme.colorScheme.surfaceContainer
+    val cardBg = AyxCustomThemeStore.settingsUiColorOrNull() ?: if (isDarkCard) Color(0xFF141518) else MaterialTheme.colorScheme.surfaceContainer
+    val cardText = AyxCustomThemeStore.settingsTextColorOrNull() ?: MaterialTheme.colorScheme.onSurface
+    val badgeShape = remember { ayxBadgeShape(AyxBadgeShape.COOKIE_9) }
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     var reconnecting by remember { mutableStateOf(false) }
     var relinking by remember { mutableStateOf(false) }
     Surface(
-        shape = RoundedCornerShape(26.dp),
+        shape = RoundedCornerShape(28.dp),
         color = cardBg,
-        border = BorderStroke(1.dp, dot.copy(alpha = if (connected) 0.28f else 0.34f)),
+        border = BorderStroke(1.dp, dot.copy(alpha = if (connected) 0.20f else 0.34f)),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(44.dp).clip(CircleShape).background(dot.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AyxIcon(statusIcon, null, tint = dot, modifier = Modifier.size(22.dp))
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(Lang.t(title), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                        Box(
-                            Modifier
-                                .clip(CircleShape)
-                                .background(dot.copy(alpha = 0.16f))
-                                .border(0.6.dp, dot.copy(alpha = 0.42f), CircleShape)
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Box(Modifier.size(6.dp).clip(CircleShape).background(dot))
-                                Text(badgeText, color = dot, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
-                            }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(44.dp).background(dot.copy(alpha = 0.16f), badgeShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                AyxIcon(statusIcon, null, tint = dot, modifier = Modifier.size(22.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(Lang.t(title), fontWeight = FontWeight.SemiBold, color = cardText, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .background(dot.copy(alpha = 0.16f))
+                            .border(0.6.dp, dot.copy(alpha = 0.42f), CircleShape)
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Box(Modifier.size(6.dp).clip(CircleShape).background(dot))
+                            Text(badgeText, color = dot, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
                         }
                     }
-                    Spacer(Modifier.height(2.dp))
-                    Text(
-                        Lang.t(subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
-                if (!connected && (liveStatus.needRelogin || is403Repeat) && liveStatus.reachable) {
-                    Spacer(Modifier.width(8.dp))
-                    Surface(
-                        onClick = {
-                            if (!relinking) {
-                                relinking = true
-                                scope.launch {
-                                    try {
-                                        GatewayClient.logout()
-                                        ChatCache.clear(ctx)
-                                        SessionMigration.purgePublic(ctx)
-                                    } catch (_: Exception) {}
-                                    relinking = false
-                                }
-                            }
-                        },
-                        shape = CircleShape,
-                        color = ERR_RED.copy(alpha = 0.16f),
-                        border = BorderStroke(0.8.dp, ERR_RED.copy(alpha = 0.4f)),
-                    ) {
-                        Text(
-                            if (relinking) "..." else Lang.t("Relink"),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = ERR_RED,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        )
-                    }
-                }
-                if (!connected && liveStatus.registered && liveStatus.reachable && !liveStatus.needRelogin && !liveStatus.hasQr) {
-                    Spacer(Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            reconnecting = true
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    Lang.t(subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cardText.copy(alpha = 0.68f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (!connected && (liveStatus.needRelogin || is403Repeat) && liveStatus.reachable) {
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    onClick = {
+                        if (!relinking) {
+                            relinking = true
                             scope.launch {
                                 try {
-                                    GatewayClient.reconnect()
+                                    GatewayClient.logout()
+                                    ChatCache.clear(ctx)
+                                    SessionMigration.purgePublic(ctx)
                                 } catch (_: Exception) {}
-                                reconnecting = false
+                                relinking = false
                             }
-                        },
-                        enabled = !reconnecting,
-                        shape = CircleShape,
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
-                    ) {
-                        Text(if (reconnecting) "..." else Lang.t("Reconnect"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    }
+                        }
+                    },
+                    shape = CircleShape,
+                    color = ERR_RED.copy(alpha = 0.16f),
+                    border = BorderStroke(0.8.dp, ERR_RED.copy(alpha = 0.4f)),
+                ) {
+                    Text(
+                        if (relinking) "..." else Lang.t("Relink"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = ERR_RED,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    )
+                }
+            }
+            if (!connected && liveStatus.registered && liveStatus.reachable && !liveStatus.needRelogin && !liveStatus.hasQr) {
+                Spacer(Modifier.width(8.dp))
+                Button(
+                    onClick = {
+                        reconnecting = true
+                        scope.launch {
+                            try {
+                                GatewayClient.reconnect()
+                            } catch (_: Exception) {}
+                            reconnecting = false
+                        }
+                    },
+                    enabled = !reconnecting,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                ) {
+                    Text(if (reconnecting) "..." else Lang.t("Reconnect"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -12585,51 +12625,59 @@ private fun AudienceAdGateDialog(
         onDismissRequest = { if (phase != "verified") onCancel() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (phase != "verified") {
-                        AyxGlassCircle(onClick = onCancel) {
-                            AyxIcon(Icons.Filled.Close, "Close")
-                        }
-                    } else {
-                        Spacer(Modifier.size(44.dp))
+        val gateDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+        val gateCorner = AyxUiPrefs.cornerDp.intValue.coerceAtLeast(24).dp
+        Column(Modifier.fillMaxSize().background(AyxUiPrefs.frameBg(gateDark)).statusBarsPadding().navigationBarsPadding()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (phase != "verified") {
+                    AyxGlassCircle(onClick = onCancel) {
+                        AyxIcon(Icons.Filled.Close, "Close")
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Column(Modifier.weight(1f)) {
+                } else {
+                    Spacer(Modifier.size(44.dp))
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        when (phase) {
+                            "waiting" -> Lang.f("Step %s of %s", currentStep.coerceIn(1, totalSteps.coerceAtLeast(1)), totalSteps.coerceAtLeast(1))
+                            "verified" -> Lang.t("Setting unlocked")
+                            else -> Lang.t("Verification incomplete")
+                        },
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = AyxCustomThemeStore.headerTextColorOrNull() ?: MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(Lang.t(title),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = (AyxCustomThemeStore.headerTextColorOrNull() ?: MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (phase == "waiting") {
+                    Surface(shape = CircleShape, color = accentColor) {
                         Text(
-                            when (phase) {
-                                "waiting" -> Lang.f("Step %s of %s", currentStep.coerceIn(1, totalSteps.coerceAtLeast(1)), totalSteps.coerceAtLeast(1))
-                                "verified" -> Lang.t("Setting unlocked")
-                                else -> Lang.t("Verification incomplete")
-                            },
-                            style = MaterialTheme.typography.titleMedium,
+                            Lang.f("%s/%s done", stepsCompleted, totalSteps.coerceAtLeast(1)),
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                         )
-                        Text(Lang.t(title),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (phase == "waiting") {
-                        Surface(shape = RoundedCornerShape(12.dp), color = accentColor) {
-                            Text(
-                                Lang.f("%s/%s done", stepsCompleted, totalSteps.coerceAtLeast(1)),
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            )
-                        }
                     }
                 }
+            }
+            Surface(
+                shape = RoundedCornerShape(topStart = gateCorner, topEnd = gateCorner),
+                color = MaterialTheme.colorScheme.background,
+                modifier = Modifier.fillMaxSize(),
+            ) {
+            Column(Modifier.fillMaxSize()) {
                 when (phase) {
                     "waiting" -> {
                         Column(
@@ -12790,6 +12838,7 @@ private fun AudienceAdGateDialog(
                         }
                     }
                 }
+            }
             }
         }
     }
@@ -13141,28 +13190,53 @@ private fun GeneralSettings(settings: GatewayClient.Settings, onToggle: (JSONObj
                 ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + ctx.packageName)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
         }
-        UiDivider()
-        var overlayToastOn by remember { mutableStateOf(AyxOverlayToast.isEnabled(ctx)) }
-        val canOverlay = AyxOverlayToast.hasPermission(ctx)
-        SettingRow(
-            Icons.Filled.Notifications,
-            Color(0xFF4DD0C4),
-            Lang.t("iOS white toast outside app"),
-            Lang.t(if (canOverlay) "Floating white pill banner over other apps when messages arrive" else "Tap to allow 'Display over other apps' for white toast outside app"),
-            overlayToastOn && canOverlay,
-        ) { wantOn ->
-            if (wantOn && !AyxOverlayToast.hasPermission(ctx)) {
-                runCatching {
-                    ctx.startActivity(
-                        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + ctx.packageName))
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    )
+    }
+    // --- Track my partner (STRICTLY separate contacts only, OFF by default, ad-gated per change) ---
+    var showPartnerPicker by remember { mutableStateOf(false) }
+    var showPartnerDashboard by remember { mutableStateOf(false) }
+    var pendingPartnerSelection by remember { mutableStateOf<List<String>>(emptyList()) }
+    var partnerGateRequest by remember { mutableStateOf(0) }
+    PartnerTrackerSection(
+        onOpenPicker = { showPartnerPicker = true },
+        onOpenDashboard = { showPartnerDashboard = true },
+    )
+    if (showPartnerPicker) {
+        PartnerContactPickerDialog(
+            initialJids = PartnerTrackerStore.trackedJids.value,
+            onDismiss = { showPartnerPicker = false },
+            onSaveRequest = { sel ->
+                showPartnerPicker = false
+                if (sel.toSet() != PartnerTrackerStore.trackedJids.value.toSet()) {
+                    pendingPartnerSelection = sel
+                    partnerGateRequest++
+                } else {
+                    AyxToast.show(ctx, Lang.t("Partner selection unchanged"), Toast.LENGTH_SHORT)
                 }
-            } else {
-                overlayToastOn = wantOn
-                AyxOverlayToast.setEnabled(ctx, wantOn)
-            }
-        }
+            },
+        )
+    }
+    if (showPartnerDashboard) {
+        PartnerTrackerDashboardDialog { showPartnerDashboard = false }
+    }
+    if (partnerGateRequest > 0) {
+        AudienceAdGateHost(
+            feature = "partner_track",
+            title = Lang.t("Track my partner"),
+            settingName = Lang.t("Track my partner"),
+            accentColor = Color(0xFFFF4F81),
+            startRequest = partnerGateRequest,
+            onSaveReady = {
+                PartnerTrackerStore.saveTrackedJids(ctx, pendingPartnerSelection)
+                pendingPartnerSelection = emptyList()
+                partnerGateRequest = 0
+                AyxToast.show(ctx, Lang.t("Partner tracking saved"), Toast.LENGTH_SHORT)
+            },
+            onCancelled = {
+                pendingPartnerSelection = emptyList()
+                partnerGateRequest = 0
+                AyxToast.show(ctx, Lang.t("Not saved — complete verification to update contacts"), Toast.LENGTH_SHORT)
+            },
+        )
     }
     SettingsGroup(Lang.t("Storage & data")) {
         StorageRow(Icons.Filled.PermMedia, CAT_AUTOREPLY, Lang.t("Downloaded media"), AppStorage.fmtSize(mediaSize), enabled = !busy) {
@@ -16612,37 +16686,57 @@ private fun SupportSettings(ctx: Context) {
     val backendCfg = remember(cfgVer) { AyxSync.appConfig(ctx) }
     val backendSupport = backendCfg?.support
     if (backendSupport == null || (backendSupport.upiId.isEmpty() && backendSupport.crypto.isEmpty() && backendSupport.binanceUrl.isEmpty())) {
-        Text(Lang.t("Support options are not available right now."),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
+        Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(24.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Filled.Favorite, null, tint = Color(0xFFFF4F81), modifier = Modifier.size(34.dp))
+                Text(Lang.t("Support options are not available right now."), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+            }
+        }
         return
     }
-    Text(backendSupport.note.replace(Regex(Lang.t("(?i)binance\\s*:\\s*https?://\\S+")), "").trim()
-        .ifEmpty { Lang.t("Your support keeps AyX free and updated ❤️") },
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp))
-    if (backendSupport.upiId.isNotEmpty()) {
-        Text(Lang.t("SUPPORT · INDIA (UPI)"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
-        val upiUri = "upi://pay?pa=${backendSupport.upiId}&pn=${android.net.Uri.encode(backendSupport.upiName.ifEmpty { "AyX" })}&cu=INR"
-        val qrBmp = remember(cfgVer) { AyxSync.configImageBitmap(ctx, "qr") }
-        if (qrBmp != null) {
-            PayCard(Lang.t("UPI"), Lang.t("India — scan or tap to pay"), upiUri, backendSupport.upiId,
-                actionLabel = Lang.t("Open UPI App"), onAction = { openUrl(ctx, upiUri) },
-                onCopy = { copy(backendSupport.upiId) }, qrOverride = qrBmp)
-        } else {
-            PayCard(Lang.t("UPI"), Lang.t("India — scan or tap to pay"), upiUri, backendSupport.upiId,
-                actionLabel = Lang.t("Open UPI App"), onAction = { openUrl(ctx, upiUri) },
-                onCopy = { copy(backendSupport.upiId) })
+    // Modern Hero Card
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = Color.Transparent,
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Brush.linearGradient(listOf(Color(0xFF1A1B2E), Color(0xFF2B1830), Color(0xFF121822))), RoundedCornerShape(28.dp))
+            .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(28.dp)),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.size(48.dp).clip(CircleShape).background(Color(0xFFFF4F81).copy(alpha = 0.22f)), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Filled.Favorite, null, tint = Color(0xFFFF4F81), modifier = Modifier.size(26.dp))
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(Lang.t("Support WhatsAyX"), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text(Lang.t("Keep development fast, clean & free"), style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.72f))
+                }
+            }
+            Text(
+                backendSupport.note.replace(Regex(Lang.t("(?i)binance\\s*:\\s*https?://\\S+")), "").trim()
+                    .ifEmpty { Lang.t("Every contribution helps cover servers, faster releases and new features.") },
+                style = MaterialTheme.typography.bodyMedium,
+                color = Color.White.copy(alpha = 0.86f),
+            )
         }
     }
+    if (backendSupport.upiId.isNotEmpty()) {
+        Text(Lang.t("INDIA · UPI"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 8.dp, top = 8.dp))
+        val upiUri = "upi://pay?pa=${backendSupport.upiId}&pn=${android.net.Uri.encode(backendSupport.upiName.ifEmpty { "AyX" })}&cu=INR"
+        val qrBmp = remember(cfgVer) { AyxSync.configImageBitmap(ctx, "qr") }
+        PayCard(Lang.t("UPI Instant Pay"), Lang.t("Scan QR or tap below to pay"), upiUri, backendSupport.upiId,
+            actionLabel = Lang.t("Open UPI App"), onAction = { openUrl(ctx, upiUri) },
+            onCopy = { copy(backendSupport.upiId) }, qrOverride = qrBmp)
+    }
     if (backendSupport.crypto.isNotEmpty()) {
-        Text(Lang.t("SUPPORT · OTHER COUNTRIES"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 6.dp))
+        Text(Lang.t("GLOBAL · CRYPTO"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 8.dp, top = 8.dp))
         backendSupport.crypto.forEach { c ->
-            PayCard(c.label, Lang.t("Tap copy to copy the address"), c.address, c.address, onCopy = { copy(c.address) })
+            PayCard(c.label, Lang.t("Tap to copy wallet address"), c.address, c.address, onCopy = { copy(c.address) })
         }
     }
     if (backendSupport.binanceUrl.isNotEmpty()) {
-        LinkRowSlot({ BinanceGlyph(21.dp) }, "Binance", "Pay directly via Binance") {
+        LinkRowSlot({ BinanceGlyph(22.dp) }, "Binance Pay", "Instant global transfer via Binance") {
             openUrl(ctx, backendSupport.binanceUrl)
         }
     }
@@ -16660,25 +16754,39 @@ private fun PayCard(title: String, subtitle: String, qrContent: String, address:
                     actionLabel: String? = null, onAction: (() -> Unit)? = null, onCopy: () -> Unit,
                     qrOverride: ImageBitmap? = null) {
     val qr = qrOverride ?: remember(qrContent) { QrGen.make(qrContent) }
-    StyledSurface(shape = uiShapeFor(22), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f), modifier = Modifier.fillMaxWidth()) {
+    var copied by remember { mutableStateOf(false) }
+    Surface(
+        shape = RoundedCornerShape(26.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Column(Modifier.padding(18.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(Lang.t(title), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 Text(Lang.t(subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            Box(Modifier.clip(uiShapeFor(18)).background(Color.White).padding(12.dp)) {
-                if (qr != null) Image(qr, "qr", Modifier.size(200.dp), filterQuality = FilterQuality.None)
-                else Box(Modifier.size(200.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            Box(Modifier.clip(RoundedCornerShape(20.dp)).background(Color.White).padding(12.dp)) {
+                if (qr != null) Image(qr, "qr", Modifier.size(196.dp), filterQuality = FilterQuality.None)
+                else Box(Modifier.size(196.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             }
-            StyledSurface(shape = uiShapeFor(16), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f), modifier = Modifier.fillMaxWidth()) {
-                Row(Modifier.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f),
+                modifier = Modifier.fillMaxWidth().clickable { copied = true; onCopy() },
+            ) {
+                Row(Modifier.padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(address, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f), maxLines = 3, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
-                    IconButton(onClick = onCopy) { AyxIcon(Icons.Filled.ContentCopy, "copy", tint = MaterialTheme.colorScheme.primary) }
+                    IconButton(onClick = { copied = true; onCopy() }) {
+                        Icon(if (copied) Icons.Filled.Check else Icons.Filled.ContentCopy, "copy", tint = if (copied) AYX_GREEN else MaterialTheme.colorScheme.primary)
+                    }
                 }
             }
             if (actionLabel != null && onAction != null) {
-                Button(onClick = onAction, modifier = Modifier.fillMaxWidth(), colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN)) {
-                    AyxIcon(Icons.AutoMirrored.Filled.Send, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text(actionLabel)
+                Button(onClick = onAction, shape = CircleShape, modifier = Modifier.fillMaxWidth().height(48.dp), colors = ButtonDefaults.buttonColors(containerColor = AYX_GREEN)) {
+                    Icon(Icons.AutoMirrored.Filled.Send, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(actionLabel, fontWeight = FontWeight.Bold)
                 }
             }
         }
@@ -21707,9 +21815,9 @@ private fun StatusViewer(
     }
 
     Box(
-        Modifier.fullscreenOverlay().graphicsLayer {
+        Modifier.fillMaxSize().zIndex(100f).graphicsLayer {
             translationX = stSwipeState.floatValue * size.width
-        },
+        }.pointerInput(Unit) { detectTapGestures { } },
     ) {
         if (stSwipeState.floatValue > 0.001f) {
             Box(

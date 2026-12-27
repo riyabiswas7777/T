@@ -306,7 +306,9 @@ private fun BentoCard(
     onClick: () -> Unit,
 ) {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    val (container, content) = if (dark) {
+    val customSetBg = AyxCustomThemeStore.settingsUiColorOrNull()
+    val customSetTxt = AyxCustomThemeStore.settingsTextColorOrNull()
+    val (rawContainer, rawContent) = if (dark) {
         when (tone % 3) {
             1 -> Color(0xFF6B6D72) to Color(0xFFFFFFFF) // medium slate (Appearance / Language / Sync)
             2 -> Color(0xFFDADCDF) to Color(0xFF141517) // crisp stone (UI / Chat / Broadcast / Support)
@@ -319,6 +321,8 @@ private fun BentoCard(
             else -> Color(0xFFEAECEF) to Color(0xFF15181C)
         }
     }
+    val container = if (customSetBg != null && tone % 3 == 0) customSetBg else rawContainer
+    val content = customSetTxt ?: rawContent
     val tint = lerp(container, content, 0.14f)
     val backdrop = lerp(container, content, 0.10f)
     val shape = remember(badgeShape) { ayxBadgeShape(badgeShape) }
