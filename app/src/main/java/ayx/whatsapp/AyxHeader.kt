@@ -958,10 +958,10 @@ internal fun ayxLiquidGlassBodyColor(hasBackdrop: Boolean): Color {
 
 /** Subtle restrained rim hairline: no bright glow ring. */
 fun ayxLiquidGlassRim(): Brush = Brush.verticalGradient(
-    0f to Color.White.copy(alpha = 0.24f),
-    0.25f to Color.White.copy(alpha = 0.10f),
-    0.7f to Color.White.copy(alpha = 0.05f),
-    1f to Color.White.copy(alpha = 0.14f),
+    0f to Color.White.copy(alpha = 0.28f),
+    0.25f to Color.White.copy(alpha = 0.11f),
+    0.7f to Color.White.copy(alpha = 0.06f),
+    1f to Color.White.copy(alpha = 0.18f),
 )
 
 /** Liquid glass specular sheen: upar tez safed chamak, beech saaf, niche halki. */
@@ -990,9 +990,8 @@ fun Modifier.ayxGlass(
 ): Modifier {
     val backdrop = if (transparent || !sliceBackdrop) null else LocalAyxChromeBackdrop.current
     val roundedDp = blurOverrideDp ?: ChatStyle.roundedBoxBlurDp.value
-    val headerOff = headerGate && blurOverrideDp == null &&
-        ChatStyle.headerBackgroundBlurDp.value <= 0
-    val pillBlurOn = !transparent && !headerOff && roundedDp > 0
+    // Independent slider control: Header Background Blur = 0 must NOT kill header pill glass!
+    val pillBlurOn = !transparent && roundedDp > 0
     if (AyxNaviSettings.liquidGlass.value && !transparent) {
         val corner = cornerDp ?: if (shape == CircleShape) 22.dp else 24.dp
         val liquidBlurDp = ayxLiquidBlurDp(blurOverrideDp)
@@ -1012,36 +1011,45 @@ fun Modifier.ayxGlass(
             .background(ayxLiquidGlassSheen())
             .border(BorderStroke(0.9.dp, ayxLiquidGlassRim()), shape)
     }
-    // Rounded Box Blur = pill/circle ke andar ka frost, lekin Header
-    // Background Blur Off ho to header piece par wo bhi nahi chalega.
-    // Dono me se ek bhi Off = clear tint, solid black nahi.
+    // Clear optical glass even at 0dp blur (NO flat missing dark box!):
+    // - When roundedDp > 0: real frosted Gaussian backdrop blur + subtle rim.
+    // - When roundedDp == 0: crystal-clear unblurred liquid-glass refraction + crisp rim hairline.
     val blurOn = pillBlurOn &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop != null
+    val clearOpticsOn = !pillBlurOn && !transparent &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        backdrop != null
+    val corner = cornerDp ?: if (shape == CircleShape) 22.dp else 24.dp
     val raw = ChatStyle.headerAlpha()
-    // Blur Off par solid black nahi: clear translucent tint,
-    // piche ka content halka dikhega, rim se kinara saaf rahega
-    // taaki sharp overlap jaisa na lage.
-    val clearOff = !pillBlurOn && !transparent
     val a = when {
         transparent -> minOf(raw, 0.24f)
-        pillBlurOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> 0.42f
-        else -> 0.34f
+        pillBlurOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> 0.38f
+        clearOpticsOn -> 0.14f
+        else -> 0.26f
     }
     val tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = a)
     return this
         .clip(shape)
-        .ayxGlassBackdrop(
-            state = backdrop,
-            blurRadiusDp = ayxHardBlurRadiusDp(roundedDp),
-            enabled = blurOn,
+        .then(
+            when {
+                blurOn -> Modifier.ayxGlassBackdrop(
+                    state = backdrop,
+                    blurRadiusDp = ayxHardBlurRadiusDp(roundedDp),
+                    enabled = true,
+                )
+                clearOpticsOn -> Modifier.ayxLiquidGlassBackdrop(
+                    state = backdrop,
+                    cornerRadiusDp = corner,
+                    refractionK = { refractionK },
+                    blurRadiusDp = 0f,
+                    clearGlass = true,
+                )
+                else -> Modifier
+            }
         )
         .background(tint)
-        .then(if (clearOff) Modifier.background(ayxLiquidGlassSheen()) else Modifier)
-        .then(
-            if (clearOff) Modifier.border(BorderStroke(1.dp, ayxLiquidGlassRim()), shape)
-            else Modifier,
-        )
+        .border(BorderStroke(if (clearOpticsOn) 0.9.dp else 0.7.dp, ayxLiquidGlassRim()), shape)
 }
 
 /**

@@ -5521,7 +5521,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
                                 backdropState = activeSetBackdrop,
                                 backdropCaptureEnabled = !roundSet && !introVisible &&
-                                    (ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ||
+                                        ChatStyle.headerBackgroundBlurDp.value > 0 ||
                                         ChatStyle.roundedBoxBlurDp.value > 0 ||
                                         AyxNaviSettings.liquidGlass.value),
                                 backdropBackground = MaterialTheme.colorScheme.background,
@@ -5711,7 +5712,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 bottomBoxEdgeOffset = if (activeNaviStyle == "new") 19.5.dp else 17.dp,
                                 backdropState = if (!introVisible) homeBackdrop else null,
                                 backdropCaptureEnabled = !roundHome && !introVisible &&
-                                    (ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ||
+                                        ChatStyle.headerBackgroundBlurDp.value > 0 ||
                                         ChatStyle.roundedBoxBlurDp.value > 0 ||
                                         ChatStyle.navigationBlurDp.value > 0 ||
                                         AyxNaviSettings.liquidGlass.value),
@@ -7815,7 +7817,8 @@ private fun ChatDetail(
                   bottomCenterFromBottom = composerBottomInset + 38.dp,
                   bottomBoxEdgeOffset = 32.dp,
                   backdropState = LocalAyxChromeBackdrop.current,
-                  backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                  backdropCaptureEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ||
+                      ChatStyle.headerBackgroundBlurDp.value > 0 ||
                       ChatStyle.roundedBoxBlurDp.value > 0 ||
                       ChatStyle.navigationBlurDp.value > 0 ||
                       AyxNaviSettings.liquidGlass.value,
@@ -12347,7 +12350,7 @@ private fun ContactPickerLayout(
                 topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
                 topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
                 backdropState = backdrop, backdropBackground = background,
-                backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 || ChatStyle.roundedBoxBlurDp.value > 0 || AyxNaviSettings.liquidGlass.value,
+                backdropCaptureEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || ChatStyle.headerBackgroundBlurDp.value > 0 || ChatStyle.roundedBoxBlurDp.value > 0 || AyxNaviSettings.liquidGlass.value,
             ),
         ) {
             LazyColumn(
@@ -15837,10 +15840,8 @@ private fun StyleBlurRoundedPreview(state: AyxChromeBackdropState) {
                 bottomEnabled = false,
                 bottomMaxRadius = 0.dp,
                 backdropState = state,
-                // Capture only: no full-width edge blur in this preview,
-                // so the surround stays clear and only the boxes frost.
-                backdropCaptureEnabled = ChatStyle.roundedBoxBlurDp.value > 0 ||
-                    AyxNaviSettings.liquidGlass.value,
+                // Always capture so clear glass optics work even when Rounded Box Blur is Off (0dp).
+                backdropCaptureEnabled = true,
                 backdropBackground = bg,
             ),
         ) {
@@ -15938,11 +15939,8 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
                 bottomEnabled = false,
                 bottomMaxRadius = 0.dp,
                 backdropState = state,
-                // Header preview isolate: capture/blur sirf header
-                // setting se — Off ho to pill solid, rounded wala
-                // blur yahan show nahi hoga (user bug).
-                backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 ||
-                    AyxNaviSettings.liquidGlass.value,
+                // Always capture so clear glass optics stay live even at 0dp.
+                backdropCaptureEnabled = true,
                 backdropBackground = bg,
             ),
         ) {

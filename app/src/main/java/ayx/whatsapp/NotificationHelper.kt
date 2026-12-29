@@ -247,7 +247,7 @@ object NotificationHelper {
         }
     }
 
-    private const val EVENT_BANNER_ID = 7408
+    private const val EVENT_BANNER_BASE_ID = 7408
 
     /**
      * Zero-permission event toast (typing / online / status upload / deleted message).
@@ -265,8 +265,10 @@ object NotificationHelper {
     }
 
     /**
-     * Silent auto-dismissing heads-up banner used ONLY when the app is in background,
-     * because Android 11-17 blocks background Toast.makeText() calls on the launcher.
+     * Persistent silent heads-up notification used when the app is in background
+     * so Online / Typing / Status / Delete alerts STAY in the notification shade
+     * until dismissed by the user (never auto-removed by setTimeoutAfter!).
+     * Uses per-contact stable IDs so one contact's alert never wipes another's.
      * Deliberately has NO contentIntent (non-clickable toast behavior).
      */
     fun postEventHeadsUp(
@@ -274,9 +276,11 @@ object NotificationHelper {
         title: String,
         body: String,
         dp: Bitmap? = null,
-        timeoutMs: Long = 3500L,
+        timeoutMs: Long = 0L,
     ) {
         ensureEventsChannel(ctx)
+        val kindKey = body.lowercase().take(10)
+        val id = EVENT_BANNER_BASE_ID + (("$title|$kindKey").hashCode() and 0x0FFF)
         val n = NotificationCompat.Builder(ctx, CHANNEL_EVENTS)
             .setSmallIcon(notifIcon(ctx))
             .setContentTitle(title)
@@ -287,11 +291,10 @@ object NotificationHelper {
             .setSilent(true)
             .setOnlyAlertOnce(false)
             .setAutoCancel(true)
-            .setTimeoutAfter(timeoutMs)
             .apply { dp?.let { setLargeIcon(it) } }
             .build()
         try {
-            NotificationManagerCompat.from(ctx).notify(EVENT_BANNER_ID, n)
+            NotificationManagerCompat.from(ctx).notify(id, n)
         } catch (_: SecurityException) {}
     }
 

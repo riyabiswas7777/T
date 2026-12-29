@@ -544,9 +544,11 @@ class NodeService : Service() {
         scope.launch {
             var tick = 0
             while (isActive) {
-                delay(4500L)
+                delay(3000L)
                 tick++
                 if (AyxAppState.isForeground) continue
+                // Keep WakeLock/WifiLock held 24/7 while background service runs.
+                runCatching { if (wakeLock?.isHeld == false) acquireLocks() }
                 AyxEventToastPrefs.init(applicationContext)
                 PartnerTrackerStore.init(applicationContext)
                 val wantPartner = PartnerTrackerStore.enabled.value && PartnerTrackerStore.trackedJids.value.isNotEmpty()
@@ -559,7 +561,7 @@ class NodeService : Service() {
                 runCatching {
                     val now = System.currentTimeMillis()
                     if (wantPresence) {
-                        val msgs = GatewayClient.getMessagesOn(port)
+                        val msgs = runCatching { GatewayClient.getMessagesOn(port) }.getOrDefault(emptyList())
                         val chatLookup = runCatching { GatewayClient.getChats() }.getOrDefault(emptyList())
                         val recentFromMsgs = msgs.groupBy { it.chat }
                             .filterKeys { it != AyxSync.AYX_ADMIN_SENDER && !it.endsWith("@g.us") && it != "status@broadcast" }
