@@ -68,6 +68,61 @@ object AyxUpdate {
 
     fun installedVersionCode(ctx: Context): Int = CrashReporter.versionCode(ctx)
 
+    private const val CACHE_PREF = "ayx_update_cache"
+
+    /** Persists a newer backend release so Back / close / offline restart cannot bypass updating. */
+    fun cacheUpdate(ctx: Context, info: Info) {
+        runCatching {
+            val hlArr = org.json.JSONArray()
+            info.highlights.forEach { h ->
+                hlArr.put(org.json.JSONObject().put("title", h.title).put("desc", h.desc).put("icon", h.icon))
+            }
+            ctx.getSharedPreferences(CACHE_PREF, Context.MODE_PRIVATE).edit()
+                .putInt("versionCode", info.versionCode)
+                .putString("versionName", info.versionName)
+                .putString("apkUrl", info.apkUrl)
+                .putString("changelog", info.changelog)
+                .putBoolean("force", true)
+                .putString("releasedAt", info.releasedAt)
+                .putString("highlights", hlArr.toString())
+                .apply()
+        }
+    }
+
+    fun clearCachedUpdate(ctx: Context) {
+        runCatching { ctx.getSharedPreferences(CACHE_PREF, Context.MODE_PRIVATE).edit().clear().apply() }
+    }
+
+    fun cachedUpdate(ctx: Context): Info? {
+        return runCatching {
+            val p = ctx.getSharedPreferences(CACHE_PREF, Context.MODE_PRIVATE)
+            val code = p.getInt("versionCode", -1)
+            if (code <= 0) return@runCatching null
+            if (code <= installedVersionCode(ctx)) {
+                clearCachedUpdate(ctx)
+                return@runCatching null
+            }
+            val hlList = ArrayList<Highlight>()
+            p.getString("highlights", null)?.let { raw ->
+                val arr = org.json.JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val h = arr.optJSONObject(i) ?: continue
+                    val t = h.optString("title").trim()
+                    if (t.isNotBlank()) hlList.add(Highlight(t, h.optString("desc").trim(), h.optString("icon").trim()))
+                }
+            }
+            Info(
+                versionCode = code,
+                versionName = p.getString("versionName", code.toString()) ?: code.toString(),
+                apkUrl = p.getString("apkUrl", updatePageUrl()) ?: updatePageUrl(),
+                changelog = p.getString("changelog", "") ?: "",
+                force = true,
+                releasedAt = p.getString("releasedAt", "") ?: "",
+                highlights = hlList,
+            )
+        }.getOrNull()
+    }
+
     /** Blocking fetch — call off the main thread. Null on ANY failure. */
     fun fetch(): Info? {
         // v294: dual-base release fetch — same pattern as the v293 install
@@ -134,7 +189,7 @@ object AyxUpdate {
                 versionName = o.optString("versionName").ifBlank { code.toString() },
                 apkUrl = o.optString("apkUrl").ifBlank { updatePageUrl() },
                 changelog = o.optString("changelog").trim(),
-                force = o.optBoolean("force", false),
+                force = o.optBoolean("forceUpdate", o.optBoolean("force", true)),
                 icon = o.optString("icon").trim(),
                 releasedAt = o.optString("releasedAt").trim(),
                 highlights = highlights,

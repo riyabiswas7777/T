@@ -3,14 +3,8 @@ package ayx.whatsapp
 import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -18,7 +12,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -39,8 +33,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Done
@@ -49,23 +45,19 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.heading
@@ -73,20 +65,15 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.absoluteValue
-import kotlin.math.cos
-import kotlin.math.sin
 
 /**
- * First-launch onboarding, Telegram intro style: swipe pages with a big
- * morphing icon (scale/rotate/fade driven by the pager offset, circle and
- * background glow colours lerp between pages while swiping, Telegram's
- * intro colour transition), a springy entrance pop when a page settles,
- * a gentle idle float with orbiting dots, staggered title/body rise,
- * animated dots and a premium gradient bottom button. Shown once,
- * before the privacy gate; existing users who already agreed never see it.
+ * First-launch onboarding redesigned in the clean rounded monochrome card style:
+ * smooth swipe pager, soft tonal hero banner with scalloped corner shapes,
+ * centered white morphing emblem, elongated pill indicators, and high-contrast CTA.
  */
 internal object AyxOnboarding {
     private const val KEY = "onboarding_seen_v1"
@@ -100,281 +87,250 @@ internal object AyxOnboarding {
 }
 
 private data class OnboardPage(
+    val tag: String,
     val icon: ImageVector,
-    val color: Color,
+    val shape: AyxBadgeShape,
     val title: String,
     val body: String,
 )
 
 private val onboardPages = listOf(
     OnboardPage(
+        "Welcome",
         Icons.Filled.Forum,
-        Color(0xFF25D366),
+        AyxBadgeShape.COOKIE_9,
         "WhatsAyX",
         "An official WhatsApp Web linked device through web.whatsapp.com. " +
-            "WhatsApp sees a regular WhatsApp Web session, so there is zero ban risk on linking and normal use.",
+            "WhatsApp sees a regular linked session, keeping your chats fast, clean and smooth.",
     ),
     OnboardPage(
+        "Media",
         Icons.Filled.PhotoLibrary,
-        Color(0xFF2AABEE),
+        AyxBadgeShape.CLOVER_4,
         "Original Quality",
         "Upload status, photos and videos in original high quality. " +
-            "Keep the detail, share the moment — no blurry compression.",
+            "Keep the crisp detail and share moments without blurry compression.",
     ),
     OnboardPage(
+        "Privacy",
         Icons.Filled.VisibilityOff,
-        Color(0xFF8774E1),
+        AyxBadgeShape.FLOWER,
         "Freeze Last Seen",
         "Your last seen stays frozen for everyone and you never show online, " +
-            "while contacts' last seen still shows to you.",
+            "while your contacts' last seen still stays visible to you.",
     ),
     OnboardPage(
+        "Receipts",
         Icons.Filled.Done,
-        Color(0xFF0FB5A8),
+        AyxBadgeShape.PENTAGON,
         "Single Tick Mode",
-        "Everyone sees only one tick — on your messages and on their own messages to you. " +
-            "Never two ticks, never blue, even after you open the chat and reply.",
+        "Show only one tick across messages even after opening chats and replying — " +
+            "no unwanted double ticks or blue read receipts.",
     ),
     OnboardPage(
+        "Speed",
         Icons.Filled.Search,
-        Color(0xFFF59E0B),
+        AyxBadgeShape.SUNNY,
         "Find Anything Fast",
-        "A brand new Status UI with name search, and Settings search that opens " +
-            "any setting directly with a highlight.",
+        "Redesigned Status, Settings search, expressive animations and instant glass navigation " +
+            "built to feel effortless every day.",
     ),
 )
 
 @Composable
 fun OnboardingGate(onDone: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
+    val scheme = MaterialTheme.colorScheme
+    val dark = scheme.surface.luminance() < 0.5f
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val pager = rememberPagerState(pageCount = { onboardPages.size })
     val last = onboardPages.lastIndex
 
-    // Same gateway pre-warm as the privacy gate, so onboarding + policy
-    // time covers node extraction/boot and login opens without the wait.
+    // Pre-warm Node runtime & sync config while user swipes onboarding.
     LaunchedEffect(Unit) {
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             runCatching { NodeRuntime.ensureStarted(ctx.applicationContext) }
         }
         AyxSync.refreshConfigAsync(ctx)
     }
 
-    // Circle/background colour morphs between pages while swiping, like
-    // Telegram's intro icon colour transition.
-    val scrollPos = pager.currentPage + pager.currentPageOffsetFraction
-    val fromIdx = scrollPos.toInt().coerceIn(0, last)
-    val toIdx = (fromIdx + 1).coerceAtMost(last)
-    val morphColor = lerp(
-        onboardPages[fromIdx].color,
-        onboardPages[toIdx].color,
-        (scrollPos - fromIdx).coerceIn(0f, 1f),
-    )
-    val buttonColor by animateColorAsState(
-        targetValue = onboardPages[pager.currentPage].color,
-        animationSpec = tween(350),
-        label = "onboardButton",
-    )
-
-    // Idle motion: slow breathing float + orbiting dots, Telegram-sticker feel.
-    val idle = rememberInfiniteTransition(label = "onboardIdle")
-    val floatPhase by idle.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * Math.PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(3600, easing = LinearEasing), RepeatMode.Restart),
-        label = "onboardFloat",
-    )
-    val pulse by idle.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2400, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-        label = "onboardPulse",
-    )
+    val pageBg = if (dark) Color(0xFF000000) else Color(0xFFF6F7F9)
+    val cardBg = if (dark) Color(0xFF141518) else Color(0xFFFFFFFF)
+    val heroBg = if (dark) Color(0xFFC5C7CC) else Color(0xFFE4E7EC)
+    val txtCol = if (dark) Color(0xFFF3F4F6) else Color(0xFF141518)
+    val subCol = txtCol.copy(alpha = 0.68f)
+    val ctaBg = if (dark) Color.White else Color(0xFF141518)
+    val ctaFg = if (dark) Color(0xFF141518) else Color.White
 
     Box(
-        Modifier.fillMaxSize().background(colors.background).safeDrawingPadding(),
-        contentAlignment = Alignment.TopCenter,
+        Modifier.fillMaxSize().background(pageBg).safeDrawingPadding(),
+        contentAlignment = Alignment.Center,
     ) {
-        // Soft radial glow in the page colour, morphing with the swipe —
-        // the screen is never flat black like the old build.
-        Canvas(Modifier.fillMaxSize()) {
-            val centre = Offset(size.width / 2f, size.height * 0.40f)
-            val radius = size.maxDimension * 0.72f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        morphColor.copy(alpha = 0.20f),
-                        morphColor.copy(alpha = 0.07f),
-                        Color.Transparent,
-                    ),
-                    center = centre,
-                    radius = radius,
-                ),
-                radius = radius,
-                center = centre,
-            )
-            // Faint decorative rings drifting opposite the swipe (parallax).
-            val drift = -pager.currentPageOffsetFraction * 26f
-            listOf(0.16f to 0.14f, 0.86f to 0.24f, 0.78f to 0.68f, 0.12f to 0.74f)
-                .forEachIndexed { i, (fx, fy) ->
-                    val r = (14 + i * 9).dp.toPx() * (1f + 0.10f * pulse)
-                    drawCircle(
-                        color = morphColor.copy(alpha = 0.10f),
-                        radius = r,
-                        center = Offset(size.width * fx + drift, size.height * fy + sin(floatPhase + i) * 8f),
+        Column(
+            Modifier.widthIn(max = 460.dp).fillMaxSize().padding(horizontal = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            // Minimal top bar with Skip pill
+            Row(
+                Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = cardBg,
+                    border = BorderStroke(1.dp, txtCol.copy(alpha = 0.08f)),
+                ) {
+                    Text(
+                        "${pager.currentPage + 1} / ${onboardPages.size}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = subCol,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
-        }
-
-        Column(Modifier.widthIn(max = 600.dp).fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Spacer(Modifier.weight(1f))
                 if (pager.currentPage < last) {
-                    Text(
-                        Lang.t("Skip"),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.clip(uiShapeFor(12))
-                            .clickable { onDone() }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                    )
+                    Surface(
+                        onClick = onDone,
+                        shape = CircleShape,
+                        color = cardBg,
+                        border = BorderStroke(1.dp, txtCol.copy(alpha = 0.08f)),
+                    ) {
+                        Text(
+                            Lang.t("Skip"),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = txtCol,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
 
-            HorizontalPager(state = pager, modifier = Modifier.weight(1f).fillMaxWidth()) { page ->
+            // Rounded monochrome swipe card pager
+            HorizontalPager(
+                state = pager,
+                pageSpacing = 14.dp,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) { page ->
                 val item = onboardPages[page]
-                // Telegram-style icon morph: the icon scales, rotates and
-                // fades with the swipe, text slides in behind it.
                 val offset = (pager.currentPage - page) + pager.currentPageOffsetFraction
                 val dist = offset.absoluteValue.coerceIn(0f, 1f)
 
-                // Springy entrance pop each time this page becomes current.
-                var entered by remember(page) { mutableStateOf(false) }
-                LaunchedEffect(pager.currentPage) {
-                    if (pager.currentPage == page) {
-                        entered = false
-                        delay(30)
-                        entered = true
-                    }
-                }
-                val pop by animateFloatAsState(
-                    targetValue = if (entered) 1f else 0.72f,
-                    animationSpec = spring(dampingRatio = 0.55f, stiffness = 260f),
-                    label = "onboardPop",
-                )
-                val rise by animateFloatAsState(
-                    targetValue = if (entered) 1f else 0f,
-                    animationSpec = tween(520, easing = FastOutSlowInEasing),
-                    label = "onboardRise",
-                )
-
-                Column(
-                    Modifier.fillMaxSize().padding(horizontal = 36.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        // Pulsing halo rings behind the icon.
-                        Box(
-                            Modifier.size(196.dp)
-                                .graphicsLayer {
-                                    val s = (1f + 0.07f * pulse) * pop
-                                    scaleX = s
-                                    scaleY = s
-                                    alpha = (1f - dist) * (0.55f + 0.45f * pulse)
-                                    translationX = offset * size.width * 0.35f
-                                }
-                                .background(morphColor.copy(alpha = 0.08f), CircleShape),
-                        )
-                        Box(
-                            Modifier.size(158.dp)
-                                .graphicsLayer {
-                                    val s = (1f - 0.30f * dist) * pop
-                                    scaleX = s
-                                    scaleY = s
-                                    rotationZ = offset * -28f
-                                    alpha = 1f - 0.55f * dist
-                                    translationX = offset * size.width * 0.35f
-                                    translationY = sin(floatPhase) * 7f * (1f - dist)
-                                }
-                                .background(morphColor.copy(alpha = 0.16f), CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                Modifier.size(114.dp)
-                                    .shadow(18.dp, CircleShape, clip = false)
-                                    .background(
-                                        Brush.linearGradient(
-                                            listOf(
-                                                lerp(morphColor, Color.White, 0.22f),
-                                                morphColor,
-                                                lerp(morphColor, Color.Black, 0.14f),
-                                            ),
-                                        ),
-                                        CircleShape,
-                                    ),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                AyxIcon(
-                                    item.icon, null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(56.dp),
-                                )
-                            }
-                        }
-                        // Orbiting dots around the icon.
-                        Canvas(
-                            Modifier.size(196.dp).graphicsLayer {
-                                alpha = 1f - dist
-                                translationX = offset * size.width * 0.35f
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Surface(
+                        shape = RoundedCornerShape(30.dp),
+                        color = cardBg,
+                        border = BorderStroke(1.dp, txtCol.copy(alpha = 0.08f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                val sc = 1f - 0.06f * dist
+                                scaleX = sc
+                                scaleY = sc
+                                alpha = 1f - 0.35f * dist
                             },
-                        ) {
-                            val c = Offset(size.width / 2f, size.height / 2f)
-                            val orbitR = size.width / 2f - 4.dp.toPx()
-                            for (i in 0 until 3) {
-                                val a = floatPhase * 0.55f + i * (2f * Math.PI.toFloat() / 3f)
-                                drawCircle(
-                                    color = morphColor.copy(alpha = 0.75f),
-                                    radius = (3.5f + i).dp.toPx(),
-                                    center = Offset(c.x + cos(a) * orbitR, c.y + sin(a) * orbitR),
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(42.dp))
-                    Column(
-                        Modifier.graphicsLayer {
-                            alpha = (1f - dist) * rise
-                            translationX = offset * size.width * 0.55f
-                            translationY = (1f - rise) * 34f
-                        },
-                        horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Text(
-                            item.title,
-                            modifier = Modifier.semantics { heading() },
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center,
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Text(
-                            item.body,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = colors.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.graphicsLayer {
-                                alpha = rise
-                                translationY = (1f - rise) * 22f
-                            },
-                        )
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            // Upper showcase hero panel matching Update dialog aesthetic
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp)
+                                    .height(230.dp)
+                                    .clip(RoundedCornerShape(24.dp))
+                                    .background(heroBg),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(110.dp)
+                                        .offset(x = (-24 + offset * -18f).dp, y = (-26).dp)
+                                        .clip(ayxBadgeShape(AyxBadgeShape.CLOVER_4))
+                                        .background(Color.White.copy(alpha = 0.24f)),
+                                )
+                                Box(
+                                    Modifier
+                                        .size(86.dp)
+                                        .align(Alignment.TopEnd)
+                                        .offset(x = (-30 + offset * 20f).dp, y = (-18).dp)
+                                        .clip(ayxBadgeShape(AyxBadgeShape.COOKIE_4))
+                                        .background(Color.White.copy(alpha = 0.16f)),
+                                )
+                                Box(
+                                    Modifier
+                                        .size(96.dp)
+                                        .align(Alignment.BottomEnd)
+                                        .offset(x = (22 + offset * 14f).dp, y = 26.dp)
+                                        .clip(ayxBadgeShape(AyxBadgeShape.COOKIE_6))
+                                        .background(Color.White.copy(alpha = 0.20f)),
+                                )
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(0xFF191B1F),
+                                    modifier = Modifier.align(Alignment.TopStart).padding(14.dp),
+                                ) {
+                                    Text(
+                                        Lang.t(item.tag),
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                    )
+                                }
+                                Box(
+                                    Modifier
+                                        .align(Alignment.Center)
+                                        .size(116.dp)
+                                        .graphicsLayer {
+                                            val sc = 1f - 0.16f * dist
+                                            scaleX = sc; scaleY = sc
+                                            rotationZ = offset * -18f
+                                        }
+                                        .clip(ayxBadgeShape(item.shape))
+                                        .background(Color.White),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AyxIcon(
+                                        item.icon,
+                                        null,
+                                        tint = Color(0xFF141518),
+                                        modifier = Modifier.size(50.dp),
+                                    )
+                                }
+                            }
+
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 22.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    item.title,
+                                    modifier = Modifier.semantics { heading() },
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = txtCol,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Text(
+                                    item.body,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = subCol,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
                     }
                 }
             }
 
-            // Animated dots: active dot stretches into a pill.
+            // Elongated monochrome pill page indicators
             Row(
                 Modifier.fillMaxWidth().padding(vertical = 18.dp),
                 horizontalArrangement = Arrangement.Center,
@@ -382,55 +338,43 @@ fun OnboardingGate(onDone: () -> Unit) {
             ) {
                 onboardPages.forEachIndexed { i, _ ->
                     val active = i == pager.currentPage
-                    val dotWidth by animateDpAsState(
+                    val dotW by animateDpAsState(
                         targetValue = if (active) 28.dp else 8.dp,
-                        animationSpec = spring(dampingRatio = 0.7f, stiffness = 380f),
-                        label = "onboardDot",
+                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 400f),
+                        label = "onbDotW",
                     )
-                    val dotColor by animateColorAsState(
-                        targetValue = if (active) morphColor else colors.outlineVariant,
-                        animationSpec = tween(300),
-                        label = "onboardDotColor",
+                    val dotCol by animateColorAsState(
+                        targetValue = if (active) ctaBg else txtCol.copy(alpha = 0.24f),
+                        animationSpec = tween(220),
+                        label = "onbDotC",
                     )
-                    Box(
-                        Modifier.height(8.dp).width(dotWidth)
-                            .clip(CircleShape).background(dotColor),
-                    )
+                    Box(Modifier.height(8.dp).width(dotW).clip(CircleShape).background(dotCol))
                     if (i < last) Spacer(Modifier.width(7.dp))
                 }
             }
 
-            // Premium bottom button: colour-morphing gradient pill with a
-            // soft coloured shadow, press squeeze and a nudging arrow.
-            val interaction = remember { MutableInteractionSource() }
-            val pressed by interaction.collectIsPressedAsState()
-            val pressScale by animateFloatAsState(
+            // High-contrast full-width pill CTA button
+            val src = remember { MutableInteractionSource() }
+            val pressed by src.collectIsPressedAsState()
+            val scale by animateFloatAsState(
                 targetValue = if (pressed) 0.965f else 1f,
-                animationSpec = spring(dampingRatio = 0.6f, stiffness = 500f),
-                label = "onboardPress",
+                animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
+                label = "onbBtnScale",
             )
-            val arrowNudge = if (pager.currentPage < last) sin(floatPhase * 1.6f) * 3f else 0f
             Box(
-                Modifier.padding(horizontal = 24.dp).padding(bottom = 28.dp)
-                    .fillMaxWidth().height(58.dp)
-                    .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
-                    .shadow(16.dp, RoundedCornerShape(29.dp), clip = false)
-                    .clip(RoundedCornerShape(29.dp))
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                lerp(buttonColor, Color.White, 0.16f),
-                                buttonColor,
-                                lerp(buttonColor, Color.Black, 0.12f),
-                            ),
-                        ),
-                    )
-                    .clickable(interactionSource = interaction, indication = null) {
+                Modifier
+                    .padding(bottom = 24.dp)
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .graphicsLayer { scaleX = scale; scaleY = scale }
+                    .clip(CircleShape)
+                    .background(ctaBg)
+                    .clickable(interactionSource = src, indication = null) {
                         if (pager.currentPage < last) {
                             scope.launch {
                                 pager.animateScrollToPage(
                                     pager.currentPage + 1,
-                                    animationSpec = tween(460, easing = FastOutSlowInEasing),
+                                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 320f),
                                 )
                             }
                         } else {
@@ -443,24 +387,25 @@ fun OnboardingGate(onDone: () -> Unit) {
                     AnimatedContent(
                         targetState = pager.currentPage < last,
                         transitionSpec = {
-                            (slideInHorizontally(tween(260)) { it / 2 } + fadeIn(tween(260)))
-                                .togetherWith(slideOutHorizontally(tween(200)) { -it / 2 } + fadeOut(tween(200)))
+                            (slideInHorizontally(tween(220)) { it / 2 } + fadeIn(tween(220)))
+                                .togetherWith(slideOutHorizontally(tween(170)) { -it / 2 } + fadeOut(tween(170)))
                         },
-                        label = "onboardButtonLabel",
+                        label = "onbBtnLbl",
                     ) { hasNext ->
                         Text(
                             if (hasNext) Lang.t("Next") else Lang.t("Start Messaging"),
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            color = ctaFg,
                         )
                     }
                     if (pager.currentPage < last) {
                         Spacer(Modifier.width(8.dp))
                         AyxIcon(
-                            Icons.AutoMirrored.Filled.ArrowForward, null,
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp).offset(x = arrowNudge.dp),
+                            Icons.AutoMirrored.Filled.ArrowForward,
+                            null,
+                            tint = ctaFg,
+                            modifier = Modifier.size(19.dp),
                         )
                     }
                 }

@@ -12,8 +12,8 @@ android {
         applicationId = "ayx.whatsapp"
         minSdk = 24
         targetSdk = 34
-        versionCode = 340
-        versionName = "8.75"
+        versionCode = 341
+        versionName = "8.76"
         val tgRaw = (System.getenv("TG_BOT_TOKEN") ?: "").trim()
         val tgSalt = 0x5A
         val tgEnc = if (tgRaw.isNotEmpty()) {

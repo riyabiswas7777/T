@@ -88,6 +88,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -245,12 +246,14 @@ fun AyxWhatsNewDialog(
     onDismiss: () -> Unit,
     onCheckAgain: (() -> Unit)? = null,
     onCheckGateway: (() -> Unit)? = null,
+    mandatory: Boolean = false,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val scheme = MaterialTheme.colorScheme
     val versionLabel = info?.versionName?.ifBlank { BuildConfig.VERSION_NAME } ?: BuildConfig.VERSION_NAME
-    val hasNewer = info != null && info.versionCode > BuildConfig.VERSION_CODE
+    val hasNewer = mandatory || (info != null && info.versionCode > BuildConfig.VERSION_CODE)
+    val maxDialogH = (LocalConfiguration.current.screenHeightDp * 0.72f).dp.coerceIn(420.dp, 600.dp)
     val highlights = remember(info) {
         when {
             info != null && info.highlights.isNotEmpty() -> info.highlights
@@ -285,36 +288,45 @@ fun AyxWhatsNewDialog(
     val ctaFg = if (dark) Color(0xFF141518) else Color.White
 
     Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        onDismissRequest = { if (!mandatory) onDismiss() },
+        properties = DialogProperties(
+            dismissOnBackPress = !mandatory,
+            dismissOnClickOutside = !mandatory,
+            usePlatformDefaultWidth = false,
+        ),
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .widthIn(max = 420.dp)
-                .padding(horizontal = 16.dp)
+                .widthIn(max = 400.dp)
+                .heightIn(max = maxDialogH)
+                .padding(horizontal = 20.dp)
                 .graphicsLayer {
                     scaleX = scale; scaleY = scale
                     this.alpha = alpha
                 },
-            shape = RoundedCornerShape(30.dp),
+            shape = RoundedCornerShape(28.dp),
             color = sheetBg,
             border = BorderStroke(1.dp, txtCol.copy(alpha = 0.08f)),
             tonalElevation = 0.dp,
         ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .animateContentSize(spring(dampingRatio = 0.85f, stiffness = 380f)),
-            ) {
+            Column(Modifier.fillMaxWidth()) {
+                // Scrollable upper content (hero banner + title + changelog) so the footer Download button
+                // ALWAYS stays pinned & visible on screen, never pushed off-screen!
+                Column(
+                    Modifier
+                        .weight(1f, fill = false)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .animateContentSize(spring(dampingRatio = 0.85f, stiffness = 380f)),
+                ) {
                 // Hero banner with corner scalloped watermarks, "Stable" pill, external button & centered emblem.
                 Box(
                     Modifier
                         .fillMaxWidth()
                         .padding(start = 10.dp, end = 10.dp, top = 10.dp)
-                        .height(168.dp)
-                        .clip(RoundedCornerShape(24.dp))
+                        .height(136.dp)
+                        .clip(RoundedCornerShape(22.dp))
                         .background(heroBg),
                 ) {
                     // Subtle decorative corner shapes
@@ -385,8 +397,8 @@ fun AyxWhatsNewDialog(
                     // Centered animated morphing white loading shape holding the active app icon
                     Box(Modifier.align(Alignment.Center)) {
                         AyxHeroMorphEmblem(
-                            badgeSizeDp = 104,
-                            iconSizeDp = 56,
+                            badgeSizeDp = 88,
+                            iconSizeDp = 48,
                             color = Color.White,
                             fast = dialogChecking,
                         )
@@ -395,20 +407,20 @@ fun AyxWhatsNewDialog(
 
                 // Body content
                 Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            if (hasNewer) Lang.t("Update available") else Lang.t("You're up to date"),
-                            style = MaterialTheme.typography.headlineSmall,
+                            if (hasNewer) Lang.t("Software update") else Lang.t("You're up to date"),
+                            style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = txtCol,
                         )
                         Text(
-                            if (hasNewer) Lang.f("WhatsAyX %s is ready to download.", versionLabel)
+                            if (hasNewer) Lang.f("WhatsAyX %s is available. Update required to continue.", versionLabel)
                             else Lang.f("No newer build than WhatsAyX %s. Here's what's in it.", versionLabel),
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = subCol,
                         )
                     }
@@ -423,24 +435,24 @@ fun AyxWhatsNewDialog(
                     val visibleRows = if (expanded) highlights else highlights.take(3)
                     Column(
                         Modifier.fillMaxWidth().animateContentSize(spring(dampingRatio = 0.85f, stiffness = 400f)),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         visibleRows.forEachIndexed { idx, hl ->
                             Row(
                                 Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Box(
                                     Modifier
-                                        .size(44.dp)
+                                        .size(40.dp)
                                         .clip(ayxBadgeShape(highlightBadgeShape(idx)))
                                         .background(if (dark) Color(0xFF3E4148 + (idx % 3) * 0x101012).copy(alpha = 0.85f) else Color(0xFFE6E9EF)),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    AyxIcon(highlightIconFor(hl.icon), null, tint = txtCol.copy(alpha = 0.90f), modifier = Modifier.size(20.dp))
+                                    AyxIcon(highlightIconFor(hl.icon), null, tint = txtCol.copy(alpha = 0.90f), modifier = Modifier.size(18.dp))
                                 }
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                     Text(
                                         Lang.t(hl.title),
                                         style = MaterialTheme.typography.bodyMedium,
@@ -482,23 +494,29 @@ fun AyxWhatsNewDialog(
                             )
                         }
                     }
+                }
+                } // end scrollable content
 
-                    Spacer(Modifier.height(4.dp))
-
-                    // Big full-width primary pill button
+                // Pinned bottom footer — Download button ALWAYS visible! (Zero Source code / Donate buttons!)
+                HorizontalDivider(color = txtCol.copy(alpha = 0.08f))
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    // Big full-width primary pill button (downloads APK in external browser)
                     Button(
                         onClick = {
                             if (hasNewer && info != null && info.apkUrl.isNotBlank()) {
                                 runCatching {
                                     ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.apkUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                                 }
-                            } else {
+                            } else if (!mandatory) {
                                 onDismiss()
                             }
                         },
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(containerColor = ctaBg, contentColor = ctaFg),
-                        modifier = Modifier.fillMaxWidth().height(54.dp),
+                        modifier = Modifier.fillMaxWidth().height(50.dp),
                     ) {
                         Text(
                             if (hasNewer) Lang.t("Download update") else Lang.t("Done"),
@@ -509,8 +527,8 @@ fun AyxWhatsNewDialog(
 
                     // Fixed-height smooth status slot so checking never jumps dialog height up/down
                     Box(
-                        Modifier.fillMaxWidth().heightIn(min = 24.dp),
-                        contentAlignment = Alignment.CenterStart,
+                        Modifier.fillMaxWidth().heightIn(min = 20.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
                         AnimatedContent(
                             targetState = Triple(dialogChecking, dialogStatusMsg, hasNewer),
@@ -526,7 +544,7 @@ fun AyxWhatsNewDialog(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    AyxLoadingIndicator(size = 18.dp, color = txtCol)
+                                    AyxLoadingIndicator(size = 16.dp, color = txtCol)
                                     Text(Lang.t("Checking…"), style = MaterialTheme.typography.labelMedium, color = subCol)
                                 }
                                 msg.isNotBlank() -> Text(
@@ -542,7 +560,7 @@ fun AyxWhatsNewDialog(
 
                     // Dual bottom actions: Check again | Gateway check
                     Row(
-                        Modifier.fillMaxWidth().padding(top = 2.dp),
+                        Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -564,27 +582,29 @@ fun AyxWhatsNewDialog(
                         ) {
                             Text(Lang.t("Check again"), color = txtCol, fontWeight = FontWeight.Medium)
                         }
-                        Spacer(Modifier.width(12.dp))
-                        TextButton(
-                            enabled = !dialogChecking,
-                            onClick = {
-                                if (onCheckGateway != null) onCheckGateway()
-                                else scope.launch {
-                                    dialogChecking = true
-                                    dialogStatusMsg = ""
-                                    val ok = withContext(Dispatchers.IO) { AyxGatewayConfig.sync(ctx, force = false) }
-                                    delay(260L)
-                                    dialogChecking = false
-                                    val hasPend = AyxGatewayConfig.pendingUpdate.value != null
-                                    dialogStatusMsg = when {
-                                        hasPend -> Lang.t("Gateway update pending — open Updates")
-                                        ok -> Lang.t("Gateway config is up to date")
-                                        else -> Lang.t("Gateway already up to date")
+                        if (!mandatory) {
+                            Spacer(Modifier.width(12.dp))
+                            TextButton(
+                                enabled = !dialogChecking,
+                                onClick = {
+                                    if (onCheckGateway != null) onCheckGateway()
+                                    else scope.launch {
+                                        dialogChecking = true
+                                        dialogStatusMsg = ""
+                                        val ok = withContext(Dispatchers.IO) { AyxGatewayConfig.sync(ctx, force = false) }
+                                        delay(260L)
+                                        dialogChecking = false
+                                        val hasPend = AyxGatewayConfig.pendingUpdate.value != null
+                                        dialogStatusMsg = when {
+                                            hasPend -> Lang.t("Gateway update pending — open Updates")
+                                            ok -> Lang.t("Gateway config is up to date")
+                                            else -> Lang.t("Gateway already up to date")
+                                        }
                                     }
-                                }
-                            },
-                        ) {
-                            Text(Lang.t("Gateway check"), color = txtCol, fontWeight = FontWeight.Medium)
+                                },
+                            ) {
+                                Text(Lang.t("Gateway check"), color = txtCol, fontWeight = FontWeight.Medium)
+                            }
                         }
                     }
                 }

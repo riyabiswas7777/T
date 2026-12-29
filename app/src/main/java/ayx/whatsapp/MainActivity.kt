@@ -997,7 +997,12 @@ open class MainActivity : FragmentActivity() {
                     val upd = pendingUpdateInfo.value
                     val gwPend = AyxGatewayConfig.pendingUpdate.value
                     if (upd != null && !introVisible && !locked) {
-                        AyxUpdateDialog(info = upd, onLater = { pendingUpdateInfo.value = null })
+                        // Mandatory un-bypassable compact update modal (cannot dismiss with Back/outside tap/restart until updated!)
+                        AyxWhatsNewDialog(
+                            info = upd,
+                            mandatory = true,
+                            onDismiss = {},
+                        )
                     } else if (!introVisible && !locked && pendingCrashReport.value != null) {
                         pendingCrashReport.value?.let { report ->
                             CrashReportDialog(
@@ -1062,6 +1067,8 @@ open class MainActivity : FragmentActivity() {
         // Update fetch stays prompt; avatar warm (20 disk reads + decodes)
         // waits until history sync settles so it never competes with the
         // first interaction frames (disk DPs still load per-row on demand).
+        // Immediately restore any cached mandatory update so offline/reopen cannot bypass it.
+        AyxUpdate.cachedUpdate(applicationContext)?.let { pendingUpdateInfo.value = it }
         lifecycleScope.launch(Dispatchers.IO) {
             delay(2200L)
             if (AyxWhatsNewPrefs.shouldShowAfterUpdate(applicationContext)) {
@@ -1073,12 +1080,15 @@ open class MainActivity : FragmentActivity() {
             }
         }
         lifecycleScope.launch(Dispatchers.IO) {
-            delay(6000L)
+            delay(3500L)
             runCatching { AyxGatewayConfig.sync(applicationContext, force = false) }
             runCatching {
                 val info = AyxUpdate.fetch()
                 if (info != null && info.versionCode > AyxUpdate.installedVersionCode(this@MainActivity)) {
+                    AyxUpdate.cacheUpdate(applicationContext, info)
                     withContext(Dispatchers.Main) { pendingUpdateInfo.value = info }
+                } else if (info != null) {
+                    AyxUpdate.clearCachedUpdate(applicationContext)
                 }
             }
         }
