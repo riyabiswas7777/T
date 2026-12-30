@@ -96,7 +96,7 @@ function readDeviceName() {
 // Linked-device browser tuple comes from the imayx.in admin panel
 // ("Linked Device Name" global gateway config), never hardcoded — the old
 // hardcoded tuple is why Linked Devices showed "Google Chrome (Ubuntu)".
-const BROWSER_TUPLE_FALLBACK = ['WhatsAyX', 'unknown', '8.76']
+const BROWSER_TUPLE_FALLBACK = ['WhatsAyX', 'Desktop', '8.76']
 const BROWSER_TUPLE_FILE = path.join(DATA_DIR, 'browser_tuple.json')
 let _browserTupleCache = null
 try {
@@ -110,8 +110,8 @@ function sanitizeBrowserTuple(v) {
   // slot1 is Baileys PlatformType enum, not a free name: anything
   // unrecognized (incl. 'WhatsAyX' from old admin config) fell back to
   // CHROME, so Linked Devices showed "Google Chrome (WhatsAyX)".
-  // Force 'unknown' -> UNKNOWN platform, generic icon, name only slot0.
-  out[1] = 'unknown'
+  // Force 'Desktop' -> DESKTOP platform, laptop icon, name only slot0.
+  out[1] = 'Desktop'
   return out
 }
 function fetchBrowserTuple() {
