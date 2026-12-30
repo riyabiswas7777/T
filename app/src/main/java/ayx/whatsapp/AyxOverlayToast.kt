@@ -26,6 +26,7 @@ object AyxOverlayToast {
         title: String,
         body: String,
         dp: Bitmap? = null,
+        cover: Bitmap? = null,
         openChatJid: String? = null,
         accountId: String = "1",
         durationMs: Long = 2800L,
@@ -48,6 +49,7 @@ object AyxOverlayToast {
                     title = title.ifBlank { "WhatsAyX" },
                     body = body.ifBlank { text },
                     dp = dp,
+                    cover = cover,
                     timeoutMs = durationMs.coerceIn(2500L, 4500L),
                 )
             }

@@ -3469,10 +3469,15 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         if (mergedStatuses != statuses) {
                             if (!toastStatusSeeded) {
                                 toastStatusSeeded = true
-                                for (st in mergedStatuses) st.id?.let { toastSeenStatusIds.add(it) }
-                            } else if (AyxEventToastPrefs.statusEnabled.value) {
+                                for (st in mergedStatuses) st.id?.let {
+                                    toastSeenStatusIds.add(it)
+                                    NotificationHelper.EventDedupe.seedStatus(it)
+                                }
+                            } else if (AyxAppState.isForeground && AyxEventToastPrefs.statusEnabled.value) {
                                 val newestSt = mergedStatuses.firstOrNull { st ->
-                                    !st.mine && !st.deleted && st.id != null && toastSeenStatusIds.add(st.id) &&
+                                    !st.mine && !st.deleted && st.id != null &&
+                                        toastSeenStatusIds.add(st.id) &&
+                                        NotificationHelper.EventDedupe.markStatusNew(st.id) &&
                                         AyxEventToastPrefs.matches(AyxEventToastPrefs.statusAll.value, AyxEventToastPrefs.statusJids.value, st.sender)
                                 }
                                 if (newestSt != null) {
@@ -18910,8 +18915,8 @@ private fun ChatsWithStatus(rows: List<ChatRow>, statuses: List<GatewayClient.St
                 // stays bright and sharp (the picker Dialog now has no dim).
                 // Same conditional-blur pattern as updateBlur (an unconditional
                 // .blur(0.dp) still routes the list through the blur layer).
-                val pickerBlur = if (pickerOpen) 20.dp else 0.dp
-                Box(Modifier.fillMaxSize().then(if (pickerBlur > 0.dp) Modifier.safeBlur(pickerBlur) else Modifier)) {
+                val pickerBlur by animateDpAsState(if (pickerOpen) 18.dp else 0.dp, tween(210), label = "pickerBlur")
+                Box(Modifier.fillMaxSize().then(if (pickerBlur > 0.5.dp) Modifier.safeBlur(pickerBlur) else Modifier)) {
                     StatusScreen(statuses, contentPad, onOpenStatus, dpCache, onToggleStatusReveal, onOpenMyStatusSheet, onAddStatus, statusListState, searchQuery = if (searchMode) query else "")
                 }
             } else {
@@ -19573,20 +19578,32 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
     // v280: re-pick inside the editor uses the same in-app picker sheet
     // (AyxStatusPickerSheet below) — no more system gallery here either.
     var pickerOpen by remember { mutableStateOf(false) }
-    // Video duration + trim defaults when the video (re)loads.
+    // Video duration + trim defaults: always release MediaMetadataRetriever and skip redundant
+    // file open when ExoPlayer already knows the duration (prevents 5-6s video codec contention).
+    var videoFirstFrame by remember(mediaUri, mediaType) { mutableStateOf(false) }
     LaunchedEffect(mediaUri, mediaType) {
-        if (mediaType != "video" || mediaUri == null) { videoDuration = 0L; vTrimStart = 0L; vTrimEnd = 0L; videoPlaying = false; videoTrimOpen = false; return@LaunchedEffect }
-        val dur = withContext(Dispatchers.IO) {
-            runCatching {
-                val r = MediaMetadataRetriever(); r.setDataSource(ctx, mediaUri)
-                r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            }.getOrDefault(0L)
+        val localUri = mediaUri
+        if (mediaType != "video" || localUri == null) {
+            videoDuration = 0L; vTrimStart = 0L; vTrimEnd = 0L; videoPlaying = false; videoTrimOpen = false; videoFirstFrame = false
+            return@LaunchedEffect
         }
-        videoDuration = dur.coerceAtLeast(0L)
-        vTrimStart = 0L
-        vTrimEnd = if (dur > 0L) minOf(60000L, dur) else 0L
         videoTrimOpen = false
-        videoPlaying = true   // editor autoplays (WhatsApp-style); the trim-window loop below pauses at vTrimEnd
+        videoPlaying = true
+        // Wait briefly for ExoPlayer onReady to supply duration natively; fall back cleanly if still 0.
+        kotlinx.coroutines.delay(900L)
+        if (videoDuration <= 0L) {
+            val dur = withContext(Dispatchers.IO) {
+                val r = MediaMetadataRetriever()
+                try {
+                    r.setDataSource(ctx, localUri)
+                    r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                } catch (_: Throwable) { 0L } finally { runCatching { r.release() } }
+            }
+            if (dur > 0L) {
+                videoDuration = dur
+                if (vTrimEnd <= 0L) vTrimEnd = minOf(60000L, dur)
+            }
+        }
     }
     var musicOpen by remember { mutableStateOf(false) }
     val editorBlur by animateDpAsState(if (musicOpen) 18.dp else 0.dp, label = "editorblur")   // blur editor behind the music sheet
@@ -20004,21 +20021,49 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                     false to null
                 }
             }
-            val videoBackdropBmp by produceState<ImageBitmap?>(null, mediaUri, mediaType) {
-                value = if (mediaUri != null && mediaType == "video") {
+            // Instant 0ms cover from shared MediaThumbCache (no duplicate MediaMetadataRetriever stall).
+            val cachedVideoThumb = remember(mediaUri, mediaType) {
+                val localUri = mediaUri
+                if (localUri != null && mediaType == "video") MediaThumbCache.getAnyForUri(localUri) else null
+            }
+            val videoBackdropBmp by produceState<ImageBitmap?>(cachedVideoThumb, mediaUri, mediaType) {
+                if (cachedVideoThumb != null) {
+                    value = cachedVideoThumb
+                    return@produceState
+                }
+                val localUri = mediaUri
+                value = if (localUri != null && mediaType == "video") {
                     withContext(Dispatchers.IO) {
                         val mmr = android.media.MediaMetadataRetriever()
                         try {
-                            mmr.setDataSource(ctx, mediaUri)
-                            mmr.getFrameAtTime(0)?.let { raw ->
-                                val s = 360f / maxOf(raw.width, raw.height).coerceAtLeast(1)
-                                val bm = if (s < 1f) Bitmap.createScaledBitmap(raw, (raw.width * s).toInt().coerceAtLeast(1), (raw.height * s).toInt().coerceAtLeast(1), true) else raw
-                                bm.asImageBitmap()
+                            mmr.setDataSource(ctx, localUri)
+                            val scaled = if (Build.VERSION.SDK_INT >= 27) {
+                                mmr.getScaledFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 360, 360)
+                            } else {
+                                mmr.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { raw ->
+                                    val s = 360f / maxOf(raw.width, raw.height).coerceAtLeast(1)
+                                    if (s < 1f) Bitmap.createScaledBitmap(raw, (raw.width * s).toInt().coerceAtLeast(1), (raw.height * s).toInt().coerceAtLeast(1), true) else raw
+                                }
                             }
+                            scaled?.asImageBitmap()
                         } catch (_: Throwable) { null } finally { runCatching { mmr.release() } }
                     }
                 } else null
             }
+            val editorEnter = remember(mediaUri) { Animatable(0f) }
+            LaunchedEffect(mediaUri) {
+                editorEnter.animateTo(1f, tween(260, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+            }
+            val videoCoverAlpha by animateFloatAsState(
+                targetValue = if (videoFirstFrame) 0f else 1f,
+                animationSpec = tween(260, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+                label = "vidCoverA",
+            )
+            val videoCoverBlur by animateDpAsState(
+                targetValue = if (videoFirstFrame) 0.dp else 14.dp,
+                animationSpec = tween(260, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)),
+                label = "vidCoverB",
+            )
             CompositionLocalProvider(LocalAyxChromeBackdrop provides editorBackdrop) {
             Box(Modifier.fillMaxSize()) {
                 val statusTop = WindowInsets.statusBars.union(WindowInsets.displayCutout).asPaddingValues().calculateTopPadding()
@@ -20085,17 +20130,33 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                             // L: Crop moved to the header (icon); "Edit image with AI" removed for now.
                         }
                         else {
-                            // Video preview (plays inside the trim window in loop) — ExoPlayer.
+                            // Video preview (instant blurred cover -> razor-sharp live ExoPlayer fade on first frame).
                             key(curUri) {
                                 ExoVideoPlayer(
                                     uri = curUri,
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                                        val p = editorEnter.value
+                                        alpha = p
+                                        val sc = 1.035f - 0.035f * p
+                                        scaleX = sc
+                                        scaleY = sc
+                                    },
                                     autoPlay = true,
                                     looping = true,
                                     muted = videoMuted,
                                     onPlayer = { exoPlayer = it; runCatching { it.seekTo(vTrimStart) } },
-                                    onReady = { mediaRendered = true },   // v161: gates the backdrop captures
-                                    // V1: surface preview errors instead of showing a grey/blank view silently.
+                                    onReady = {
+                                        mediaRendered = true
+                                        val d = runCatching { exoPlayer?.duration ?: 0L }.getOrDefault(0L)
+                                        if (d > 0L && videoDuration <= 0L) {
+                                            videoDuration = d
+                                            if (vTrimEnd <= 0L) vTrimEnd = minOf(60000L, d)
+                                        }
+                                    },
+                                    onFirstFrame = {
+                                        videoFirstFrame = true
+                                        mediaRendered = true
+                                    },
                                     onError = { msg ->
                                         runCatching { exoPlayer?.pause() }
                                         videoPlaying = false
@@ -20106,6 +20167,17 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
                                         videoPlaying = true
                                         videoPos = vTrimStart
                                     },
+                                )
+                            }
+                            if (videoBackdropBmp != null && videoCoverAlpha > 0.02f) {
+                                Image(
+                                    videoBackdropBmp!!,
+                                    null,
+                                    Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer { alpha = videoCoverAlpha * editorEnter.value }
+                                        .then(if (videoCoverBlur > 0.5.dp) Modifier.safeBlur(videoCoverBlur) else Modifier),
+                                    contentScale = ContentScale.Fit,
                                 )
                             }
                             // Center tap layer (WhatsApp-style): the WHOLE video

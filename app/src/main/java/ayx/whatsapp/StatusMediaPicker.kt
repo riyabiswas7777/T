@@ -149,11 +149,17 @@ data class MediaCatalog(
     val albums: List<MediaAlbum>,
 )
 
-// Shared bounded thumbnail cache: instant 0ms scroll/expand redraws and capped RAM.
-private object MediaThumbCache {
+// Shared bounded thumbnail cache: instant 0ms scroll/expand/StatusEditor redraws and capped RAM.
+internal object MediaThumbCache {
     private val cache = LruCache<String, ImageBitmap>(120)
 
     fun get(key: String): ImageBitmap? = synchronized(cache) { cache.get(key) }
+
+    fun getAnyForUri(uri: Uri): ImageBitmap? = synchronized(cache) {
+        val prefix = "$uri@"
+        val snap = cache.snapshot()
+        snap.entries.firstOrNull { it.key.startsWith(prefix) }?.value
+    }
 
     fun put(key: String, bmp: ImageBitmap) {
         synchronized(cache) { cache.put(key, bmp) }
@@ -628,12 +634,12 @@ fun AyxStatusPickerSheet(
         entryFrac.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 360f))
     }
 
-    fun slideDownThen(action: () -> Unit) {
+    fun slideDownThen(action: () -> Unit, durationMs: Int = 230) {
         if (closing) return
         closing = true
         scope.launch {
-            sheetOffsetY.animateTo(0f, tween(40))
-            entryFrac.animateTo(1f, tween(250, easing = SheetExitEasing))
+            sheetOffsetY.animateTo(0f, tween(35))
+            entryFrac.animateTo(1f, tween(durationMs, easing = SheetExitEasing))
             action()
         }
     }
@@ -761,7 +767,7 @@ fun AyxStatusPickerSheet(
                                             selectedIndex = 0,
                                             singlePickMode = true,
                                             onTap = {
-                                                slideDownThen { onPick(item.uri, if (item.isVideo) "video" else "image") }
+                                                slideDownThen({ onPick(item.uri, if (item.isVideo) "video" else "image") }, durationMs = 155)
                                             },
                                             onToggleSelect = {},
                                         )
@@ -1139,12 +1145,12 @@ fun AyxChatAttachSheet(
             expandAnim.animateTo(0f, spring(dampingRatio = 0.88f, stiffness = 360f))
         }
     }
-    fun slideDownThen(action: () -> Unit) {
+    fun slideDownThen(action: () -> Unit, durationMs: Int = 230) {
         if (closing) return
         closing = true
         scope.launch {
-            sheetOffsetY.animateTo(0f, tween(40))
-            entryFrac.animateTo(1f, tween(250, easing = SheetExitEasing))
+            sheetOffsetY.animateTo(0f, tween(35))
+            entryFrac.animateTo(1f, tween(durationMs, easing = SheetExitEasing))
             action()
         }
     }

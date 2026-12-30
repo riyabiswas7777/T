@@ -539,6 +539,32 @@ class NodeService : Service() {
      * so white floating pill toasts (or silent heads-up fallback) fire even when
      * WhatsAyX is closed or minimized.
      */
+    private fun decodeStatusCoverBitmap(st: GatewayClient.StatusItem): android.graphics.Bitmap? {
+        // 1. Embedded base64 thumbnail (instant 0ms)
+        st.thumb?.takeIf { it.isNotBlank() }?.let { raw ->
+            val b64 = raw.substringAfter("base64,", raw)
+            runCatching {
+                val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+                if (bytes.isNotEmpty()) MediaTools.decodeDisplayBitmap(bytes, 160)?.let { return it }
+            }
+        }
+        // 2. Local cached status media (image or video frame)
+        val mName = st.mediaName ?: return null
+        val local = StatusMediaCache.fileFor(applicationContext, mName)
+        if (local.exists() && local.length() > 0L) {
+            return if (st.mediaType == "video") {
+                val mmr = android.media.MediaMetadataRetriever()
+                try {
+                    mmr.setDataSource(local.absolutePath)
+                    mmr.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } catch (_: Throwable) { null } finally { runCatching { mmr.release() } }
+            } else {
+                MediaTools.decodeDisplayBitmap(local, 160)
+            }
+        }
+        return null
+    }
+
     private fun startBackgroundEventToasts() {
         if (bgEventLoopStarted) return
         bgEventLoopStarted = true
@@ -664,10 +690,15 @@ class NodeService : Service() {
                         synchronized(bgToastLock) {
                             if (!bgStatusSeeded) {
                                 bgStatusSeeded = true
-                                for (st in sts) st.id?.let { bgSeenStatusIds.add(it) }
+                                for (st in sts) st.id?.let {
+                                    bgSeenStatusIds.add(it)
+                                    NotificationHelper.EventDedupe.seedStatus(it)
+                                }
                             } else {
                                 val newSt = sts.firstOrNull { st ->
-                                    !st.mine && !st.deleted && st.id != null && bgSeenStatusIds.add(st.id) &&
+                                    !st.mine && !st.deleted && st.id != null &&
+                                        bgSeenStatusIds.add(st.id) &&
+                                        NotificationHelper.EventDedupe.markStatusNew(st.id) &&
                                         AyxEventToastPrefs.matches(AyxEventToastPrefs.statusAll.value, AyxEventToastPrefs.statusJids.value, st.sender)
                                 }
                                 if (newSt != null) {
@@ -675,7 +706,15 @@ class NodeService : Service() {
                                         ?: newSt.name.takeIf { it.isNotBlank() }
                                         ?: newSt.sender.substringBefore("@")
                                     val dp = GatewayClient.dpCachedBytes(newSt.sender, port)?.let { MediaTools.decodeDisplayBitmap(it, 128) }
-                                    NotificationHelper.notifyToastEvent(applicationContext, nm, Lang.t("posted a new status"), dp = dp, accountId = acctId)
+                                    val cover = decodeStatusCoverBitmap(newSt)
+                                    NotificationHelper.notifyToastEvent(
+                                        applicationContext,
+                                        nm,
+                                        Lang.t("posted a new status"),
+                                        dp = dp,
+                                        cover = cover,
+                                        accountId = acctId,
+                                    )
                                 }
                             }
                         }
@@ -685,10 +724,15 @@ class NodeService : Service() {
                         synchronized(bgToastLock) {
                             if (!bgMsgSeeded) {
                                 bgMsgSeeded = true
-                                for (m in ms) if (m.deleted && m.id != null) bgSeenDeletedIds.add(m.id)
+                                for (m in ms) if (m.deleted && m.id != null) {
+                                    bgSeenDeletedIds.add(m.id)
+                                    NotificationHelper.EventDedupe.seedDeleted(m.id)
+                                }
                             } else {
                                 val del = ms.firstOrNull { m ->
-                                    m.deleted && !m.fromMe && m.id != null && bgSeenDeletedIds.add(m.id) &&
+                                    m.deleted && !m.fromMe && m.id != null &&
+                                        bgSeenDeletedIds.add(m.id) &&
+                                        NotificationHelper.EventDedupe.markDeletedNew(m.id) &&
                                         AyxEventToastPrefs.matches(AyxEventToastPrefs.deleteAll.value, AyxEventToastPrefs.deleteJids.value, m.chat)
                                 }
                                 if (del != null) {

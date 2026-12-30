@@ -250,39 +250,92 @@ object NotificationHelper {
 
     private const val EVENT_BANNER_BASE_ID = 7408
 
+    /** Shared event dedupe so MainActivity & NodeService never double-notify one status/delete. */
+    object EventDedupe {
+        private const val MAX = 500
+        private val lock = Any()
+        private val statusIds = LinkedHashSet<String>()
+        private val deletedIds = LinkedHashSet<String>()
+
+        fun seedStatus(id: String) = synchronized(lock) {
+            if (statusIds.size >= MAX) statusIds.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+            statusIds.add(id)
+        }
+
+        fun markStatusNew(id: String): Boolean = synchronized(lock) {
+            if (statusIds.contains(id)) return@synchronized false
+            if (statusIds.size >= MAX) statusIds.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+            statusIds.add(id)
+        }
+
+        fun seedDeleted(id: String) = synchronized(lock) {
+            if (deletedIds.size >= MAX) deletedIds.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+            deletedIds.add(id)
+        }
+
+        fun markDeletedNew(id: String): Boolean = synchronized(lock) {
+            if (deletedIds.contains(id)) return@synchronized false
+            if (deletedIds.size >= MAX) deletedIds.iterator().let { if (it.hasNext()) { it.next(); it.remove() } }
+            deletedIds.add(id)
+        }
+    }
+
+    private fun clipRoundedBitmap(src: Bitmap, sizePx: Int, cornerPx: Float): Bitmap {
+        val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(out)
+        val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG)
+        val rect = android.graphics.RectF(0f, 0f, sizePx.toFloat(), sizePx.toFloat())
+        c.drawRoundRect(rect, cornerPx, cornerPx, p)
+        p.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_IN)
+        val scale = maxOf(sizePx.toFloat() / src.width.coerceAtLeast(1), sizePx.toFloat() / src.height.coerceAtLeast(1))
+        val sw = src.width * scale
+        val sh = src.height * scale
+        val dst = android.graphics.RectF((sizePx - sw) * 0.5f, (sizePx - sh) * 0.5f, (sizePx + sw) * 0.5f, (sizePx + sh) * 0.5f)
+        c.drawBitmap(src, null, dst, p)
+        return out
+    }
+
+    private fun clipCircleBitmap(src: Bitmap, sizePx: Int): Bitmap =
+        clipRoundedBitmap(src, sizePx, sizePx * 0.5f)
+
     /**
      * Zero-permission event toast (typing / online / status upload / deleted message).
+     * Status layout: LEFT = rounded status cover image, RIGHT = circular user profile photo.
      */
     fun notifyToastEvent(
         ctx: Context,
         title: String,
         body: String,
         dp: Bitmap? = null,
+        cover: Bitmap? = null,
         openChatJid: String? = null,
         accountId: String = "1",
         durationMs: Long = 3200L,
     ) {
-        AyxOverlayToast.show(ctx, title, body, dp = dp, openChatJid = openChatJid, accountId = accountId, durationMs = durationMs)
+        AyxOverlayToast.show(ctx, title, body, dp = dp, cover = cover, openChatJid = openChatJid, accountId = accountId, durationMs = durationMs)
     }
 
     /**
      * Persistent silent heads-up notification used when the app is in background
      * so Online / Typing / Status / Delete alerts STAY in the notification shade
      * until dismissed by the user (never auto-removed by setTimeoutAfter!).
-     * Uses per-contact stable IDs so one contact's alert never wipes another's.
-     * Deliberately has NO contentIntent (non-clickable toast behavior).
+     * Left = status cover image (when provided), Right = user profile photo (DP).
      */
     fun postEventHeadsUp(
         ctx: Context,
         title: String,
         body: String,
         dp: Bitmap? = null,
+        cover: Bitmap? = null,
         timeoutMs: Long = 0L,
     ) {
         ensureEventsChannel(ctx)
         val kindKey = body.lowercase().take(10)
         val id = EVENT_BANNER_BASE_ID + (("$title|$kindKey").hashCode() and 0x0FFF)
-        val n = NotificationCompat.Builder(ctx, CHANNEL_EVENTS)
+        val density = ctx.resources.displayMetrics.density
+        val coverBmp = cover?.let { runCatching { clipRoundedBitmap(it, (42f * density).toInt().coerceAtLeast(48), 9f * density) }.getOrNull() }
+        val dpBmp = dp?.let { runCatching { clipCircleBitmap(it, (40f * density).toInt().coerceAtLeast(48)) }.getOrNull() }
+        val builder = NotificationCompat.Builder(ctx, CHANNEL_EVENTS)
             .setSmallIcon(notifIcon(ctx))
             .setContentTitle(title)
             .setContentText(body)
@@ -293,10 +346,29 @@ object NotificationHelper {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(false)
             .setAutoCancel(true)
-            .apply { dp?.let { setLargeIcon(it) } }
-            .build()
+        if (coverBmp != null || dpBmp != null) {
+            val rv = android.widget.RemoteViews(ctx.packageName, R.layout.notif_activity_toast)
+            rv.setTextViewText(R.id.notif_title_text, title)
+            rv.setTextViewText(R.id.notif_body_text, body)
+            if (coverBmp != null) {
+                rv.setViewVisibility(R.id.notif_cover_left, android.view.View.VISIBLE)
+                rv.setImageViewBitmap(R.id.notif_cover_left, coverBmp)
+            } else {
+                rv.setViewVisibility(R.id.notif_cover_left, android.view.View.GONE)
+            }
+            if (dpBmp != null) {
+                rv.setViewVisibility(R.id.notif_dp_right, android.view.View.VISIBLE)
+                rv.setImageViewBitmap(R.id.notif_dp_right, dpBmp)
+            } else {
+                rv.setViewVisibility(R.id.notif_dp_right, android.view.View.GONE)
+            }
+            builder
+                .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+                .setCustomContentView(rv)
+                .setCustomBigContentView(rv)
+        }
         try {
-            NotificationManagerCompat.from(ctx).notify(id, n)
+            NotificationManagerCompat.from(ctx).notify(id, builder.build())
         } catch (_: SecurityException) {}
     }
 
