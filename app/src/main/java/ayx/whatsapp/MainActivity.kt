@@ -4416,6 +4416,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         onAttach = { picker.launch("*/*") },
                         onPickChatPhoto = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                         onPickChatVideo = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                        onPickChatMediaBatch = { uris -> stagePicked(uris) },
                         onAddCustomSticker = { customStickerPicker.launch("image/*") },
                         onPickTelegramZip = { telegramStickerZipPicker.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
                         onSendStickerWebP = { bytes, isAnim, quotedId ->
@@ -7056,6 +7057,7 @@ private fun ChatDetail(
     onAttach: () -> Unit,
     onPickChatPhoto: () -> Unit,
     onPickChatVideo: () -> Unit,
+    onPickChatMediaBatch: (List<android.net.Uri>) -> Unit = {},
     onAddCustomSticker: () -> Unit = {},
     onPickTelegramZip: () -> Unit = {},
     onSendStickerWebP: (ByteArray, Boolean, String?) -> Unit = { _, _, _ -> },
@@ -8104,12 +8106,21 @@ private fun ChatDetail(
                 // 44dp button / 22dp glyph so icon-pack bitmaps match cleanly.
                 BackHandler(enabled = attachMenu) { attachMenu = false }
                 IconButton(onClick = { attachMenu = true }, modifier = Modifier.size(44.dp).ayxLiquidGlassButton(CircleShape)) { AyxIcon(Icons.Filled.Add, "add", modifier = Modifier.size(22.dp)) }
-                DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }, properties = PopupProperties(focusable = false), shape = RoundedCornerShape(22.dp), containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = ayxMenuAlpha(0.94f)), tonalElevation = 0.dp, shadowElevation = 0.dp, border = BorderStroke(1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f))) {
-                    DropdownMenuItem(text = { Text(Lang.t("Camera")) }, leadingIcon = { AyxIcon(Icons.Filled.PhotoCamera, null) }, onClick = { attachMenu = false; onCamera() })
-                    DropdownMenuItem(text = { Text(Lang.t("Photos & Videos")) }, leadingIcon = { AyxIcon(Icons.Filled.Image, null) }, onClick = { attachMenu = false; onPickChatPhoto() })
-                    DropdownMenuItem(text = { Text(Lang.t("Videos")) }, leadingIcon = { AyxIcon(Icons.Filled.VideoFile, null) }, onClick = { attachMenu = false; onPickChatVideo() })
-                    DropdownMenuItem(text = { Text(Lang.t("Files")) }, leadingIcon = { AyxIcon(Icons.Filled.AttachFile, null) }, onClick = { attachMenu = false; onAttach() })
-                    DropdownMenuItem(text = { Text(Lang.t("Scheduled messages")) }, leadingIcon = { AyxIcon(Icons.Filled.Schedule, null) }, onClick = { attachMenu = false; showScheduledList = true })
+                if (attachMenu) {
+                    AyxChatAttachSheet(
+                        onDismiss = { attachMenu = false },
+                        onCamera = { attachMenu = false; onCamera() },
+                        onAttachFiles = { attachMenu = false; onAttach() },
+                        onOpenScheduled = { attachMenu = false; showScheduledList = true },
+                        onPickMediaBatch = { uris ->
+                            attachMenu = false
+                            onPickChatMediaBatch(uris)
+                        },
+                        onFallbackSystemGallery = {
+                            attachMenu = false
+                            onPickChatPhoto()
+                        },
+                    )
                 }
             }
         }
