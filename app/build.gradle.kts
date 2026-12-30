@@ -43,7 +43,7 @@ android {
                 storePassword = System.getenv("KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("KEY_ALIAS")
                 keyPassword = System.getenv("KEY_PASSWORD")
-                enableV1Signing = false   // minSdk 24: V2+V3 only; V1 JAR signing broke verify (Verified failed)
+                enableV1Signing = true    // V1+V2+V3: old devices install (Raju 2026-12-31)
                 enableV2Signing = true
                 enableV3Signing = true
             }

@@ -1097,7 +1097,7 @@ object LangStringsDe {
         m["Wave on open"] = "Welle beim Öffnen"
         m["Website login expired, try again"] = "Website-Anmeldung abgelaufen, versuch es erneut"
         m["Website pairing"] = "Website-Pairing"
-        m["Website pe Start tap karke QR scan karo"] = "Tippe auf der Website auf Start und scanne den QR"
+        m["Tap Start on the website and scan the QR code"] = "Tippe auf der Website auf Start und scanne den QR"
         m["Website unreachable — using direct QR"] = "Website nicht erreichbar — direkter QR wird verwendet"
         m["Welcome to AI Reply"] = "Willkommen bei AI-Antwort"
         m["What happened? Include steps or details…"] = "Was ist passiert? Schritte oder Details einfügen…"

@@ -1137,7 +1137,7 @@ object LangStringsAr {
         m["Website"] = "الموقع"
         m["Website login expired, try again"] = "انتهى تسجيل دخول الموقع، حاول مجدداً"
         m["Website pairing"] = "اقتران الموقع"
-        m["Website pe Start tap karke QR scan karo"] = "اضغط بدء على الموقع وامسح QR"
+        m["Tap Start on the website and scan the QR code"] = "اضغط بدء على الموقع وامسح QR"
         m["Website unreachable — using direct QR"] = "الموقع غير قابل للوصول — استخدام QR مباشر"
         m["Welcome to AI Reply"] = "مرحباً بك في رد AI"
         m["What happened? Include steps or details…"] = "ماذا حدث؟ اذكر الخطوات أو التفاصيل…"

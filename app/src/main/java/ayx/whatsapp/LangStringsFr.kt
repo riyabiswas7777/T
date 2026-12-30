@@ -1109,7 +1109,7 @@ object LangStringsFr {
         m["Website"] = "Site web"
         m["Website login expired, try again"] = "Connexion au site expirée, réessayez"
         m["Website pairing"] = "Appairage via le site web"
-        m["Website pe Start tap karke QR scan karo"] = "Touchez Start sur le site web et scannez le QR"
+        m["Tap Start on the website and scan the QR code"] = "Touchez Start sur le site web et scannez le QR"
         m["Website unreachable — using direct QR"] = "Site web inaccessible — utilisation du QR direct"
         m["Welcome to AI Reply"] = "Bienvenue dans la Réponse AI"
         m["What happened? Include steps or details…"] = "Que s'est-il passé ? Incluez les étapes ou détails…"

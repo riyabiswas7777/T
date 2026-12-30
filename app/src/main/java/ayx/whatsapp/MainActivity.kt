@@ -5480,7 +5480,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         runCatching {
                             ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://imayx.in/login/secure?code=$code")))
                         }
-                        notify(Lang.t("Website pe Start tap karke QR scan karo"))
+                        notify(Lang.t("Tap Start on the website and scan the QR code"))
                         scope.launch {
                             withContext(Dispatchers.IO) {
                                 runCatching { ayxInstallPost("/api/login-secure/start", null, org.json.JSONObject().put("code", code).toString()) }

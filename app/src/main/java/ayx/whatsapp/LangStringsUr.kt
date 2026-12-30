@@ -1138,7 +1138,7 @@ object LangStringsUr {
         m["Website"] = "ویب سائٹ"
         m["Website login expired, try again"] = "ویب سائٹ لاگ ان ختم ہو گیا، دوبارہ کوشش کریں"
         m["Website pairing"] = "ویب سائٹ پیئرنگ"
-        m["Website pe Start tap karke QR scan karo"] = "ویب سائٹ پر شروع ٹیپ کر کے QR اسکین کریں"
+        m["Tap Start on the website and scan the QR code"] = "ویب سائٹ پر شروع ٹیپ کر کے QR اسکین کریں"
         m["Website unreachable — using direct QR"] = "ویب سائٹ تک رسائی نہیں — براہ راست QR استعمال ہو رہا ہے"
         m["Welcome to AI Reply"] = "AI جواب میں خوش آمدید"
         m["What happened? Include steps or details…"] = "کیا ہوا؟ مراحل یا تفصیلات شامل کریں…"

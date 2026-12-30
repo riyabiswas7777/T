@@ -1111,7 +1111,7 @@ object LangStringsRo {
         m["Website"] = "Site web"
         m["Website login expired, try again"] = "Autentificarea pe site a expirat, încearcă din nou"
         m["Website pairing"] = "Asociere site web"
-        m["Website pe Start tap karke QR scan karo"] = "Atinge Start pe site și scanează QR"
+        m["Tap Start on the website and scan the QR code"] = "Atinge Start pe site și scanează QR"
         m["Website unreachable — using direct QR"] = "Site inaccesibil — se folosește QR direct"
         m["Welcome to AI Reply"] = "Bun venit la Răspuns AI"
         m["What happened? Include steps or details…"] = "Ce s-a întâmplat? Include pași sau detalii…"

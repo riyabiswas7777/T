@@ -1105,7 +1105,7 @@ object LangStringsId {
         m["Website"] = "Situs web"
         m["Website login expired, try again"] = "Login situs web kedaluwarsa, coba lagi"
         m["Website pairing"] = "Pasangan situs web"
-        m["Website pe Start tap karke QR scan karo"] = "Ketuk Mulai di situs web dan pindai QR"
+        m["Tap Start on the website and scan the QR code"] = "Ketuk Mulai di situs web dan pindai QR"
         m["Website unreachable — using direct QR"] = "Situs web tidak terjangkau — memakai QR langsung"
         m["Welcome to AI Reply"] = "Selamat datang di Balasan AI"
         m["What happened? Include steps or details…"] = "Apa yang terjadi? Sertakan langkah atau detail…"

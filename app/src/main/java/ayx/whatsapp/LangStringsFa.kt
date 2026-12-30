@@ -1139,7 +1139,7 @@ object LangStringsFa {
         m["Website"] = "وب‌سایت"
         m["Website login expired, try again"] = "ورود وب‌سایت منقضی شد، دوباره تلاش کنید"
         m["Website pairing"] = "جفت‌سازی وب‌سایت"
-        m["Website pe Start tap karke QR scan karo"] = "در وب‌سایت روی شروع بزنید و QR را اسکن کنید"
+        m["Tap Start on the website and scan the QR code"] = "در وب‌سایت روی شروع بزنید و QR را اسکن کنید"
         m["Website unreachable — using direct QR"] = "وب‌سایت در دسترس نیست — استفاده از QR مستقیم"
         m["Welcome to AI Reply"] = "به پاسخ AI خوش آمدید"
         m["What happened? Include steps or details…"] = "چه اتفاقی افتاد؟ گام‌ها یا جزئیات را بنویسید…"

@@ -1134,7 +1134,7 @@ object LangStringsTr {
         m["Website"] = "Web sitesi"
         m["Website login expired, try again"] = "Web sitesi girişi süresi doldu, tekrar deneyin"
         m["Website pairing"] = "Web sitesi eşleştirme"
-        m["Website pe Start tap karke QR scan karo"] = "Web sitesinde Başlat'a dokunup QR'ı tarayın"
+        m["Tap Start on the website and scan the QR code"] = "Web sitesinde Başlat'a dokunup QR'ı tarayın"
         m["Website unreachable — using direct QR"] = "Web sitesine ulaşılamıyor — doğrudan QR kullanılıyor"
         m["Welcome to AI Reply"] = "AI Yanıtına Hoş Geldiniz"
         m["What happened? Include steps or details…"] = "Ne oldu? Adımları veya ayrıntıları ekleyin…"

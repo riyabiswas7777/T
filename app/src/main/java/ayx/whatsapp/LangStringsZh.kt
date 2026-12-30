@@ -1143,7 +1143,7 @@ object LangStringsZh {
         m["Website"] = "网站"
         m["Website login expired, try again"] = "网站登录已过期，请重试"
         m["Website pairing"] = "网站配对"
-        m["Website pe Start tap karke QR scan karo"] = "在网站上点击开始并扫描 QR"
+        m["Tap Start on the website and scan the QR code"] = "在网站上点击开始并扫描 QR"
         m["Website unreachable — using direct QR"] = "网站无法访问 — 使用直接 QR"
         m["Welcome to AI Reply"] = "欢迎使用 AI 回复"
         m["What happened? Include steps or details…"] = "发生了什么？包含步骤或详情…"

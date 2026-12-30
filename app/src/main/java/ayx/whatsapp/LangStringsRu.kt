@@ -1142,7 +1142,7 @@ object LangStringsRu {
         m["Website"] = "Сайт"
         m["Website login expired, try again"] = "Вход на сайте истёк, попробуйте снова"
         m["Website pairing"] = "Сопряжение через сайт"
-        m["Website pe Start tap karke QR scan karo"] = "Нажмите Start на сайте и сканируйте QR"
+        m["Tap Start on the website and scan the QR code"] = "Нажмите Start на сайте и сканируйте QR"
         m["Website unreachable — using direct QR"] = "Сайт недоступен — используется прямой QR"
         m["Welcome to AI Reply"] = "Добро пожаловать в ответ AI"
         m["What happened? Include steps or details…"] = "Что случилось? Укажите шаги или детали…"

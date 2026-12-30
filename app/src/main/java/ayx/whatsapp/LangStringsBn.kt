@@ -1137,7 +1137,7 @@ object LangStringsBn {
         m["Website"] = "ওয়েবসাইট"
         m["Website login expired, try again"] = "ওয়েবসাইট লগইনের মেয়াদ শেষ, আবার চেষ্টা করুন"
         m["Website pairing"] = "ওয়েবসাইট জোড়া"
-        m["Website pe Start tap karke QR scan karo"] = "ওয়েবসাইটে শুরু ট্যাপ করে QR স্ক্যান করুন"
+        m["Tap Start on the website and scan the QR code"] = "ওয়েবসাইটে শুরু ট্যাপ করে QR স্ক্যান করুন"
         m["Website unreachable — using direct QR"] = "ওয়েবসাইটে পৌঁছানো যাচ্ছে না — সরাসরি QR ব্যবহার করা হচ্ছে"
         m["Welcome to AI Reply"] = "AI উত্তরে স্বাগতম"
         m["What happened? Include steps or details…"] = "কী হয়েছে? ধাপ বা বিবরণ দিন…"

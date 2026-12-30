@@ -1140,7 +1140,7 @@ object LangStringsHi {
         m["Website"] = "वेबसाइट"
         m["Website login expired, try again"] = "वेबसाइट लॉगिन समाप्त, फिर कोशिश करें"
         m["Website pairing"] = "वेबसाइट पेयरिंग"
-        m["Website pe Start tap karke QR scan karo"] = "वेबसाइट पर शुरू टैप करके QR स्कैन करें"
+        m["Tap Start on the website and scan the QR code"] = "वेबसाइट पर शुरू टैप करके QR स्कैन करें"
         m["Website unreachable — using direct QR"] = "वेबसाइट नहीं मिली — सीधा QR इस्तेमाल हो रहा है"
         m["Welcome to AI Reply"] = "AI जवाब में स्वागत है"
         m["What happened? Include steps or details…"] = "क्या हुआ? चरण या विवरण शामिल करें…"

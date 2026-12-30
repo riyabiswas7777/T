@@ -1100,7 +1100,7 @@ object LangStringsNl {
         m["Wave on open"] = "Golf bij openen"
         m["Website login expired, try again"] = "Website-inlog verlopen, probeer opnieuw"
         m["Website pairing"] = "Websitekoppeling"
-        m["Website pe Start tap karke QR scan karo"] = "Tik op Start op de website en scan de QR"
+        m["Tap Start on the website and scan the QR code"] = "Tik op Start op de website en scan de QR"
         m["Website unreachable — using direct QR"] = "Website onbereikbaar — directe QR gebruiken"
         m["Welcome to AI Reply"] = "Welkom bij AI-antwoord"
         m["What happened? Include steps or details…"] = "Wat is er gebeurd? Voeg stappen of details toe…"
