@@ -519,11 +519,11 @@ const dpCache = new Map()      // jid -> {url, ts} | {url:null, ts} negative
 // DP cache persist: restart pe sabki DP dobara fetch nahi, home
 // list me turant dikhe. URL expire ho to fetch fail pe refresh.
 const DP_CACHE_FILE = path.join(DATA_DIR, 'dp-cache.json')
-try { const o = JSON.parse(fs.readFileSync(DP_CACHE_FILE, 'utf8')); for (const [k, v] of Object.entries(o || {})) if (v && (v.url || v.privacy)) dpCache.set(k, v) } catch (_) {}
+try { const o = JSON.parse(fs.readFileSync(DP_CACHE_FILE, 'utf8')); for (const [k, v] of Object.entries(o || {})) if (v && (v.url || v.privacy || v.notFound)) dpCache.set(k, v) } catch (_) {}
 let _dpCacheTimer = null
 function saveDpCacheDebounced() {
   if (_dpCacheTimer) return
-  _dpCacheTimer = setTimeout(() => { _dpCacheTimer = null; try { fs.writeFileSync(DP_CACHE_FILE, JSON.stringify(Object.fromEntries([...dpCache].filter(([, v]) => v && (v.url || v.privacy))))) } catch (_) {} }, 2000)
+  _dpCacheTimer = setTimeout(() => { _dpCacheTimer = null; try { fs.writeFileSync(DP_CACHE_FILE, JSON.stringify(Object.fromEntries([...dpCache].filter(([, v]) => v && (v.url || v.privacy || v.notFound))))) } catch (_) {} }, 2000)
 }
 const contacts = new Map()     // jid -> { name, notify }
 // Block list sync: official WhatsApp se block/unblock bhi yahan reflect
@@ -5733,6 +5733,7 @@ async function fetchDpUrl(nj) {
     if (me && me === nj && sock.user.lid) cands.push(baseJid(sock.user.lid))
   } catch (_) {}
   let sawPrivacy = false
+  let sawNotFound = false
   for (const c of [...new Set(cands)]) {
     for (const type of ['preview', 'image']) {
       try {
@@ -5749,12 +5750,16 @@ async function fetchDpUrl(nj) {
         // 404 item-not-found = is JID ki DP hai hi nahi (removed /
         // kabhi lagayi nahi) — ye error nahi, diag me dpErr bana ke
         // asal DP-update fail jaisa dikhta tha (2026-12-22).
-        if (code === 404 || /item-not-found|not-found/i.test(msg)) break
+        if (code === 404 || /item-not-found|not-found/i.test(msg)) { sawNotFound = true; break }
         _dpErr = msg.slice(0, 80)
       }
     }
   }
-  return { url: null, privacy: sawPrivacy }
+  // notFound/privacy = asal "DP nahi milegi" (negative cache ok).
+  // Dono false + url null = transient (timeout/sync burst, fresh link
+  // ke baad aam) — is par negative cache mat lagao, warna 10 minute
+  // tak sabki DP grey placeholder atki rehti thi (2026-12-31).
+  return { url: null, privacy: sawPrivacy, notFound: sawNotFound && !sawPrivacy }
 }
 // Connect ke baad chat list ki DP batch me prefetch (sequential,
 // halka gap) taaki home pe sabki DP dikhe, app ke ek-ek request
@@ -5772,7 +5777,8 @@ async function prefetchChatDps() {
         if (!c) return true
         if (c.url) return (now - c.ts) > 86400000
         if (c.privacy) return (now - c.ts) > 86400000
-        return (now - c.ts) > 600000
+        if (c.notFound) return (now - c.ts) > 3600000
+        return true  // purana transient-negative entry: turant retry
       }).slice(0, 300)
     if (!todo.length) return
     _dpPrefetch = { running: true, done: 0, total: todo.length, ok: 0 }
@@ -5783,7 +5789,10 @@ async function prefetchChatDps() {
         const nj = baseJid(todo[idx++])
         while (Date.now() - _lastLiveMsgAt < 1500) await new Promise(r => setTimeout(r, 300))
         const r = await fetchDpUrl(nj)
-        dpCache.set(nj, { url: r.url || null, privacy: !!r.privacy, ts: Date.now() })
+        // Transient fail (timeout) cache mat karo — app ka /dp retry
+        // aur agla prefetch dono fresh try karenge.
+        if (r.url || r.privacy || r.notFound) dpCache.set(nj, { url: r.url || null, privacy: !!r.privacy, notFound: !!r.notFound, ts: Date.now() })
+        else dpCache.delete(nj)
         _dpPrefetch.done++; if (r.url) _dpPrefetch.ok++
         await new Promise(r2 => setTimeout(r2, 250))  // anti-ban: DP query burst nahi
         if (_dpPrefetch.done % 50 === 0) saveDpCacheDebounced()
@@ -5811,14 +5820,23 @@ app.get('/dp', async (req, res) => {
     let url = null
     if (cached && cached.url && (now - cached.ts) < 86400000) {
       url = cached.url
-    } else if (cached && !cached.url && (now - cached.ts) < (cached.privacy ? 86400000 : 600000) &&
+    } else if (cached && !cached.url && (cached.privacy || cached.notFound) &&
+        (now - cached.ts) < (cached.privacy ? 86400000 : 3600000) &&
         !(nj.endsWith('@g.us') && ((chatMap.get(canon(nj)) || {}).linkedParent || (chatMap.get(canon(nj)) || {}).isCommunityAnnounce))) {
-      return res.status(404).end()  // privacy 24h / transient 10m negative cache (community group: parent DP try hamesha)
+      return res.status(404).end()  // privacy 24h / not-found 1h negative cache (community group: parent DP try hamesha)
     } else {
       const r = await fetchDpUrl(nj)
       url = r.url
-      dpCache.set(nj, { url: url || null, privacy: !!r.privacy, ts: now })
-      saveDpCacheDebounced()
+      if (url || r.privacy || r.notFound) {
+        dpCache.set(nj, { url: url || null, privacy: !!r.privacy, notFound: !!r.notFound, ts: now })
+        saveDpCacheDebounced()
+      } else {
+        // Transient (timeout, fresh-link sync burst): 503 = app retry
+        // karega. Pehle yahan 404 + 10m negative cache lagta tha aur
+        // sabki DP grey placeholder par atak jati thi (2026-12-31).
+        dpCache.delete(nj)
+        return res.status(503).end()
+      }
     }
     if (!url) return res.status(404).end()
     let r = await fetch(url).catch(() => null)
@@ -5826,16 +5844,19 @@ app.get('/dp', async (req, res) => {
       // Cached URL expire — ek baar fresh lao
       const r2 = await fetchDpUrl(nj)
       const url2 = r2.url
-      if (!url2) { dpCache.set(nj, { url: null, privacy: !!r2.privacy, ts: Date.now() }); saveDpCacheDebounced(); return res.status(404).end() }
+      if (!url2) {
+        if (r2.privacy || r2.notFound) { dpCache.set(nj, { url: null, privacy: !!r2.privacy, notFound: !!r2.notFound, ts: Date.now() }); saveDpCacheDebounced(); return res.status(404).end() }
+        dpCache.delete(nj); return res.status(503).end()
+      }
       dpCache.set(nj, { url: url2, ts: Date.now() }); saveDpCacheDebounced()
       r = await fetch(url2).catch(() => null)
-      if (!r || !r.ok) return res.status(404).end()
+      if (!r || !r.ok) return res.status(503).end()  // CDN fetch fail = transient, app retry
     }
     const buf = Buffer.from(await r.arrayBuffer())
     res.setHeader('Content-Type', 'image/jpeg')
     res.setHeader('Cache-Control', 'max-age=3600')
     res.send(buf)
-  } catch (e) { res.status(404).end() }
+  } catch (e) { res.status(503).end() }
 })
 
 function httpGet(url, headers) {
@@ -7682,7 +7703,7 @@ app.get('/me', async (req, res) => {
     if (c && (Date.now() - c.ts) < 600000) hasDp = !!c.url
     else if (sock && status.connection === 'open' && meTarget) {
       const r = await Promise.race([fetchDpUrl(baseJid(meTarget)), new Promise(r2 => setTimeout(() => r2(null), 2500))])
-      if (r) { hasDp = !!r.url; dpCache.set(baseJid(meTarget), { url: r.url || null, privacy: !!r.privacy, ts: Date.now() }); saveDpCacheDebounced() }
+      if (r) { hasDp = !!r.url; if (r.url || r.privacy || r.notFound) { dpCache.set(baseJid(meTarget), { url: r.url || null, privacy: !!r.privacy, notFound: !!r.notFound, ts: Date.now() }); saveDpCacheDebounced() } }
     }
   } catch (_) {}
   res.json({ jid, name: liveName || savedProfile.name || '', about: savedProfile.bio || '', number, resolved, lid: isLid, hasDp })

@@ -75,7 +75,13 @@ object NotificationHelper {
 
     /** AyX Group system channel — dedicated "AyX updates" announcements, NOT a chat. */
     const val CHANNEL_UPDATES = "ayx_updates"
-    const val CHANNEL_EVENTS = "ayx_events_v2"
+    // v3: v2 channel was created silent (no sound, no vibration) — Android
+    // never peeks a silent notification, so event toasts outside the app
+    // went straight to the shade and the user saw nothing (2026-12-31).
+    // Channel settings are locked at creation, hence the new id: HIGH
+    // importance + a short vibration makes it peek like a toast, still
+    // no sound.
+    const val CHANNEL_EVENTS = "ayx_events_v3"
     const val EXTRA_OPEN_AYX_UPDATES = "open_ayx_updates"
     const val EXTRA_OPEN_AYX_TAB = "open_ayx_tab"
 
@@ -237,10 +243,16 @@ object NotificationHelper {
     fun ensureEventsChannel(ctx: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val mgr = ctx.getSystemService(NotificationManager::class.java)
+            // Old silent channel: remove so Settings shows only the live one.
+            runCatching { mgr.deleteNotificationChannel("ayx_events_v2") }
             if (mgr.getNotificationChannel(CHANNEL_EVENTS) == null) {
                 val ch = NotificationChannel(CHANNEL_EVENTS, "Activity toasts", NotificationManager.IMPORTANCE_HIGH)
                 ch.setSound(null, null)
-                ch.enableVibration(false)
+                // Vibration is what makes Android peek (heads-up) a silent
+                // HIGH notification outside the app; without sound AND
+                // vibration it never shows on screen.
+                ch.enableVibration(true)
+                ch.vibrationPattern = longArrayOf(0L, 30L)
                 ch.setShowBadge(false)
                 ch.lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                 mgr.createNotificationChannel(ch)

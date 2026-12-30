@@ -3443,6 +3443,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             } else if (AyxEventToastPrefs.deleteEnabled.value) {
                                 val newlyDel = mergedMsgs.firstOrNull { m ->
                                     m.deleted && !m.fromMe && m.id != null && toastSeenDeletedIds.add(m.id) &&
+                                        NotificationHelper.EventDedupe.markDeletedNew(m.id) &&
                                         AyxEventToastPrefs.matches(AyxEventToastPrefs.deleteAll.value, AyxEventToastPrefs.deleteJids.value, m.chat)
                                 }
                                 if (newlyDel != null) {
@@ -3473,7 +3474,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     toastSeenStatusIds.add(it)
                                     NotificationHelper.EventDedupe.seedStatus(it)
                                 }
-                            } else if (AyxAppState.isForeground && AyxEventToastPrefs.statusEnabled.value) {
+                            } else if (AyxEventToastPrefs.statusEnabled.value) {
+                                // No foreground gate: outside the app this must
+                                // still show (heads-up via notifyToastEvent).
+                                // EventDedupe.markStatusNew below stops the
+                                // NodeService background loop double-firing.
                                 val newestSt = mergedStatuses.firstOrNull { st ->
                                     !st.mine && !st.deleted && st.id != null &&
                                         toastSeenStatusIds.add(st.id) &&
@@ -3484,7 +3489,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                     val nm = ContactStore.nameFor(newestSt.sender)?.takeIf { it.isNotBlank() }
                                         ?: newestSt.name.takeIf { it.isNotBlank() }
                                         ?: newestSt.sender.substringBefore("@")
-                                    AyxToast.show(ctx, Lang.f("%s posted a new status", nm), Toast.LENGTH_SHORT)
+                                    if (AyxAppState.isForeground) {
+                                        AyxToast.show(ctx, Lang.f("%s posted a new status", nm), Toast.LENGTH_SHORT)
+                                    } else {
+                                        NotificationHelper.notifyToastEvent(ctx, nm, Lang.t("posted a new status"), accountId = AccountStore.activeId())
+                                    }
                                 }
                             }
                             statuses = mergedStatuses
@@ -6323,8 +6332,13 @@ internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBi
                 return withContext(Dispatchers.Default) { ChatPhotos.decode(port, normJid, bytes, epoch) }
             }
             var image = load()
-            if (retry && image == null) {
-                for (wait in longArrayOf(2000, 4000, 8000, 15000)) {
+            if (image == null) {
+                // Always retry with backoff, not only retry=true call sites:
+                // right after a fresh link the gateway DP queries time out
+                // during history sync, and a single failed load left the
+                // grey placeholder stuck on every row until app restart
+                // (2026-12-31). LaunchedEffect does not rerun on recompose.
+                for (wait in longArrayOf(3000, 8000, 20000, 45000)) {
                     delay(wait)
                     image = load()
                     if (image != null) break
@@ -6342,7 +6356,14 @@ internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBi
     }
     Box(Modifier.size(size).clip(shape).background(if (dp != null) MaterialTheme.colorScheme.primaryContainer else Color.Black), contentAlignment = Alignment.Center) {
         if (dp != null) Image(dp, "dp", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Image(painterResource(R.drawable.ic_default_dp), "no dp", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        else Text(
+            // Raju order 2026-12-31: no grey head-and-body placeholder —
+            // DP ki jagah bas "W" (WhatsAyX) dikhao jab DP nahi/load nahi.
+            "W",
+            color = AYX_GREEN,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = (size.value * 0.48f).sp,
+        )
     }
 }
 
@@ -24049,7 +24070,9 @@ private fun ProfileScreen(
                 Box(Modifier.size(126.dp).clip(CircleShape).clickable(enabled = !dpUploading) { onPickPhoto() }) {
                     key(myJid, dpVersion) {
                         if (myJid != null) Avatar(myJid, savedName.ifBlank { "Me" }, dpCache, 126.dp, retry = true)
-                        else Image(painterResource(R.drawable.ic_default_dp), "no dp", Modifier.size(126.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+                        else Box(Modifier.size(126.dp).clip(CircleShape).background(Color.Black), contentAlignment = Alignment.Center) {
+                            Text("W", color = AYX_GREEN, fontWeight = FontWeight.ExtraBold, fontSize = 60.sp)
+                        }
                     }
                     if (dpUploading) {
                         Box(
