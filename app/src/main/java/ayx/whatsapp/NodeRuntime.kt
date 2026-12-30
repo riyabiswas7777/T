@@ -56,6 +56,16 @@ object NodeRuntime {
     @Volatile private var setupInProgress = false
     fun isSetupInProgress(): Boolean = setupInProgress
 
+    // Node thread start hone ke baad bhi gateway port khulne me time
+    // lagta hai (baileys require + socket). setupInProgress thread
+    // start par hi false ho jata tha, to slow boot par status poll
+    // 45s me auto-restart maar deta tha, fresh process me phir wahi
+    // slow boot, phir restart — loop. Boot grace: nativeStart ke
+    // 120s tak gateway "booting" hai, dead nahi.
+    @Volatile private var startInvokedAtMs = 0L
+    fun isBooting(): Boolean =
+        setupInProgress || (startInvokedAtMs > 0L && System.currentTimeMillis() - startInvokedAtMs < 120_000L)
+
     /** True once nativeStart has been invoked in this process (even if node later exited). Lets a second-process service detect a dead gateway that cannot be revived in-process (v195 gate). */
     fun startWasAttempted(): Boolean = startAttempted.get()
 
@@ -170,6 +180,7 @@ object NodeRuntime {
         }
 
         val mainJs = File(projectDir, "main.js").absolutePath
+        startInvokedAtMs = System.currentTimeMillis()
         setupInProgress = false
         started.set(true)
         Thread({
