@@ -1428,7 +1428,7 @@ fun AyxChatAttachSheet(
                                             Surface(
                                                 onClick = {
                                                     val batch = selected.toList()
-                                                    slideDownThen { onPickMediaBatch(batch) }
+                                                    slideDownThen({ onPickMediaBatch(batch) })
                                                 },
                                                 shape = CircleShape,
                                                 color = MaterialTheme.colorScheme.primary,
