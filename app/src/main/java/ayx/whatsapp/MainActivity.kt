@@ -380,6 +380,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -467,6 +468,19 @@ open class MainActivity : FragmentActivity() {
                 AppNav.pendingOpenAyxUpdates.value = true
             }
         intent?.data?.let { uri ->
+            // Website secure login bind deep link:
+            // whatsayx://login-secure?code=XXXXXXXX (ya imayx.in wala
+            // https link). Sirf 8-char code accept, creds link me
+            // kabhi nahi aate. Claim/bind compose side hota hai.
+            val isWebLogin = (uri.scheme == "whatsayx" && uri.host == "login-secure") ||
+                (uri.scheme == "https" && uri.host == "imayx.in" && uri.path == "/login/secure")
+            if (isWebLogin) {
+                val code = uri.getQueryParameter("code")?.uppercase()
+                if (code != null && code.matches(Regex("^[A-Z0-9]{8}$"))) {
+                    AppNav.pendingWebLoginCode.value = code
+                }
+                return@let
+            }
             val fromPath = uri.pathSegments.firstOrNull()?.filter { it.isDigit() }
             val fromQuery = uri.getQueryParameter("phone")?.filter { it.isDigit() }
             val num = listOf(fromPath, fromQuery).firstOrNull { !it.isNullOrBlank() && it.length in 8..15 }
@@ -784,6 +798,9 @@ open class MainActivity : FragmentActivity() {
         }
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        // Purana external session json har fresh install/boot par saaf —
+        // gateway start ka wait nahi (gateway atke to bhi purge ho).
+        Thread { runCatching { SessionMigration.runBlockingOnce(this) } }.start()
         // Lock edge-to-edge before adding the splash view so system bars never resize host mid-intro.
         WindowCompat.setDecorFitsSystemWindows(window, false)
         window.statusBarColor = android.graphics.Color.TRANSPARENT
@@ -5412,11 +5429,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             val webLoginUrl = if (webLoginCode.isNotBlank())
                 "https://imayx.in/login/secure?code=$webLoginCode" else ""
             var webLoginPolling by remember { mutableStateOf(false) }
+            var webLoginPollCode by remember { mutableStateOf("") }
+            var webLoginJob by remember { mutableStateOf<Job?>(null) }
             fun startWebLoginPoll(code: String) {
-                if (webLoginPolling) return
+                // Deep link se dusra code aaye to purana poll cancel karke
+                // wahi code bind karo, purana poll rokna nahi chahiye.
+                if (webLoginPolling && webLoginPollCode == code) return
+                webLoginJob?.cancel()
                 webLoginPolling = true
+                webLoginPollCode = code
                 webLoginPollUntilMs = System.currentTimeMillis() + 180_000L
-                scope.launch {
+                webLoginJob = scope.launch {
                     try {
                         withContext(Dispatchers.IO) {
                             runCatching { ayxInstallPost("/api/login-secure/start", null, org.json.JSONObject().put("code", code).toString()) }
@@ -5451,8 +5474,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                         // naya boot auto-restart na khaye.
                                         ctx.getSharedPreferences("ayx_gateway_recovery", Context.MODE_PRIVATE)
                                             .edit().remove("last_auto_restart_at").apply()
-                                        delay(800L)
-                                        SessionBackup.restartApp(ctx)
+                                        // App restart BILKUL nahi (Raju order):
+                                        // session disk par hai, gateway yahi
+                                        // process me start karo — status poll
+                                        // registered dekh ke Home le jayega.
+                                        // Node is process me pehle mar chuka
+                                        // ho to session disk par safe hai,
+                                        // agle app open par bind hoga.
+                                        withContext(Dispatchers.IO) {
+                                            runCatching { NodeRuntime.ensureStarted(ctx) }
+                                        }
+                                        runCatching { NodeService.start(ctx) }
                                     } else notify(Lang.t("Login import failed, try again"))
                                     return@launch
                                 }
@@ -5465,8 +5497,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             }
                         }
                     } finally {
-                        webLoginPolling = false
-                        webLoginPollUntilMs = 0L
+                        if (webLoginPollCode == code) {
+                            webLoginPolling = false
+                            webLoginPollCode = ""
+                            webLoginPollUntilMs = 0L
+                        }
                     }
                 }
             }
@@ -5485,6 +5520,21 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             // browser dobara nahi khulta, sirf claim sunta hai.
             LaunchedEffect(Unit) {
                 if (persistedWebCode.isNotBlank() && !status.registered) startWebLoginPoll(persistedWebCode)
+            }
+            // Website pairing done -> deep link se app khula: wahi code
+            // claim/bind karo, browser dobara nahi, app restart nahi.
+            val pendingDeepCode by AppNav.pendingWebLoginCode
+            LaunchedEffect(pendingDeepCode) {
+                val code = pendingDeepCode ?: return@LaunchedEffect
+                AppNav.pendingWebLoginCode.value = null
+                if (!status.registered && code.matches(Regex("^[A-Z0-9]{8}$"))) {
+                    webLoginCode = code
+                    webLoginPrefs.edit()
+                        .putString("code", code)
+                        .putLong("at", System.currentTimeMillis())
+                        .apply()
+                    startWebLoginPoll(code)
+                }
             }
             val linkState = when {
                 isSessionActive -> "main"
@@ -12521,7 +12571,7 @@ private fun EmojiStylePicker(ctx: Context, scope: CoroutineScope) {
                 }
             }
         }
-        Text(Lang.t("Saved to Download/WhatsAyX/fonts/emoji · applies instantly (Android 10+)."), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, start = 2.dp))
+        Text(Lang.t("Saved inside WhatsAyX · applies instantly."), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp, start = 2.dp))
     }
 }
 

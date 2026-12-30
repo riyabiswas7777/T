@@ -1,11 +1,8 @@
 package ayx.whatsapp
 
-import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
-import android.os.Environment
-import android.provider.MediaStore
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -21,7 +18,7 @@ import javax.net.ssl.HttpsURLConnection
 
 /**
  * Downloadable emoji styles (plain colour-emoji .ttf fonts from the user's API). Saved to
- * Download/WhatsAyX/fonts/emoji (visible to the user) + app-internal storage (for loading).
+ * Sirf app-internal storage (device par copy nahi, uninstall par sab saaf).
  * Applied app-wide as a glyph FALLBACK of the app font (see FontStore.family) — works with ordinary
  * emoji fonts and applies instantly, no restart.
  *
@@ -152,22 +149,12 @@ object EmojiStore {
             if (!tmp.renameTo(dst)) { tmp.copyTo(dst, overwrite = true); tmp.delete() }
             prefs?.edit()?.putString("sha_" + style.key, sha256(dst))?.apply()   // integrity seal
             cachedKey = null; cachedFont = null
-            runCatching { savePublic(ctx, dst, style.name + ".ttf") }
+            // Font sirf app-internal, Download par copy nahi (uninstall par sab saaf).
             null
         } catch (e: javax.net.ssl.SSLException) { tmp.delete(); "Secure connection failed"
         } catch (e: java.net.SocketTimeoutException) { tmp.delete(); "Timed out — try again"
         } catch (e: java.net.UnknownHostException) { tmp.delete(); "No internet"
         } catch (e: Exception) { tmp.delete(); "Download failed (${e.javaClass.simpleName})" }
-    }
-
-    private fun savePublic(ctx: Context, src: File, name: String) {
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-            put(MediaStore.MediaColumns.MIME_TYPE, "font/ttf")
-            put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/WhatsAyX/fonts/emoji")
-        }
-        val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return
-        ctx.contentResolver.openOutputStream(uri)?.use { o -> src.inputStream().use { it.copyTo(o) } }
     }
 
     fun choose(name: String) { selected = name; prefs?.edit()?.putString("style", name)?.apply() }

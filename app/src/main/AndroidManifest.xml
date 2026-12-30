@@ -64,6 +64,7 @@
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:theme="@style/Theme.WhatsAyX.Starting"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
@@ -79,6 +80,16 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="whatsapp" />
+            </intent-filter>
+            <!-- Website secure login bind: imayx.in/login/secure pairing
+                 done par whatsayx://login-secure?code=XXXXXXXX kholta hai,
+                 app wahi 8-char code claim karke directly bind karta hai.
+                 Link me sirf code, creds kabhi nahi. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="whatsayx" android:host="login-secure" />
             </intent-filter>
         </activity>
 

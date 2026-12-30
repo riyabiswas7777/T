@@ -39,6 +39,9 @@ object AppNav {
     val pendingOpenAccount = mutableStateOf<String?>(null)
     val pendingOpenAyxUpdates = mutableStateOf(false)
     val pendingOpenAyxUpdatesTab = mutableStateOf(0)
+    // Website secure login deep link (whatsayx://login-secure?code=..):
+    // sirf 8-char code, MainActivity claim poll/bind yahi se uthata hai.
+    val pendingWebLoginCode = mutableStateOf<String?>(null)
 }
 
 /** Fallback avatar: coloured circle + initial, so a sender without a DP

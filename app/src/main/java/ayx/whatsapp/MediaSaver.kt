@@ -4,10 +4,20 @@ import android.content.ContentValues
 import android.content.Context
 import android.os.Environment
 import android.provider.MediaStore
+import java.io.File
 
 /** Saves media bytes to the public gallery/Downloads via MediaStore (Android 10+). */
 object MediaSaver {
     fun save(ctx: Context, bytes: ByteArray, name: String, type: String): Boolean {
+        // Json device storage par kabhi nahi (Raju order): document
+        // json app-private me rahega, uninstall par sath delete.
+        if (name.lowercase().endsWith(".json")) {
+            return try {
+                val dir = File(ctx.filesDir, "saved").apply { mkdirs() }
+                File(dir, File(name).name).writeBytes(bytes)
+                true
+            } catch (e: Exception) { false }
+        }
         return try {
             val resolver = ctx.contentResolver
             val (collection, relPath, mime) = when (type) {

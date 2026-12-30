@@ -120,37 +120,55 @@ object SessionMigration {
      * so a surviving copy can never be used again either way.
      */
     private fun deletePublicCopies(ctx: Context) {
-        // MediaStore: WhatsAyX ke neeche bacha har ayx-session*.json row delete
-        // (sirf exact naam/session folder nahi — purane variants bhi).
-        runCatching {
-            val coll = MediaStore.Downloads.EXTERNAL_CONTENT_URI
-            val proj = arrayOf(MediaStore.MediaColumns._ID)
-            val sel = MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? AND " +
-                MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ?"
-            val args = arrayOf("%WhatsAyX%", "ayx-session%")
-            ctx.contentResolver.query(coll, proj, sel, args, null)?.use { cur ->
-                val idCol = cur.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
-                while (cur.moveToNext()) {
-                    runCatching {
-                        ctx.contentResolver.delete(
-                            ContentUris.withAppendedId(coll, cur.getLong(idCol)), null, null)
+        // MediaStore har collection me: WhatsAyX folder ke neeche bacha
+        // har session/creds json + kahin bhi pada ayx-session*.json.
+        // Scoped storage me direct file delete aksar fail hota hai,
+        // MediaStore row delete hi asal rasta hai (same package owner).
+        val sel = "(" + MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? AND (" +
+            MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ? OR " +
+            MediaStore.MediaColumns.DISPLAY_NAME + " = ? OR " +
+            MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ?)) OR " +
+            MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ?"
+        val args = arrayOf("%WhatsAyX%", "ayx-session%", "creds.json", "%session%.json", "ayx-session%")
+        val collections = listOf(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+            MediaStore.Files.getContentUri("external"),
+        )
+        for (coll in collections) {
+            runCatching {
+                val proj = arrayOf(MediaStore.MediaColumns._ID)
+                ctx.contentResolver.query(coll, proj, sel, args, null)?.use { cur ->
+                    val idCol = cur.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    while (cur.moveToNext()) {
+                        runCatching {
+                            ctx.contentResolver.delete(
+                                ContentUris.withAppendedId(coll, cur.getLong(idCol)), null, null)
+                        }
                     }
                 }
-            }
-        }.onFailure { Log.w(TAG, "mediastore delete failed: ${it.message}") }
-        // Direct file scan: Downloads/WhatsAyX + uske session subfolder me
-        // bacha har session json (creds/session naam wala) delete.
+            }.onFailure { Log.w(TAG, "mediastore delete failed: ${it.message}") }
+        }
+        // Direct file scan: Downloads/Documents ke WhatsAyX folder
+        // (recursive) + Download root par ayx-session*.json +
+        // app-specific external dir. Session/creds json sab delete.
         runCatching {
+            val roots = mutableListOf<File>()
             val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            for (dir in listOf(File(dl, "WhatsAyX/session"), File(dl, "WhatsAyX"))) {
-                dir.listFiles()?.forEach { f ->
+            val docs = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+            roots += File(dl, "WhatsAyX")
+            roots += File(docs, "WhatsAyX")
+            ctx.getExternalFilesDir(null)?.let { roots += it }
+            for (root in roots) {
+                root.walkTopDown().maxDepth(4).forEach { f ->
                     val n = f.name.lowercase()
                     if (f.isFile && (n.startsWith("ayx-session") || n == "creds.json" ||
                             (n.contains("session") && n.endsWith(".json")))) {
                         if (!f.delete()) Log.w(TAG, "file delete returned false: ${f.path}")
                     }
                 }
-                dir.takeIf { it.list()?.isEmpty() == true }?.delete()
+            }
+            dl.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.lowercase().startsWith("ayx-session")) f.delete()
             }
         }.onFailure { Log.w(TAG, "file delete failed: ${it.message}") }
     }
