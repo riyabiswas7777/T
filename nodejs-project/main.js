@@ -129,10 +129,17 @@ async function resolveBrowserTuple() {
     if (custom) tuple[0] = custom
     return tuple
   }
-  const fresh = await fetchBrowserTuple()
-  if (fresh) {
-    _browserTupleCache = fresh
-    try { fs.writeFileSync(BROWSER_TUPLE_FILE, JSON.stringify({ browser: fresh })) } catch (_) {}
+  const refresh = fetchBrowserTuple().then((fresh) => {
+    if (fresh) {
+      _browserTupleCache = fresh
+      try { fs.writeFileSync(BROWSER_TUPLE_FILE, JSON.stringify({ browser: fresh })) } catch (_) {}
+    }
+    return fresh
+  }).catch(() => null)
+  // Cache/fallback pehle se hai to config fetch socket start (aur QR) ko
+  // roke nahi — refresh background me. Pehli baar bhi 1.5s se zyada wait nahi.
+  if (!_browserTupleCache) {
+    await Promise.race([refresh, new Promise((r) => setTimeout(r, 1500))])
   }
   const tuple = (_browserTupleCache || BROWSER_TUPLE_FALLBACK).slice()
   const custom = readDeviceName()
@@ -2940,6 +2947,7 @@ function handleConnUpdate(u) {
     currentQr = null; pairingCode = null; pairingNumber = null
     log('CONNECTED as', status.me)
     _retry = 0
+    _autoReloginResetDone = false
     _consecutive403 = 0
     _consecutive408 = 0
     presenceSubscribed.clear()   // re-subscribe presence on the fresh socket
@@ -3001,6 +3009,18 @@ function handleConnUpdate(u) {
       status.needRelogin = true
       if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
       try { sock?.ws?.terminate?.() } catch (_) {}
+      // Dead session (401/411) par pehle QR kabhi banta hi nahi tha:
+      // needRelogin startSocket/reconnect dono rok deta tha, sirf manual
+      // button se reset hota tha — jin device par purana session mara,
+      // wahan QR gayab, fresh device par QR theek. Ab auth khud fresh
+      // reset karke (chats/messages untouched, purana auth backup rename)
+      // naya QR socket start karo. Process me ek hi baar, loop na bane.
+      if (!_autoReloginResetDone && !resettingAuth) {
+        _autoReloginResetDone = true
+        setTimeout(() => {
+          resetLogin(null, { skipLogout: true }).catch((e) => log('auto relogin reset err', e?.message))
+        }, 500)
+      }
       return
     }
     if (code === 405 || code === 403) {
@@ -3065,12 +3085,17 @@ function handleConnUpdate(u) {
         : Math.min(15000 * Math.pow(1.4, Math.min(_consecutive408 - 4, 4)), 60000)
     }
     else if (code === 428 && _retry <= 2) wait = 3000
+    // Unpaired (QR waiting) device par lamba backoff = QR gayab lagta hai
+    // (close par currentQr clear hota hai). QR jaldi wapas lao; 403 ka
+    // anti-ban backoff waise hi rakho.
+    if (!alreadyLinked && code !== 403) wait = Math.min(wait, 5000)
     if (wait > 0) wait = Math.round(wait * (1 + Math.random() * 0.25))  // anti-ban jitter
     scheduleReconnect(wait)
   }
 }
 
 let _retry = 0
+let _autoReloginResetDone = false
 let _consecutive403 = 0
 let _consecutive408 = 0
 let _useIpv4Only = false
@@ -6646,7 +6671,7 @@ function messageToForwardableContent(message) {
   return null
 }
 
-async function resetLogin(clearLocalData) {
+async function resetLogin(clearLocalData, opts) {
   _recentHistoryAttempts = 0
   if (resettingAuth || !state) throw new Error('gateway busy')
   resettingAuth = true
@@ -6654,7 +6679,7 @@ async function resetLogin(clearLocalData) {
     if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
     if (_startSocketFlight) await _startSocketFlight.catch(() => {})
     const old = detachSocket()
-    try { await old?.logout() } catch (_) {}
+    if (!opts?.skipLogout) { try { await old?.logout() } catch (_) {} }
     await forceCloseSocket(old)
     // Auth backup rename, delete nahi — stale-session recovery me
     // purana login wapas la sakte hain, chats/messages untouched.

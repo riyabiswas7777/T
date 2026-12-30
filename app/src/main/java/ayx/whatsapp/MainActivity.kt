@@ -3343,7 +3343,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     if (b != null) {
                         val h = b.contentHashCode()
                         if (qr == null || h != lastQrHash) BitmapFactory.decodeByteArray(b, 0, b.size)?.let { qr = it.asImageBitmap(); lastQrHash = h }
-                    } else qr = null
+                    } // fetch fail par purana QR rakho (flicker/gayab na ho), agla poll fresh layega
                 } else qr = null
             } else {
                 localPaired = true
