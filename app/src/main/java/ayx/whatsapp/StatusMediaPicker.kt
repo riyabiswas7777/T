@@ -627,7 +627,7 @@ fun AyxMediaGalleryDialog(
                         }
                     }
 
-                    AnimatedVisibility(
+                    androidx.compose.animation.AnimatedVisibility(
                         visible = multiSelect && selected.isNotEmpty(),
                         enter = slideInVertically(spring(0.72f, 440f)) { it } + fadeIn(tween(180)),
                         exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(140)),
@@ -662,7 +662,7 @@ fun AyxMediaGalleryDialog(
             }
 
             // Frosted Glass Album Dropdown Overlay (anchored neatly under "All media v")
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = albumMenuOpen,
                 enter = fadeIn(tween(170)) + scaleIn(
                     animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
