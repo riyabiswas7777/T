@@ -516,14 +516,15 @@ const MSGLOG_CAP = 500000   // full history: app-side limit nahi (server jo bhej
 const _histFetchAt = new Map()  // canon chat jid -> last on-demand history fetch ms (throttle)
 const chatHistory = new Map()  // jid -> [{ role:'user'|'assistant', content }] for AI context
 const dpCache = new Map()      // jid -> {url, ts} | {url:null, ts} negative
+const DP_NEG_TTL = 15 * 60 * 1000  // privacy/not-found sirf 15m: contact-sync ke baad DP khul sakti hai, 24h/1h par W atka rehta tha
 // DP cache persist: restart pe sabki DP dobara fetch nahi, home
 // list me turant dikhe. URL expire ho to fetch fail pe refresh.
 const DP_CACHE_FILE = path.join(DATA_DIR, 'dp-cache.json')
-try { const o = JSON.parse(fs.readFileSync(DP_CACHE_FILE, 'utf8')); for (const [k, v] of Object.entries(o || {})) if (v && (v.url || v.privacy || v.notFound)) dpCache.set(k, v) } catch (_) {}
+try { const o = JSON.parse(fs.readFileSync(DP_CACHE_FILE, 'utf8')); for (const [k, v] of Object.entries(o || {})) if (v && v.url) dpCache.set(k, v) } catch (_) {} // negative entries kabhi persist/load nahi: fresh-link sync ke time mila galat privacy/not-found restart ke baad bhi 24h DP rok deta tha
 let _dpCacheTimer = null
 function saveDpCacheDebounced() {
   if (_dpCacheTimer) return
-  _dpCacheTimer = setTimeout(() => { _dpCacheTimer = null; try { fs.writeFileSync(DP_CACHE_FILE, JSON.stringify(Object.fromEntries([...dpCache].filter(([, v]) => v && (v.url || v.privacy || v.notFound))))) } catch (_) {} }, 2000)
+  _dpCacheTimer = setTimeout(() => { _dpCacheTimer = null; try { fs.writeFileSync(DP_CACHE_FILE, JSON.stringify(Object.fromEntries([...dpCache].filter(([, v]) => v && v.url)))) } catch (_) {} }, 2000)
 }
 const contacts = new Map()     // jid -> { name, notify }
 // Block list sync: official WhatsApp se block/unblock bhi yahan reflect
@@ -2998,7 +2999,7 @@ function handleConnUpdate(u) {
     setTimeout(() => { deriveChatsFromMessages(); derivePersonalChats() }, 3000)
     setTimeout(() => { fetchAllGroupChats().catch(() => {}) }, 8000)
     setTimeout(() => { resyncAppStateOnce(false).catch(() => {}) }, 12000)
-    setTimeout(() => { prefetchChatDps().catch(() => {}) }, 15000)
+    for (const ms of [15000, 75000, 240000]) setTimeout(() => { prefetchChatDps().catch(() => {}) }, ms)  // history/chatMap der se bhare to baad wale pass bache DP le aayein
     setTimeout(() => { syncBlocklist().catch(() => {}) }, 5000)
     setTimeout(queueEmptyChatHistoryFetch, 6000)
     scheduleHistoryWatchdog()
@@ -4433,8 +4434,13 @@ async function _startSocketInner() {
     addContacts(list)
     for (const c of list || []) {
       if (c && c.id && c.imgUrl !== undefined) {
-        dpCache.delete(c.id)
-        try { dpCache.delete(canon(c.id)) } catch (_) {}
+        const ids = [c.id, canon(c.id), pnToLid.get(baseJid(c.id)), lidToPn.get(baseJid(c.id))].filter(Boolean)
+        if (typeof c.imgUrl === 'string' && /^https?:\/\//.test(c.imgUrl)) {
+          for (const id of ids) dpCache.set(baseJid(id), { url: c.imgUrl, ts: Date.now() })
+          saveDpCacheDebounced()
+        } else {
+          for (const id of ids) dpCache.delete(baseJid(id))
+        }
       }
     }
   })
@@ -5718,48 +5724,70 @@ let _dpPrefetch = { running: false, done: 0, total: 0, ok: 0 }
 // Ek JID ki DP URL lao: preview pehle (tez), phir image; har query
 // 8s timeout — pehle query latak ke dpErr timeout deti thi aur
 // sabki DP empty dikhti thi. LID ho to phone JID bhi try.
-async function fetchDpUrl(nj) {
-  const cands = [nj]
-  // Community announcement group ki asal DP aksar parent community
-  // par hoti hai, announcement jid par profilePictureUrl 404 deta
-  // hai (default sunset DP dikhti thi). Parent ko bhi try karo.
+const _dpFlight = new Map()  // nj -> Promise: app + prefetch ek hi JID par duplicate query na marein
+async function dpCandidates(nj) {
+  const cands = []
+  const add = (j) => { const b = j && baseJid(String(j)); if (b && !cands.includes(b)) cands.push(b) }
   if (nj.endsWith('@g.us')) {
+    add(nj)
     const row = chatMap.get(canon(nj)) || chatMap.get(nj)
-    if (row && row.linkedParent) cands.push(baseJid(row.linkedParent))
+    if (row && row.linkedParent) add(row.linkedParent)
+  } else if (nj.endsWith('@lid')) {
+    // LID par DP aksar privacy/404 deti hai, asal DP phone JID par milti
+    // hai — map me na ho to Baileys lid store se resolve karo.
+    let pn = lidToPn.get(nj)
+    if (!pn) { try { pn = await withTimeout(resolveLid(nj), 2500, 'resolveLid') } catch (_) {} }
+    if (pn && pn !== nj) add(pn)
+    add(nj)
+  } else {
+    add(nj)
+    // Ulta bhi: kuch contacts ki DP sirf LID identity par khulti hai,
+    // phone JID par 401/404 aata hai — LID candidate bhi try karo.
+    let lid = pnToLid.get(nj)
+    if (!lid) {
+      try {
+        const lm = sock && sock.signalRepository && sock.signalRepository.lidMapping
+        if (lm && lm.getLIDForPN) { const raw = await withTimeout(lm.getLIDForPN(nj), 2500, 'getLIDForPN'); if (raw) { lid = baseJid(raw); learnLid(nj, lid) } }
+      } catch (_) {}
+    }
+    if (lid) add(lid)
   }
-  if (nj.endsWith('@lid')) { const pn = lidToPn.get(nj); if (pn) cands.push(baseJid(pn)) }
   try {
     const me = sock && sock.user && sock.user.id ? baseJid(sock.user.id) : ''
-    if (me && me === nj && sock.user.lid) cands.push(baseJid(sock.user.lid))
+    if (me && (me === nj || cands.includes(me)) && sock.user.lid) add(sock.user.lid)
   } catch (_) {}
-  let sawPrivacy = false
-  let sawNotFound = false
-  for (const c of [...new Set(cands)]) {
-    for (const type of ['preview', 'image']) {
-      try {
-        const url = await withTimeout(sock.profilePictureUrl(c, type), 4000, 'profilePictureUrl')
-        if (url) return { url, privacy: false }
-      } catch (e) {
-        const msg = String((e && e.message) || e)
-        const code = e && e.output && e.output.statusCode
-        // not-authorized = DP privacy (contacts-only/nobody). Ek
-        // candidate par privacy mile to baki candidate (parent
-        // community / phone jid) phir bhi try karo; sab fail hon
-        // tabhi privacy-negative cache hoga.
-        if (code === 401 || code === 403 || /not-authorized|forbidden/i.test(msg)) { sawPrivacy = true; break }
-        // 404 item-not-found = is JID ki DP hai hi nahi (removed /
-        // kabhi lagayi nahi) — ye error nahi, diag me dpErr bana ke
-        // asal DP-update fail jaisa dikhta tha (2026-12-22).
-        if (code === 404 || /item-not-found|not-found/i.test(msg)) { sawNotFound = true; break }
-        _dpErr = msg.slice(0, 80)
+  return cands
+}
+async function fetchDpUrl(nj) {
+  if (_dpFlight.has(nj)) return _dpFlight.get(nj)
+  const run = (async () => {
+    const cands = await dpCandidates(nj)
+    let sawPrivacy = false
+    let sawNotFound = false
+    for (const c of cands) {
+      for (const type of ['preview', 'image']) {
+        try {
+          const url = await withTimeout(sock.profilePictureUrl(c, type), 4000, 'profilePictureUrl')
+          if (url) return { url, privacy: false, cands }
+        } catch (e) {
+          const msg = String((e && e.message) || e)
+          const code = e && e.output && e.output.statusCode
+          // preview par privacy/404 mile to image phir bhi try karo:
+          // kuch DPs ka preview nahi banta, full image mil jati hai.
+          // Pehle yahan break hota tha aur DP W placeholder par atakti thi.
+          if (code === 401 || code === 403 || /not-authorized|forbidden/i.test(msg)) { sawPrivacy = true; continue }
+          if (code === 404 || /item-not-found|not-found/i.test(msg)) { sawNotFound = true; continue }
+          _dpErr = msg.slice(0, 80)
+        }
       }
     }
-  }
-  // notFound/privacy = asal "DP nahi milegi" (negative cache ok).
-  // Dono false + url null = transient (timeout/sync burst, fresh link
-  // ke baad aam) — is par negative cache mat lagao, warna 10 minute
-  // tak sabki DP grey placeholder atki rehti thi (2026-12-31).
-  return { url: null, privacy: sawPrivacy, notFound: sawNotFound && !sawPrivacy }
+    // notFound/privacy = asal "DP nahi milegi" (negative cache sirf 15m).
+    // Dono false + url null = transient (timeout/sync burst) — negative
+    // cache mat lagao, app retry karega.
+    return { url: null, privacy: sawPrivacy, notFound: sawNotFound && !sawPrivacy, cands }
+  })()
+  _dpFlight.set(nj, run)
+  try { return await run } finally { _dpFlight.delete(nj) }
 }
 // Connect ke baad chat list ki DP batch me prefetch (sequential,
 // halka gap) taaki home pe sabki DP dikhe, app ke ek-ek request
@@ -5776,10 +5804,9 @@ async function prefetchChatDps() {
         const c = dpCache.get(baseJid(j))
         if (!c) return true
         if (c.url) return (now - c.ts) > 86400000
-        if (c.privacy) return (now - c.ts) > 86400000
-        if (c.notFound) return (now - c.ts) > 3600000
+        if (c.privacy || c.notFound) return (now - c.ts) > DP_NEG_TTL
         return true  // purana transient-negative entry: turant retry
-      }).slice(0, 300)
+      }).slice(0, 1000)  // chat list ke sab DP, sirf pehle 300 nahi
     if (!todo.length) return
     _dpPrefetch = { running: true, done: 0, total: todo.length, ok: 0 }
     let idx = 0
@@ -5791,7 +5818,7 @@ async function prefetchChatDps() {
         const r = await fetchDpUrl(nj)
         // Transient fail (timeout) cache mat karo — app ka /dp retry
         // aur agla prefetch dono fresh try karenge.
-        if (r.url || r.privacy || r.notFound) dpCache.set(nj, { url: r.url || null, privacy: !!r.privacy, notFound: !!r.notFound, ts: Date.now() })
+        if (r.url) { for (const a of (r.cands || [nj])) dpCache.set(a, { url: r.url, ts: Date.now() }) } else if (r.privacy || r.notFound) dpCache.set(nj, { url: null, privacy: !!r.privacy, notFound: !!r.notFound, ts: Date.now() })
         else dpCache.delete(nj)
         _dpPrefetch.done++; if (r.url) _dpPrefetch.ok++
         await new Promise(r2 => setTimeout(r2, 250))  // anti-ban: DP query burst nahi
@@ -5815,20 +5842,20 @@ app.get('/dp', async (req, res) => {
     const at = jid.indexOf('@')
     const nj = (at > 0 && jid.includes(':')) ? jid.split(':')[0] + jid.slice(at) : jid
     const fresh = req.query.fresh === '1'
-    const cached = fresh ? null : dpCache.get(nj)
+    const cached = fresh ? null : (dpCache.get(nj) || dpCache.get(canon(nj)) || dpCache.get(pnToLid.get(nj) || '') || dpCache.get(lidToPn.get(nj) || ''))
     const now = Date.now()
     let url = null
     if (cached && cached.url && (now - cached.ts) < 86400000) {
       url = cached.url
     } else if (cached && !cached.url && (cached.privacy || cached.notFound) &&
-        (now - cached.ts) < (cached.privacy ? 86400000 : 3600000) &&
+        (now - cached.ts) < DP_NEG_TTL &&
         !(nj.endsWith('@g.us') && ((chatMap.get(canon(nj)) || {}).linkedParent || (chatMap.get(canon(nj)) || {}).isCommunityAnnounce))) {
-      return res.status(404).end()  // privacy 24h / not-found 1h negative cache (community group: parent DP try hamesha)
+      return res.status(404).end()  // privacy/not-found negative cache sirf 15m (community group: parent DP try hamesha)
     } else {
       const r = await fetchDpUrl(nj)
       url = r.url
       if (url || r.privacy || r.notFound) {
-        dpCache.set(nj, { url: url || null, privacy: !!r.privacy, notFound: !!r.notFound, ts: now })
+        if (url) { for (const a of (r.cands || [nj])) dpCache.set(a, { url, ts: now }) } else dpCache.set(nj, { url: null, privacy: !!r.privacy, notFound: !!r.notFound, ts: now })
         saveDpCacheDebounced()
       } else {
         // Transient (timeout, fresh-link sync burst): 503 = app retry
