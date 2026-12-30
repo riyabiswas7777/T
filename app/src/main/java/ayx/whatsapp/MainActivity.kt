@@ -17690,9 +17690,9 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
             ) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
                     LinkStep("1", Lang.t("Open WhatsApp on your phone"))
-                    Box(Modifier.fillMaxWidth().padding(vertical = 10.dp, start = 38.dp).height(0.7.dp).background(cardBorder))
+                    Box(Modifier.fillMaxWidth().padding(start = 38.dp, top = 10.dp, bottom = 10.dp).height(0.7.dp).background(cardBorder))
                     LinkStep("2", Lang.t("Tap Settings → Linked devices"))
-                    Box(Modifier.fillMaxWidth().padding(vertical = 10.dp, start = 38.dp).height(0.7.dp).background(cardBorder))
+                    Box(Modifier.fillMaxWidth().padding(start = 38.dp, top = 10.dp, bottom = 10.dp).height(0.7.dp).background(cardBorder))
                     LinkStep("3", Lang.t("Tap Link a device, then scan this QR"))
                 }
             }
