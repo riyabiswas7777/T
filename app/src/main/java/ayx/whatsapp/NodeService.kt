@@ -152,6 +152,7 @@ class NodeService : Service() {
         }
         NodeRuntime.ensureStarted(applicationContext)
         AyxUpdatesWorker.enqueue(applicationContext)
+        if (runBackgroundOn()) NodeRestartReceiver.scheduleKeepOnline(applicationContext)
         startNotifPolling()
         return START_STICKY
     }
@@ -543,13 +544,28 @@ class NodeService : Service() {
         bgEventLoopStarted = true
         scope.launch {
             var tick = 0
+            var lastAutoReconnectAt = 0L
             while (isActive) {
-                delay(5000L)
+                delay(4500L)
                 tick++
                 if (AyxAppState.isForeground) continue
-                // Never hammer a booting/offline Node gateway from the background toast loop.
-                val liveSt = runCatching { GatewayClient.statusOn(GatewayClient.portForAccount(AccountStore.activeId())) }.getOrNull()
-                if (liveSt?.reachable != true || liveSt.connection != "open") continue
+                val acctId = AccountStore.activeId()
+                val port = GatewayClient.portForAccount(acctId)
+                val liveSt = runCatching { GatewayClient.statusOn(port) }.getOrNull()
+                if (liveSt?.reachable != true) {
+                    if (NodeRuntime.startWasAttempted() && !NodeRuntime.isStarted() && runBackgroundOn()) {
+                        NodeRestartReceiver.scheduleRestart(applicationContext)
+                    }
+                    continue
+                }
+                if (liveSt.connection != "open") {
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastAutoReconnectAt >= 45_000L) {
+                        lastAutoReconnectAt = nowMs
+                        runCatching { GatewayClient.reconnect() }
+                    }
+                    continue
+                }
                 // Keep WakeLock/WifiLock held 24/7 while background service runs.
                 runCatching { if (wakeLock?.isHeld == false) acquireLocks() }
                 AyxEventToastPrefs.init(applicationContext)
@@ -559,8 +575,6 @@ class NodeService : Service() {
                 val wantStatus = wantPartner || AyxEventToastPrefs.statusEnabled.value
                 val wantDelete = AyxEventToastPrefs.deleteEnabled.value
                 if (!wantPresence && !wantStatus && !wantDelete) continue
-                val acctId = AccountStore.activeId()
-                val port = GatewayClient.portForAccount(acctId)
                 runCatching {
                     val now = System.currentTimeMillis()
                     if (wantPresence) {

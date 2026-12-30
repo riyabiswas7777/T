@@ -4305,6 +4305,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         onToggleViewOnce = { sendViewOnce = !sendViewOnce },
                         pendingBatch = pendingBatch,
                         onClearPendingBatch = { pendingBatch = emptyList() },
+                        onRemovePendingBatchAt = { idx -> pendingBatch = pendingBatch.filterIndexed { i, _ -> i != idx } },
                         onSendBatch = { caption ->
                             val mjid = slotChat
                             val batch = if (pendingBatch.any { item -> uploading.any { it.chat == mjid && it.uri == item.first } }) emptyList() else pendingBatch
@@ -6954,7 +6955,7 @@ private fun groupRowKey(g: List<GatewayClient.Msg>): String {
 
 /** One staged item in the multi-select batch preview strip (composer). */
 @Composable
-private fun BatchThumb(uri: android.net.Uri, type: String) {
+private fun BatchThumb(uri: android.net.Uri, type: String, onClick: () -> Unit = {}) {
     val ctx = LocalContext.current
     val bmp = remember(uri) {
         runCatching {
@@ -6971,10 +6972,241 @@ private fun BatchThumb(uri: android.net.Uri, type: String) {
             }
         }.getOrNull()
     }
-    Box(Modifier.size(56.dp).clip(uiShapeFor(10)).background(MaterialTheme.colorScheme.surfaceVariant), contentAlignment = Alignment.Center) {
+    Box(
+        Modifier
+            .size(68.dp)
+            .clip(uiShapeFor(12))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(0.8.dp, Color.White.copy(alpha = 0.14f), uiShapeFor(12))
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
         if (bmp != null) Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else if (type != "video") AyxIcon(Icons.Filled.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        if (type == "video") AyxIcon(Icons.Filled.PlayArrow, "video", tint = Color.White, modifier = Modifier.size(22.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape))
+        if (type == "video") {
+            AyxIcon(
+                Icons.Filled.PlayArrow,
+                "play",
+                tint = Color.White,
+                modifier = Modifier.size(26.dp).background(Color.Black.copy(alpha = 0.58f), CircleShape).padding(3.dp),
+            )
+        } else {
+            Box(
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(3.dp)
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.58f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                AyxIcon(androidx.compose.material.icons.Icons.Filled.Visibility, "preview", tint = Color.White, modifier = Modifier.size(11.dp))
+            }
+        }
+    }
+}
+
+/** Full-screen dark preview & video player for staged composer photos/videos BEFORE sending. */
+@Composable
+private fun AyxStagedMediaPreviewDialog(
+    items: List<Pair<android.net.Uri, String>>,
+    initialIndex: Int,
+    onRemoveAt: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    if (items.isEmpty()) return
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val safeStart = initialIndex.coerceIn(0, items.lastIndex)
+    val pager = androidx.compose.foundation.pager.rememberPagerState(
+        initialPage = safeStart,
+        pageCount = { items.size },
+    )
+    val entry = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        entry.animateTo(1f, tween(210, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+    }
+    fun closeSmooth() {
+        scope.launch {
+            entry.animateTo(0f, tween(180, easing = CubicBezierEasing(0.32f, 0f, 0.2f, 1f)))
+            onDismiss()
+        }
+    }
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = { closeSmooth() },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        BackHandler { closeSmooth() }
+        val p = entry.value.coerceIn(0f, 1f)
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = p
+                    val sc = 0.94f + 0.06f * p
+                    scaleX = sc
+                    scaleY = sc
+                }
+                .background(Color.Black)
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
+            androidx.compose.foundation.pager.HorizontalPager(
+                state = pager,
+                modifier = Modifier.fillMaxSize(),
+            ) { page ->
+                val (uri, mtype) = items[page]
+                if (mtype == "video") {
+                    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+                        ExoVideoPlayer(
+                            uri = uri,
+                            modifier = Modifier.fillMaxSize(),
+                            autoPlay = page == pager.currentPage,
+                            looping = true,
+                            showController = true,
+                        )
+                    }
+                } else {
+                    val bmp = remember(uri) {
+                        runCatching {
+                            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                            var ss = 1
+                            while (opts.outWidth / ss > 1600 || opts.outHeight / ss > 1600) ss *= 2
+                            ctx.contentResolver.openInputStream(uri)?.use {
+                                BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = ss })?.asImageBitmap()
+                            }
+                        }.getOrNull()
+                    }
+                    var scale by remember(uri) { mutableFloatStateOf(1f) }
+                    var ox by remember(uri) { mutableFloatStateOf(0f) }
+                    var oy by remember(uri) { mutableFloatStateOf(0f) }
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .pointerInput(uri) {
+                                androidx.compose.foundation.gestures.detectTransformGestures { _, pan, zoom, _ ->
+                                    val ns = (scale * zoom).coerceIn(1f, 4f)
+                                    scale = ns
+                                    if (ns > 1f) {
+                                        ox = (ox + pan.x).coerceIn(-600f, 600f)
+                                        oy = (oy + pan.y).coerceIn(-600f, 600f)
+                                    } else {
+                                        ox = 0f; oy = 0f
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (bmp != null) {
+                            Image(
+                                bmp,
+                                "preview",
+                                Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        scaleX = scale
+                                        scaleY = scale
+                                        translationX = ox
+                                        translationY = oy
+                                    },
+                                contentScale = ContentScale.Fit,
+                            )
+                        } else {
+                            CircularProgressIndicator(color = Color.White)
+                        }
+                    }
+                }
+            }
+
+            // Top bar: Back, count pill, Remove button
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    onClick = { closeSmooth() },
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.56f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                    modifier = Modifier.size(42.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.56f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                ) {
+                    val cur = (pager.currentPage + 1).coerceIn(1, items.size)
+                    val curType = items.getOrNull(pager.currentPage)?.second ?: "image"
+                    Text(
+                        if (items.size > 1) "$cur / ${items.size}" else if (curType == "video") Lang.t("Video preview") else Lang.t("Photo preview"),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Surface(
+                    onClick = {
+                        val rem = pager.currentPage.coerceIn(0, items.lastIndex)
+                        onRemoveAt(rem)
+                        if (items.size <= 1) closeSmooth()
+                    },
+                    shape = CircleShape,
+                    color = Color(0xCC2A1517),
+                    border = BorderStroke(1.dp, Color(0xFFFF6B6B).copy(alpha = 0.35f)),
+                    modifier = Modifier.size(42.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        AyxIcon(Icons.Filled.Delete, "remove", tint = Color(0xFFFF6B6B), modifier = Modifier.size(19.dp))
+                    }
+                }
+            }
+
+            // Bottom bar: Ready to send + Done button
+            Surface(
+                shape = CircleShape,
+                color = Color(0xE014161B),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(horizontal = 18.dp, vertical = 18.dp),
+            ) {
+                Row(
+                    Modifier.padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Text(
+                        Lang.t("Ready to send"),
+                        color = Color.White.copy(alpha = 0.85f),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Surface(
+                        onClick = { closeSmooth() },
+                        shape = CircleShape,
+                        color = AYX_GREEN,
+                    ) {
+                        Text(
+                            Lang.t("Done"),
+                            color = Color(0xFF04140B),
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -7074,6 +7306,7 @@ private fun ChatDetail(
     onToggleViewOnce: () -> Unit = {},
     pendingBatch: List<Pair<android.net.Uri, String>> = emptyList(),
     onClearPendingBatch: () -> Unit = {},
+    onRemovePendingBatchAt: (Int) -> Unit = {},
     onSendBatch: (String) -> Unit = {},
     /** Queued (not yet sent) messages in this chat — shown as a banner, never faked as sent. */
     queuedCount: Int = 0,
@@ -8089,20 +8322,33 @@ private fun ChatDetail(
         val expanded = hasMedia || input.contains('\n') || input.length > 26
         val fieldFocus = remember { FocusRequester() }
         var fieldHadFocus by remember { mutableStateOf(false) }
-        LaunchedEffect(expanded) { if (fieldHadFocus) runCatching { fieldFocus.requestFocus() } }   // keep the keyboard when the layout switches
+        var stagedPreviewIdx by remember(pendingMedia, pendingBatch.size) { mutableStateOf<Int?>(null) }
+        // Only preserve focus while typing multi-line text — NEVER auto-open keyboard after staging media.
+        LaunchedEffect(expanded) {
+            if (fieldHadFocus && !hasMedia && !attachMenu && stagedPreviewIdx == null) {
+                runCatching { fieldFocus.requestFocus() }
+            }
+        }
+        LaunchedEffect(pendingMedia, pendingBatch.size) {
+            if (pendingMedia != null || pendingBatch.isNotEmpty()) {
+                fieldHadFocus = false
+                chatFocusManager.clearFocus(force = true)
+                keyboardController?.hide()
+            }
+        }
         var playPreview by remember(pendingMedia) { mutableStateOf(false) }
         val plusButton: @Composable () -> Unit = {
             Box {
-                // v190 (C): the old default DropdownMenu was focusable, so
-                // opening it stole focus from the text field -> keyboard
-                // hid -> window resized -> menu repositioned, every tap
-                // (the "disco dance"). focusable=false keeps the keyboard
-                // open and the menu opens beside it in one clean step;
-                // BackHandler restores menu-first back (a non-focusable
-                // popup does not consume back by itself). Icon pinned to
-                // 44dp button / 22dp glyph so icon-pack bitmaps match cleanly.
                 BackHandler(enabled = attachMenu) { attachMenu = false }
-                IconButton(onClick = { attachMenu = true }, modifier = Modifier.size(44.dp).ayxLiquidGlassButton(CircleShape)) { AyxIcon(Icons.Filled.Add, "add", modifier = Modifier.size(22.dp)) }
+                IconButton(
+                    onClick = {
+                        fieldHadFocus = false
+                        chatFocusManager.clearFocus(force = true)
+                        keyboardController?.hide()
+                        attachMenu = true
+                    },
+                    modifier = Modifier.size(44.dp).ayxLiquidGlassButton(CircleShape),
+                ) { AyxIcon(Icons.Filled.Add, "add", modifier = Modifier.size(22.dp)) }
                 if (attachMenu) {
                     AyxChatAttachSheet(
                         onDismiss = { attachMenu = false },
@@ -8111,10 +8357,16 @@ private fun ChatDetail(
                         onOpenScheduled = { attachMenu = false; showScheduledList = true },
                         onPickMediaBatch = { uris ->
                             attachMenu = false
+                            fieldHadFocus = false
+                            chatFocusManager.clearFocus(force = true)
+                            keyboardController?.hide()
                             onPickChatMediaBatch(uris)
                         },
                         onFallbackSystemGallery = {
                             attachMenu = false
+                            fieldHadFocus = false
+                            chatFocusManager.clearFocus(force = true)
+                            keyboardController?.hide()
                             onPickChatPhoto()
                         },
                     )
@@ -8343,17 +8595,26 @@ private fun ChatDetail(
             // Chat type box bhi poora repo glass, refraction samet.
             .then(
                 if (AyxNaviSettings.liquidGlass.value)
-                    Modifier.ayxGlass(RoundedCornerShape(28.dp), headerGate = false, cornerDp = 28.dp)
+                    Modifier.ayxGlass(
+                        RoundedCornerShape(28.dp),
+                        headerGate = false,
+                        refractionK = if (hasMedia || expanded) 0f else 0.45f,
+                        cornerDp = 28.dp,
+                    )
                 else Modifier.clip(RoundedCornerShape(28.dp))
                     .background(MaterialTheme.colorScheme.surface.copy(alpha = inputAlpha))
                     .then(if (inputAlpha < 0.95f) Modifier.border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(28.dp)) else Modifier)
             )) {
             if (pendingBatch.isNotEmpty()) {
-                // Batch preview: every staged item as a thumbnail strip —
-                // what you see is exactly what sends as one album.
                 Row(Modifier.padding(start = 12.dp, top = 12.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        pendingBatch.forEach { (buri, btype) -> BatchThumb(buri, btype) }
+                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        pendingBatch.forEachIndexed { idx, (buri, btype) ->
+                            BatchThumb(buri, btype) {
+                                chatFocusManager.clearFocus(force = true)
+                                keyboardController?.hide()
+                                stagedPreviewIdx = idx
+                            }
+                        }
                     }
                     Spacer(Modifier.width(8.dp))
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -8364,22 +8625,22 @@ private fun ChatDetail(
             }
             pendingMedia?.let { pm ->
                 val puri = pm.first; val pmtype = pm.second
-                val bigPlay = playPreview && pmtype == "video"
-                Box(Modifier.padding(start = 12.dp, top = 12.dp, end = 12.dp)
-                    .then(if (bigPlay) Modifier.fillMaxWidth().height(260.dp) else Modifier.size(104.dp))
-                    .clip(uiShapeFor(18)).background(if (bigPlay) Color.Black else MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable(enabled = pmtype == "video") { playPreview = !playPreview },
-                    contentAlignment = Alignment.Center) {
-                    if (bigPlay) {
-                        // inline video playback right inside the type box (tap again to stop)
-                        ExoVideoPlayer(
-                            uri = puri,
-                            modifier = Modifier.fillMaxSize(),
-                            autoPlay = true,
-                            looping = true,
-                        )
-                    } else if (pmtype == "image" || pmtype == "video") {
-                        // thumbnail only is decoded (down-sampled); the ORIGINAL bytes are what get sent → full quality
+                val canPreview = pmtype == "image" || pmtype == "video"
+                Box(
+                    Modifier
+                        .padding(start = 12.dp, top = 12.dp, end = 12.dp)
+                        .size(if (pmtype == "video") 138.dp else 130.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                        .clickable(enabled = canPreview) {
+                            chatFocusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            stagedPreviewIdx = 0
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (canPreview) {
                         val pbmp = remember(puri) {
                             runCatching {
                                 if (pmtype == "image") {
@@ -8396,16 +8657,72 @@ private fun ChatDetail(
                             }.getOrNull()
                         }
                         if (pbmp != null) Image(pbmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                        if (pmtype == "video") AyxIcon(Icons.Filled.PlayArrow, "play", tint = Color.White, modifier = Modifier.size(38.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape))
+                        if (pmtype == "video") {
+                            Box(
+                                Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.62f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AyxIcon(Icons.Filled.PlayArrow, "play", tint = Color.White, modifier = Modifier.size(28.dp))
+                            }
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = Color.Black.copy(alpha = 0.66f),
+                            border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.22f)),
+                            modifier = Modifier.align(Alignment.BottomStart).padding(7.dp),
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                AyxIcon(
+                                    if (pmtype == "video") Icons.Filled.PlayArrow else androidx.compose.material.icons.Icons.Filled.Visibility,
+                                    null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    if (pmtype == "video") Lang.t("Play") else Lang.t("Preview"),
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
                     } else {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(6.dp)) {
                             AyxIcon(Icons.Filled.InsertDriveFile, null, Modifier.size(34.dp), tint = MaterialTheme.colorScheme.primary)
                             Text(queryName(ctx, puri) ?: pmtype, style = MaterialTheme.typography.labelSmall, maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
                         }
                     }
-                    IconButton(onClick = onClearPendingMedia, modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(28.dp)
-                        .background(Color.Black.copy(alpha = 0.55f), CircleShape)) { AyxIcon(Icons.Filled.Close, "remove", tint = Color.White, modifier = Modifier.size(16.dp)) }
+                    IconButton(
+                        onClick = onClearPendingMedia,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(28.dp)
+                            .background(Color.Black.copy(alpha = 0.62f), CircleShape)
+                            .border(0.8.dp, Color.White.copy(alpha = 0.24f), CircleShape),
+                    ) { AyxIcon(Icons.Filled.Close, "remove", tint = Color.White, modifier = Modifier.size(15.dp)) }
                 }
+            }
+            val previewList = if (pendingBatch.isNotEmpty()) pendingBatch else listOfNotNull(pendingMedia)
+            val openPreviewAt = stagedPreviewIdx
+            if (openPreviewAt != null && previewList.isNotEmpty()) {
+                AyxStagedMediaPreviewDialog(
+                    items = previewList,
+                    initialIndex = openPreviewAt,
+                    onRemoveAt = { idx ->
+                        if (pendingBatch.isNotEmpty()) onRemovePendingBatchAt(idx)
+                        else onClearPendingMedia()
+                    },
+                    onDismiss = { stagedPreviewIdx = null },
+                )
             }
             if (expanded && !recordingAudio && !voiceStagedDraft) {
                 // expanded (Claude-style): attachment on top → text → [+] [sticker] ........ [send/mic]

@@ -853,7 +853,7 @@ fun Modifier.ayxLiquidGlassBackdrop(
             val k = refractionK().coerceIn(0f, 1.4f)
             val minDimPx = minOf(w, h)
             val refPx110 = 110.dp.toPx()
-            val refractCapPx = 0.68f * minDimPx * minOf(1f, minDimPx / refPx110)
+            val refractCapPx = minOf(0.68f * minDimPx * minOf(1f, minDimPx / refPx110), 22.dp.toPx())
             val refractPx = refractCapPx * k * recScale
             val radiusPx = cornerRadiusDp.toPx() * recScale
             val effectKey = "$recW,$recH,${refractPx.toInt()},${radiusPx.toInt()},$blurDp,$effClear"

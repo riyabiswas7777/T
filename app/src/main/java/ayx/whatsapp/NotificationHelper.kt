@@ -75,7 +75,7 @@ object NotificationHelper {
 
     /** AyX Group system channel — dedicated "AyX updates" announcements, NOT a chat. */
     const val CHANNEL_UPDATES = "ayx_updates"
-    const val CHANNEL_EVENTS = "ayx_events"
+    const val CHANNEL_EVENTS = "ayx_events_v2"
     const val EXTRA_OPEN_AYX_UPDATES = "open_ayx_updates"
     const val EXTRA_OPEN_AYX_TAB = "open_ayx_tab"
 
@@ -242,6 +242,7 @@ object NotificationHelper {
                 ch.setSound(null, null)
                 ch.enableVibration(false)
                 ch.setShowBadge(false)
+                ch.lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                 mgr.createNotificationChannel(ch)
             }
         }
@@ -288,7 +289,8 @@ object NotificationHelper {
             .setColor(NOTIF_COLOR)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
-            .setSilent(true)
+            .setDefaults(0)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(false)
             .setAutoCancel(true)
             .apply { dp?.let { setLargeIcon(it) } }

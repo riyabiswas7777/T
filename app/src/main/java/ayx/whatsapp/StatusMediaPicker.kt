@@ -17,6 +17,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -158,6 +159,8 @@ private object MediaThumbCache {
         synchronized(cache) { cache.put(key, bmp) }
     }
 }
+
+private val SheetExitEasing = CubicBezierEasing(0.32f, 0f, 0.2f, 1f)
 
 private fun fmtDur(ms: Long): String {
     val s = (ms / 1000L).coerceAtLeast(0L)
@@ -353,29 +356,27 @@ private fun MediaGridCell(
                 )
             }
         }
-        Box(
-            Modifier
-                .align(Alignment.TopEnd)
-                .padding(5.dp)
-                .size(26.dp)
-                .graphicsLayer {
-                    scaleX = badgeScale
-                    scaleY = badgeScale
-                }
-                .clip(CircleShape)
-                .background(if (selectedIndex > 0) accent else Color.Black.copy(alpha = 0.28f))
-                .border(1.8.dp, if (selectedIndex > 0) accent else Color.White.copy(alpha = 0.92f), CircleShape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = if (singlePickMode) onTap else onToggleSelect,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (selectedIndex > 0) {
-                if (singlePickMode) {
-                    AyxIcon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(15.dp))
-                } else {
+        if (!singlePickMode) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(5.dp)
+                    .size(26.dp)
+                    .graphicsLayer {
+                        scaleX = badgeScale
+                        scaleY = badgeScale
+                    }
+                    .clip(CircleShape)
+                    .background(if (selectedIndex > 0) accent else Color.Black.copy(alpha = 0.28f))
+                    .border(1.8.dp, if (selectedIndex > 0) accent else Color.White.copy(alpha = 0.92f), CircleShape)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onToggleSelect,
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (selectedIndex > 0) {
                     Text(
                         selectedIndex.toString(),
                         color = MaterialTheme.colorScheme.onPrimary,
@@ -576,9 +577,10 @@ private fun AlbumDropdownOverlay(
 }
 
 /**
- * Full-screen gallery picker with frosted album dropdown ("All media v"),
- * 3-column tight grid, top-left video duration badges, top-right circular selection rings,
- * smooth spring animations, and right-swipe-back gesture.
+ * Compact rounded bottom-sheet Status Picker (same 60% height, handle, 3-column grid,
+ * and floating bottom pill dock — NO "All media" full-screen bar).
+ * Smoothly slides straight downward with motion-graphics easing on Back, scrim tap,
+ * drag-down, or media selection.
  */
 @Composable
 fun AyxStatusPickerSheet(
@@ -587,14 +589,239 @@ fun AyxStatusPickerSheet(
     onSystemPicker: (() -> Unit)? = null,
     onCamera: (() -> Unit)? = null,
 ) {
-    AyxMediaGalleryDialog(
-        multiSelect = false,
-        onPickSingle = { uri, type -> onPick(uri, type) },
-        onPickMultiple = { uris -> uris.firstOrNull()?.let { onPick(it, "image") } },
-        onDismiss = onDismiss,
-        onSystemPicker = onSystemPicker,
-        onCamera = onCamera,
-    )
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var catalog by remember { mutableStateOf<MediaCatalog?>(null) }
+    var permDenied by remember { mutableStateOf(false) }
+    var loadTick by remember { mutableIntStateOf(0) }
+    var closing by remember { mutableStateOf(false) }
+
+    val perms = if (Build.VERSION.SDK_INT >= 33) {
+        arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+    } else {
+        arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+    }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        if (res.values.any { it }) {
+            permDenied = false
+            loadTick++
+        } else {
+            permDenied = true
+        }
+    }
+    LaunchedEffect(loadTick) {
+        val granted = perms.any { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
+        if (granted) {
+            catalog = loadMediaCatalog(ctx)
+        } else if (loadTick == 0) {
+            permLauncher.launch(perms)
+        } else {
+            permDenied = true
+        }
+    }
+
+    val entryFrac = remember { Animatable(1f) }
+    val sheetOffsetY = remember { Animatable(0f) }
+    var sheetHeightPx by remember { mutableIntStateOf(1200) }
+
+    LaunchedEffect(Unit) {
+        entryFrac.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 360f))
+    }
+
+    fun slideDownThen(action: () -> Unit) {
+        if (closing) return
+        closing = true
+        scope.launch {
+            sheetOffsetY.animateTo(0f, tween(40))
+            entryFrac.animateTo(1f, tween(250, easing = SheetExitEasing))
+            action()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = { slideDownThen(onDismiss) },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        BackHandler { slideDownThen(onDismiss) }
+        val win = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            win?.let { w ->
+                w.setGravity(Gravity.BOTTOM)
+                w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+                w.setDimAmount(0f)
+            }
+        }
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val ef = entryFrac.value.coerceIn(0f, 1f)
+            val scrimAlpha = (1f - ef) * 0.36f
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = scrimAlpha))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        slideDownThen(onDismiss)
+                    },
+            )
+            Surface(
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = Color(0xFF14161B),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .height(maxHeight * 0.60f)
+                    .onSizeChanged { if (it.height > 0) sheetHeightPx = it.height }
+                    .graphicsLayer {
+                        val sc = 1f - ef * 0.035f
+                        scaleX = sc
+                        scaleY = sc
+                        translationY = sheetOffsetY.value + ef * sheetHeightPx
+                        alpha = 1f - ef * 0.18f
+                    }
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+            ) {
+                Box(Modifier.fillMaxSize().navigationBarsPadding()) {
+                    Column(Modifier.fillMaxSize()) {
+                        // Drag handle (drag down smoothly dismisses)
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .pointerInput(Unit) {
+                                    detectVerticalDragGestures(
+                                        onVerticalDrag = { _, drag ->
+                                            if (drag > 0f || sheetOffsetY.value > 0f) {
+                                                scope.launch {
+                                                    sheetOffsetY.snapTo((sheetOffsetY.value + drag).coerceIn(0f, sheetHeightPx.toFloat()))
+                                                }
+                                            }
+                                        },
+                                        onDragEnd = {
+                                            scope.launch {
+                                                if (sheetOffsetY.value > 130f) {
+                                                    if (!closing) {
+                                                        closing = true
+                                                        sheetOffsetY.animateTo(sheetHeightPx.toFloat(), tween(220, easing = SheetExitEasing))
+                                                        onDismiss()
+                                                    }
+                                                } else {
+                                                    sheetOffsetY.animateTo(0f, spring(dampingRatio = 0.80f, stiffness = 400f))
+                                                }
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            scope.launch { sheetOffsetY.animateTo(0f, spring(dampingRatio = 0.80f, stiffness = 400f)) }
+                                        },
+                                    )
+                                }
+                                .padding(top = 10.dp, bottom = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                Modifier
+                                    .size(width = 38.dp, height = 4.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(Color.White.copy(alpha = 0.35f)),
+                            )
+                        }
+
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            when {
+                                permDenied -> Column(
+                                    Modifier.fillMaxSize().padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.Center,
+                                ) {
+                                    Text(Lang.t("Photos & videos need media access"), color = Color.White, fontWeight = FontWeight.SemiBold)
+                                    Spacer(Modifier.height(8.dp))
+                                    TextButton(onClick = { permLauncher.launch(perms) }) {
+                                        Text(Lang.t("Allow access"), color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    if (onSystemPicker != null) {
+                                        TextButton(onClick = { slideDownThen(onSystemPicker) }) {
+                                            Text(Lang.t("Use system gallery instead"), color = Color.White.copy(alpha = 0.7f))
+                                        }
+                                    }
+                                }
+                                catalog == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(color = Color.White)
+                                }
+                                catalog!!.allItems.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text(Lang.t("No photos or videos yet"), color = Color.White.copy(alpha = 0.6f))
+                                }
+                                else -> LazyVerticalGrid(
+                                    columns = GridCells.Fixed(3),
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 86.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    items(catalog!!.allItems, key = { it.uri.toString() }) { item ->
+                                        MediaGridCell(
+                                            item = item,
+                                            selectedIndex = 0,
+                                            singlePickMode = true,
+                                            onTap = {
+                                                slideDownThen { onPick(item.uri, if (item.isVideo) "video" else "image") }
+                                            },
+                                            onToggleSelect = {},
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Floating bottom dark pill dock (matching Image 2 exactly)
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xEC1B1D24),
+                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                        shadowElevation = 16.dp,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (onCamera != null) {
+                                IconButton(
+                                    onClick = { slideDownThen(onCamera) },
+                                    modifier = Modifier.size(42.dp),
+                                ) {
+                                    AyxIcon(Icons.Filled.PhotoCamera, "camera", tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(21.dp))
+                                }
+                            }
+                            if (onSystemPicker != null) {
+                                Surface(
+                                    onClick = { slideDownThen(onSystemPicker) },
+                                    shape = CircleShape,
+                                    color = Color.White.copy(alpha = 0.14f),
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        AyxIcon(Icons.Filled.Collections, "gallery", tint = Color.White, modifier = Modifier.size(19.dp))
+                                        Text(Lang.t("Gallery"), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                    }
+                                }
+                            }
+                            IconButton(
+                                onClick = { slideDownThen(onDismiss) },
+                                modifier = Modifier.size(42.dp),
+                            ) {
+                                AyxIcon(Icons.Filled.Close, "close", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -607,7 +834,6 @@ fun AyxMediaGalleryDialog(
     onCamera: (() -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
-    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     var catalog by remember { mutableStateOf<MediaCatalog?>(null) }
     var activeAlbumId by remember { mutableStateOf("__all__") }
@@ -619,22 +845,13 @@ fun AyxMediaGalleryDialog(
     val selected = remember { mutableStateListOf<Uri>() }
 
     val entryAnim = remember { Animatable(0f) }
-    val swipeX = remember { Animatable(0f) }
-    var rootWidthPx by remember { mutableIntStateOf(1080) }
-    val swipeCloseThresholdPx = with(density) { 105.dp.toPx() }
-
+    var rootHeightPx by remember { mutableIntStateOf(1600) }
     LaunchedEffect(Unit) {
-        entryAnim.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
+        entryAnim.animateTo(1f, spring(dampingRatio = 0.84f, stiffness = 360f))
     }
     fun closeAnimated() {
         scope.launch {
-            entryAnim.animateTo(0f, tween(185, easing = FastOutSlowInEasing))
-            onDismiss()
-        }
-    }
-    fun closeSwipeOut() {
-        scope.launch {
-            swipeX.animateTo(rootWidthPx.toFloat(), tween(190, easing = FastOutSlowInEasing))
+            entryAnim.animateTo(0f, tween(240, easing = SheetExitEasing))
             onDismiss()
         }
     }
@@ -692,43 +909,14 @@ fun AyxMediaGalleryDialog(
                 w.setDimAmount(0f)
             }
         }
-        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         Box(
             Modifier
                 .fillMaxSize()
-                .onSizeChanged { if (it.width > 0) rootWidthPx = it.width }
-                .pointerInput(albumMenuOpen) {
-                    detectHorizontalDragGestures(
-                        onHorizontalDrag = { _, drag ->
-                            if (drag > 0f || swipeX.value > 0f) {
-                                scope.launch { swipeX.snapTo((swipeX.value + drag).coerceIn(0f, rootWidthPx.toFloat())) }
-                            }
-                        },
-                        onDragEnd = {
-                            scope.launch {
-                                if (swipeX.value > swipeCloseThresholdPx) {
-                                    if (albumMenuOpen) {
-                                        albumMenuOpen = false
-                                        swipeX.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
-                                    } else {
-                                        closeSwipeOut()
-                                    }
-                                } else {
-                                    swipeX.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 440f))
-                                }
-                            }
-                        },
-                        onDragCancel = {
-                            scope.launch { swipeX.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 440f)) }
-                        },
-                    )
-                }
+                .onSizeChanged { if (it.height > 0) rootHeightPx = it.height }
                 .graphicsLayer {
-                    val p = entryAnim.value
-                    val sp = (swipeX.value / rootWidthPx.coerceAtLeast(1)).coerceIn(0f, 1f)
-                    alpha = p * (1f - sp * 0.45f)
-                    translationX = swipeX.value
-                    translationY = (1f - p) * 56f
+                    val p = entryAnim.value.coerceIn(0f, 1f)
+                    alpha = 0.25f + 0.75f * p
+                    translationY = (1f - p) * rootHeightPx * 0.65f
                 }
                 .background(Color(0xFF0E1014))
                 .statusBarsPadding()
@@ -792,7 +980,10 @@ fun AyxMediaGalleryDialog(
                                             if (selected.contains(item.uri)) selected.remove(item.uri)
                                             else if (selected.size < 50) selected.add(item.uri)
                                         } else {
-                                            onPickSingle?.invoke(item.uri, if (item.isVideo) "video" else "image")
+                                            scope.launch {
+                                                entryAnim.animateTo(0f, tween(220, easing = SheetExitEasing))
+                                                onPickSingle?.invoke(item.uri, if (item.isVideo) "video" else "image")
+                                            }
                                         }
                                     },
                                     onToggleSelect = {
@@ -874,7 +1065,7 @@ fun AyxMediaGalleryDialog(
  * Unified single-Dialog Chat Attachment Sheet + Full-Screen Album Gallery:
  * - Zero nested-dialog swap or flicker when expanding between sheet and full gallery
  * - Smooth spring height/corner/header morphing (0.60f <-> 1.0f)
- * - Right-swipe-back gesture slides cleanly out when expanded
+ * - Smooth downward slide-out motion graphics on Back, scrim tap, drag down, or send
  * - Floating bottom dock bar morphs cleanly into Send (N) on selection
  */
 @Composable
@@ -896,6 +1087,7 @@ fun AyxChatAttachSheet(
     var searchQuery by remember { mutableStateOf("") }
     var permDenied by remember { mutableStateOf(false) }
     var loadTick by remember { mutableIntStateOf(0) }
+    var closing by remember { mutableStateOf(false) }
     val selected = remember { mutableStateListOf<Uri>() }
 
     val perms = if (Build.VERSION.SDK_INT >= 33) {
@@ -931,7 +1123,7 @@ fun AyxChatAttachSheet(
     val swipeThresholdPx = with(density) { 105.dp.toPx() }
 
     LaunchedEffect(Unit) {
-        entryFrac.animateTo(0f, tween(250, easing = FastOutSlowInEasing))
+        entryFrac.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 360f))
     }
     fun expandToFull() {
         scope.launch {
@@ -947,16 +1139,13 @@ fun AyxChatAttachSheet(
             expandAnim.animateTo(0f, spring(dampingRatio = 0.88f, stiffness = 360f))
         }
     }
-    fun closeAnimated() {
+    fun slideDownThen(action: () -> Unit) {
+        if (closing) return
+        closing = true
         scope.launch {
-            entryFrac.animateTo(1f, tween(190, easing = FastOutSlowInEasing))
-            onDismiss()
-        }
-    }
-    fun closeSwipeOut() {
-        scope.launch {
-            swipeX.animateTo(rootWidthPx.toFloat(), tween(185, easing = FastOutSlowInEasing))
-            onDismiss()
+            sheetOffsetY.animateTo(0f, tween(40))
+            entryFrac.animateTo(1f, tween(250, easing = SheetExitEasing))
+            action()
         }
     }
 
@@ -979,7 +1168,7 @@ fun AyxChatAttachSheet(
             when {
                 albumMenuOpen -> albumMenuOpen = false
                 expandAnim.value > 0.5f -> collapseToSheet()
-                else -> closeAnimated()
+                else -> slideDownThen(onDismiss)
             }
         },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -988,7 +1177,7 @@ fun AyxChatAttachSheet(
             when {
                 albumMenuOpen -> albumMenuOpen = false
                 expandAnim.value > 0.5f -> collapseToSheet()
-                else -> closeAnimated()
+                else -> slideDownThen(onDismiss)
             }
         }
         val win = (LocalView.current.parent as? DialogWindowProvider)?.window
@@ -1006,14 +1195,14 @@ fun AyxChatAttachSheet(
                 .onSizeChanged { if (it.width > 0) rootWidthPx = it.width },
         ) {
             val p = expandAnim.value.coerceIn(0f, 1f)
-            val scrimAlpha = (1f - entryFrac.value) * (0.34f * (1f - p))
-            // Smooth scrim behind sheet (tapping dismisses)
+            val ef = entryFrac.value.coerceIn(0f, 1f)
+            val scrimAlpha = (1f - ef) * (0.36f * (1f - p))
             Box(
                 Modifier
                     .fillMaxSize()
                     .background(Color.Black.copy(alpha = scrimAlpha))
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                        if (p < 0.5f) closeAnimated()
+                        if (p < 0.5f) slideDownThen(onDismiss)
                     },
             )
             val containerH = maxHeight * (0.60f + 0.40f * p)
@@ -1045,7 +1234,8 @@ fun AyxChatAttachSheet(
                                             albumMenuOpen = false
                                             swipeX.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
                                         } else {
-                                            closeSwipeOut()
+                                            swipeX.animateTo(0f, spring(dampingRatio = 0.88f, stiffness = 360f))
+                                            collapseToSheet()
                                         }
                                     } else {
                                         swipeX.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 440f))
@@ -1058,20 +1248,21 @@ fun AyxChatAttachSheet(
                         )
                     }
                     .graphicsLayer {
+                        val sc = 1f - ef * 0.035f
+                        scaleX = sc
+                        scaleY = sc
                         translationX = swipeX.value
-                        translationY = sheetOffsetY.value + entryFrac.value * sheetHeightPx
-                        alpha = 1f - swipeFrac * 0.35f
+                        translationY = sheetOffsetY.value + ef * sheetHeightPx
+                        alpha = (1f - swipeFrac * 0.35f) * (1f - ef * 0.18f)
                     }
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
             ) {
                 Box(Modifier.fillMaxSize().navigationBarsPadding()) {
                     Column(Modifier.fillMaxSize()) {
-                        // Top status bar inset grows smoothly as sheet expands full-screen
                         if (p > 0.01f) {
                             Spacer(Modifier.height(statusTop * p))
                         }
 
-                        // Compact handle (fades out on expand)
                         if (p < 0.72f) {
                             Box(
                                 Modifier
@@ -1082,20 +1273,26 @@ fun AyxChatAttachSheet(
                                         detectVerticalDragGestures(
                                             onVerticalDrag = { _, drag ->
                                                 scope.launch {
-                                                    sheetOffsetY.snapTo((sheetOffsetY.value + drag).coerceIn(-160f, 520f))
+                                                    sheetOffsetY.snapTo((sheetOffsetY.value + drag).coerceIn(-160f, sheetHeightPx.toFloat()))
                                                 }
                                             },
                                             onDragEnd = {
                                                 scope.launch {
                                                     when {
                                                         sheetOffsetY.value < -70f -> expandToFull()
-                                                        sheetOffsetY.value > 150f -> closeAnimated()
-                                                        else -> sheetOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                                                        sheetOffsetY.value > 130f -> {
+                                                            if (!closing) {
+                                                                closing = true
+                                                                sheetOffsetY.animateTo(sheetHeightPx.toFloat(), tween(220, easing = SheetExitEasing))
+                                                                onDismiss()
+                                                            }
+                                                        }
+                                                        else -> sheetOffsetY.animateTo(0f, spring(dampingRatio = 0.80f, stiffness = 400f))
                                                     }
                                                 }
                                             },
                                             onDragCancel = {
-                                                scope.launch { sheetOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                                scope.launch { sheetOffsetY.animateTo(0f, spring(dampingRatio = 0.80f, stiffness = 400f)) }
                                             },
                                         )
                                     },
@@ -1110,7 +1307,6 @@ fun AyxChatAttachSheet(
                             }
                         }
 
-                        // Full-gallery header bar (morphs smoothly in when expanding)
                         if (p > 0.06f) {
                             val hdrAlpha = ((p - 0.14f) / 0.86f).coerceIn(0f, 1f)
                             Box(
@@ -1130,13 +1326,12 @@ fun AyxChatAttachSheet(
                                         if (!searchOpen) searchQuery = ""
                                         if (searchOpen) albumMenuOpen = true
                                     },
-                                    onCamera = { closeAnimated(); onCamera() },
-                                    onSystemPicker = { closeAnimated(); onFallbackSystemGallery() },
+                                    onCamera = { slideDownThen(onCamera) },
+                                    onSystemPicker = { slideDownThen(onFallbackSystemGallery) },
                                 )
                             }
                         }
 
-                        // Unified 3-column grid (zero dialog swap / zero scroll reset!)
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             when {
                                 permDenied -> Column(
@@ -1149,7 +1344,7 @@ fun AyxChatAttachSheet(
                                     TextButton(onClick = { permLauncher.launch(perms) }) {
                                         Text(Lang.t("Allow access"), color = MaterialTheme.colorScheme.primary)
                                     }
-                                    TextButton(onClick = { closeAnimated(); onFallbackSystemGallery() }) {
+                                    TextButton(onClick = { slideDownThen(onFallbackSystemGallery) }) {
                                         Text(Lang.t("Use system gallery instead"), color = Color.White.copy(alpha = 0.7f))
                                     }
                                 }
@@ -1192,7 +1387,6 @@ fun AyxChatAttachSheet(
                         }
                     }
 
-                    // Bottom dock (compact) morphs seamlessly into Send(N) when items selected (both compact & expanded)
                     val showDock = selected.isNotEmpty() || p < 0.85f
                     if (showDock) {
                         val dockAlpha = if (selected.isNotEmpty()) 1f else (1f - p * 1.15f).coerceIn(0f, 1f)
@@ -1228,8 +1422,7 @@ fun AyxChatAttachSheet(
                                             Surface(
                                                 onClick = {
                                                     val batch = selected.toList()
-                                                    onPickMediaBatch(batch)
-                                                    onDismiss()
+                                                    slideDownThen { onPickMediaBatch(batch) }
                                                 },
                                                 shape = CircleShape,
                                                 color = MaterialTheme.colorScheme.primary,
@@ -1240,11 +1433,11 @@ fun AyxChatAttachSheet(
                                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                 ) {
                                                     Text(
-                                                        "${Lang.t("Send")} (${selected.size})",
+                                                        "${Lang.t("Add")} (${selected.size})",
                                                         color = MaterialTheme.colorScheme.onPrimary,
                                                         fontWeight = FontWeight.Bold,
                                                     )
-                                                    AyxIcon(Icons.Filled.Send, "send", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
+                                                    AyxIcon(Icons.Filled.Check, "add", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
                                                 }
                                             }
                                         }
@@ -1261,10 +1454,10 @@ fun AyxChatAttachSheet(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
-                                            IconButton(onClick = { closeAnimated(); onCamera() }, modifier = Modifier.size(42.dp)) {
+                                            IconButton(onClick = { slideDownThen(onCamera) }, modifier = Modifier.size(42.dp)) {
                                                 AyxIcon(Icons.Filled.PhotoCamera, "camera", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(21.dp))
                                             }
-                                            IconButton(onClick = { closeAnimated(); onAttachFiles() }, modifier = Modifier.size(42.dp)) {
+                                            IconButton(onClick = { slideDownThen(onAttachFiles) }, modifier = Modifier.size(42.dp)) {
                                                 AyxIcon(Icons.Filled.AttachFile, "files", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(21.dp))
                                             }
                                             Surface(
@@ -1281,7 +1474,7 @@ fun AyxChatAttachSheet(
                                                     Text(Lang.t("Gallery"), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                                                 }
                                             }
-                                            IconButton(onClick = { closeAnimated(); onOpenScheduled() }, modifier = Modifier.size(42.dp)) {
+                                            IconButton(onClick = { slideDownThen(onOpenScheduled) }, modifier = Modifier.size(42.dp)) {
                                                 AyxIcon(Icons.Filled.Schedule, "schedule", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(21.dp))
                                             }
                                             IconButton(onClick = { expandToFull() }, modifier = Modifier.size(42.dp)) {
@@ -1294,7 +1487,6 @@ fun AyxChatAttachSheet(
                         }
                     }
 
-                    // Frosted album dropdown overlay inside the same unified Dialog
                     AlbumDropdownOverlay(
                         visible = albumMenuOpen && p > 0.45f,
                         albums = filteredAlbums,

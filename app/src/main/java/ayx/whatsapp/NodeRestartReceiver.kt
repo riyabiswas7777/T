@@ -7,51 +7,67 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Restarts the Node gateway after the app is swiped away from recents,
- * after a reboot, or after an app update.
+ * after a reboot, after an app update, or on the 30-minute keep-online watchdog.
  *
- * WHY A RECEIVER + ALARM (not just NodeService.onTaskRemoved):
- * the Node engine runs INSIDE the app process (NodeBridge thread). When
- * the user swipes the app away, Android kills the process — a direct
- * start from the dying process is unreliable on Android 12+ and the
- * service never comes back. An AlarmManager alarm, however, fires in a
- * fresh process. So the swipe path is: onTaskRemoved schedules a
- * 5s exact alarm (+ a 30s inexact backup) -> this receiver -> NodeService.
- * v292: the services are plain background services now (no foreground
- * notice) — a restart from the background can be blocked by the system,
- * so live notifications resume only when the app is opened again; the
- * alarm path is best-effort.
- *
- * HONEST LIMITS (not faked): Force-Stop blocks ALL restarts until the app
- * is reopened (Android rule, cannot be bypassed). Xiaomi/Oppo/Vivo
- * battery savers can suppress alarms — the user needs Battery >
- * Unrestricted for the gateway to survive a swipe. If "Run in
- * background" is OFF, no restart is scheduled at all (user's choice).
+ * HONEST LIMITS: Force-Stop blocks ALL restarts until the app is reopened
+ * (Android OS rule). Battery -> Unrestricted lets the 30-minute watchdog and
+ * foreground service keep WhatsAyX connected reliably 24/7.
  */
 class NodeRestartReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent?) {
+        val appCtx = ctx.applicationContext
         try {
-            if (intent?.action == Intent.ACTION_MY_PACKAGE_REPLACED)
-                AppIconManager.setIcon(ctx, AppIconManager.getCurrentIcon(ctx).id)
-            // Integrity gate: no boot/update/alarm autostart of the gateway
-            // on a failed verdict.
-            if (!AyxIntegrity.ok(ctx)) {
+            if (intent?.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+                AppIconManager.setIcon(appCtx, AppIconManager.getCurrentIcon(appCtx).id)
+            }
+            if (!AyxIntegrity.ok(appCtx)) {
                 Log.i(TAG, "restart skipped: integrity verdict failed")
                 return
             }
-            ChatStyle.init(ctx)
-            AyxUpdatesWorker.enqueue(ctx.applicationContext)
+            ChatStyle.init(appCtx)
+            AyxUpdatesWorker.enqueue(appCtx)
             if (!ChatStyle.runBackground.value) {
                 Log.i(TAG, "restart skipped: Run in background OFF")
                 return
             }
-            Log.i(TAG, "restart triggered by ${intent?.action}")
-            NodeService.start(ctx.applicationContext)
-            // v291: the second account's gateway lives in its own process —
-            // restart it too, whenever account 2 exists.
-            Gateway2Service.start(ctx.applicationContext)
+            // Keep the 30-minute auto-online watchdog permanently armed.
+            scheduleKeepOnline(appCtx)
+            Log.i(TAG, "keepalive triggered by ${intent?.action}")
+            NodeService.start(appCtx)
+            Gateway2Service.start(appCtx)
+
+            // If this is the 30-minute watchdog tick, verify the socket is actually open;
+            // if reachable but offline, trigger reconnect; if Node died in-process, schedule a fresh restart.
+            if (intent?.action == ACTION_KEEP_ONLINE) {
+                val pending = goAsync()
+                scope.launch {
+                    try {
+                        withTimeoutOrNull(4_500L) {
+                            val st = runCatching { GatewayClient.statusOn(NodeRuntime.PORT) }.getOrNull()
+                            when {
+                                st?.reachable == true && st.connection != "open" -> {
+                                    Log.i(TAG, "30m watchdog: gateway offline (${st.connection}), reconnecting")
+                                    runCatching { GatewayClient.reconnect() }
+                                }
+                                st?.reachable != true && NodeRuntime.startWasAttempted() && !NodeRuntime.isStarted() -> {
+                                    Log.i(TAG, "30m watchdog: node dead in-process, scheduling restart")
+                                    scheduleRestart(appCtx)
+                                }
+                            }
+                        }
+                    } finally {
+                        pending.finish()
+                    }
+                }
+            }
         } catch (e: Exception) {
             Log.w(TAG, "restart failed: ${e.message}")
         }
@@ -60,15 +76,19 @@ class NodeRestartReceiver : BroadcastReceiver() {
     companion object {
         const val TAG = "NodeRestart"
         const val ACTION_RESTART = "ayx.whatsapp.ACTION_RESTART_NODE"
+        const val ACTION_KEEP_ONLINE = "ayx.whatsapp.ACTION_KEEP_ONLINE_30M"
+        private const val KEEP_ONLINE_INTERVAL_MS = 30L * 60L * 1000L
+        private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
         /** AlarmManager restart: exact 5s + inexact 30s backup. */
         fun scheduleRestart(ctx: Context) {
             try {
-                val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-                val intent = Intent(ctx, NodeRestartReceiver::class.java).setAction(ACTION_RESTART)
+                val appCtx = ctx.applicationContext
+                val am = appCtx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                val intent = Intent(appCtx, NodeRestartReceiver::class.java).setAction(ACTION_RESTART)
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
-                val pi = PendingIntent.getBroadcast(ctx, 1001, intent, flags)
+                val pi = PendingIntent.getBroadcast(appCtx, 1001, intent, flags)
                 val triggerAt = System.currentTimeMillis() + 5_000
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -82,15 +102,42 @@ class NodeRestartReceiver : BroadcastReceiver() {
                 } catch (_: Exception) {
                     am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
                 }
-                // Backup: a second, inexact alarm 30s out, in case the
-                // exact one is dropped by an OEM battery saver.
-                val pi2 = PendingIntent.getBroadcast(ctx, 1002, intent, flags)
+                val pi2 = PendingIntent.getBroadcast(appCtx, 1002, intent, flags)
                 try {
                     am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + 30_000, pi2)
                 } catch (_: Exception) { }
-                Log.i(TAG, "restart alarms scheduled (5s + 30s)")
+                scheduleKeepOnline(appCtx)
+                Log.i(TAG, "restart alarms scheduled (5s + 30s + 30m watchdog)")
             } catch (e: Exception) {
                 Log.w(TAG, "scheduleRestart failed: ${e.message}")
+            }
+        }
+
+        /** Recurring 30-minute auto-online watchdog (even across Doze idle). */
+        fun scheduleKeepOnline(ctx: Context) {
+            try {
+                val appCtx = ctx.applicationContext
+                if (!AyxIntegrity.ok(appCtx)) return
+                val am = appCtx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                val intent = Intent(appCtx, NodeRestartReceiver::class.java).setAction(ACTION_KEEP_ONLINE)
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+                val pi = PendingIntent.getBroadcast(appCtx, 1003, intent, flags)
+                val triggerAt = System.currentTimeMillis() + KEEP_ONLINE_INTERVAL_MS
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        if (am.canScheduleExactAlarms()) am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                        else am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                    } else {
+                        am.setExact(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                    }
+                } catch (_: Exception) {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "scheduleKeepOnline failed: ${e.message}")
             }
         }
     }
