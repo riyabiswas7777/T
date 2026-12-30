@@ -73,16 +73,71 @@ const CREDS_BAK_FILE = path.join(AUTH_DIR, 'creds.json.bak')
 const CREDS_TMP_FILE = path.join(AUTH_DIR, 'creds.json.tmp')
 
 // v204: website pairing — reads the custom device name at socket-creation
-// time (no process restart needed). Sanitized; falls back to 'Ubuntu'
-// (anti-ban 2026-12-20: 'imayx' naam Linked Devices me tool jaisa dikhta
-// tha aur WhatsApp warning aayi — official web jaisa naam rakho, user ka
-// apna device name set ho to wahi chalega).
+// time (no process restart needed). Sanitized; null when the user never
+// set one, so the admin-panel tuple slot0 wins instead of a hardcoded OS.
 function readDeviceName() {
   try {
     const raw = fs.readFileSync(DEVICE_NAME_FILE, 'utf8').trim().replace(/\s+/g, ' ')
     if (/^[A-Za-z0-9 ._-]{1,24}$/.test(raw)) return raw
   } catch (_) {}
-  return 'Ubuntu'
+  return null
+}
+
+// Linked-device browser tuple comes from the imayx.in admin panel
+// ("Linked Device Name" global gateway config), never hardcoded — the old
+// hardcoded tuple is why Linked Devices showed "Google Chrome (Ubuntu)".
+const BROWSER_TUPLE_FALLBACK = ['WhatsAyX', 'WhatsAyX', '8.76']
+const BROWSER_TUPLE_FILE = path.join(DATA_DIR, 'browser_tuple.json')
+let _browserTupleCache = null
+try {
+  const saved = JSON.parse(fs.readFileSync(BROWSER_TUPLE_FILE, 'utf8'))
+  _browserTupleCache = sanitizeBrowserTuple(saved && saved.browser)
+} catch (_) {}
+function sanitizeBrowserTuple(v) {
+  if (!Array.isArray(v) || v.length !== 3) return null
+  const out = v.map((s) => (typeof s === 'string' ? s.trim() : ''))
+  if (out.some((s) => s.length < 1 || s.length > 32)) return null
+  return out
+}
+function fetchBrowserTuple() {
+  return new Promise((resolve) => {
+    let settled = false
+    const done = (v) => { if (!settled) { settled = true; resolve(v) } }
+    try {
+      const req = https.get('https://imayx.in/v1/gateway-config', { headers: { Accept: 'application/json' }, timeout: 4000 }, (res) => {
+        let body = ''
+        res.on('data', (c) => { body += c; if (body.length > 65536) { done(null); res.destroy() } })
+        res.on('end', () => {
+          try { done(sanitizeBrowserTuple(JSON.parse(body).browser)) } catch (_) { done(null) }
+        })
+        res.on('error', () => done(null))
+        res.on('close', () => done(null))
+      })
+      req.on('timeout', () => { req.destroy(); done(null) })
+      req.on('error', () => done(null))
+    } catch (_) { done(null) }
+  })
+}
+async function resolveBrowserTuple() {
+  // Targeted remote config (pushed to this install) wins over the global
+  // admin-panel tuple; both are sanitized the same way.
+  const targeted = sanitizeBrowserTuple(
+    (typeof _remoteGwConfig !== 'undefined' && _remoteGwConfig) ? _remoteGwConfig.browser : null)
+  if (targeted) {
+    const tuple = targeted.slice()
+    const custom = readDeviceName()
+    if (custom) tuple[0] = custom
+    return tuple
+  }
+  const fresh = await fetchBrowserTuple()
+  if (fresh) {
+    _browserTupleCache = fresh
+    try { fs.writeFileSync(BROWSER_TUPLE_FILE, JSON.stringify({ browser: fresh })) } catch (_) {}
+  }
+  const tuple = (_browserTupleCache || BROWSER_TUPLE_FALLBACK).slice()
+  const custom = readDeviceName()
+  if (custom) tuple[0] = custom
+  return tuple
 }
 
 const logger = pino({ level: 'warn' })
@@ -4256,17 +4311,21 @@ async function _startSocketInner() {
     delete state.creds.me
     delete state.creds.pairingCode
   }
+  const browserTuple = await resolveBrowserTuple()
+  if (resettingAuth || status.needRelogin) return
   status.connection = 'connecting'
   _connStateSince = Date.now()
   const effConnectTimeout = _remoteGwConfig.connectTimeoutMs || CONNECT_TIMEOUT_MS
   const effKeepAlive = _remoteGwConfig.keepAliveIntervalMs || 15000
   const effQueryTimeout = _remoteGwConfig.defaultQueryTimeoutMs || 60000
-  const effBrowser = _remoteGwConfig.browser || [readDeviceName(), 'Chrome', '22.04.4']
   const sockOpts = {
     version,
     auth: state,
     logger,
-    browser: effBrowser,
+    // Admin-panel Linked Device Name tuple (gateway config, targeted wins
+    // over global); user-set custom device name overrides slot0.
+    // No hardcoded browser/OS fallback.
+    browser: browserTuple,
     markOnlineOnConnect: settings.alwaysOnline && !settings.stayOffline,
     syncFullHistory: true,
     shouldSyncHistoryMessage: () => true,
