@@ -633,3 +633,20 @@ patchFile(path.join('Utils', 'messages-media.js'), [
       '                }, logger);'
   }
 ])
+
+// WhatsAyX linked-device name: Baileys getPlatformType falls back to
+// CHROME for unrecognized browser[1] (and UNKNOWN=0 is falsy, so even
+// 'unknown' became CHROME). Map unknown -> UNKNOWN (0) with ?? so
+// Linked Devices shows only the slot0 name (WhatsAyX), generic icon.
+patchFile(path.join('Utils', 'validate-connection.js'), [
+  {
+    name: 'platform type unknown not chrome',
+    marker: 'PlatformType.UNKNOWN',
+    target:
+      '    return (proto.DeviceProps.PlatformType[platformType] ||\n' +
+      '        proto.DeviceProps.PlatformType.CHROME);',
+    replace:
+      '    return (proto.DeviceProps.PlatformType[platformType] ??\n' +
+      '        proto.DeviceProps.PlatformType.UNKNOWN);'
+  }
+])
