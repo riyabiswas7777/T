@@ -17674,7 +17674,7 @@ private fun RestoringScreen(
         Spacer(Modifier.height(8.dp))
         Text(Lang.t("Connecting to WhatsApp…"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(36.dp))
-        CircularProgressIndicator(color = AYX_GREEN, strokeWidth = 3.dp)
+        AyxLoadingIndicator(size = 44.dp, color = MaterialTheme.colorScheme.onBackground)
         Spacer(Modifier.height(22.dp))
         if (lastError != null) {
             Text(
@@ -18001,25 +18001,25 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
 
             // Numbered 3-step guide card
             Surface(
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = cardBg,
                 border = androidx.compose.foundation.BorderStroke(1.dp, cardBorder),
                 modifier = Modifier.fillMaxWidth().widthIn(max = 360.dp),
             ) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
                     LinkStep("1", Lang.t("Open WhatsApp on your phone"))
-                    Box(Modifier.fillMaxWidth().padding(start = 38.dp, top = 10.dp, bottom = 10.dp).height(0.7.dp).background(cardBorder))
+                    Box(Modifier.fillMaxWidth().padding(start = 38.dp, top = 8.dp, bottom = 8.dp).height(0.7.dp).background(cardBorder))
                     LinkStep("2", Lang.t("Tap Settings → Linked devices"))
-                    Box(Modifier.fillMaxWidth().padding(start = 38.dp, top = 10.dp, bottom = 10.dp).height(0.7.dp).background(cardBorder))
+                    Box(Modifier.fillMaxWidth().padding(start = 38.dp, top = 8.dp, bottom = 8.dp).height(0.7.dp).background(cardBorder))
                     LinkStep("3", Lang.t("Tap Link a device, then scan this QR"))
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(14.dp))
 
             // Primary action pill button
             Button(
@@ -18029,7 +18029,7 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
                     containerColor = accent,
                     contentColor = Color(0xFF04140B),
                 ),
-                modifier = Modifier.fillMaxWidth().widthIn(max = 360.dp).height(50.dp),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 360.dp).height(48.dp),
             ) {
                 AyxIcon(Icons.Filled.Refresh, null, tint = Color(0xFF04140B), modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
@@ -18039,23 +18039,23 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
                 )
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
 
-            // Secondary website login fallback pill button
+            // Secondary imayx.in login fallback pill button (always visible above fold)
             OutlinedButton(
                 onClick = onWebsiteLogin,
                 shape = CircleShape,
                 border = androidx.compose.foundation.BorderStroke(1.dp, cardBorder),
-                modifier = Modifier.fillMaxWidth().widthIn(max = 360.dp).height(48.dp),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 360.dp).height(46.dp),
             ) {
                 Text(
-                    Lang.t("QR didn't loading - try this"),
+                    Lang.t("Link via imayx.in (fallback)"),
                     fontWeight = FontWeight.SemiBold,
                     color = scheme.onBackground,
                 )
             }
 
-            Spacer(Modifier.height(30.dp))
+            Spacer(Modifier.height(20.dp))
         }
     }
 }
