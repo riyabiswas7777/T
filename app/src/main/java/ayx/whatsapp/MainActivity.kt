@@ -403,6 +403,9 @@ internal fun dialogBg(): Color = MaterialTheme.colorScheme.surfaceContainerHigh
 
 open class MainActivity : FragmentActivity() {
     private var startupReady = false
+    // startupReady se pehle aaya intent (deep link) khoye nahi: yaha
+    // rakho, startup complete hote hi handle karo.
+    private var pendingStartupIntent: Intent? = null
     private var locked by mutableStateOf(true)
     private var lockGeneration by mutableIntStateOf(0)
     private var contentOpened by mutableStateOf(false)
@@ -469,15 +472,25 @@ open class MainActivity : FragmentActivity() {
             }
         intent?.data?.let { uri ->
             // Website secure login bind deep link:
-            // whatsayx://login-secure?code=XXXXXXXX (ya imayx.in wala
-            // https link). Sirf 8-char code accept, creds link me
-            // kabhi nahi aate. Claim/bind compose side hota hai.
-            val isWebLogin = (uri.scheme == "whatsayx" && uri.host == "login-secure") ||
-                (uri.scheme == "https" && uri.host == "imayx.in" && uri.path == "/login/secure")
-            if (isWebLogin) {
+            // whatsayx://login-secure?code=XXXXXXXX. Sirf 8-char code
+            // accept, creds link me kabhi nahi aate. Claim/bind
+            // compose side hota hai. (https branch dead tha — manifest
+            // me https intent-filter hi nahi hai, hata diya.)
+            if (uri.scheme == "whatsayx" && uri.host == "login-secure") {
                 val code = uri.getQueryParameter("code")?.uppercase()
                 if (code != null && code.matches(Regex("^[A-Z0-9]{8}$"))) {
-                    AppNav.pendingWebLoginCode.value = code
+                    // Duplicate deep link pehla claim na mare: pehla
+                    // pending code pehle se hai aur alag hai to use
+                    // overwrite mat karo — compose side pehla claim
+                    // khatam karke dusra uthayega (pending queue wahi
+                    // sambhalta hai), yaha sirf pehla rakho.
+                    val existing = AppNav.pendingWebLoginCode.value
+                    if (existing == null || existing == code) {
+                        AppNav.pendingWebLoginCode.value = code
+                        AppNav.pendingWebLoginAtMs = System.currentTimeMillis()
+                    } else {
+                        AppNav.queuedWebLoginCode.value = code
+                    }
                 }
                 return@let
             }
@@ -702,7 +715,12 @@ open class MainActivity : FragmentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (!startupReady) return
+        if (!startupReady) {
+            // Deep link startup ke beech aaya: khoye nahi, startup
+            // complete hote hi handle hoga.
+            pendingStartupIntent = intent
+            return
+        }
         if (!AyxIntegrity.ok(this)) return
         handleDeepLink(intent)
         registerAyxInstallation(this)
@@ -919,6 +937,7 @@ open class MainActivity : FragmentActivity() {
             IconStyleSettings.init(applicationContext)
             ayx.whatsapp.ui.UiAnimationSettings.init(applicationContext)
             AccountStore.init(applicationContext)
+            GatewayAuth.init(applicationContext)
             YouTubeMusicClient.init(applicationContext)
             ContactStore.init(applicationContext)
             StatusData.init(applicationContext)
@@ -1120,6 +1139,13 @@ open class MainActivity : FragmentActivity() {
             ChatPhotos.warm(GatewayClient.activePort, visible.asReversed() + listOfNotNull(own))
         }
         startupReady = true
+        pendingStartupIntent?.let { queued ->
+            pendingStartupIntent = null
+            if (AyxIntegrity.ok(this)) {
+                handleDeepLink(queued)
+                registerAyxInstallation(this)
+            }
+        }
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) resumeGateway()
     }
     private suspend fun requestBatteryExemptionOnce() {
@@ -2209,8 +2235,9 @@ private val ayxCachedChats = mutableStateOf(listOf<GatewayClient.ChatInfo>())
 private val ayxCachedStatuses = mutableStateOf(listOf<GatewayClient.StatusItem>())
 private var ayxPollLoaded = false
 // Website login claim poll chalte time gateway auto-restart band —
-// restart poll ko maar ke claim kho deta tha.
-@Volatile private var webLoginPollUntilMs = 0L
+// restart poll ko maar ke claim kho deta tha. Guard WebLoginGuard me
+// hai (NodeService/receiver bhi wahi dekhte hain), poll har iteration
+// use aage badhata hai taaki pura poll duration cover ho.
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -3302,7 +3329,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             }
             AyxStartupSyncGate.noteStatus(freshStatus.dataRev, freshStatus.registered)
             if (freshStatus != status) status = freshStatus
-            if (!status.reachable && (NodeRuntime.isBooting() || System.currentTimeMillis() < webLoginPollUntilMs)) {
+            if (!status.reachable && (NodeRuntime.isBooting() || WebLoginGuard.active())) {
                 // Fresh install extraction chal raha hai — gateway dead
                 // nahi hai. Down-timer shuru hi mat karo, warna 45s par
                 // auto-restart extraction ko beech me maar ke har boot
@@ -3336,7 +3363,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 // gateway ek baar reachable hote hi guard saaf.
                 val recPrefs = ctx.getSharedPreferences("ayx_gateway_recovery", Context.MODE_PRIVATE)
                 val lastAutoRestart = recPrefs.getLong("last_auto_restart_at", 0L)
-                if (downMs >= 45_000L && !autoRestartDone && System.currentTimeMillis() - lastAutoRestart >= 600_000L) {
+                if (downMs >= 45_000L && !autoRestartDone && !WebLoginGuard.active() && System.currentTimeMillis() - lastAutoRestart >= 600_000L) {
                     autoRestartDone = true
                     recPrefs.edit().putLong("last_auto_restart_at", System.currentTimeMillis()).apply()
                     withContext(Dispatchers.Main) {
@@ -3351,7 +3378,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     .edit().remove("last_auto_restart_at").apply()
             }
             if (status.needRelogin) {
-                if (!toldRelogin) { toldRelogin = true; notify(Lang.t("Session expired — scan QR again")) }
+                if (!toldRelogin) { toldRelogin = true; notify("Please login again") }
             } else toldRelogin = false
             if (!status.registered) {
                 settingsLoaded = false
@@ -3377,7 +3404,9 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 // Baileys holding creds.me emits none, so the old code spun
                 // on "Generating QR…" forever for exactly these users.
                 localPaired = withContext(Dispatchers.IO) { localPairedSession(ctx, AccountStore.active().authDir) }
-                if (status.hasQr && !status.needRelogin) {
+                // needRelogin par bhi fresh QR fetch karo: purana gate
+                // QR band karke unlink screen ko khali kar deta tha.
+                if (status.hasQr) {
                     val b = GatewayClient.qrBytes()
                     if (b != null) {
                         val h = b.contentHashCode()
@@ -5431,20 +5460,133 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             var webLoginPolling by remember { mutableStateOf(false) }
             var webLoginPollCode by remember { mutableStateOf("") }
             var webLoginJob by remember { mutableStateOf<Job?>(null) }
-            fun startWebLoginPoll(code: String) {
-                // Deep link se dusra code aaye to purana poll cancel karke
-                // wahi code bind karo, purana poll rokna nahi chahiye.
-                if (webLoginPolling && webLoginPollCode == code) return
-                webLoginJob?.cancel()
+            fun startWebLoginPoll(code: String, postStart: Boolean = false, resumeCount: Int = 0) {
+                if (code.isBlank()) return
+                // Duplicate deep link pehla claim na mare: poll chal
+                // raha ho to dusra code queue me rakho, pehla khatam
+                // hone par chalega. Purana poll cancel kabhi nahi.
+                if (webLoginPolling) {
+                    if (webLoginPollCode != code) AppNav.queuedWebLoginCode.value = code
+                    return
+                }
                 webLoginPolling = true
                 webLoginPollCode = code
-                webLoginPollUntilMs = System.currentTimeMillis() + 180_000L
+                // Code persist: app restart ho jaye to wahi code resume.
+                webLoginPrefs.edit()
+                    .putString("code", code)
+                    .putLong("at", System.currentTimeMillis())
+                    .apply()
+                // Guard pura poll duration cover kare (120 x 5s +
+                // import margin); har iteration aur aage badhta hai.
+                WebLoginGuard.hold(660_000L)
                 webLoginJob = scope.launch {
-                    try {
+                    var completed = false
+                    var resumeAfter = false
+                    var toldImportFail = false
+                    var lastImportAttemptMs = 0L
+
+                    // Import success par hi ack + code/files clear.
+                    // Fail par sab bacha rehta hai, retry hoga.
+                    suspend fun tryImport(files: org.json.JSONObject, history: org.json.JSONObject?): Boolean {
+                        val acctId = AccountStore.activeId()
+                        val gw = runCatching { GatewayClient.status() }.getOrNull()
+                        val gatewayAlive = gw?.reachable == true
+                        var direct = false
+                        val imported = if (gatewayAlive) {
+                            // Gateway zinda hai: import usi se. Fail ho
+                            // to zinda gateway ke neeche direct auth
+                            // swap BILKUL nahi — gateway purana auth
+                            // memory me rakhe hai, swap ke upar
+                            // overwrite/logout race login kho dega.
+                            // Files saved hain; retry hoga, aur
+                            // gateway band ho jaye tabhi direct path
+                            // khulega (pakka restart plan ke sath).
+                            GatewayClient.importAuth(files, history)
+                        } else {
+                            direct = withContext(Dispatchers.IO) {
+                                WebsiteLoginImport.writeDirect(ctx, files, acctId)
+                            }
+                            direct
+                        }
+                        if (!imported) return false
+                        // Server ko ack: import ho gaya, claim band karo.
                         withContext(Dispatchers.IO) {
-                            runCatching { ayxInstallPost("/api/login-secure/start", null, org.json.JSONObject().put("code", code).toString()) }
+                            runCatching {
+                                ayxInstallPost(
+                                    "/api/login-secure/ack", null,
+                                    org.json.JSONObject().put("code", code).toString()
+                                )
+                            }
+                        }
+                        withContext(Dispatchers.IO) { WebsiteLoginImport.clearClaim(ctx) }
+                        webLoginPrefs.edit().clear().apply()
+                        webLoginCode = ""
+                        completed = true
+                        notify(Lang.t("Login done"))
+                        if (direct) {
+                            // Session disk par hai. Sahi account ka
+                            // gateway yahi se start karo (account 2
+                            // active ho to :gateway2, warna main) —
+                            // app restart BILKUL nahi. Node is process
+                            // me mar chuka ho to session disk par safe
+                            // hai, agle app open par bind hoga.
+                            ctx.getSharedPreferences("ayx_gateway_recovery", Context.MODE_PRIVATE)
+                                .edit().remove("last_auto_restart_at").apply()
+                            if (acctId == "2") {
+                                runCatching { Gateway2Service.start(ctx) }
+                            } else {
+                                withContext(Dispatchers.IO) {
+                                    runCatching { NodeRuntime.ensureStarted(ctx) }
+                                }
+                                runCatching { NodeService.start(ctx) }
+                            }
+                        }
+                        return true
+                    }
+
+                    try {
+                        if (postStart) {
+                            // Sirf fresh website flow par start POST.
+                            // Resume/deep-link par nahi: session pehle
+                            // se hai, dobara start use reset kar sakta
+                            // hai (server existing return karta hai,
+                            // phir bhi chance mat lo).
+                            withContext(Dispatchers.IO) {
+                                runCatching { ayxInstallPost("/api/login-secure/start", null, org.json.JSONObject().put("code", code).toString()) }
+                            }
                         }
                         repeat(120) {
+                            WebLoginGuard.hold(90_000L)
+                            if (status.registered && status.connection == "open" && !status.needRelogin) {
+                                // Login pehle se live hai: claim import
+                                // live session ke upar mat chalao.
+                                // (Registered par disconnected restoring
+                                // flow me poll chalta rahega.)
+                                withContext(Dispatchers.IO) { WebsiteLoginImport.clearClaim(ctx) }
+                                webLoginPrefs.edit().clear().apply()
+                                completed = true
+                                return@launch
+                            }
+                            // Saved claim files pehle: import fail hua
+                            // tha to wahi files retry hongi (30s
+                            // spacing), server se dobara claim nahi
+                            // mangna padega.
+                            val saved = withContext(Dispatchers.IO) {
+                                WebsiteLoginImport.loadClaim(ctx, code)
+                            }
+                            if (saved != null) {
+                                val nowMs = System.currentTimeMillis()
+                                if (nowMs - lastImportAttemptMs >= 30_000L) {
+                                    lastImportAttemptMs = nowMs
+                                    if (tryImport(saved.files, saved.history)) return@launch
+                                    if (!toldImportFail) {
+                                        toldImportFail = true
+                                        notify(Lang.t("Login import failed, retrying…"))
+                                    }
+                                }
+                                delay(5000L)
+                                return@repeat
+                            }
                             delay(5000L)
                             val body = withContext(Dispatchers.IO) {
                                 runCatching { ayxInstallGet("/api/login-secure/claim?code=$code", null).third }.getOrNull()
@@ -5452,88 +5594,120 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             val o = runCatching { org.json.JSONObject(body) }.getOrNull() ?: return@repeat
                             when (o.optString("status")) {
                                 "done" -> {
-                                    val files = o.optJSONObject("files")
-                                    // Gateway zinda ho to purana import
-                                    // (history sath), dead ho to seedha
-                                    // app-private auth me likho — claim
-                                    // ek hi baar milta hai, kho mat do.
-                                    val viaGateway = files != null &&
-                                        GatewayClient.importAuth(files, o.optJSONObject("history"))
-                                    val direct = !viaGateway && files != null &&
-                                        withContext(Dispatchers.IO) { WebsiteLoginImport.writeDirect(ctx, files) }
-                                    webLoginPrefs.edit().clear().apply()
-                                    webLoginCode = ""
-                                    if (viaGateway) {
-                                        notify(Lang.t("Login done"))
-                                    } else if (direct) {
-                                        notify(Lang.t("Login done"))
-                                        // Session disk par hai. Gateway
-                                        // ek baar saaf fresh process se
-                                        // start karo, loop nahi —
-                                        // recovery guard bhi saaf taaki
-                                        // naya boot auto-restart na khaye.
-                                        ctx.getSharedPreferences("ayx_gateway_recovery", Context.MODE_PRIVATE)
-                                            .edit().remove("last_auto_restart_at").apply()
-                                        // App restart BILKUL nahi (Raju order):
-                                        // session disk par hai, gateway yahi
-                                        // process me start karo — status poll
-                                        // registered dekh ke Home le jayega.
-                                        // Node is process me pehle mar chuka
-                                        // ho to session disk par safe hai,
-                                        // agle app open par bind hoga.
-                                        withContext(Dispatchers.IO) {
-                                            runCatching { NodeRuntime.ensureStarted(ctx) }
-                                        }
-                                        runCatching { NodeService.start(ctx) }
-                                    } else notify(Lang.t("Login import failed, try again"))
-                                    return@launch
+                                    val files = o.optJSONObject("files") ?: return@repeat
+                                    val history = o.optJSONObject("history")
+                                    // Files PEHLE app-private me save,
+                                    // fir import. Import fail ho to
+                                    // files + code dono bache rahenge
+                                    // aur upar wala retry path chalega
+                                    // — code success se pehle clear
+                                    // kabhi nahi.
+                                    withContext(Dispatchers.IO) {
+                                        WebsiteLoginImport.saveClaim(ctx, code, files, history)
+                                    }
+                                    lastImportAttemptMs = System.currentTimeMillis()
+                                    if (tryImport(files, history)) return@launch
+                                    if (!toldImportFail) {
+                                        toldImportFail = true
+                                        notify(Lang.t("Login import failed, retrying…"))
+                                    }
                                 }
                                 "expired" -> {
-                                    webLoginPrefs.edit().clear().apply()
-                                    webLoginCode = ""
-                                    notify(Lang.t("Website login expired, try again"))
-                                    return@launch
+                                    // Saved files hon to expired ignore:
+                                    // import retry hi asal rasta hai.
+                                    val hasSaved = withContext(Dispatchers.IO) {
+                                        WebsiteLoginImport.loadClaim(ctx, code) != null
+                                    }
+                                    if (!hasSaved) {
+                                        webLoginPrefs.edit().clear().apply()
+                                        webLoginCode = ""
+                                        completed = true
+                                        notify(Lang.t("Website login expired, try again"))
+                                        return@launch
+                                    }
                                 }
+                            }
+                        }
+                        // Poll khatam, login nahi hua: notify karo aur
+                        // persisted code se resume karo (cap 2 resume,
+                        // infinite loop nahi).
+                        if (!completed) {
+                            val persisted = webLoginPrefs.getString("code", null)
+                            if (persisted == code && resumeCount < 2) {
+                                resumeAfter = true
+                                notify(Lang.t("Still waiting for website login, resuming…"))
+                            } else {
+                                notify(Lang.t("Website login timed out, try again"))
                             }
                         }
                     } finally {
                         if (webLoginPollCode == code) {
                             webLoginPolling = false
                             webLoginPollCode = ""
-                            webLoginPollUntilMs = 0L
+                            if (resumeAfter) {
+                                startWebLoginPoll(code, postStart = false, resumeCount = resumeCount + 1)
+                            } else {
+                                WebLoginGuard.release()
+                                // Queue wala duplicate deep link ab chalao.
+                                val queued = AppNav.queuedWebLoginCode.value
+                                if (queued != null) {
+                                    AppNav.queuedWebLoginCode.value = null
+                                    if (queued != code) startWebLoginPoll(queued, postStart = false)
+                                }
+                            }
                         }
                     }
                 }
             }
             val websiteLoginAction: () -> Unit = {
-                webLoginPrefs.edit()
-                    .putString("code", webLoginCode)
-                    .putLong("at", System.currentTimeMillis())
-                    .apply()
+                if (webLoginCode.isBlank()) {
+                    val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+                    webLoginCode = (1..8).map { chars.random() }.joinToString("")
+                }
                 runCatching {
                     ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://imayx.in/login/secure?code=$webLoginCode")))
                 }
                 notify(Lang.t("Tap Start on the website and scan the QR code"))
-                startWebLoginPoll(webLoginCode)
+                startWebLoginPoll(webLoginCode, postStart = true)
             }
             // Restart ke baad persisted code ka claim poll resume —
-            // browser dobara nahi khulta, sirf claim sunta hai.
+            // browser dobara nahi khulta, sirf claim sunta hai, aur
+            // start POST dobara nahi jata (session reset na ho).
             LaunchedEffect(Unit) {
-                if (persistedWebCode.isNotBlank() && !status.registered) startWebLoginPoll(persistedWebCode)
+                if (persistedWebCode.isNotBlank() && !status.registered) {
+                    startWebLoginPoll(persistedWebCode, postStart = false)
+                }
             }
             // Website pairing done -> deep link se app khula: wahi code
             // claim/bind karo, browser dobara nahi, app restart nahi.
+            // Pending code registered check se pehle drop nahi hota:
+            // abhi registered dikh raha ho (purana session) to code
+            // rakho, unlink/needRelogin hote hi chalega; 170s se
+            // purana code hi drop hota hai.
             val pendingDeepCode by AppNav.pendingWebLoginCode
-            LaunchedEffect(pendingDeepCode) {
+            LaunchedEffect(pendingDeepCode, status.registered, status.needRelogin, status.connection) {
                 val code = pendingDeepCode ?: return@LaunchedEffect
+                if (!code.matches(Regex("^[A-Z0-9]{8}$")) ||
+                    System.currentTimeMillis() - AppNav.pendingWebLoginAtMs > 170_000L
+                ) {
+                    AppNav.pendingWebLoginCode.value = null
+                    return@LaunchedEffect
+                }
+                if (status.registered && status.connection == "open" && !status.needRelogin) return@LaunchedEffect
                 AppNav.pendingWebLoginCode.value = null
-                if (!status.registered && code.matches(Regex("^[A-Z0-9]{8}$"))) {
-                    webLoginCode = code
-                    webLoginPrefs.edit()
-                        .putString("code", code)
-                        .putLong("at", System.currentTimeMillis())
-                        .apply()
-                    startWebLoginPoll(code)
+                webLoginCode = code
+                startWebLoginPoll(code, postStart = false)
+            }
+            // Queued duplicate code: poll na chal raha ho aur pending
+            // khali ho to use pending bana do (upar wala effect
+            // registered check ke sath uthayega).
+            val queuedDeepCode by AppNav.queuedWebLoginCode
+            LaunchedEffect(queuedDeepCode, webLoginPolling, pendingDeepCode) {
+                val queued = queuedDeepCode ?: return@LaunchedEffect
+                if (!webLoginPolling && pendingDeepCode == null) {
+                    AppNav.queuedWebLoginCode.value = null
+                    AppNav.pendingWebLoginCode.value = queued
+                    AppNav.pendingWebLoginAtMs = System.currentTimeMillis()
                 }
             }
             val linkState = when {
@@ -5619,14 +5793,6 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 )
                             }
                         },
-                        onRelink = {
-                            scope.launch {
-                                GatewayClient.logout(onlyIfExpired = false)
-                                ChatCache.clear(ctx)
-                                SessionMigration.purgePublic(ctx)
-                                status = status.copy(needRelogin = true, registered = false, lastError = null)
-                            }
-                        },
                         onRestart = { SessionBackup.restartApp(ctx) },
                         onWebsiteLogin = websiteLoginAction,
                         webLoginUrl = webLoginUrl,
@@ -5650,8 +5816,12 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     onRefreshQr = { scope.launch { if (GatewayClient.reconnect(refreshQrOnly = true)) qr = null } },
                     onReset = { scope.launch {
                         if (GatewayClient.logout(onlyIfExpired = true)) {
+                            withContext(Dispatchers.IO) { WebsiteLoginImport.cleanupAfterLogout(ctx) }
+                            myJid = null
                             ChatCache.clear(ctx)
                             SessionMigration.purgePublic(ctx)
+                        } else {
+                            notify(Lang.t("Logout failed — gateway not responding, session not cleared"))
                         }
                     } },
                     onWebsitePair = { webPairOpen = true },
@@ -5717,7 +5887,17 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             onApiSaved = { settings = it },
                             onToggle = { patch -> scope.launch { runCatching { GatewayClient.patchSettings(patch) }.onSuccess { settings = it }.onFailure { notify(Lang.t("save failed: ") + (it.message ?: Lang.t("gateway busy"))) } } },
                             onRules = { r -> scope.launch { runCatching { GatewayClient.setRules(r) }.onSuccess { settings = it }.onFailure { notify(Lang.t("save failed: ") + (it.message ?: Lang.t("gateway busy"))) } } },
-                            onLogout = { scope.launch { GatewayClient.logout(); ChatCache.clear(ctx); SessionMigration.purgePublic(ctx); notify(Lang.t("logged out")) } }, ctx = ctx,
+                            onLogout = { scope.launch {
+                                if (GatewayClient.logout()) {
+                                    withContext(Dispatchers.IO) { WebsiteLoginImport.cleanupAfterLogout(ctx) }
+                                    myJid = null
+                                    ChatCache.clear(ctx)
+                                    SessionMigration.purgePublic(ctx)
+                                    notify(Lang.t("logged out"))
+                                } else {
+                                    notify(Lang.t("Logout failed — gateway not responding, session not cleared"))
+                                }
+                            } }, ctx = ctx,
                             onPickWallpaper = { wallpaperPicker.launch("image/*") },
                             onRemoveWallpaper = { File(ctx.filesDir, "wallpaper.jpg").delete(); loadWallpaper(); wallpaperVersion++; notify(Lang.t("wallpaper removed")) },
                             onPickPhoto = { profilePicPicker.launch("image/*") },
@@ -12328,9 +12508,13 @@ private fun StatusCard(status: GatewayClient.Status) {
                             relinking = true
                             scope.launch {
                                 try {
-                                    GatewayClient.logout()
-                                    ChatCache.clear(ctx)
-                                    SessionMigration.purgePublic(ctx)
+                                    if (GatewayClient.logout()) {
+                                        withContext(Dispatchers.IO) { WebsiteLoginImport.cleanupAfterLogout(ctx) }
+                                        ChatCache.clear(ctx)
+                                        SessionMigration.purgePublic(ctx)
+                                    } else {
+                                        AyxToast.show(ctx, Lang.t("Logout failed — gateway not responding, session not cleared"), android.widget.Toast.LENGTH_SHORT)
+                                    }
                                 } catch (_: Exception) {}
                                 relinking = false
                             }
@@ -17811,12 +17995,10 @@ private fun RestoringScreen(
     remoteNote: String? = null,
     ipv4Only: Boolean = false,
     onRetry: () -> Unit = {},
-    onRelink: () -> Unit = {},
     onRestart: () -> Unit = {},
     onWebsiteLogin: () -> Unit = {},
     webLoginUrl: String = "",
 ) {
-    var confirmRelink by remember { mutableStateOf(false) }
     // 10s me QR/gateway nahi aaya to website login URL seedha
     // screen par — tap karke website se login kar sakte ho.
     var showWebLogin by remember { mutableStateOf(false) }
@@ -17921,22 +18103,6 @@ private fun RestoringScreen(
         }
         Spacer(Modifier.height(30.dp))
     }
-    if (confirmRelink) {
-        AlertDialog(
-            onDismissRequest = { confirmRelink = false },
-            title = { Text(Lang.t("Link device again?")) },
-            text = { Text(Lang.t("This clears the current session so you can scan a fresh QR code or enter a pairing code.")) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmRelink = false
-                    onRelink()
-                }) { Text(Lang.t("Link again")) }
-            },
-            dismissButton = {
-                TextButton(onClick = { confirmRelink = false }) { Text(Lang.t("Cancel")) }
-            },
-        )
-    }
 }
 
 @Composable
@@ -17988,7 +18154,7 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
         else -> accent
     }
     val statusLabel = when {
-        needsRelink -> Lang.t("Session expired")
+        needsRelink -> "Please login again"
         qr != null -> Lang.t("Ready to scan")
         qrTimedOut -> Lang.t("Taking longer than usual")
         else -> Lang.t("Generating QR…")
@@ -18105,10 +18271,13 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
                             .fillMaxWidth()
                             .aspectRatio(1f)
                             .clip(RoundedCornerShape(22.dp))
-                            .background(if (qr != null && !needsRelink) Color.White else if (isDark) Color(0xFF15181E) else scheme.surface),
+                            .background(if (qr != null) Color.White else if (isDark) Color(0xFF15181E) else scheme.surface),
                         contentAlignment = Alignment.Center,
                     ) {
-                        if (qr != null && !needsRelink) {
+                        // Unlink state me bhi fresh QR dikhao: pehle
+                        // needsRelink QR chhupa deta tha, user ke paas
+                        // scan karne ko kuch tha hi nahi.
+                        if (qr != null) {
                             Image(
                                 qr,
                                 "QR",
@@ -18129,7 +18298,7 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
                                         AyxIcon(Icons.Filled.Refresh, null, tint = Color(0xFFFF6B6B), modifier = Modifier.size(26.dp))
                                     }
                                     Text(
-                                        Lang.t("WhatsApp requires this device to be linked again."),
+                                        "Please login again",
                                         color = scheme.onSurfaceVariant,
                                         style = MaterialTheme.typography.bodySmall,
                                         textAlign = TextAlign.Center,
@@ -18168,7 +18337,7 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
                             drawLine(brkColor, androidx.compose.ui.geometry.Offset(w - arm, h - inset), androidx.compose.ui.geometry.Offset(w - inset, h - inset), strokePx, cap)
                             drawLine(brkColor, androidx.compose.ui.geometry.Offset(w - inset, h - arm), androidx.compose.ui.geometry.Offset(w - inset, h - inset), strokePx, cap)
 
-                            if (qr != null && !needsRelink) {
+                            if (qr != null) {
                                 val ly = h * scanY
                                 drawRect(
                                     brush = Brush.verticalGradient(
@@ -18249,9 +18418,9 @@ private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) 
                     color = scheme.onBackground,
                 )
             }
-            // 10s me QR nahi aaya to website login URL seedha screen
-            // par clickable — tap karke website se login karo.
-            if (qr == null && qrTimedOut) {
+            // Unlink state me website URL hamesha screen par (fresh
+            // QR ke sath dono milein); warna 10s QR na aaye tab.
+            if (needsRelink || (qr == null && qrTimedOut)) {
                 Spacer(Modifier.height(10.dp))
                 Text(
                     Lang.t("QR not showing? Login from the website:"),

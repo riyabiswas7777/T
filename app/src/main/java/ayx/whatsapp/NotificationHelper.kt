@@ -42,6 +42,10 @@ object AppNav {
     // Website secure login deep link (whatsayx://login-secure?code=..):
     // sirf 8-char code, MainActivity claim poll/bind yahi se uthata hai.
     val pendingWebLoginCode = mutableStateOf<String?>(null)
+    @Volatile var pendingWebLoginAtMs: Long = 0L
+    // Duplicate deep link ka dusra code: pehla claim khatam hone ke
+    // baad hi chalega, pehle wale ko beech me nahi marega.
+    val queuedWebLoginCode = mutableStateOf<String?>(null)
 }
 
 /** Fallback avatar: coloured circle + initial, so a sender without a DP
@@ -192,6 +196,54 @@ object NotificationHelper {
                 }
                 mgr.createNotificationChannel(ch)
             }
+        }
+    }
+
+    private const val LOGIN_NOTICE_ID = 7302
+    private const val LOGIN_NOTICE_PREFS = "ayx_login_notice"
+
+    /**
+     * Unlink (needRelogin) par system notification "Please login
+     * again" — sirf EK baar. Dedupe disk par hai: bg loop / watchdog
+     * har tick bulaye to bhi spam nahi hoga, process restart par bhi
+     * dobara nahi jayega. Login wapas open hone par
+     * [clearPleaseLoginAgain] flag + notification dono saaf karta hai,
+     * taaki agli unlink par phir ek baar ja sake.
+     */
+    fun notifyPleaseLoginAgainOnce(ctx: Context) {
+        try {
+            val prefs = ctx.getSharedPreferences(LOGIN_NOTICE_PREFS, Context.MODE_PRIVATE)
+            if (prefs.getBoolean("notified", false)) return
+            // commit: process kill ho jaye to bhi dedupe yaad rahe.
+            prefs.edit().putBoolean("notified", true).commit()
+            ensureUpdatesChannel(ctx)
+            val openIntent = Intent(ctx, MainActivity::class.java)
+                .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK)
+            val openPending = PendingIntent.getActivity(ctx, LOGIN_NOTICE_ID, openIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+            val n = NotificationCompat.Builder(ctx, CHANNEL_UPDATES)
+                .setSmallIcon(notifIcon(ctx))
+                .setContentTitle("WhatsAyX")
+                .setContentText("Please login again")
+                .setColor(NOTIF_COLOR)
+                .setAutoCancel(true)
+                .setContentIntent(openPending)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .build()
+            NotificationManagerCompat.from(ctx).notify(LOGIN_NOTICE_ID, n)
+        } catch (_: SecurityException) {
+        } catch (_: Exception) {
+        }
+    }
+
+    fun clearPleaseLoginAgain(ctx: Context) {
+        try {
+            val prefs = ctx.getSharedPreferences(LOGIN_NOTICE_PREFS, Context.MODE_PRIVATE)
+            if (prefs.getBoolean("notified", false)) {
+                prefs.edit().putBoolean("notified", false).apply()
+                NotificationManagerCompat.from(ctx).cancel(LOGIN_NOTICE_ID)
+            }
+        } catch (_: Exception) {
         }
     }
 

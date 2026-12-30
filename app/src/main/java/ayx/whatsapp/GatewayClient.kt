@@ -40,6 +40,11 @@ object GatewayClient {
         val hasQr: Boolean = false,
         val pairingCode: String? = null,
         val reachable: Boolean = false,
+        /** Gateway zinda hai par token mismatch (HTTP 401/403) — reachable=false
+         *  rakho taaki status poll recovery chalaye, warna 401 body parse
+         *  hoke "reachable, not registered" dikhta tha aur recovery kabhi
+         *  chalti hi nahi thi. */
+        val authError: Boolean = false,
         /** True when the Baileys session is logged out / expired — user must scan QR again. */
         val needRelogin: Boolean = false,
         /** v304: gateway data revision — increments on every message/chat/receipt change. 0 = the gateway predates dataRev (always fetch). */
@@ -141,7 +146,11 @@ object GatewayClient {
     }
 
     suspend fun setForeground(active: Boolean, port: Int = activePort): Boolean = withContext(Dispatchers.IO) {
-        try { post("/foreground", JSONObject().put("active", active), port).optBoolean("ok", false) } catch (_: Exception) { false }
+        // port named arg: positional teesra arg readTimeoutMs hai —
+        // port waha ja raha tha (8765ms timeout, request hamesha
+        // activePort par). Account 2 ka foreground pulse kabhi
+        // sahi gateway ko gaya hi nahi.
+        try { post("/foreground", JSONObject().put("active", active), port = port).optBoolean("ok", false) } catch (_: Exception) { false }
     }
 
     suspend fun status(): Status = statusOn(activePort)
@@ -149,7 +158,26 @@ object GatewayClient {
     /** v291: status of a specific account's gateway (polling loop + recovery). */
     suspend fun statusOn(port: Int): Status = withContext(Dispatchers.IO) {
         try {
-            val o = get("/status", port)
+            // HTTP status check pehle: 401 (token mismatch) ki error
+            // body JSON parse hoke reachable=true ban jati thi, poll
+            // gateway ko zinda samajhta tha aur recovery kabhi nahi
+            // chalti thi. 401/403 = authError + reachable=false, poll
+            // use dead samajh ke fresh-process recovery chalata hai
+            // (naya gateway sahi persisted token ke sath uthta hai).
+            val c = (URL(Env.gatewayBase(port) + "/status").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"; connectTimeout = 5000; readTimeout = 15000
+                GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
+            }
+            val code = c.responseCode
+            if (code == 401 || code == 403) {
+                runCatching { c.disconnect() }
+                return@withContext Status(connection = "auth error", reachable = false, authError = true)
+            }
+            if (code !in 200..299) {
+                runCatching { c.disconnect() }
+                return@withContext Status(connection = "starting…", reachable = false)
+            }
+            val o = readJson(c)
             Status(
                 connection = o.optString("connection", "?"),
                 registered = o.optBoolean("registered", false),
@@ -1042,21 +1070,6 @@ object GatewayClient {
         // must never throw: false on any failure, callers already ignore
         // the result and the gateway-side wipe simply does not happen.
         try { post("/logout", JSONObject().put("onlyIfExpired", onlyIfExpired)).optBoolean("ok", false) } catch (e: Exception) { false }
-    }
-
-    /**
-     * v198: ask the RUNNING gateway to re-read the auth dir from disk
-     * and restart its WA socket in-node (POST /reload-auth). Returns
-     * true ONLY when the gateway answers ok:true. The current gateway
-     * has no such endpoint (its catch-all answers 404 {ok:false}), so
-     * this is false there and the caller falls back to restartApp —
-     * no behavior change until the gateway gains the endpoint. This
-     * can never throw (gateway down = false) and is NEVER a second
-     * nativeStart: the socket restart happens inside the already
-     * running node process, so the v195 start-once gate is untouched.
-     */
-    suspend fun reloadAuth(): Boolean = withContext(Dispatchers.IO) {
-        try { post("/reload-auth", JSONObject()).optBoolean("ok", false) } catch (e: Exception) { false }
     }
 
     suspend fun getSettings(): Settings = withContext(Dispatchers.IO) {

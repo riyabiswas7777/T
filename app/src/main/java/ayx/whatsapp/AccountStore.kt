@@ -128,4 +128,14 @@ object AccountStore {
     }
 
     fun numberFor(id: String): String? = accountById(id)?.number
+
+    /** Logout par saved number saaf — purana number naye login par na dikhe. */
+    fun clearNumber(id: String) {
+        val list = cached ?: return
+        val idx = list.indexOfFirst { it.id == id }
+        if (idx < 0) return
+        if (list[idx].number == null && !list[idx].numberResolved) return
+        list[idx] = list[idx].copy(number = null, numberResolved = false)
+        saveList()
+    }
 }

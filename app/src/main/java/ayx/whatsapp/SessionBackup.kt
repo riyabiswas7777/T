@@ -243,10 +243,8 @@ object SessionBackup {
      * Full restore: decrypt + validate EVERYTHING first; only then write
      * into the private auth dir, verifying creds.json landed. A corrupt
      * backup can never half-apply: a mid-write failure rolls the written
-     * files back. On success the caller tries GatewayClient.reloadAuth()
-     * first (direct login, no restart); only gateways without that
-     * endpoint need [restartApp] — the running gateway never re-reads
-     * the auth dir on its own.
+     * files back. On success the caller needs [restartApp] — the
+     * running gateway never re-reads the auth dir on its own.
      */
     fun restoreSession(ctx: Context): String {
         try {
@@ -390,9 +388,7 @@ object SessionBackup {
      * Restart the app so the fresh process boots node against the restored
      * auth dir. Always exits the process; if the launcher intent is
      * missing, reopening the app by hand still connects (the restored
-     * creds are already in place). Only needed when the gateway lacks
-     * /reload-auth (see GatewayClient.reloadAuth) — otherwise the
-     * restore connects directly with no restart.
+     * creds are already in place).
      */
     fun restartApp(ctx: Context) {
         runCatching {

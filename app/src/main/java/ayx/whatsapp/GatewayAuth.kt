@@ -32,6 +32,15 @@ object GatewayAuth {
     @Volatile
     private var cachedToken: String? = null
 
+    // Token init race fix: GatewayClient/NodeService kabhi kabhi
+    // NodeRuntime.ensureStarted se pehle token() mang lete the, null
+    // milta tha, request bina auth jati thi aur gateway 401 deta tha —
+    // status poll use "gateway dead" samajhta tha jabki gateway zinda
+    // tha. App context yaad rakho: token() cache khali ho to khud
+    // init karke wahi persisted token deta hai.
+    @Volatile
+    private var appCtx: Context? = null
+
     /**
      * Initialize on app start. Generates and persists a token on first run.
      * Safe to call multiple times. Must be called before NodeRuntime starts
@@ -39,6 +48,7 @@ object GatewayAuth {
      */
     @Synchronized
     fun init(ctx: Context): String {
+        appCtx = ctx.applicationContext
         cachedToken?.let { return it }
         // v291: the main process and the :gateway2 process can init at
         // once on a fresh install — both would see "no token", generate
@@ -68,30 +78,10 @@ object GatewayAuth {
      * GatewayClient uses this to add the auth header. If null, requests
      * go without auth and the gateway will reject them (fail closed).
      */
-    fun token(): String? = cachedToken
-
-    /**
-     * Rotate the token (e.g., on suspected compromise).
-     * Note: the gateway must be restarted to pick up the new token.
-     */
-    @Synchronized
-    fun rotate(ctx: Context): String {
-        val token = generate()
-        save(ctx, token)
-        cachedToken = token
-        Log.i(TAG, "gateway token rotated")
-        return token
-    }
-
-    /** Clear the token (on logout/data reset). Next init() generates a fresh one. */
-    @Synchronized
-    fun clear(ctx: Context) {
-        try {
-            prefs(ctx).edit().remove(KEY_TOKEN).apply()
-        } catch (e: Exception) {
-            Log.w(TAG, "clear failed: ${e.message}")
-        }
-        cachedToken = null
+    fun token(): String? {
+        cachedToken?.let { return it }
+        val ctx = appCtx ?: return null
+        return runCatching { init(ctx) }.getOrNull()
     }
 
     private fun loadOrGenerate(ctx: Context): String {
@@ -104,7 +94,11 @@ object GatewayAuth {
         }
         val token = generate()
         save(ctx, token)
-        return token
+        // Readback verify: disk par jo hai wahi sach hai. Kabhi dusre
+        // process ka token pehle land ho gaya ho to wahi use karo,
+        // warna is process ka env token gateway se mismatch karega.
+        val stored = runCatching { prefs(ctx).getString(KEY_TOKEN, null) }.getOrNull()
+        return if (!stored.isNullOrBlank()) stored else token
     }
 
     private fun generate(): String {
@@ -115,7 +109,13 @@ object GatewayAuth {
     }
 
     private fun save(ctx: Context, token: String) {
-        prefs(ctx).edit().putString(KEY_TOKEN, token).apply()
+        // commit(), apply() nahi: dusra process (:gateway2) turant
+        // prefs padh sakta hai — apply ka async flush miss ho to wo
+        // dusra token generate karke ek gateway ko 401 par atka deta
+        // tha. File lock ke andar commit = load-or-generate sach me
+        // atomic, dono process ek hi token dekhte hain.
+        val ok = prefs(ctx).edit().putString(KEY_TOKEN, token).commit()
+        if (!ok) Log.w(TAG, "token save commit failed")
     }
 
     private fun prefs(ctx: Context) =

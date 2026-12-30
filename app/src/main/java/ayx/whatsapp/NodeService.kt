@@ -71,6 +71,9 @@ class NodeService : Service() {
         PartnerTrackerStore.init(applicationContext)
         scope.launch { ContactStore.ensureDeviceContactsLoaded(applicationContext) }
         runningInstance = this
+        // Token pehle init: stream/poll request bina auth jaake 401
+        // na khaye (token init race).
+        GatewayAuth.init(applicationContext)
         NodeBridge.nativeInit(applicationContext)
         AyxHere.init(applicationContext)
         // v147: make sure gateway-process crashes are captured too, even
@@ -404,7 +407,15 @@ class NodeService : Service() {
                         requestMethod = "GET"; connectTimeout = 3000; readTimeout = 0
                         GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
                     }
-                    if (c.responseCode == 200) {
+                    val streamCode = c.responseCode
+                    if (streamCode == 401 || streamCode == 403) {
+                        // Token mismatch: 1s reconnect spam band, recovery
+                        // (fresh process) status poll/watchdog chalata hai.
+                        try { c.disconnect() } catch (_: Exception) {}
+                        delay(30_000)
+                        continue
+                    }
+                    if (streamCode == 200) {
                         // v311: stream (re)connected = the process just came back — verify the WhatsApp
                         // socket now so late notifications don't wait for the next 15s tick.
                         scope.launch { runCatching { GatewayClient.ensureLive(port) } }
@@ -578,11 +589,25 @@ class NodeService : Service() {
                 val acctId = AccountStore.activeId()
                 val port = GatewayClient.portForAccount(acctId)
                 val liveSt = runCatching { GatewayClient.statusOn(port) }.getOrNull()
+                if (liveSt?.needRelogin == true) {
+                    // Unlink: reconnect spam band (socket kabhi nahi
+                    // khulega bina login ke), system notification
+                    // "Please login again" sirf ek baar (dedupe disk par).
+                    NotificationHelper.notifyPleaseLoginAgainOnce(applicationContext)
+                    continue
+                }
                 if (liveSt?.reachable != true) {
-                    if (NodeRuntime.startWasAttempted() && !NodeRuntime.isStarted() && runBackgroundOn()) {
+                    // Claim poll chalte time restart alarm bhi nahi —
+                    // app restart poll ko maar ke claim kho deta tha.
+                    if (!WebLoginGuard.active() && runBackgroundOn() &&
+                        (NodeRuntime.isNodeDead() || liveSt?.authError == true)
+                    ) {
                         NodeRestartReceiver.scheduleRestart(applicationContext)
                     }
                     continue
+                }
+                if (liveSt.connection == "open") {
+                    NotificationHelper.clearPleaseLoginAgain(applicationContext)
                 }
                 if (liveSt.connection != "open") {
                     val nowMs = System.currentTimeMillis()

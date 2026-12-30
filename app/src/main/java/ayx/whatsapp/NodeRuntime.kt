@@ -54,7 +54,15 @@ object NodeRuntime {
     // (fresh install "gateway isn't responding" loop, uninstall se bhi
     // theek nahi hota tha kyunki extraction har baar fresh hota hai).
     @Volatile private var setupInProgress = false
-    fun isSetupInProgress(): Boolean = setupInProgress
+
+    // Extraction/setup fail backoff: fail par gate reset hota tha aur
+    // status poll har ~1s ensureStarted karke pura extraction dobara
+    // shuru kar deta tha — phone garam, gateway kabhi up nahi. Ab
+    // fail par exponential backoff (5s -> cap 120s), aur backoff
+    // window me isBooting() true rehta hai taaki auto-restart
+    // extraction/retry ko beech me na mare.
+    @Volatile private var setupFailCount = 0
+    @Volatile private var setupRetryNotBeforeMs = 0L
 
     // Node thread start hone ke baad bhi gateway port khulne me time
     // lagta hai (baileys require + socket). setupInProgress thread
@@ -64,7 +72,18 @@ object NodeRuntime {
     // 120s tak gateway "booting" hai, dead nahi.
     @Volatile private var startInvokedAtMs = 0L
     fun isBooting(): Boolean =
-        setupInProgress || (startInvokedAtMs > 0L && System.currentTimeMillis() - startInvokedAtMs < 120_000L)
+        setupInProgress ||
+            System.currentTimeMillis() < setupRetryNotBeforeMs ||
+            (startInvokedAtMs > 0L && System.currentTimeMillis() - startInvokedAtMs < 120_000L)
+
+    /**
+     * Node is process me chala tha aur ab mar chuka hai (setup beech
+     * me nahi hai). Ye gateway is process me kabhi wapas nahi aayega
+     * (v195 gate) — recovery sirf fresh process se hai. Boot grace
+     * (isBooting) se alag hai: node exit ho gaya to grace ka matlab
+     * nahi, dead pakka hai.
+     */
+    fun isNodeDead(): Boolean = startAttempted.get() && !started.get() && !setupInProgress
 
     /** True once nativeStart has been invoked in this process (even if node later exited). Lets a second-process service detect a dead gateway that cannot be revived in-process (v195 gate). */
     fun startWasAttempted(): Boolean = startAttempted.get()
@@ -91,6 +110,9 @@ object NodeRuntime {
         // thread "nodejs", seconds after launch). startAttempted is the
         // permanent gate: once nativeStart has been invoked, every later
         // ensureStarted() in this process is a no-op.
+        // Extraction fail backoff window: retry abhi mat karo,
+        // isBooting() is dauran true hai taaki auto-restart na mare.
+        if (System.currentTimeMillis() < setupRetryNotBeforeMs) return
         if (!startAttempted.compareAndSet(false, true)) return
         setupInProgress = true
 
@@ -175,11 +197,16 @@ object NodeRuntime {
         } catch (e: Exception) {
             setupInProgress = false
             startAttempted.set(false)
-            Log.w(TAG, "node setup failed before start, will retry on next ensureStarted(): ${e.message}")
+            setupFailCount++
+            val backoffMs = minOf(5_000L shl minOf(setupFailCount - 1, 5), 120_000L)
+            setupRetryNotBeforeMs = System.currentTimeMillis() + backoffMs
+            Log.w(TAG, "node setup failed before start (fail #$setupFailCount), retry after ${backoffMs}ms: ${e.message}")
             return
         }
 
         val mainJs = File(projectDir, "main.js").absolutePath
+        setupFailCount = 0
+        setupRetryNotBeforeMs = 0L
         startInvokedAtMs = System.currentTimeMillis()
         setupInProgress = false
         started.set(true)
@@ -222,8 +249,11 @@ object NodeRuntime {
                 val marker = File(projectDir, ".version")
                 val bundled = bundledGatewayHash(ctx)
                 val existing = if (marker.exists()) marker.readText().trim() else ""
-                val mainJsPresent = File(projectDir, "main.js").exists()
-                val baileysPresent = File(projectDir, "node_modules/@whiskeysockets/baileys/package.json").exists()
+                // Size>0 bhi: 0-byte critical file (killed mid-write)
+                // exists() par pass hoke marker good likhwa deti thi,
+                // node har boot crash, extraction kabhi dobara nahi.
+                val mainJsPresent = File(projectDir, "main.js").let { it.exists() && it.length() > 0L }
+                val baileysPresent = File(projectDir, "node_modules/@whiskeysockets/baileys/package.json").let { it.exists() && it.length() > 0L }
                 // Critical modules sab present hon tabhi skip — aadha
                 // extraction marker good likh ke gateway permanently
                 // down kar deta tha (QR black, gateway not responding).
@@ -233,7 +263,7 @@ object NodeRuntime {
                     "node_modules/express/package.json",
                     "node_modules/pino/package.json",
                     "node_modules/qrcode/package.json"
-                ).all { File(projectDir, it).exists() }
+                ).all { val f = File(projectDir, it); f.exists() && f.length() > 0L }
                 if (existing == bundled && mainJsPresent && baileysPresent && criticalPresent) return
 
                 // Only the root JS changed and node_modules is already on
@@ -292,7 +322,7 @@ object NodeRuntime {
                     "node_modules/express/package.json",
                     "node_modules/pino/package.json",
                     "node_modules/qrcode/package.json"
-                ).all { File(projectDir, it).exists() }
+                ).all { val f = File(projectDir, it); f.exists() && f.length() > 0L }
                 if (!criticalOk) {
                     throw IllegalStateException("gateway extraction incomplete (critical module missing) — will re-extract")
                 }
