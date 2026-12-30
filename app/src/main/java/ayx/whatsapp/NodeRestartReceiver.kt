@@ -61,6 +61,7 @@ class NodeRestartReceiver : BroadcastReceiver() {
                                     Log.i(TAG, "30m watchdog: node dead in-process, scheduling restart")
                                     scheduleRestart(appCtx)
                                 }
+                                else -> Unit
                             }
                         }
                     } finally {

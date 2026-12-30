@@ -330,7 +330,7 @@ fun OnboardingGate(onDone: () -> Unit) {
                                 if (item.useAppLogo) {
                                     Image(
                                         painter = painterResource(R.drawable.ic_preview_ayx_green),
-                                        contentDescription = APP_NAME,
+                                        contentDescription = "WhatsAyX",
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
                                             .size(72.dp)

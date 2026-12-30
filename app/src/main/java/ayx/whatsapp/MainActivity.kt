@@ -7085,7 +7085,7 @@ private fun AyxStagedMediaPreviewDialog(
                         Modifier
                             .fillMaxSize()
                             .pointerInput(uri) {
-                                androidx.compose.foundation.gestures.detectTransformGestures { _, pan, zoom, _ ->
+                                detectTransformGestures { _, pan, zoom, _ ->
                                     val ns = (scale * zoom).coerceIn(1f, 4f)
                                     scale = ns
                                     if (ns > 1f) {
