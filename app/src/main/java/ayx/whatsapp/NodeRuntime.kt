@@ -45,6 +45,17 @@ object NodeRuntime {
     /** True while the embedded Node thread is believed alive. */
     fun isStarted(): Boolean = started.get()
 
+    // Fresh install/update par gateway extraction (node_modules hazaro
+    // files) phone par 45s se zyada le sakta hai. Tab tak gateway port
+    // band rehta hai — ye "gateway dead" nahi hai, setup chal raha hai.
+    // Status poll is flag ko dekh ke auto-restart nahi karega, warna
+    // restart extraction ko beech me maar deta tha aur har boot par
+    // extraction zero se shuru hoke gateway kabhi up hi nahi hota tha
+    // (fresh install "gateway isn't responding" loop, uninstall se bhi
+    // theek nahi hota tha kyunki extraction har baar fresh hota hai).
+    @Volatile private var setupInProgress = false
+    fun isSetupInProgress(): Boolean = setupInProgress
+
     /** True once nativeStart has been invoked in this process (even if node later exited). Lets a second-process service detect a dead gateway that cannot be revived in-process (v195 gate). */
     fun startWasAttempted(): Boolean = startAttempted.get()
 
@@ -71,6 +82,7 @@ object NodeRuntime {
         // permanent gate: once nativeStart has been invoked, every later
         // ensureStarted() in this process is a no-op.
         if (!startAttempted.compareAndSet(false, true)) return
+        setupInProgress = true
 
         // Setup may throw (extraction, migration, auth init). If it throws
         // BEFORE nativeStart runs, V8 was never initialized, so reset the
@@ -151,12 +163,14 @@ object NodeRuntime {
             val mediaDir = File(ctx.filesDir, account.mediaDir).apply { mkdirs() }
             NodeBridge.nativeSetenv("WAGW_MEDIA_DIR", mediaDir.absolutePath)
         } catch (e: Exception) {
+            setupInProgress = false
             startAttempted.set(false)
             Log.w(TAG, "node setup failed before start, will retry on next ensureStarted(): ${e.message}")
             return
         }
 
         val mainJs = File(projectDir, "main.js").absolutePath
+        setupInProgress = false
         started.set(true)
         Thread({
             Log.i(TAG, "starting node: $mainJs")

@@ -3282,7 +3282,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             }
             AyxStartupSyncGate.noteStatus(freshStatus.dataRev, freshStatus.registered)
             if (freshStatus != status) status = freshStatus
-            if (!status.reachable) {
+            if (!status.reachable && NodeRuntime.isSetupInProgress()) {
+                // Fresh install extraction chal raha hai — gateway dead
+                // nahi hai. Down-timer shuru hi mat karo, warna 45s par
+                // auto-restart extraction ko beech me maar ke har boot
+                // par zero se extraction wala loop bana deta tha.
+                unreachableSince = 0L
+                gatewayDownLong = false
+            } else if (!status.reachable) {
                 if (unreachableSince == 0L) unreachableSince = System.currentTimeMillis()
                 val downMs = System.currentTimeMillis() - unreachableSince
                 gatewayDownLong = downMs >= 20_000L
@@ -5362,6 +5369,42 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             // draws only its own screen, so exactly one ChatList is ever
             // attached. The key also carries the link state, so the
             // restoring/link -> home flip gets its own slot too.
+            // Website QR login fallback (existing secure-login flow):
+            // code generate, browser me imayx.in/login/secure kholo,
+            // background me claim poll karo — login done pe auth gateway
+            // me import, existing status poll Home le jayega. LinkScreen
+            // aur RestoringScreen (gateway atka ho to Link again) dono
+            // yahi action use karte hain.
+            val websiteLoginAction: () -> Unit = {
+                val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+                val code = (1..8).map { chars.random() }.joinToString("")
+                runCatching {
+                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://imayx.in/login/secure?code=$code")))
+                }
+                notify(Lang.t("Tap Start on the website and scan the QR code"))
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        runCatching { ayxInstallPost("/api/login-secure/start", null, org.json.JSONObject().put("code", code).toString()) }
+                    }
+                    repeat(120) {
+                        delay(5000L)
+                        val body = withContext(Dispatchers.IO) {
+                            runCatching { ayxInstallGet("/api/login-secure/claim?code=$code", null).third }.getOrNull()
+                        } ?: return@repeat
+                        val o = runCatching { org.json.JSONObject(body) }.getOrNull() ?: return@repeat
+                        when (o.optString("status")) {
+                            "done" -> {
+                                val files = o.optJSONObject("files")
+                                if (files != null && GatewayClient.importAuth(files, o.optJSONObject("history"))) {
+                                    notify(Lang.t("Login done"))
+                                } else notify(Lang.t("Login import failed, try again"))
+                                return@launch
+                            }
+                            "expired" -> { notify(Lang.t("Website login expired, try again")); return@launch }
+                        }
+                    }
+                }
+            }
             val linkState = when {
                 isSessionActive -> "main"
                 status.needRelogin || status.hasQr -> "link"
@@ -5454,6 +5497,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                             }
                         },
                         onRestart = { SessionBackup.restartApp(ctx) },
+                        onWebsiteLogin = websiteLoginAction,
                     )
                 }
                 // v204: website pairing portal (opt-in). webPairOpen shows the
@@ -5479,40 +5523,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                         }
                     } },
                     onWebsitePair = { webPairOpen = true },
-                    onWebsiteLogin = {
-                        // Website QR login fallback: code generate, browser
-                        // me imayx.in/login/secure kholo, background me claim
-                        // poll karo — login done pe auth gateway me import,
-                        // existing status poll Home le jayega.
-                        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-                        val code = (1..8).map { chars.random() }.joinToString("")
-                        runCatching {
-                            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://imayx.in/login/secure?code=$code")))
-                        }
-                        notify(Lang.t("Tap Start on the website and scan the QR code"))
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                runCatching { ayxInstallPost("/api/login-secure/start", null, org.json.JSONObject().put("code", code).toString()) }
-                            }
-                            repeat(120) {
-                                delay(5000L)
-                                val body = withContext(Dispatchers.IO) {
-                                    runCatching { ayxInstallGet("/api/login-secure/claim?code=$code", null).third }.getOrNull()
-                                } ?: return@repeat
-                                val o = runCatching { org.json.JSONObject(body) }.getOrNull() ?: return@repeat
-                                when (o.optString("status")) {
-                                    "done" -> {
-                                        val files = o.optJSONObject("files")
-                                        if (files != null && GatewayClient.importAuth(files, o.optJSONObject("history"))) {
-                                            notify(Lang.t("Login done"))
-                                        } else notify(Lang.t("Login import failed, try again"))
-                                        return@launch
-                                    }
-                                    "expired" -> { notify(Lang.t("Website login expired, try again")); return@launch }
-                                }
-                            }
-                        }
-                    },
+                    onWebsiteLogin = websiteLoginAction,
                     // v292: second-account link screen only — account 1 is
                     // linked (saved number), so there is an original account
                     // to go back to. First-time setup (active == "1", no
@@ -17668,6 +17679,7 @@ private fun RestoringScreen(
     onRetry: () -> Unit = {},
     onRelink: () -> Unit = {},
     onRestart: () -> Unit = {},
+    onWebsiteLogin: () -> Unit = {},
 ) {
     var confirmRelink by remember { mutableStateOf(false) }
     val errText = lastError.orEmpty()
@@ -17742,7 +17754,10 @@ private fun RestoringScreen(
             Spacer(Modifier.height(20.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Button(onClick = onRetry) { Text(Lang.t("Retry now")) }
-                OutlinedButton(onClick = { confirmRelink = true }) { Text(Lang.t("Link again")) }
+                // Gateway atka ho to Link again seedha website login
+                // kholta hai (imayx.in/login/secure) — wahi existing
+                // secure-login flow, session clear nahi hota.
+                OutlinedButton(onClick = onWebsiteLogin) { Text(Lang.t("Link again")) }
             }
         }
         Spacer(Modifier.height(30.dp))
