@@ -6349,7 +6349,8 @@ internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBi
                 // during history sync, and a single failed load left the
                 // grey placeholder stuck on every row until app restart
                 // (2026-12-31). LaunchedEffect does not rerun on recompose.
-                for (wait in longArrayOf(3000, 8000, 20000, 45000, 90000, 180000, 300000))  // gateway negative-cache (15m) expire hone tak retry, warna W atka rehta tha {
+                // gateway negative-cache (15m) expire hone tak retry, warna W atka rehta tha
+                for (wait in longArrayOf(3000, 8000, 20000, 45000, 90000, 180000, 300000)) {
                     delay(wait)
                     image = load()
                     if (image != null) break
