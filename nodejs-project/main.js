@@ -26,6 +26,7 @@ const {
   default: makeWASocket,
   proto,
   useMultiFileAuthState,
+  initAuthCreds,
   fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
   DisconnectReason,
@@ -36,9 +37,10 @@ const {
   downloadContentFromMessage,
 } = require('@whiskeysockets/baileys')
 
-const PORT = parseInt(process.env.WAGW_PORT || '8765', 10)
+const _portEnv = parseInt(process.env.WAGW_PORT || '8765', 10)
+const PORT = (_portEnv > 0 && _portEnv < 65536) ? _portEnv : 8765
 const CONNECT_TIMEOUT_MS = 25000
-const AUTH_DIR = process.env.WAGW_AUTH_DIR || './auth'
+const AUTH_DIR = (process.env.WAGW_AUTH_DIR || './auth').replace(/\/+$/, '') || './auth'
 // v290: multi-account data dir. Account 1 leaves WAGW_DATA_DIR unset, so
 // DATA_DIR is the historic dirname(AUTH_DIR) and every file stays exactly
 // where it has always been. Account 2 sets WAGW_DATA_DIR to its own folder
@@ -81,6 +83,38 @@ const DEVICE_NAME_FILE = path.join(DATA_DIR, 'device_name')
 const CREDS_FILE = path.join(AUTH_DIR, 'creds.json')
 const CREDS_BAK_FILE = path.join(AUTH_DIR, 'creds.json.bak')
 const CREDS_TMP_FILE = path.join(AUTH_DIR, 'creds.json.tmp')
+
+// Atomic file replace: unique tmp (same dir) + fsync + rename. Kill/power
+// loss beech me ho to purani complete file ya nayi complete file milegi,
+// aadhi likhi kabhi nahi. Chats/settings/messages isi helper se jate hain.
+let _atomicTmpSeq = 0
+function atomicWriteFileSync(file, data, opts) {
+  const dir = path.dirname(file)
+  fs.mkdirSync(dir, { recursive: true })
+  const tmp = file + '.tmp-' + process.pid + '-' + (++_atomicTmpSeq)
+  try {
+    const fd = fs.openSync(tmp, 'w', (opts && opts.mode) || 0o666)
+    try { fs.writeFileSync(fd, data); fs.fsyncSync(fd) } finally { fs.closeSync(fd) }
+    fs.renameSync(tmp, file)
+    try { const dfd = fs.openSync(dir, 'r'); try { fs.fsyncSync(dfd) } finally { fs.closeSync(dfd) } } catch (_) {}
+  } catch (e) {
+    try { fs.unlinkSync(tmp) } catch (_) {}
+    throw e
+  }
+}
+// Purana login data poora saaf: auth dir + har auth-bak-*/import/corrupt
+// sibling copy. Chats/messages (DATA_DIR ki baki files) bilkul untouched —
+// sirf AUTH_DIR ke naam wale sibling hi delete hote hain.
+function clearOldLoginData() {
+  const parent = path.dirname(AUTH_DIR)
+  const base = path.basename(AUTH_DIR)
+  const prefixes = [base + '-bak-', base + '-import-tmp-', base + '-import-old-', base + '-corrupt-']
+  let siblings = []
+  try { siblings = fs.readdirSync(parent).filter(n => prefixes.some(pre => n.startsWith(pre))).map(n => path.join(parent, n)) } catch (_) {}
+  for (const target of [AUTH_DIR, ...siblings]) {
+    try { fs.rmSync(target, { recursive: true, force: true }) } catch (e) { log('clearOldLoginData err', target, e?.message) }
+  }
+}
 
 // v204: website pairing — reads the custom device name at socket-creation
 // time (no process restart needed). Sanitized; null when the user never
@@ -211,7 +245,17 @@ let pairingCode = null
 let pairingNumber = null
 let presenceTimer = null
 
-let status = { connection: 'close', registered: false, me: null, lastError: null, needRelogin: false }
+let status = { connection: 'close', registered: false, me: null, lastError: null, needRelogin: false, loggedOutAt: null }
+// QR kab bana tha — /status qrAgeMs + 90s se purana unpaired QR zombie
+// maan ke watchdog fresh socket force karta hai.
+let currentQrAt = 0
+function setCurrentQr(qr) { currentQr = qr; currentQrAt = Date.now() }
+function clearCurrentQr() { currentQr = null; currentQrAt = 0 }
+// 401/411 ke baad dead auth socket me dobara use nahi hoga jab tak reset
+// fresh auth na de de. status.needRelogin isse ALAG latch hai: unlink se
+// lekar fresh QR ready / registered hone tak true rehta hai (app
+// notification ke liye), lekin fresh-QR socket start ko nahi rokta.
+let _authDead = false
 // v304: data revision — increments on every message/chat/receipt change
 // (touchChat, edits, deletes, receipt advances). The app's 1s poll reads
 // it from GET /status and only re-fetches /messages + /chats when it
@@ -958,9 +1002,13 @@ function makeAsyncSaver(file, snapshot, label) {
         const myGen = gen
         const text = await stringifyChunked(snapshot())
         if (myGen !== gen) continue  // a sync flush superseded this snapshot
-        await fs.promises.writeFile(file + '.tmp', text)
-        if (myGen !== gen) continue
-        await fs.promises.rename(file + '.tmp', file)
+        // unique tmp: sync flush ke atomic tmp se kabhi takraye nahi
+        const tmp = file + '.tmp-' + process.pid + '-' + (++_atomicTmpSeq)
+        try {
+          await fs.promises.writeFile(tmp, text)
+          if (myGen !== gen) { await fs.promises.unlink(tmp).catch(() => {}); continue }
+          await fs.promises.rename(tmp, file)
+        } catch (e) { await fs.promises.unlink(tmp).catch(() => {}); throw e }
       } while (dirty)
     } catch (e) { log(label + ' async save err', e?.message) }
     inflight = false
@@ -983,7 +1031,7 @@ const _chatsSaver = makeAsyncSaver(CHATS_FILE, () => [...chatMap.values()], 'sav
 function saveChatsNow() {
   if (_chatsTimer) { clearTimeout(_chatsTimer); _chatsTimer = null }
   _chatsSaver.invalidate()
-  try { fs.writeFileSync(CHATS_FILE, JSON.stringify([...chatMap.values()])) } catch (e) { log('saveChats err', e?.message) }
+  try { atomicWriteFileSync(CHATS_FILE, JSON.stringify([...chatMap.values()])) } catch (e) { log('saveChats err', e?.message) }
 }
 function saveChatsDebounced() {
   if (_chatsTimer) return
@@ -1427,8 +1475,7 @@ async function readReceipts(keys) {
 }
 function saveSettings() {
   try {
-    fs.mkdirSync(path.dirname(SETTINGS_FILE), { recursive: true })
-    fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2))
+    atomicWriteFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2))
   } catch (e) { log('saveSettings err', e?.message) }
 }
 
@@ -1530,7 +1577,7 @@ const _messagesSaver = makeAsyncSaver(MESSAGES_FILE, () => msgLog.slice(0, MSGLO
 function saveMessagesNow() {
   if (saveMsgTimer) { clearTimeout(saveMsgTimer); saveMsgTimer = null }
   _messagesSaver.invalidate()
-  try { fs.writeFileSync(MESSAGES_FILE, JSON.stringify(msgLog.slice(0, MSGLOG_CAP))) }
+  try { atomicWriteFileSync(MESSAGES_FILE, JSON.stringify(msgLog.slice(0, MSGLOG_CAP))) }
   catch (e) { log('saveMsg err', e?.message) }
 }
 function saveMessagesDebounced() {
@@ -1595,6 +1642,9 @@ function credsFileValid(file) {
 function repairCredsIfNeeded() {
   try {
     if (credsFileValid(CREDS_FILE)) return 'ok'
+    // Parse hone wala unpaired creds.json corrupt nahi hai (pairing beech
+    // me ruki thi) — use waisa hi rehne do, QR dobara banega.
+    try { const j = JSON.parse(fs.readFileSync(CREDS_FILE, 'utf8')); if (j && typeof j === 'object') return 'ok' } catch (_) {}
     if (!credsFileValid(CREDS_BAK_FILE)) {
       if (fs.existsSync(CREDS_FILE)) log('creds.json corrupt and no valid backup — fresh pairing needed')
       return 'unrecoverable'
@@ -1618,23 +1668,74 @@ function persistCreds(update) {
     if (!status.registered) _connStateSince = Date.now()
     status.registered = true
     status.me = state.creds.me.id
-    currentQr = null
+    status.needRelogin = false  // registered = relogin latch khatam
+    clearCurrentQr()
   }
   const json = JSON.stringify(state.creds, BufferJSON.replacer)
-  fs.writeFileSync(CREDS_TMP_FILE, json, { mode: 0o600 })
-  fs.renameSync(CREDS_TMP_FILE, CREDS_FILE)
-  if (linked) {
-    fs.writeFileSync(CREDS_TMP_FILE, json, { mode: 0o600 })
-    fs.renameSync(CREDS_TMP_FILE, CREDS_BAK_FILE)
-  }
+  // creds hamesha atomic tmp+rename (unique tmp, Baileys ke apne
+  // creds.json.tmp se takraav nahi). Signal keys Baileys 7.2.3 ke
+  // useMultiFileAuthState me pehle se tmp+rename+.bak atomic hain.
+  atomicWriteFileSync(CREDS_FILE, json, { mode: 0o600 })
+  if (linked) atomicWriteFileSync(CREDS_BAK_FILE, json, { mode: 0o600 })
 }
 
+let _loadAuthFlight = null
 async function loadAuth() {
-  repairCredsIfNeeded()
-  const auth = await useMultiFileAuthState(AUTH_DIR)
-  state = auth.state
-  status.registered = isPaired()
-  status.me = status.registered ? state.creds.me.id : null
+  if (_loadAuthFlight) return _loadAuthFlight
+  _loadAuthFlight = _loadAuthInner()
+  try { return await _loadAuthFlight } finally { _loadAuthFlight = null }
+}
+async function _loadAuthInner() {
+  // Kabhi throw nahi karta, state kabhi permanent null nahi rehta:
+  // pehle 3 retry (transient IO), fir corrupt auth ko backup-rename karke
+  // fresh auth, aur disk bilkul hi na chale to in-memory auth taaki QR
+  // socket phir bhi start ho (session persist nahi hoga, zombie nahi banega).
+  let lastErr = null
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      repairCredsIfNeeded()
+      const auth = await useMultiFileAuthState(AUTH_DIR)
+      if (!auth || !auth.state || !auth.state.creds) throw new Error('auth state empty')
+      state = auth.state
+      status.registered = isPaired()
+      status.me = status.registered ? state.creds.me.id : null
+      if (status.registered) status.needRelogin = false
+      return true
+    } catch (e) {
+      lastErr = e
+      log('loadAuth attempt ' + attempt + ' failed:', e?.message)
+      if (attempt < 3) await delay(500 * attempt)
+    }
+  }
+  try {
+    if (fs.existsSync(AUTH_DIR)) {
+      const corruptDir = AUTH_DIR + '-corrupt-' + Date.now()
+      fs.renameSync(AUTH_DIR, corruptDir)
+      log('loadAuth: corrupt auth backup-rename ->', corruptDir)
+    }
+    const auth = await useMultiFileAuthState(AUTH_DIR)
+    if (!auth || !auth.state || !auth.state.creds) throw new Error('fresh auth state empty')
+    state = auth.state
+    status.registered = false
+    status.me = null
+    log('loadAuth: fresh auth fallback ready (QR pairing hoga)')
+    return true
+  } catch (e) {
+    log('loadAuth fresh fallback failed:', e?.message, '| pehla error:', lastErr?.message)
+  }
+  const memKeys = new Map()
+  state = {
+    creds: initAuthCreds(),
+    keys: {
+      get: async (type, ids) => { const out = {}; for (const id of ids) { const v = memKeys.get(type + ':' + id); if (v !== undefined) out[id] = v } return out },
+      set: async (data) => { for (const type of Object.keys(data || {})) for (const id of Object.keys(data[type] || {})) { const v = data[type][id]; if (v) memKeys.set(type + ':' + id, v); else memKeys.delete(type + ':' + id) } },
+      clear: async () => { memKeys.clear() },
+    },
+  }
+  status.registered = false
+  status.me = null
+  log('loadAuth: IN-MEMORY auth fallback (disk fail) — QR chalega, session persist nahi hoga')
+  return false
 }
 
 // v306: an opaque encoded token is NOT message text. Some incoming message
@@ -2948,7 +3049,13 @@ async function presenceAfter(jid) {
 function handleConnUpdate(u) {
   const { connection, lastDisconnect, qr } = u
   if (connection === 'close') { _diagLastClose = { code: lastDisconnect?.error?.output?.statusCode || null, msg: String(lastDisconnect?.error?.message || '').slice(0, 120), at: Date.now() }; _diagCloses++ }
-  if (qr && !isPaired()) { currentQr = qr; log('qr updated') }
+  if (qr && !isPaired()) {
+    setCurrentQr(qr)
+    // Fresh QR ready = relogin latch khatam (loggedOutAt rehta hai taaki
+    // app notification/timestamp compare kar sake).
+    if (status.needRelogin) { status.needRelogin = false; log('fresh QR ready — needRelogin latch clear') }
+    log('qr updated')
+  }
   if (connection) {
     if (connection !== status.connection) _connStateSince = Date.now()
     status.connection = connection
@@ -2959,11 +3066,12 @@ function handleConnUpdate(u) {
     status.me = sock?.user?.id || null
     status.lastError = null
     status.needRelogin = false
+    _authDead = false
     markSocketActive()  // F3: fresh connection = alive
-    currentQr = null; pairingCode = null; pairingNumber = null
+    clearCurrentQr(); pairingCode = null; pairingNumber = null
     log('CONNECTED as', status.me)
     _retry = 0
-    _autoReloginResetDone = false
+    _consecutive440 = 0
     _consecutive403 = 0
     _consecutive408 = 0
     presenceSubscribed.clear()   // re-subscribe presence on the fresh socket
@@ -3015,28 +3123,25 @@ function handleConnUpdate(u) {
     const alreadyLinked = isPaired()
     log('closed. code=', code, 'alreadyLinked=', alreadyLinked)
 
-    currentQr = null
+    clearCurrentQr()
     pairingCode = null
     pairingNumber = null
     if (code != null && (code === DisconnectReason.loggedOut || code === DisconnectReason.multideviceMismatch)) {
       _consecutive403 = 0
       _consecutive408 = 0
+      _consecutive440 = 0
       status.registered = false
+      status.me = null
+      // Latch: fresh QR ready / registered hone tak needRelogin true,
+      // loggedOutAt app notification ke liye. Dead auth dobara use nahi
+      // hoga (_authDead) — reset purana login poora clear karke fresh
+      // QR socket layega, chats/messages untouched rahenge.
       status.needRelogin = true
+      status.loggedOutAt = Date.now()
+      _authDead = true
       if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
       try { sock?.ws?.terminate?.() } catch (_) {}
-      // Dead session (401/411) par pehle QR kabhi banta hi nahi tha:
-      // needRelogin startSocket/reconnect dono rok deta tha, sirf manual
-      // button se reset hota tha — jin device par purana session mara,
-      // wahan QR gayab, fresh device par QR theek. Ab auth khud fresh
-      // reset karke (chats/messages untouched, purana auth backup rename)
-      // naya QR socket start karo. Process me ek hi baar, loop na bane.
-      if (!_autoReloginResetDone && !resettingAuth) {
-        _autoReloginResetDone = true
-        setTimeout(() => {
-          resetLogin(null, { skipLogout: true }).catch((e) => log('auto relogin reset err', e?.message))
-        }, 500)
-      }
+      scheduleAutoReloginReset()
       return
     }
     if (code === 405 || code === 403) {
@@ -3047,6 +3152,7 @@ function handleConnUpdate(u) {
     if (code === 403) {
       _consecutive403++
       _consecutive408 = 0
+      _consecutive440 = 0
       status.lastError = _consecutive403 >= 3
         ? ('Connection Failure (403 x' + _consecutive403 + ')')
         : 'Connection Failure (403)'
@@ -3057,6 +3163,7 @@ function handleConnUpdate(u) {
     } else if (code === 408) {
       _consecutive408++
       _consecutive403 = 0
+      _consecutive440 = 0
       status.lastError = _consecutive408 >= 2
         ? ('408 (attempt ' + _consecutive408 + ')')
         : '408'
@@ -3074,9 +3181,14 @@ function handleConnUpdate(u) {
           try { delete state.creds.routingInfo; persistCreds({ routingInfo: undefined }) } catch (_) {}
         }
       }
+    } else if (code === DisconnectReason.connectionReplaced) {
+      _consecutive440++
+      _consecutive403 = 0
+      _consecutive408 = 0
     } else {
       _consecutive403 = 0
       _consecutive408 = 0
+      _consecutive440 = 0
     }
     // Tear down any lingering half-closed WebSocket so wsReadyState does not sit in 2 (isClosing) while waiting to reconnect.
     const closingSock = sock
@@ -3087,7 +3199,11 @@ function handleConnUpdate(u) {
     // Timeouts also occur while offline. Only an explicit logout or revocation invalidates the login.
     let wait = Math.min(3000 * Math.pow(1.8, _retry - 1), 60000)
     if (code === DisconnectReason.restartRequired) wait = 0
-    else if (code === DisconnectReason.connectionReplaced) wait = 20000
+    else if (code === DisconnectReason.connectionReplaced) {
+      // 440 connectionReplaced: badhta backoff 20s -> 40s -> 80s ... cap 5min.
+      // Dusri jagah session chal raha hai, turant takrane se loop banta hai.
+      wait = Math.min(20000 * Math.pow(2, Math.max(_consecutive440 - 1, 0)), 300000)
+    }
     else if (code === 403) {
       wait = _consecutive403 === 1 ? 4000
         : _consecutive403 === 2 ? 15000
@@ -3104,22 +3220,46 @@ function handleConnUpdate(u) {
     // Unpaired (QR waiting) device par lamba backoff = QR gayab lagta hai
     // (close par currentQr clear hota hai). QR jaldi wapas lao; 403 ka
     // anti-ban backoff waise hi rakho.
-    if (!alreadyLinked && code !== 403) wait = Math.min(wait, 5000)
+    if (!alreadyLinked && code !== 403 && code !== DisconnectReason.connectionReplaced) wait = Math.min(wait, 5000)
     if (wait > 0) wait = Math.round(wait * (1 + Math.random() * 0.25))  // anti-ban jitter
     scheduleReconnect(wait)
   }
 }
 
 let _retry = 0
-let _autoReloginResetDone = false
 let _consecutive403 = 0
 let _consecutive408 = 0
+let _consecutive440 = 0
 let _useIpv4Only = false
 let _reconnTimer = null
+let _lastAutoResetAt = 0
+let _autoResetTimer = null
+// 401/411 auto-reset: ek-baar wali bandish nahi, time-based hai — 60s me
+// max 1 reset attempt. Reset fail ho to gate ke baad dobara try, jab tak
+// fresh auth + QR socket na ban jaye. Latch reset ke baad bhi rehta hai,
+// fresh QR aate hi handleConnUpdate use clear karta hai.
+function scheduleAutoReloginReset() {
+  if (_autoResetTimer) return
+  const wait = Math.max(500, _lastAutoResetAt + 60000 - Date.now())
+  _autoResetTimer = setTimeout(() => {
+    _autoResetTimer = null
+    if (!_authDead) return  // beech me manual reset/import ho gaya
+    if (resettingAuth) { scheduleAutoReloginReset(); return }
+    _lastAutoResetAt = Date.now()
+    resetLogin(null, { skipLogout: true, keepReloginLatch: true })
+      .then(() => log('auto relogin reset done — fresh QR socket start'))
+      .catch((e) => {
+        log('auto relogin reset err', e?.message)
+        if (_authDead) scheduleAutoReloginReset()       // reset fail: 60s gate ke baad retry
+        else scheduleReconnect(5000)                    // fresh auth ready, sirf socket fail: reconnect
+      })
+  }, wait)
+  if (_autoResetTimer.unref) _autoResetTimer.unref()
+}
 // v298: manual /reconnect in flight until this timestamp — the watchdog stays out while it runs.
 let _manualReconnectUntil = 0
 function scheduleReconnect(wait) {
-  if (_reconnTimer || status.needRelogin || resettingAuth) return
+  if (_reconnTimer || _authDead || resettingAuth) return
   _reconnTimer = setTimeout(() => {
     _reconnTimer = null
     startSocket().catch(e => { log('reconnect err', e?.message); scheduleReconnect(5000) })
@@ -4313,7 +4453,7 @@ function detachSocket() {
   clearTimeout(_historyWatchdogTimer)
   _historyWatchdogTimer = null
   sock = null
-  currentQr = null
+  clearCurrentQr()
   pairingCode = null
   pairingNumber = null
   if (old) {
@@ -4341,11 +4481,12 @@ async function forceCloseSocket(s) {
 }
 
 async function _startSocketInner() {
-  if (!state || status.needRelogin || resettingAuth) return
+  if (resettingAuth || _authDead) return
+  if (!state) { await loadAuth(); if (!state || resettingAuth || _authDead) return }
   const old = detachSocket()
   await forceCloseSocket(old)
   const version = await getBaileysVersionFast()
-  if (resettingAuth || status.needRelogin) return
+  if (resettingAuth || _authDead) return
   // An interrupted phone-code request leaves a provisional me. Baileys uses
   // the presence of me to choose login vs. pairing for the next socket.
   if (state.creds.pairingCode && !isPaired()) {
@@ -4353,7 +4494,7 @@ async function _startSocketInner() {
     delete state.creds.pairingCode
   }
   const browserTuple = await resolveBrowserTuple()
-  if (resettingAuth || status.needRelogin) return
+  if (resettingAuth || _authDead) return
   status.connection = 'connecting'
   _connStateSince = Date.now()
   const effConnectTimeout = _remoteGwConfig.connectTimeoutMs || CONNECT_TIMEOUT_MS
@@ -4400,7 +4541,9 @@ async function _startSocketInner() {
     }
   } catch (_) {}
   sock.ev.on('creds.update', update => {
-    if (activeSocket !== sock || resettingAuth || status.needRelogin) return
+    // needRelogin latch fresh pairing ke creds persist hone se nahi rokega;
+    // sirf dead auth (_authDead) / reset beech me roke ga.
+    if (activeSocket !== sock || resettingAuth || _authDead) return
     try { persistCreds(update) } catch (e) { log('session save failed:', e?.code || 'write error') }
   })
   sock.ev.on('connection.update', update => {
@@ -4752,7 +4895,7 @@ app.post('/status/post_raw', (req, res) => {
 
 app.use(express.json({ limit: '256mb' }))
 
-app.get('/health', (req, res) => res.json({ ok: true, node: process.version }))
+app.get('/health', (req, res) => res.json({ ok: true, node: process.version, authConfigured: isPaired() }))
 
 app.get('/status', (req, res) => res.json({
   connection: status.connection,
@@ -4760,8 +4903,10 @@ app.get('/status', (req, res) => res.json({
   me: status.me,
   lastError: status.lastError,
   hasQr: !!currentQr,
+  qrAgeMs: currentQr && currentQrAt ? Date.now() - currentQrAt : null,
   pairingCode: pairingCode,
   needRelogin: !!status.needRelogin,
+  loggedOutAt: status.loggedOutAt || null,
   dataRev: _dataRev,  // v304: increments on every message/chat/receipt change
   historyRev: _historyRev,
   blocked: [...blockedSet],
@@ -4801,7 +4946,7 @@ app.post('/config/gateway', async (req, res) => {
     if (incoming.clearRoutingInfo && state?.creds && state.creds.routingInfo !== undefined) {
       try { delete state.creds.routingInfo; persistCreds({ routingInfo: undefined }) } catch (_) {}
     }
-    const shouldReconnect = (incoming.forceReconnect || isNewer) && !status.needRelogin && !resettingAuth && status.connection !== 'open'
+    const shouldReconnect = (incoming.forceReconnect || isNewer) && !_authDead && !resettingAuth && status.connection !== 'open'
     if (shouldReconnect) {
       _retry = 0
       _consecutive403 = 0
@@ -4820,7 +4965,7 @@ app.post('/config/gateway', async (req, res) => {
 // v223: Force reconnection (for "Reconnecting..." stuck state)
 app.post('/reconnect', async (req, res) => {
   try {
-    if (status.needRelogin || resettingAuth || !state) return res.status(409).json({ ok: false })
+    if (_authDead || resettingAuth) return res.status(409).json({ ok: false })
     // A refresh tap can arrive just after the QR was accepted.
     if (req.body?.refreshQrOnly && (isPaired() || !currentQr)) return res.json({ ok: false })
     log('manual reconnect requested')
@@ -4862,27 +5007,67 @@ app.post('/import-auth', async (req, res) => {
       if (!/^[A-Za-z0-9._-]+\.json$/.test(name) || typeof content !== 'string') {
         return res.status(400).json({ ok: false, error: 'bad file ' + name })
       }
+      // Sab JSON pehle validate — ek bhi corrupt ho to purana auth
+      // bilkul untouched rahega, swap shuru hi nahi hoga.
+      try { JSON.parse(content) } catch (_) { return res.status(400).json({ ok: false, error: 'bad json ' + name }) }
       total += content.length
       if (total > 10 * 1024 * 1024) return res.status(400).json({ ok: false, error: 'too large' })
     }
     if (resettingAuth) return res.status(409).json({ ok: false, error: 'gateway busy' })
     resettingAuth = true
+    const importTmpDir = AUTH_DIR + '-import-tmp-' + Date.now() + '-' + process.pid
+    const importOldDir = AUTH_DIR + '-import-old-' + Date.now() + '-' + process.pid
+    let swapped = false
     try {
+      // Atomic import: pehle temp dir me poora auth likho + re-read
+      // validate, fir rename swap. Beech me kill/fail ho to ya purana
+      // auth milega ya poora naya — aadha import kabhi nahi.
+      fs.mkdirSync(importTmpDir, { recursive: true })
+      for (const [name, content] of Object.entries(files)) {
+        atomicWriteFileSync(path.join(importTmpDir, name), content, { mode: 0o600 })
+      }
+      atomicWriteFileSync(path.join(importTmpDir, 'creds.json.bak'), files['creds.json'], { mode: 0o600 })
+      for (const name of Object.keys(files)) JSON.parse(fs.readFileSync(path.join(importTmpDir, name), 'utf8'))
       if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
       if (_startSocketFlight) await _startSocketFlight.catch(() => {})
       const old = detachSocket()
       await forceCloseSocket(old)
-      try { fs.renameSync(AUTH_DIR, AUTH_DIR + '-bak-' + Date.now()) } catch (_) {}
-      fs.mkdirSync(AUTH_DIR, { recursive: true })
-      for (const [name, content] of Object.entries(files)) {
-        fs.writeFileSync(path.join(AUTH_DIR, name), content, { mode: 0o600 })
+      if (fs.existsSync(AUTH_DIR)) fs.renameSync(AUTH_DIR, importOldDir)
+      try {
+        fs.renameSync(importTmpDir, AUTH_DIR)
+        swapped = true
+        status = { connection: 'close', registered: false, me: null, lastError: null, needRelogin: false, loggedOutAt: null }
+        await loadAuth()
+        if (!isPaired()) throw new Error('imported auth not paired after load')
+      } catch (e) {
+        // Fail: naya hatao, purana auth wapas lao aur reload karo.
+        log('import-auth swap failed, purana auth restore:', e?.message)
+        try { fs.rmSync(AUTH_DIR, { recursive: true, force: true }) } catch (_) {}
+        if (fs.existsSync(importOldDir)) fs.renameSync(importOldDir, AUTH_DIR)
+        swapped = false
+        await loadAuth()
+        throw e
       }
-      fs.writeFileSync(CREDS_BAK_FILE, files['creds.json'], { mode: 0o600 })
-      status = { connection: 'close', registered: false, me: null, lastError: null, needRelogin: false }
-      await loadAuth()
+      _authDead = false
       _retry = 0
+      _consecutive440 = 0
+      // Import pakka ho gaya: purana login data (old dir + auth-bak-*
+      // copies) ab delete, chats/messages untouched.
+      try { fs.rmSync(importOldDir, { recursive: true, force: true }) } catch (_) {}
+      try {
+        const parent = path.dirname(AUTH_DIR)
+        const prefix = path.basename(AUTH_DIR) + '-bak-'
+        for (const n of fs.readdirSync(parent)) if (n.startsWith(prefix)) fs.rmSync(path.join(parent, n), { recursive: true, force: true })
+      } catch (_) {}
     } finally {
       resettingAuth = false
+      try { fs.rmSync(importTmpDir, { recursive: true, force: true }) } catch (_) {}
+      if (!swapped) {
+        try { if (!fs.existsSync(AUTH_DIR) && fs.existsSync(importOldDir)) fs.renameSync(importOldDir, AUTH_DIR) } catch (_) {}
+        // Rollback ke baad purana session socket dobara chale (dead auth
+        // ho to auto-reset apna kaam karega).
+        if (!sock && !_authDead) scheduleReconnect(1000)
+      }
     }
     // Nayi pairing hai — initial sync dobara chalega, purana flag
     // history ko bulk-apply hone se rok sakta tha.
@@ -4904,7 +5089,7 @@ app.post('/import-auth', async (req, res) => {
         log('import-auth history chats', payload.chats.length, 'messages', payload.messages.length, 'contacts', payload.contacts.length)
       } catch (e) { log('import-auth history err', e?.message) }
     }
-    await startSocket()
+    try { await startSocket() } catch (e) { log('import-auth startSocket err', e?.message); scheduleReconnect(5000) }
     // History khali/adhuri ho tab bhi chat rows ke anchor se per-chat
     // fetch bhar dega — socket open hote hi queue trigger karo.
     setTimeout(queueEmptyChatHistoryFetch, 8000)
@@ -4927,7 +5112,7 @@ app.post('/pair', async (req, res) => {
   try {
     const number = String(req.body?.number || '').replace(/\D/g, '')
     if (resettingAuth || !state || !sock) return res.status(503).json({ error: 'gateway starting' })
-    if (status.needRelogin) return res.status(409).json({ error: 'link this device again first' })
+    if (_authDead) return res.status(409).json({ error: 'link this device again first' })
     if (isPaired()) return res.json({ registered: true })
     if (!number) return res.status(400).json({ error: 'number required' })
     const dn = String(req.body?.deviceName || '').trim().replace(/\s+/g, ' ')
@@ -4941,10 +5126,10 @@ app.post('/pair', async (req, res) => {
     if (!currentQr) {
       await activeSocket.waitForConnectionUpdate(update => !!update.qr || !!update.isNewLogin, 10000)
     }
-    if (activeSocket !== sock || resettingAuth || status.needRelogin) return res.status(409).json({ error: 'connection changed' })
+    if (activeSocket !== sock || resettingAuth || _authDead) return res.status(409).json({ error: 'connection changed' })
     if (isPaired()) return res.json({ registered: true })
     const code = await activeSocket.requestPairingCode(number)
-    if (activeSocket !== sock || resettingAuth || status.needRelogin) return res.status(409).json({ error: 'connection changed' })
+    if (activeSocket !== sock || resettingAuth || _authDead) return res.status(409).json({ error: 'connection changed' })
     pairingCode = code
     pairingNumber = number
     res.json({ code })
@@ -6075,7 +6260,7 @@ async function probeWithRetry() {
 let _ensureLiveFlight = null
 async function ensureLive(force) {
   if (!sock || !isPaired()) return false
-  if (status.needRelogin) return false   // session dead — the route surfaces "scan QR again"
+  if (_authDead) return false   // session dead — the route surfaces "scan QR again"
   // Fast path for sends: when the WebSocket is OPEN, don't block sending on an iq ping probe.
   if (!force && status.connection === 'open' && transportOpen(sock)) return true
   // v311: already (re)connecting — wait for it, never pile a second reconnect on top
@@ -6089,7 +6274,7 @@ async function ensureLive(force) {
       markSocketActive()  // an answered probe proves the socket is alive
       return status.connection === 'open'
     } catch (e) {
-      if (inspectedSocket !== sock || status.needRelogin || resettingAuth) return false
+      if (inspectedSocket !== sock || _authDead || resettingAuth) return false
       log('B+: probe failed (' + (e?.message || e) + ') — forcing reconnect')
       try { status.connection = 'close' } catch (_) {}
       try { scheduleReconnect(0) } catch (_) {}
@@ -6105,7 +6290,7 @@ async function ensureLive(force) {
 // reconnect timer may be backed off to 30s, and a send attempt is the strongest signal
 // that the user needs the connection.
 async function waitForOpen(ms = 15000) {
-  if (isPaired() && status.connection === 'close' && !_reconnTimer && !_startSocketFlight && !status.needRelogin) {
+  if (isPaired() && status.connection === 'close' && !_reconnTimer && !_startSocketFlight && !_authDead) {
     try { scheduleReconnect(0) } catch (_) {}
   }
   const start = Date.now()
@@ -6292,7 +6477,7 @@ let _zombieCheckRunning = false
 const _zombieTimer = setInterval(() => {
   if (_zombieCheckRunning) return
   if (_activeMediaUploads > 0) return
-  if (!sock || status.needRelogin) return
+  if (!sock || _authDead) return
   if (_reconnTimer || _ensureLiveFlight) return   // reconnect already pending/in flight — don't pile on
   if (status.connection !== 'open') return
   if ((Date.now() - _lastSocketActivity) <= PROBE_IDLE_MS) return
@@ -6301,7 +6486,7 @@ const _zombieTimer = setInterval(() => {
   ;(async () => {
     try { await probeWithRetry(); markSocketActive() }
     catch (e) {
-      if (inspectedSocket !== sock || status.needRelogin || resettingAuth) return
+      if (inspectedSocket !== sock || _authDead || resettingAuth) return
       log('B+: bg zombie check — probe failed, forcing reconnect')
       try { status.connection = 'close' } catch (_) {}
       try { scheduleReconnect(0) } catch (_) {}
@@ -6332,15 +6517,41 @@ const WATCHDOG_STUCK_MS = 15 * 1000
 const _watchdogTimer = setInterval(() => {
   if (_watchdogRunning) return
   if (_activeMediaUploads > 0) return
-  if (!sock) return
-  // The socket is deliberately 'connecting' while a QR/code is waiting for the user.
-  if (!isPaired() && (currentQr || pairingCode || state?.creds?.pairingCode)) return
-  if (status.needRelogin) return                 // dead session — retrying is pointless
+  if (_authDead || resettingAuth) return         // dead auth: auto-reset apna kaam karega
   if (_reconnTimer || _ensureLiveFlight) return  // a reconnect is already pending/in flight
   if (_zombieCheckRunning) return                // B+ probe in flight — don't pile on
   if (Date.now() < _manualReconnectUntil) return // manual /reconnect in flight
   if (_startSocketFlight) return                 // a startSocket is already running
   const now = Date.now()
+  // Socket hi nahi hai (start fail / detach ke baad atka) to fresh start —
+  // QR/connection zombie state me kabhi atka nahi rahega.
+  if (!sock) {
+    if (now - _watchdogLastRestart < WATCHDOG_MIN_RESTART_GAP_MS) return
+    _watchdogRunning = true
+    _watchdogLastRestart = now
+    ;(async () => {
+      try { log('watchdog: no socket — forcing fresh startSocket()'); await startSocket() }
+      catch (e) { log('watchdog restart err', e?.message) }
+      finally { _watchdogRunning = false }
+    })()
+    return
+  }
+  // QR zombie: unpaired QR 90s se purana = socket QR rotate nahi kar raha,
+  // user purana (expire) QR scan karta rahega. Fresh socket = fresh QR.
+  // Pairing-code wait ke beech refresh nahi (code mar jayega).
+  if (!isPaired() && currentQr && !pairingCode && currentQrAt && now - currentQrAt > 90000) {
+    if (now - _watchdogLastRestart < WATCHDOG_MIN_RESTART_GAP_MS) return
+    _watchdogRunning = true
+    _watchdogLastRestart = now
+    ;(async () => {
+      try { log('watchdog: QR zombie age ' + Math.round((now - currentQrAt) / 1000) + 's — forcing fresh startSocket()'); await startSocket() }
+      catch (e) { log('watchdog restart err', e?.message) }
+      finally { _watchdogRunning = false }
+    })()
+    return
+  }
+  // The socket is deliberately 'connecting' while a QR/code is waiting for the user.
+  if (!isPaired() && (currentQr || pairingCode || state?.creds?.pairingCode)) return
   const conn = status.connection
   const wsOpen = transportOpen(sock)
   const idleMs = now - _lastSocketActivity
@@ -6736,7 +6947,7 @@ function messageToForwardableContent(message) {
 
 async function resetLogin(clearLocalData, opts) {
   _recentHistoryAttempts = 0
-  if (resettingAuth || !state) throw new Error('gateway busy')
+  if (resettingAuth) throw new Error('gateway busy')
   resettingAuth = true
   try {
     if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
@@ -6744,17 +6955,32 @@ async function resetLogin(clearLocalData, opts) {
     const old = detachSocket()
     if (!opts?.skipLogout) { try { await old?.logout() } catch (_) {} }
     await forceCloseSocket(old)
-    // Auth backup rename, delete nahi — stale-session recovery me
-    // purana login wapas la sakte hain, chats/messages untouched.
-    try { fs.renameSync(AUTH_DIR, AUTH_DIR + '-bak-' + Date.now()) } catch (_) { fs.rmSync(AUTH_DIR, { recursive: true, force: true }) }
+    // Purana login data poora clear: auth dir + saare auth-bak-* +
+    // import tmp/old + corrupt copies. Backup-rename nahi — mara hua
+    // session disk par pada nahi rahega. Chats/messages sirf tab
+    // clear honge jab caller clearLocalData de (manual logout/cleardata);
+    // auto relogin reset me wo untouched rehte hain.
+    clearOldLoginData()
     if (clearLocalData) clearLocalData()
-    status = { connection: 'close', registered: false, me: null, lastError: null, needRelogin: false }
+    status = {
+      connection: 'close', registered: false, me: null, lastError: null,
+      // Auto relogin: latch fresh QR/registered tak true + loggedOutAt
+      // barkarar. Manual logout/cleardata: latch nahi.
+      needRelogin: !!opts?.keepReloginLatch,
+      loggedOutAt: opts?.keepReloginLatch ? (status.loggedOutAt || Date.now()) : null,
+    }
     await loadAuth()
+    _authDead = false
     _retry = 0
-  } finally {
+    _consecutive440 = 0
+  } catch (e) {
     resettingAuth = false
+    if (_authDead) scheduleAutoReloginReset()
+    else scheduleReconnect(5000)
+    throw e
   }
-  await startSocket()
+  resettingAuth = false
+  try { await startSocket() } catch (e) { scheduleReconnect(5000); throw e }
 }
 
 function wipeDirContents(dir) {
@@ -7975,8 +8201,14 @@ app.post('/logout', async (req, res) => {
 app.use((req, res) => res.status(404).json({ ok: false, error: 'not found', path: req.path }))
 app.use((err, req, res, next) => { log('http err', err?.message); res.status(500).json({ ok: false, error: err?.message || 'server error' }) })
 
-const srv = app.listen(PORT, '127.0.0.1', async () => {
-  log('server on 127.0.0.1:' + PORT, 'auth=', AUTH_DIR)
+// Boot socket-start HTTP listen se ALAG hai: port busy ho (purana process
+// mar raha ho) to bhi WhatsApp socket/QR start hoga, aur listen backoff
+// retry se khud jud jayega jab port free ho. Zombie process nahi banta —
+// na HTTP-dead socket-alive, na socket-dead HTTP-alive.
+let _bootStarted = false
+async function bootGateway() {
+  if (_bootStarted) return
+  _bootStarted = true
   // Settings (incl. freeze stayOffline) + saved contacts' last seen load
   // BEFORE the socket connects, so an app update/restart can never
   // broadcast us online first and apply freeze later.
@@ -7989,11 +8221,36 @@ const srv = app.listen(PORT, '127.0.0.1', async () => {
   try { deriveChatsFromMessages(); derivePersonalChats() } catch (_) {}  // boot pe hi rows pakke
   try { await loadAuth() } catch (e) { log('loadAuth failed:', e?.message) }
   startSocket().catch(e => { log('initial start err', e?.message); scheduleReconnect(5000) })
-})
+}
+let srv
+try { srv = app.listen(PORT, '127.0.0.1') } catch (e) {
+  log('listen sync error', e?.message, '(retry hoga)')
+  srv = require('http').createServer(app)
+  setTimeout(() => { try { srv.listen(PORT, '127.0.0.1') } catch (_) {} }, 1000)
+}
 srv.timeout = 0
 srv.requestTimeout = 0
 srv.headersTimeout = 0
 srv.keepAliveTimeout = 65000
-
-process.on('uncaughtException', e => log('uncaughtException', e?.message))
-process.on('unhandledRejection', e => log('unhandledRejection', e?.message))
+let _listening = false
+let _listenAttempt = 0
+let _listenRetryTimer = null
+srv.on('listening', () => {
+  _listening = true
+  _listenAttempt = 0
+  log('server on 127.0.0.1:' + PORT, 'auth=', AUTH_DIR)
+})
+srv.on('error', (e) => {
+  // EADDRINUSE (purana process abhi port pakde hai) par process marna
+  // nahi chahiye: backoff retry 1s/2s/4s/8s/16s fir 30s cap, jab tak
+  // port free na ho. Socket boot isse independent pehle hi chal raha hai.
+  log('listen error', e?.code || e?.message, _listening ? '' : '(retry hoga)')
+  if (_listening || _listenRetryTimer) return
+  _listenAttempt++
+  const wait = Math.min(1000 * Math.pow(2, _listenAttempt - 1), 30000)
+  _listenRetryTimer = setTimeout(() => {
+    _listenRetryTimer = null
+    try { srv.listen(PORT, '127.0.0.1') } catch (err) { log('listen retry err', err?.message) }
+  }, wait)
+})
+bootGateway().catch(e => log('boot err', e?.message))
