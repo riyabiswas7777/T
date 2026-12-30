@@ -2,10 +2,13 @@ package ayx.whatsapp
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
 import android.graphics.Rect
 import android.graphics.RectF
@@ -15,16 +18,20 @@ import android.view.View
 import android.view.animation.PathInterpolator
 import androidx.core.graphics.PathParser
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * Motion-graphics splash view for WhatsAyX:
- * - Atmospheric radial emerald bloom
- * - Fluid cubic-eased cursive write-on with glowing nib trail
- * - Expanding emerald halo shockwave & rotated 4-point diamond starburst glints
- * - Frame-synced GPU depth-fade handoff into already-rasterized app content
+ * Full-screen Material 3 Expressive splash view for WhatsAyX:
+ * - Pure OLED #000000 canvas with subtle breathing emerald bloom
+ * - Counter-rotating 12-lobed outer scalloped ring & spring-spinning 6-lobed cookie badge
+ *   (matching the expressive scalloped loading shape geometry)
+ * - Upright WhatsAyX emblem centered inside the rotating cookie badge
+ * - Crisp pre-baked wordmark sliding softly below the emblem
+ * - Zero main-thread path rasterization: every shape/logo/wordmark is pre-baked off-thread
+ * - Frame-synced depth-fade reveal once startup content is ready
  */
 internal class WhatsAyxIntroView(
     context: Context,
@@ -35,62 +42,42 @@ internal class WhatsAyxIntroView(
     companion object {
         private const val WORDMARK_W = 832f
         private const val WORDMARK_H = 352f
-        private const val CACHE_SCALE = 1.5f
-        private const val LETTERS_DONE_MS = 760
-        private const val HOLD_END_MS = 1040
+        private const val CACHE_SCALE = 1.2f
+        private const val COOKIE_BMP_PX = 512
+        private const val LOGO_BMP_PX = 384
+        private const val READY_DISPATCH_MS = 720
+        private const val HOLD_END_MS = 1080
     }
 
-    private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-    private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { color = Color.WHITE }
+    private val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         color = 0xFF25D366.toInt()
     }
 
-    private val openingStroke = outline(R.string.intro_swoosh)
-    private val letters = listOf(
-        Letter(outline(R.string.intro_w), 105f, 230f, 95, 105),
-        Letter(outline(R.string.intro_hat), 209f, 431f, 180, 235),
-        Letter(outline(R.string.intro_s), 395f, 491f, 325, 115),
-        Letter(outline(R.string.intro_a), 456f, 559f, 405, 120),
-        Letter(outline(R.string.intro_y), 549f, 608f, 485, 120),
-        Letter(outline(R.string.intro_x), 592f, 728f, 565, 155),
-    )
-    private val revealEndMs = letters.maxOf { it.start + it.duration }
-    private val wordmark = Path().apply { letters.forEach { addPath(it.path) } }
+    private val wordmark = Path().apply {
+        listOf(
+            R.string.intro_w,
+            R.string.intro_hat,
+            R.string.intro_s,
+            R.string.intro_a,
+            R.string.intro_y,
+            R.string.intro_x,
+        ).forEach { addPath(outline(it)) }
+    }
     private val bounds = RectF().also { wordmark.computeBounds(it, true) }
 
+    @Volatile private var cookie6Bmp: Bitmap? = null
+    @Volatile private var cookie12RingBmp: Bitmap? = null
+    @Volatile private var logoBmp: Bitmap? = null
     @Volatile private var wordmarkBmp: Bitmap? = null
-    @Volatile private var wordmarkHaloBmp: Bitmap? = null
     @Volatile private var auroraBmp: Bitmap? = null
-    @Volatile private var nibGlowBmp: Bitmap? = null
-    @Volatile private var sparkleBmp: Bitmap? = null
-    // Per-letter pre-baked bitmaps: the reveal draws bitmap blits with a
-    // clip instead of re-rasterizing filled paths twice per active letter
-    // per frame (the mid-reveal frame drops), and completed letters blit
-    // too — no software-canvas path drawing on the main thread at the
-    // letter-completion moments near the end of the reveal.
-    @Volatile private var letterBmps: List<Bitmap>? = null
-    @Volatile private var swooshBmp: Bitmap? = null
 
-    private val cacheW = (WORDMARK_W * CACHE_SCALE).toInt()
-    private val cacheH = (WORDMARK_H * CACHE_SCALE).toInt()
-    private val bmpSrcRect = Rect(0, 0, cacheW, cacheH)
-    private val bmpDstRect = RectF(0f, 0f, WORDMARK_W, WORDMARK_H)
-    private val auroraDstRect = RectF()
-    private val sparkleDstRect = RectF()
-
-    private val sparkles = listOf(
-        Sparkle(138f, 92f, 22f, 640, 280, 12f),
-        Sparkle(288f, 58f, 27f, 670, 290, -18f),
-        Sparkle(430f, 286f, 21f, 700, 270, 24f),
-        Sparkle(531f, 72f, 28f, 720, 280, -14f),
-        Sparkle(660f, 114f, 23f, 740, 260, 20f),
-        Sparkle(384f, 64f, 18f, 760, 240, -25f),
-        Sparkle(726f, 224f, 14f, 780, 220, 15f),
-        Sparkle(212f, 298f, 19f, 790, 210, -16f),
-    )
+    private val wordmarkCacheW = (WORDMARK_W * CACHE_SCALE).toInt()
+    private val wordmarkCacheH = (WORDMARK_H * CACHE_SCALE).toInt()
+    private val wordmarkSrc = Rect(0, 0, wordmarkCacheW, wordmarkCacheH)
+    private val dstRect = RectF()
 
     private var animStartMs = -1L
     private var centerX = 0f
@@ -109,10 +96,15 @@ internal class WhatsAyxIntroView(
 
     init {
         setLayerType(LAYER_TYPE_HARDWARE, null)
-        setBackgroundColor(resources.getColor(R.color.ic_launcher_background, context.theme))
+        setBackgroundColor(Color.BLACK)
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        val appRes = context.resources
         Thread({
-            val wBmp = Bitmap.createBitmap(cacheW, cacheH, Bitmap.Config.ARGB_8888)
+            val c6 = bakeCookieBitmap(COOKIE_BMP_PX, lobes = 6, amp = 0.16f, fillColor = 0xFF142119.toInt(), strokeColor = 0x8825D366.toInt(), strokePx = 7f)
+            val c12 = bakeCookieBitmap(COOKIE_BMP_PX, lobes = 12, amp = 0.10f, fillColor = 0x00000000, strokeColor = 0x3825D366, strokePx = 5f)
+            val lg = bakeCircularLogo(appRes, R.drawable.ic_preview_ayx_green, LOGO_BMP_PX)
+
+            val wBmp = Bitmap.createBitmap(wordmarkCacheW, wordmarkCacheH, Bitmap.Config.ARGB_8888)
             Canvas(wBmp).apply {
                 scale(CACHE_SCALE, CACHE_SCALE)
                 drawPath(wordmark, Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -121,95 +113,110 @@ internal class WhatsAyxIntroView(
                 })
             }
 
-            // Subtle emerald luminous halo baked once off-thread for crisp completion breath.
-            val haloBmp = Bitmap.createBitmap(cacheW, cacheH, Bitmap.Config.ARGB_8888)
-            Canvas(haloBmp).apply {
-                scale(CACHE_SCALE, CACHE_SCALE)
-                drawPath(wordmark, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = 0x3325D366
-                    style = Paint.Style.STROKE
-                    strokeWidth = 10f
-                    strokeJoin = Paint.Join.ROUND
-                    strokeCap = Paint.Cap.ROUND
-                })
-            }
-
-            val aBmp = Bitmap.createBitmap(192, 192, Bitmap.Config.ARGB_8888)
+            val aBmp = Bitmap.createBitmap(224, 224, Bitmap.Config.ARGB_8888)
             Canvas(aBmp).apply {
                 val p = Paint(Paint.ANTI_ALIAS_FLAG)
                 p.shader = RadialGradient(
-                    96f, 96f, 96f,
-                    intArrayOf(0x3625D366, 0x160D6E48, 0x00000000),
-                    floatArrayOf(0f, 0.52f, 1f),
+                    112f, 112f, 112f,
+                    intArrayOf(0x4225D366, 0x1A0E7A4E, 0x00000000),
+                    floatArrayOf(0f, 0.50f, 1f),
                     Shader.TileMode.CLAMP,
                 )
-                drawCircle(96f, 96f, 96f, p)
+                drawCircle(112f, 112f, 112f, p)
             }
-
-            val nBmp = Bitmap.createBitmap(48, 48, Bitmap.Config.ARGB_8888)
-            Canvas(nBmp).apply {
-                val p = Paint(Paint.ANTI_ALIAS_FLAG)
-                p.shader = RadialGradient(
-                    24f, 24f, 24f,
-                    intArrayOf(0xE8FFFFFF.toInt(), 0x7025D366, 0x00000000),
-                    floatArrayOf(0f, 0.42f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
-                drawCircle(24f, 24f, 24f, p)
-            }
-
-            // Concave 4-point AE starburst diamond.
-            val sBmp = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
-            Canvas(sBmp).apply {
-                val c = 32f
-                val r = 28f
-                val star = Path().apply {
-                    moveTo(c, c - r)
-                    quadTo(c, c, c + r, c)
-                    quadTo(c, c, c, c + r)
-                    quadTo(c, c, c - r, c)
-                    quadTo(c, c, c, c - r)
-                    close()
-                }
-                drawPath(star, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = 0xFFEAFFF2.toInt()
-                    style = Paint.Style.FILL
-                })
-            }
-
-            fun bakePath(path: Path): Bitmap {
-                val b = Bitmap.createBitmap(cacheW, cacheH, Bitmap.Config.ARGB_8888)
-                Canvas(b).apply {
-                    scale(CACHE_SCALE, CACHE_SCALE)
-                    drawPath(path, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        color = Color.WHITE
-                        style = Paint.Style.FILL
-                    })
-                }
-                return b
-            }
-            val lBmps = letters.map { bakePath(it.path) }
-            val swBmp = bakePath(openingStroke)
 
             if (detached) {
-                lBmps.forEach { it.recycle() }
-                swBmp.recycle()
+                c6.recycle()
+                c12.recycle()
+                lg?.recycle()
                 wBmp.recycle()
-                haloBmp.recycle()
                 aBmp.recycle()
-                nBmp.recycle()
-                sBmp.recycle()
             } else {
-                letterBmps = lBmps
-                swooshBmp = swBmp
+                cookie6Bmp = c6
+                cookie12RingBmp = c12
+                logoBmp = lg
                 wordmarkBmp = wBmp
-                wordmarkHaloBmp = haloBmp
                 auroraBmp = aBmp
-                nibGlowBmp = nBmp
-                sparkleBmp = sBmp
             }
         }, "ayx-intro-bake").start()
     }
+
+    private fun buildCookiePath(size: Float, lobes: Int, amp: Float): Path {
+        val path = Path()
+        val cx = size * 0.5f
+        val cy = size * 0.5f
+        val rMax = size * 0.46f
+        val steps = 144
+        for (i in 0 until steps) {
+            val th = i * (2f * PI.toFloat() / steps)
+            val r = rMax * ((1f - amp) + amp * (cos(lobes * th) + 1f) * 0.5f)
+            val x = cx + r * cos(th)
+            val y = cy + r * sin(th)
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+        return path
+    }
+
+    private fun bakeCookieBitmap(
+        px: Int,
+        lobes: Int,
+        amp: Float,
+        fillColor: Int,
+        strokeColor: Int,
+        strokePx: Float,
+    ): Bitmap {
+        val bmp = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val path = buildCookiePath(px.toFloat(), lobes, amp)
+        if (Color.alpha(fillColor) > 0) {
+            c.drawPath(
+                path,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.FILL
+                    shader = RadialGradient(
+                        px * 0.35f, px * 0.28f, px * 0.72f,
+                        intArrayOf(0xFF1F3829.toInt(), fillColor, 0xFF0A110D.toInt()),
+                        floatArrayOf(0f, 0.55f, 1f),
+                        Shader.TileMode.CLAMP,
+                    )
+                },
+            )
+        }
+        if (Color.alpha(strokeColor) > 0) {
+            c.drawPath(
+                path,
+                Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    color = strokeColor
+                    this.strokeWidth = strokePx
+                    strokeJoin = Paint.Join.ROUND
+                },
+            )
+        }
+        return bmp
+    }
+
+    private fun bakeCircularLogo(res: android.content.res.Resources, resId: Int, targetPx: Int): Bitmap? = runCatching {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeResource(res, resId, boundsOpts)
+        var sample = 1
+        while (boundsOpts.outWidth / (sample * 2) >= targetPx && boundsOpts.outHeight / (sample * 2) >= targetPx) {
+            sample *= 2
+        }
+        val raw = BitmapFactory.decodeResource(res, resId, BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: return null
+        val out = Bitmap.createBitmap(targetPx, targetPx, Bitmap.Config.ARGB_8888)
+        val c = Canvas(out)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        val r = targetPx * 0.5f
+        c.drawCircle(r, r, r, p)
+        p.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        c.drawBitmap(raw, null, RectF(0f, 0f, targetPx.toFloat(), targetPx.toFloat()), p)
+        p.xfermode = null
+        raw.recycle()
+        out
+    }.getOrNull()
 
     private fun outline(resource: Int): Path =
         requireNotNull(PathParser.createPathFromPathData(resources.getString(resource)))
@@ -224,13 +231,11 @@ internal class WhatsAyxIntroView(
         detached = true
         super.onDetachedFromWindow()
         animate().cancel()
+        cookie6Bmp?.recycle(); cookie6Bmp = null
+        cookie12RingBmp?.recycle(); cookie12RingBmp = null
+        logoBmp?.recycle(); logoBmp = null
         wordmarkBmp?.recycle(); wordmarkBmp = null
-        wordmarkHaloBmp?.recycle(); wordmarkHaloBmp = null
         auroraBmp?.recycle(); auroraBmp = null
-        nibGlowBmp?.recycle(); nibGlowBmp = null
-        sparkleBmp?.recycle(); sparkleBmp = null
-        letterBmps?.forEach { it.recycle() }; letterBmps = null
-        swooshBmp?.recycle(); swooshBmp = null
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -241,90 +246,86 @@ internal class WhatsAyxIntroView(
         val elapsed = if (exiting) HOLD_END_MS else rawElapsed.coerceIn(0, HOLD_END_MS)
 
         val cx = if (centerX > 0f) centerX else width * 0.5f
-        val cy = if (centerY > 0f) centerY else height * 0.5f
+        val cy = (if (centerY > 0f) centerY else height * 0.5f) - min(width, height) * 0.04f
         val minDim = min(width, height).toFloat().coerceAtLeast(1f)
         val unit = minDim / 1080f
 
-        // Smooth entrance opacity & subtle ease-in during write-on, then locked dead-center at 1.0f scale.
-        val introAlpha = easeOutCubic(progress(elapsed, 0, 170))
-        val settleT = easeOutCubic(progress(elapsed, 0, LETTERS_DONE_MS))
-        val zoom = 0.94f + 0.06f * settleT
+        val introAlpha = easeOutCubic(progress(elapsed, 0, 220))
+        val popT = easeOutBack(progress(elapsed, 0, 620))
+        val idleDrift = rawElapsed * 0.022f
+        val cookieSpin = 60f * easeOutCubic(progress(elapsed, 40, 820)) + idleDrift
+        val outerSpin = -cookieSpin * 0.55f
 
-        // Atmospheric radial emerald glow pulsing gently behind the centered logo.
+        // 1. Soft breathing atmospheric emerald bloom
         auroraBmp?.let { ab ->
-            // Breath keeps moving on raw time so the hold never looks frozen
-            // while content finishes composing behind the intro.
-            val breath = 0.58f + 0.42f * sin(PI * ((rawElapsed - 80).coerceAtLeast(0) % 1400) / 1400.0).toFloat()
-            val rx = bounds.width() * unit * zoom * 0.92f
-            val ry = bounds.height() * unit * zoom * 1.45f
-            auroraDstRect.set(cx - rx, cy - ry, cx + rx, cy + ry)
+            val breath = 0.60f + 0.40f * sin(PI * (rawElapsed % 1600) / 1600.0).toFloat()
+            val rad = minDim * 0.44f
+            dstRect.set(cx - rad, cy - rad, cx + rad, cy + rad)
             glowPaint.alpha = (255 * introAlpha * breath).toInt().coerceIn(0, 255)
-            canvas.drawBitmap(ab, null, auroraDstRect, glowPaint)
+            canvas.drawBitmap(ab, null, dstRect, glowPaint)
         }
 
-        // Subtle emerald pulse shockwave when the final 'X' stroke lands.
-        val ringT = progress(elapsed, 640, 400)
+        // 2. Subtle expanding emerald pulse ring
+        val ringT = progress(elapsed, 480, 560)
         if (ringT > 0f && ringT < 1f) {
             val re = easeOutCubic(ringT)
-            val rad = minDim * (0.20f + 0.28f * re)
-            ringPaint.strokeWidth = (3.5f * (1f - re)).coerceAtLeast(0.8f) * unit
-            ringPaint.alpha = (115 * (1f - re) * (1f - re)).toInt()
+            val rad = minDim * (0.18f + 0.24f * re)
+            ringPaint.strokeWidth = (3.4f * (1f - re)).coerceAtLeast(0.8f) * unit
+            ringPaint.alpha = (110 * (1f - re) * (1f - re)).toInt()
             canvas.drawCircle(cx, cy, rad, ringPaint)
         }
 
-        val saved = canvas.save()
-        canvas.translate(cx, cy)
-        canvas.scale(unit * zoom, unit * zoom)
-        canvas.translate(-bounds.centerX(), -bounds.centerY())
-
-        val stageAlpha = (255 * introAlpha).toInt().coerceIn(0, 255)
-        if (elapsed < revealEndMs) {
-            drawOpeningStroke(canvas, elapsed, introAlpha)
-            var done = 0
-            while (done < letters.size && progress(elapsed, letters[done].start, letters[done].duration) >= 1f) {
-                done++
-            }
-            if (done > 0) {
-                val lb = letterBmps
-                bmpPaint.alpha = stageAlpha
-                if (lb != null) {
-                    for (i in 0 until done) canvas.drawBitmap(lb[i], bmpSrcRect, bmpDstRect, bmpPaint)
-                } else {
-                    ink.alpha = stageAlpha
-                    for (i in 0 until done) canvas.drawPath(letters[i].path, ink)
-                }
-            }
-            for (i in done until letters.size) {
-                drawActiveLetter(canvas, i, letters[i], elapsed, introAlpha)
-            }
-        } else {
-            val finishPulse = if (rawElapsed <= HOLD_END_MS) {
-                sin(PI * progress(elapsed, revealEndMs, 320)).toFloat().coerceAtLeast(0f)
-            } else {
-                // Waiting on content: gentle continuing halo pulse instead
-                // of a dead static frame (reads as a freeze/stop).
-                (0.35f + 0.30f * sin(PI * ((rawElapsed - HOLD_END_MS) % 900) / 900.0).toFloat()).coerceIn(0f, 1f)
-            }
-            wordmarkHaloBmp?.let { halo ->
-                if (finishPulse > 0.02f) {
-                    glowPaint.alpha = (190 * finishPulse).toInt().coerceIn(0, 255)
-                    canvas.drawBitmap(halo, bmpSrcRect, bmpDstRect, glowPaint)
-                }
-            }
-            val bmp = wordmarkBmp
-            if (bmp != null) {
-                bmpPaint.alpha = 255
-                canvas.drawBitmap(bmp, bmpSrcRect, bmpDstRect, bmpPaint)
-            } else {
-                ink.alpha = 255
-                canvas.drawPath(wordmark, ink)
-            }
+        // 3. Counter-rotating 12-lobed outer scalloped cookie halo
+        cookie12RingBmp?.let { c12 ->
+            val scale = (0.72f + 0.28f * easeOutCubic(progress(elapsed, 0, 560))).coerceAtLeast(0.1f)
+            val half = minDim * 0.255f * scale
+            val saved = canvas.save()
+            canvas.rotate(outerSpin, cx, cy)
+            dstRect.set(cx - half, cy - half, cx + half, cy + half)
+            bmpPaint.alpha = (230 * introAlpha).toInt().coerceIn(0, 255)
+            canvas.drawBitmap(c12, null, dstRect, bmpPaint)
+            canvas.restoreToCount(saved)
         }
-        for (sparkle in sparkles) drawSparkle(canvas, sparkle, elapsed)
-        canvas.restoreToCount(saved)
+
+        // 4. Expressive spring-popping rotating 6-lobed cookie container
+        cookie6Bmp?.let { c6 ->
+            val scale = (0.56f + 0.44f * popT).coerceAtLeast(0.1f)
+            val half = minDim * 0.195f * scale
+            val saved = canvas.save()
+            canvas.rotate(cookieSpin, cx, cy)
+            dstRect.set(cx - half, cy - half, cx + half, cy + half)
+            bmpPaint.alpha = (255 * introAlpha).toInt().coerceIn(0, 255)
+            canvas.drawBitmap(c6, null, dstRect, bmpPaint)
+            canvas.restoreToCount(saved)
+        }
+
+        // 5. Upright WhatsAyX emblem inside the rotating cookie badge
+        logoBmp?.let { lg ->
+            val scale = (0.58f + 0.42f * popT).coerceAtLeast(0.1f)
+            val half = minDim * 0.118f * scale
+            dstRect.set(cx - half, cy - half, cx + half, cy + half)
+            bmpPaint.alpha = (255 * introAlpha).toInt().coerceIn(0, 255)
+            canvas.drawBitmap(lg, null, dstRect, bmpPaint)
+        }
+
+        // 6. Crisp WhatsAyX wordmark gliding smoothly underneath
+        val textT = easeOutCubic(progress(elapsed, 200, 480))
+        wordmarkBmp?.let { wb ->
+            val wmScale = (minDim * 0.44f) / bounds.width().coerceAtLeast(1f)
+            val slideY = (1f - textT) * 28f * unit
+            val wy = cy + minDim * 0.285f + slideY
+            val saved = canvas.save()
+            canvas.translate(cx, wy)
+            canvas.scale(wmScale, wmScale)
+            canvas.translate(-bounds.centerX(), -bounds.centerY())
+            dstRect.set(0f, 0f, WORDMARK_W, WORDMARK_H)
+            bmpPaint.alpha = (255 * textT).toInt().coerceIn(0, 255)
+            canvas.drawBitmap(wb, wordmarkSrc, dstRect, bmpPaint)
+            canvas.restoreToCount(saved)
+        }
 
         if (!exiting) {
-            if (elapsed >= LETTERS_DONE_MS && !lettersDispatched) {
+            if (elapsed >= READY_DISPATCH_MS && !lettersDispatched) {
                 lettersDispatched = true
                 onLettersComplete?.let { cb -> post { cb() } }
             }
@@ -341,90 +342,15 @@ internal class WhatsAyxIntroView(
         onRevealStart?.invoke()
         animate()
             .alpha(0f)
-            .scaleX(1.03f)
-            .scaleY(1.03f)
-            .setDuration(220L)
+            .scaleX(1.04f)
+            .scaleY(1.04f)
+            .setDuration(240L)
             .setInterpolator(PathInterpolator(0.22f, 1f, 0.36f, 1f))
             .withEndAction {
                 visibility = GONE
                 post { onFinished(this) }
             }
             .start()
-    }
-
-    private fun drawOpeningStroke(canvas: Canvas, elapsed: Int, introAlpha: Float) {
-        if (elapsed >= 340) return
-        val saved = canvas.save()
-        val reveal = easeOutCubic(progress(elapsed, 20, 140))
-        canvas.clipRect(90f, 0f, 90f + 205f * reveal, WORDMARK_H)
-        val a = (255 * introAlpha * (1f - easeOutCubic(progress(elapsed, 210, 130)))).toInt()
-        val sw = swooshBmp
-        if (sw != null) {
-            bmpPaint.alpha = a
-            canvas.drawBitmap(sw, bmpSrcRect, bmpDstRect, bmpPaint)
-        } else {
-            ink.alpha = a
-            canvas.drawPath(openingStroke, ink)
-        }
-        canvas.restoreToCount(saved)
-    }
-
-    private fun drawActiveLetter(canvas: Canvas, letterIdx: Int, letter: Letter, elapsed: Int, introAlpha: Float) {
-        val t = progress(elapsed, letter.start, letter.duration)
-        if (t <= 0f || t >= 1f) return
-        val lift = (1f - t) * (1f - t)
-        val e = easeOutCubic(t)
-        val saved = canvas.save()
-        canvas.translate(14f * lift, -20f * lift)
-        canvas.scale(1f + .10f * lift, 1f + .10f * lift, letter.left, 180f)
-        val span = letter.right - letter.left + 2f
-        val edge = letter.left - 1f + span * e
-        val lb = letterBmps?.getOrNull(letterIdx)
-        canvas.clipRect(letter.left - 1f, 0f, edge + 24f * (1f - t), WORDMARK_H)
-        if (lb != null) {
-            bmpPaint.alpha = (102 * introAlpha * (1f - lift)).toInt()
-            canvas.drawBitmap(lb, bmpSrcRect, bmpDstRect, bmpPaint)
-        } else {
-            ink.alpha = (102 * introAlpha * (1f - lift)).toInt()
-            canvas.drawPath(letter.path, ink)
-        }
-        canvas.clipRect(letter.left - 1f, 0f, edge, WORDMARK_H)
-        if (lb != null) {
-            bmpPaint.alpha = (255 * introAlpha * (1f - lift)).toInt()
-            canvas.drawBitmap(lb, bmpSrcRect, bmpDstRect, bmpPaint)
-        } else {
-            ink.alpha = (255 * introAlpha * (1f - lift)).toInt()
-            canvas.drawPath(letter.path, ink)
-        }
-        canvas.restoreToCount(saved)
-
-        nibGlowBmp?.let { nb ->
-            val r = 22f * (0.65f + 0.35f * sin(PI * t).toFloat())
-            sparkleDstRect.set(edge - r, 176f - r, edge + r, 176f + r)
-            glowPaint.alpha = (175 * sin(PI * t)).toInt().coerceIn(0, 255)
-            canvas.drawBitmap(nb, null, sparkleDstRect, glowPaint)
-        }
-    }
-
-    private fun drawSparkle(canvas: Canvas, sparkle: Sparkle, elapsed: Int) {
-        val t = progress(elapsed, sparkle.start, sparkle.duration)
-        if (t <= 0f || t >= 1f) return
-        val pulse = sin(PI * t).toFloat()
-        val r = sparkle.radius * (0.4f + 0.6f * easeOutCubic(pulse))
-        val sb = sparkleBmp
-        if (sb != null) {
-            val saved = canvas.save()
-            canvas.rotate(sparkle.rotDeg * (t - 0.5f), sparkle.x, sparkle.y)
-            sparkleDstRect.set(sparkle.x - r, sparkle.y - r, sparkle.x + r, sparkle.y + r)
-            glowPaint.alpha = (235 * pulse).toInt().coerceIn(0, 255)
-            canvas.drawBitmap(sb, null, sparkleDstRect, glowPaint)
-            canvas.restoreToCount(saved)
-        } else {
-            ink.alpha = (220 * pulse).toInt()
-            ink.strokeWidth = 2.4f
-            canvas.drawLine(sparkle.x - r, sparkle.y, sparkle.x + r, sparkle.y, ink)
-            canvas.drawLine(sparkle.x, sparkle.y - r, sparkle.x, sparkle.y + r, ink)
-        }
     }
 
     private fun progress(time: Int, start: Int, duration: Int) =
@@ -435,9 +361,10 @@ internal class WhatsAyxIntroView(
         return 1f - inv * inv * inv
     }
 
-    private fun easeOutExpo(t: Float): Float =
-        if (t >= 1f) 1f else 1f - 2f.pow(-7f * t)
-
-    private data class Letter(val path: Path, val left: Float, val right: Float, val start: Int, val duration: Int)
-    private data class Sparkle(val x: Float, val y: Float, val radius: Float, val start: Int, val duration: Int, val rotDeg: Float)
+    private fun easeOutBack(t: Float): Float {
+        val c1 = 1.45f
+        val c3 = c1 + 1f
+        val u = t - 1f
+        return (1f + c3 * u.pow(3) + c1 * u.pow(2)).coerceIn(0f, 1.12f)
+    }
 }

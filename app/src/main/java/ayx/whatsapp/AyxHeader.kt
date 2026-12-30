@@ -1011,45 +1011,31 @@ fun Modifier.ayxGlass(
             .background(ayxLiquidGlassSheen())
             .border(BorderStroke(0.9.dp, ayxLiquidGlassRim()), shape)
     }
-    // Clear optical glass even at 0dp blur (NO flat missing dark box!):
-    // - When roundedDp > 0: real frosted Gaussian backdrop blur + subtle rim.
-    // - When roundedDp == 0: crystal-clear unblurred liquid-glass refraction + crisp rim hairline.
+    // Fast & crisp optical glass:
+    // - When roundedDp > 0 (API 31+): real frosted Gaussian backdrop blur + readable pill tint.
+    // - When roundedDp == 0: crisp zero-overhead translucent glass pill (NO forced AGSL RuntimeShader
+    //   that caused GPU lag, white-card bleed behind "Settings", and Android 17 HWUI instability!).
     val blurOn = pillBlurOn &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         backdrop != null
-    val clearOpticsOn = !pillBlurOn && !transparent &&
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-        backdrop != null
-    val corner = cornerDp ?: if (shape == CircleShape) 22.dp else 24.dp
     val raw = ChatStyle.headerAlpha()
     val a = when {
-        transparent -> minOf(raw, 0.24f)
-        pillBlurOn && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> 0.38f
-        clearOpticsOn -> 0.14f
-        else -> 0.26f
+        transparent -> minOf(raw, 0.28f)
+        blurOn -> 0.60f
+        else -> 0.78f
     }
     val tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = a)
     return this
         .clip(shape)
         .then(
-            when {
-                blurOn -> Modifier.ayxGlassBackdrop(
-                    state = backdrop,
-                    blurRadiusDp = ayxHardBlurRadiusDp(roundedDp),
-                    enabled = true,
-                )
-                clearOpticsOn -> Modifier.ayxLiquidGlassBackdrop(
-                    state = backdrop,
-                    cornerRadiusDp = corner,
-                    refractionK = { refractionK },
-                    blurRadiusDp = 0f,
-                    clearGlass = true,
-                )
-                else -> Modifier
-            }
+            if (blurOn) Modifier.ayxGlassBackdrop(
+                state = backdrop,
+                blurRadiusDp = ayxHardBlurRadiusDp(roundedDp),
+                enabled = true,
+            ) else Modifier
         )
         .background(tint)
-        .border(BorderStroke(if (clearOpticsOn) 0.9.dp else 0.7.dp, ayxLiquidGlassRim()), shape)
+        .border(BorderStroke(0.85.dp, ayxLiquidGlassRim()), shape)
 }
 
 /**

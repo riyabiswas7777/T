@@ -8,13 +8,14 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
+import android.util.LruCache
 import android.util.Size
 import android.view.Gravity
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
@@ -33,17 +34,20 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -51,6 +55,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -61,7 +66,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Check
@@ -102,10 +107,12 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -141,13 +148,24 @@ data class MediaCatalog(
     val albums: List<MediaAlbum>,
 )
 
+// Shared bounded thumbnail cache: instant 0ms scroll/expand redraws and capped RAM.
+private object MediaThumbCache {
+    private val cache = LruCache<String, ImageBitmap>(120)
+
+    fun get(key: String): ImageBitmap? = synchronized(cache) { cache.get(key) }
+
+    fun put(key: String, bmp: ImageBitmap) {
+        synchronized(cache) { cache.put(key, bmp) }
+    }
+}
+
 private fun fmtDur(ms: Long): String {
     val s = (ms / 1000L).coerceAtLeast(0L)
     return "${s / 60}:${(s % 60).toString().padStart(2, '0')}"
 }
 
 private suspend fun loadMediaCatalog(ctx: Context): MediaCatalog = withContext(Dispatchers.IO) {
-    val out = ArrayList<PickerMedia>()
+    val out = ArrayList<PickerMedia>(256)
     runCatching {
         ctx.contentResolver.query(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
@@ -165,7 +183,7 @@ private suspend fun loadMediaCatalog(ctx: Context): MediaCatalog = withContext(D
             val dateCol = c.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
             val bIdCol = c.getColumnIndex(MediaStore.MediaColumns.BUCKET_ID)
             val bNameCol = c.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
-            while (c.moveToNext() && out.size < 1200) {
+            while (c.moveToNext() && out.size < 600) {
                 out += PickerMedia(
                     uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, c.getLong(idCol)),
                     isVideo = false,
@@ -197,7 +215,7 @@ private suspend fun loadMediaCatalog(ctx: Context): MediaCatalog = withContext(D
             val bIdCol = c.getColumnIndex(MediaStore.MediaColumns.BUCKET_ID)
             val bNameCol = c.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
             var vCount = 0
-            while (c.moveToNext() && vCount < 600) {
+            while (c.moveToNext() && vCount < 300) {
                 vCount++
                 out += PickerMedia(
                     uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, c.getLong(idCol)),
@@ -240,9 +258,11 @@ private suspend fun loadMediaCatalog(ctx: Context): MediaCatalog = withContext(D
 @Composable
 private fun MediaThumbImage(uri: Uri, modifier: Modifier = Modifier, px: Int = 256) {
     val ctx = LocalContext.current
-    var thumb by remember(uri) { mutableStateOf<ImageBitmap?>(null) }
-    LaunchedEffect(uri) {
-        thumb = withContext(Dispatchers.IO) {
+    val cacheKey = "$uri@$px"
+    var thumb by remember(cacheKey) { mutableStateOf(MediaThumbCache.get(cacheKey)) }
+    LaunchedEffect(cacheKey) {
+        if (thumb != null) return@LaunchedEffect
+        val loaded = withContext(Dispatchers.IO) {
             runCatching {
                 if (Build.VERSION.SDK_INT >= 29) {
                     ctx.contentResolver.loadThumbnail(uri, Size(px, px), null)?.asImageBitmap()
@@ -252,18 +272,22 @@ private fun MediaThumbImage(uri: Uri, modifier: Modifier = Modifier, px: Int = 2
                 }
             }.getOrNull()
         }
+        if (loaded != null) {
+            MediaThumbCache.put(cacheKey, loaded)
+            thumb = loaded
+        }
     }
     if (thumb != null) {
         Image(thumb!!, null, modifier = modifier, contentScale = ContentScale.Crop)
     } else {
-        Box(modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh))
+        Box(modifier.background(Color(0xFF1A1D22)))
     }
 }
 
 @Composable
 private fun MediaGridCell(
     item: PickerMedia,
-    selectedIndex: Int, // 0 = unselected, 1..N = selected order
+    selectedIndex: Int,
     onTap: () -> Unit,
     onToggleSelect: () -> Unit,
     singlePickMode: Boolean,
@@ -276,20 +300,21 @@ private fun MediaGridCell(
             selectedIndex > 0 -> 0.92f
             else -> 1f
         },
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f),
+        animationSpec = spring(dampingRatio = 0.74f, stiffness = 500f),
         label = "cellSc",
     )
     val badgeScale by animateFloatAsState(
-        targetValue = if (selectedIndex > 0) 1.04f else 1f,
-        animationSpec = spring(dampingRatio = 0.58f, stiffness = 540f),
+        targetValue = if (selectedIndex > 0) 1.05f else 1f,
+        animationSpec = spring(dampingRatio = 0.60f, stiffness = 540f),
         label = "badgeSc",
     )
     val accent = MaterialTheme.colorScheme.primary
+    val corner = if (selectedIndex > 0) 10.dp else 4.dp
 
     Box(
         Modifier
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(if (selectedIndex > 0) 10.dp else 4.dp))
+            .clip(RoundedCornerShape(corner))
             .background(Color(0xFF1A1D22))
             .clickable(interactionSource = src, indication = null, onClick = onTap),
     ) {
@@ -301,23 +326,22 @@ private fun MediaGridCell(
                     scaleX = imgScale
                     scaleY = imgScale
                 }
-                .clip(RoundedCornerShape(if (selectedIndex > 0) 10.dp else 4.dp)),
+                .clip(RoundedCornerShape(corner)),
         )
         if (selectedIndex > 0) {
             Box(
                 Modifier
                     .fillMaxSize()
-                    .border(2.dp, accent, RoundedCornerShape(10.dp)),
+                    .border(2.dp, accent, RoundedCornerShape(corner)),
             )
         }
-        // Top-left video duration badge
         if (item.isVideo) {
             Box(
                 Modifier
                     .align(Alignment.TopStart)
                     .padding(5.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(Color.Black.copy(alpha = 0.62f))
+                    .background(Color.Black.copy(alpha = 0.64f))
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             ) {
                 Text(
@@ -329,7 +353,6 @@ private fun MediaGridCell(
                 )
             }
         }
-        // Top-right selection ring (spring bounce on select)
         Box(
             Modifier
                 .align(Alignment.TopEnd)
@@ -365,10 +388,197 @@ private fun MediaGridCell(
     }
 }
 
+@Composable
+private fun GalleryHeaderBar(
+    albumTitle: String,
+    menuExpanded: Boolean,
+    hasCatalog: Boolean,
+    onBack: () -> Unit,
+    onToggleAlbums: () -> Unit,
+    onToggleSearch: () -> Unit,
+    onCamera: (() -> Unit)?,
+    onSystemPicker: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    var overflowOpen by remember { mutableStateOf(false) }
+    val dropArrowRot by animateFloatAsState(if (menuExpanded) 180f else 0f, tween(200), label = "arrowRot")
+    Row(
+        modifier
+            .fillMaxWidth()
+            .height(58.dp)
+            .padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack) {
+            AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = Color.White)
+        }
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(16.dp))
+                .clickable { if (hasCatalog) onToggleAlbums() }
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                albumTitle,
+                color = Color.White,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(2.dp))
+            AyxIcon(
+                Icons.Filled.ArrowDropDown,
+                null,
+                tint = Color.White.copy(alpha = 0.85f),
+                modifier = Modifier.size(22.dp).graphicsLayer { rotationZ = dropArrowRot },
+            )
+        }
+        Spacer(Modifier.weight(1f))
+        IconButton(onClick = onToggleSearch) {
+            AyxIcon(Icons.Filled.Search, "search", tint = Color.White)
+        }
+        Box {
+            IconButton(onClick = { overflowOpen = true }) {
+                AyxIcon(Icons.Filled.MoreVert, "more", tint = Color.White)
+            }
+            DropdownMenu(
+                expanded = overflowOpen,
+                onDismissRequest = { overflowOpen = false },
+                shape = RoundedCornerShape(18.dp),
+                containerColor = Color(0xFF1F2229),
+            ) {
+                if (onCamera != null) {
+                    DropdownMenuItem(
+                        text = { Text(Lang.t("Camera"), color = Color.White) },
+                        leadingIcon = { AyxIcon(Icons.Filled.PhotoCamera, null, tint = Color.White) },
+                        onClick = { overflowOpen = false; onCamera() },
+                    )
+                }
+                if (onSystemPicker != null) {
+                    DropdownMenuItem(
+                        text = { Text(Lang.t("System gallery"), color = Color.White) },
+                        leadingIcon = { AyxIcon(Icons.Filled.Collections, null, tint = Color.White) },
+                        onClick = { overflowOpen = false; onSystemPicker() },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumDropdownOverlay(
+    visible: Boolean,
+    albums: List<MediaAlbum>,
+    activeAlbumId: String,
+    searchOpen: Boolean,
+    searchQuery: String,
+    topPadding: androidx.compose.ui.unit.Dp,
+    onSearchChange: (String) -> Unit,
+    onSelectAlbum: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    androidx.compose.animation.AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(170)) + scaleIn(
+            animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f),
+            initialScale = 0.91f,
+            transformOrigin = TransformOrigin(0.22f, 0f),
+        ),
+        exit = fadeOut(tween(140)) + scaleOut(
+            animationSpec = tween(140),
+            targetScale = 0.93f,
+            transformOrigin = TransformOrigin(0.22f, 0f),
+        ),
+        modifier = Modifier.fillMaxSize(),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.34f))
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = Color(0xF01B1D23),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                shadowElevation = 22.dp,
+                modifier = Modifier
+                    .padding(start = 52.dp, end = 64.dp, top = topPadding + 54.dp, bottom = 28.dp)
+                    .fillMaxWidth()
+                    .heightIn(max = 600.dp)
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+            ) {
+                Column(Modifier.fillMaxWidth()) {
+                    if (searchOpen) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = onSearchChange,
+                            placeholder = { Text(Lang.t("Search albums…"), color = Color.White.copy(alpha = 0.5f)) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                        )
+                    }
+                    LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
+                        items(albums, key = { it.id }) { album ->
+                            val isSel = album.id == activeAlbumId
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSelectAlbum(album.id) }
+                                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                MediaThumbImage(
+                                    uri = album.coverUri,
+                                    px = 140,
+                                    modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)),
+                                )
+                                Text(
+                                    album.name,
+                                    color = Color.White,
+                                    fontSize = 16.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (isSel) {
+                                    AyxIcon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                } else {
+                                    Text(
+                                        album.count.toString(),
+                                        color = Color.White.copy(alpha = 0.60f),
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                            if (album.id == "__videos__") {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
+                                        .height(0.8.dp)
+                                        .background(Color.White.copy(alpha = 0.10f)),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /**
- * Full-screen gallery picker with frosted translucent album dropdown ("All media v"),
+ * Full-screen gallery picker with frosted album dropdown ("All media v"),
  * 3-column tight grid, top-left video duration badges, top-right circular selection rings,
- * and smooth spring animations. Used for Status upload AND expanded Chat media picking.
+ * smooth spring animations, and right-swipe-back gesture.
  */
 @Composable
 fun AyxStatusPickerSheet(
@@ -380,11 +590,7 @@ fun AyxStatusPickerSheet(
     AyxMediaGalleryDialog(
         multiSelect = false,
         onPickSingle = { uri, type -> onPick(uri, type) },
-        onPickMultiple = { uris ->
-            uris.firstOrNull()?.let { u ->
-                onPick(u, "image")
-            }
-        },
+        onPickMultiple = { uris -> uris.firstOrNull()?.let { onPick(it, "image") } },
         onDismiss = onDismiss,
         onSystemPicker = onSystemPicker,
         onCamera = onCamera,
@@ -401,24 +607,34 @@ fun AyxMediaGalleryDialog(
     onCamera: (() -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     var catalog by remember { mutableStateOf<MediaCatalog?>(null) }
     var activeAlbumId by remember { mutableStateOf("__all__") }
     var albumMenuOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
-    var overflowOpen by remember { mutableStateOf(false) }
     var permDenied by remember { mutableStateOf(false) }
     var loadTick by remember { mutableIntStateOf(0) }
     val selected = remember { mutableStateListOf<Uri>() }
 
     val entryAnim = remember { Animatable(0f) }
+    val swipeX = remember { Animatable(0f) }
+    var rootWidthPx by remember { mutableIntStateOf(1080) }
+    val swipeCloseThresholdPx = with(density) { 105.dp.toPx() }
+
     LaunchedEffect(Unit) {
-        entryAnim.animateTo(1f, tween(260, easing = FastOutSlowInEasing))
+        entryAnim.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
     }
     fun closeAnimated() {
         scope.launch {
-            entryAnim.animateTo(0f, tween(190, easing = FastOutSlowInEasing))
+            entryAnim.animateTo(0f, tween(185, easing = FastOutSlowInEasing))
+            onDismiss()
+        }
+    }
+    fun closeSwipeOut() {
+        scope.launch {
+            swipeX.animateTo(rootWidthPx.toFloat(), tween(190, easing = FastOutSlowInEasing))
             onDismiss()
         }
     }
@@ -460,12 +676,14 @@ fun AyxMediaGalleryDialog(
         val q = searchQuery.trim().lowercase()
         catalog?.albums.orEmpty().filter { q.isEmpty() || it.name.lowercase().contains(q) }
     }
-    val dropArrowRot by animateFloatAsState(if (albumMenuOpen) 180f else 0f, tween(200), label = "arrowRot")
 
     Dialog(
         onDismissRequest = { if (albumMenuOpen) albumMenuOpen = false else closeAnimated() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        BackHandler {
+            if (albumMenuOpen) albumMenuOpen = false else closeAnimated()
+        }
         val win = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect {
             win?.let { w ->
@@ -474,90 +692,64 @@ fun AyxMediaGalleryDialog(
                 w.setDimAmount(0f)
             }
         }
+        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         Box(
             Modifier
                 .fillMaxSize()
+                .onSizeChanged { if (it.width > 0) rootWidthPx = it.width }
+                .pointerInput(albumMenuOpen) {
+                    detectHorizontalDragGestures(
+                        onHorizontalDrag = { _, drag ->
+                            if (drag > 0f || swipeX.value > 0f) {
+                                scope.launch { swipeX.snapTo((swipeX.value + drag).coerceIn(0f, rootWidthPx.toFloat())) }
+                            }
+                        },
+                        onDragEnd = {
+                            scope.launch {
+                                if (swipeX.value > swipeCloseThresholdPx) {
+                                    if (albumMenuOpen) {
+                                        albumMenuOpen = false
+                                        swipeX.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
+                                    } else {
+                                        closeSwipeOut()
+                                    }
+                                } else {
+                                    swipeX.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 440f))
+                                }
+                            }
+                        },
+                        onDragCancel = {
+                            scope.launch { swipeX.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 440f)) }
+                        },
+                    )
+                }
                 .graphicsLayer {
                     val p = entryAnim.value
-                    alpha = p
-                    translationY = (1f - p) * 64f
+                    val sp = (swipeX.value / rootWidthPx.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    alpha = p * (1f - sp * 0.45f)
+                    translationX = swipeX.value
+                    translationY = (1f - p) * 56f
                 }
                 .background(Color(0xFF0E1014))
                 .statusBarsPadding()
                 .navigationBarsPadding(),
         ) {
             Column(Modifier.fillMaxSize()) {
-                // Header bar: <-  All media v    Search  Menu
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(58.dp)
-                        .padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    IconButton(onClick = { if (albumMenuOpen) albumMenuOpen = false else closeAnimated() }) {
-                        AyxIcon(Icons.Filled.ArrowBack, "back", tint = Color.White)
-                    }
-                    Row(
-                        Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { if (catalog != null) albumMenuOpen = !albumMenuOpen }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            activeAlbum?.name ?: Lang.t("All media"),
-                            color = Color.White,
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.width(2.dp))
-                        AyxIcon(
-                            Icons.Filled.ArrowDropDown,
-                            null,
-                            tint = Color.White.copy(alpha = 0.85f),
-                            modifier = Modifier.size(22.dp).graphicsLayer { rotationZ = dropArrowRot },
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
-                    IconButton(onClick = {
+                GalleryHeaderBar(
+                    albumTitle = activeAlbum?.name ?: Lang.t("All media"),
+                    menuExpanded = albumMenuOpen,
+                    hasCatalog = catalog != null,
+                    onBack = { if (albumMenuOpen) albumMenuOpen = false else closeAnimated() },
+                    onToggleAlbums = { albumMenuOpen = !albumMenuOpen },
+                    onToggleSearch = {
                         searchOpen = !searchOpen
                         if (!searchOpen) searchQuery = ""
                         if (searchOpen) albumMenuOpen = true
-                    }) {
-                        AyxIcon(Icons.Filled.Search, "search", tint = Color.White)
-                    }
-                    Box {
-                        IconButton(onClick = { overflowOpen = true }) {
-                            AyxIcon(Icons.Filled.MoreVert, "more", tint = Color.White)
-                        }
-                        DropdownMenu(
-                            expanded = overflowOpen,
-                            onDismissRequest = { overflowOpen = false },
-                            shape = RoundedCornerShape(18.dp),
-                            containerColor = Color(0xFF1F2229),
-                        ) {
-                            if (onCamera != null) {
-                                DropdownMenuItem(
-                                    text = { Text(Lang.t("Camera"), color = Color.White) },
-                                    leadingIcon = { AyxIcon(Icons.Filled.PhotoCamera, null, tint = Color.White) },
-                                    onClick = { overflowOpen = false; onCamera() },
-                                )
-                            }
-                            if (onSystemPicker != null) {
-                                DropdownMenuItem(
-                                    text = { Text(Lang.t("System gallery"), color = Color.White) },
-                                    leadingIcon = { AyxIcon(Icons.Filled.Collections, null, tint = Color.White) },
-                                    onClick = { overflowOpen = false; onSystemPicker() },
-                                )
-                            }
-                        }
-                    }
-                }
+                    },
+                    onCamera = onCamera,
+                    onSystemPicker = onSystemPicker,
+                )
 
-                // Grid area
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when {
                         permDenied -> Column(
@@ -612,7 +804,6 @@ fun AyxMediaGalleryDialog(
                         }
                     }
 
-                    // Bottom-right Camera FAB (single pick) or Send(N) Pill (multi-select)
                     if (!multiSelect && onCamera != null) {
                         FilledIconButton(
                             onClick = onCamera,
@@ -629,7 +820,7 @@ fun AyxMediaGalleryDialog(
 
                     androidx.compose.animation.AnimatedVisibility(
                         visible = multiSelect && selected.isNotEmpty(),
-                        enter = slideInVertically(spring(0.72f, 440f)) { it } + fadeIn(tween(180)),
+                        enter = slideInVertically(spring(0.74f, 440f)) { it } + fadeIn(tween(180)),
                         exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(140)),
                         modifier = Modifier.align(Alignment.BottomEnd).padding(18.dp),
                     ) {
@@ -661,115 +852,30 @@ fun AyxMediaGalleryDialog(
                 }
             }
 
-            // Frosted Glass Album Dropdown Overlay (anchored neatly under "All media v")
-            androidx.compose.animation.AnimatedVisibility(
+            AlbumDropdownOverlay(
                 visible = albumMenuOpen,
-                enter = fadeIn(tween(170)) + scaleIn(
-                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
-                    initialScale = 0.90f,
-                    transformOrigin = TransformOrigin(0.22f, 0f),
-                ),
-                exit = fadeOut(tween(140)) + scaleOut(
-                    animationSpec = tween(140),
-                    targetScale = 0.92f,
-                    transformOrigin = TransformOrigin(0.22f, 0f),
-                ),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.34f))
-                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { albumMenuOpen = false },
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = Color(0xEC1B1D23),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
-                        shadowElevation = 22.dp,
-                        modifier = Modifier
-                            .padding(start = 52.dp, end = 72.dp, top = 54.dp, bottom = 28.dp)
-                            .fillMaxWidth()
-                            .heightIn(max = 620.dp)
-                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
-                    ) {
-                        Column(Modifier.fillMaxWidth()) {
-                            if (searchOpen) {
-                                OutlinedTextField(
-                                    value = searchQuery,
-                                    onValueChange = { searchQuery = it },
-                                    placeholder = { Text("Search albums…", color = Color.White.copy(alpha = 0.5f)) },
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(16.dp),
-                                    modifier = Modifier.fillMaxWidth().padding(10.dp),
-                                )
-                            }
-                            LazyColumn(
-                                contentPadding = PaddingValues(vertical = 8.dp),
-                            ) {
-                                items(filteredAlbums, key = { it.id }) { album ->
-                                    val isSel = album.id == activeAlbumId
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                activeAlbumId = album.id
-                                                albumMenuOpen = false
-                                            }
-                                            .padding(horizontal = 14.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    ) {
-                                        MediaThumbImage(
-                                            uri = album.coverUri,
-                                            px = 140,
-                                            modifier = Modifier.size(44.dp).clip(RoundedCornerShape(10.dp)),
-                                        )
-                                        Text(
-                                            album.name,
-                                            color = Color.White,
-                                            fontSize = 16.sp,
-                                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (isSel) {
-                                            AyxIcon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(20.dp))
-                                        } else {
-                                            Text(
-                                                album.count.toString(),
-                                                color = Color.White.copy(alpha = 0.60f),
-                                                fontSize = 14.sp,
-                                                fontWeight = FontWeight.Medium,
-                                            )
-                                        }
-                                    }
-                                    if (album.id == "__videos__") {
-                                        Box(
-                                            Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 4.dp)
-                                                .height(0.8.dp)
-                                                .background(Color.White.copy(alpha = 0.10f)),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+                albums = filteredAlbums,
+                activeAlbumId = activeAlbumId,
+                searchOpen = searchOpen,
+                searchQuery = searchQuery,
+                topPadding = 0.dp,
+                onSearchChange = { searchQuery = it },
+                onSelectAlbum = {
+                    activeAlbumId = it
+                    albumMenuOpen = false
+                },
+                onDismiss = { albumMenuOpen = false },
+            )
         }
     }
 }
 
 /**
- * Smooth dark rounded Chat Attachment Sheet matching the floating-pill dock layout:
- * - Shows recent 3-column media grid with top-left duration badges & multi-select circular rings
- * - Floating dark pill dock bar at bottom (Camera, Files, Gallery [expand full album picker], Scheduled)
- * - Selecting 1+ items morphs the dock cleanly into Send (N)
- * - Drag up to expand to full album gallery; drag down to dismiss
+ * Unified single-Dialog Chat Attachment Sheet + Full-Screen Album Gallery:
+ * - Zero nested-dialog swap or flicker when expanding between sheet and full gallery
+ * - Smooth spring height/corner/header morphing (0.60f <-> 1.0f)
+ * - Right-swipe-back gesture slides cleanly out when expanded
+ * - Floating bottom dock bar morphs cleanly into Send (N) on selection
  */
 @Composable
 fun AyxChatAttachSheet(
@@ -781,10 +887,14 @@ fun AyxChatAttachSheet(
     onFallbackSystemGallery: () -> Unit,
 ) {
     val ctx = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     var catalog by remember { mutableStateOf<MediaCatalog?>(null) }
+    var activeAlbumId by remember { mutableStateOf("__all__") }
+    var albumMenuOpen by remember { mutableStateOf(false) }
+    var searchOpen by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
     var permDenied by remember { mutableStateOf(false) }
-    var fullGalleryOpen by remember { mutableStateOf(false) }
     var loadTick by remember { mutableIntStateOf(0) }
     val selected = remember { mutableStateListOf<Uri>() }
 
@@ -812,113 +922,221 @@ fun AyxChatAttachSheet(
         }
     }
 
-    val sheetOffset = remember { Animatable(0f) }
     val entryFrac = remember { Animatable(1f) }
-    var sheetHeightPx by remember { mutableIntStateOf(0) }
+    val expandAnim = remember { Animatable(0f) } // 0f = compact sheet, 1f = full gallery
+    val sheetOffsetY = remember { Animatable(0f) }
+    val swipeX = remember { Animatable(0f) }
+    var rootWidthPx by remember { mutableIntStateOf(1080) }
+    var sheetHeightPx by remember { mutableIntStateOf(1200) }
+    val swipeThresholdPx = with(density) { 105.dp.toPx() }
+
     LaunchedEffect(Unit) {
-        entryFrac.animateTo(0f, tween(270, easing = FastOutSlowInEasing))
+        entryFrac.animateTo(0f, tween(250, easing = FastOutSlowInEasing))
+    }
+    fun expandToFull() {
+        scope.launch {
+            sheetOffsetY.snapTo(0f)
+            expandAnim.animateTo(1f, spring(dampingRatio = 0.88f, stiffness = 360f))
+        }
+    }
+    fun collapseToSheet() {
+        albumMenuOpen = false
+        searchOpen = false
+        searchQuery = ""
+        scope.launch {
+            expandAnim.animateTo(0f, spring(dampingRatio = 0.88f, stiffness = 360f))
+        }
     }
     fun closeAnimated() {
         scope.launch {
-            entryFrac.animateTo(1f, tween(200, easing = FastOutSlowInEasing))
+            entryFrac.animateTo(1f, tween(190, easing = FastOutSlowInEasing))
+            onDismiss()
+        }
+    }
+    fun closeSwipeOut() {
+        scope.launch {
+            swipeX.animateTo(rootWidthPx.toFloat(), tween(185, easing = FastOutSlowInEasing))
             onDismiss()
         }
     }
 
-    if (fullGalleryOpen) {
-        AyxMediaGalleryDialog(
-            multiSelect = true,
-            onPickMultiple = { uris ->
-                fullGalleryOpen = false
-                onPickMediaBatch(uris)
-                onDismiss()
-            },
-            onDismiss = { fullGalleryOpen = false },
-            onSystemPicker = {
-                fullGalleryOpen = false
-                onFallbackSystemGallery()
-                onDismiss()
-            },
-            onCamera = {
-                fullGalleryOpen = false
-                onCamera()
-                onDismiss()
-            },
-        )
-        return
+    val activeAlbum = catalog?.albums?.firstOrNull { it.id == activeAlbumId } ?: catalog?.albums?.firstOrNull()
+    val visibleItems = remember(catalog, activeAlbumId) {
+        val all = catalog?.allItems.orEmpty()
+        when (activeAlbumId) {
+            "__all__" -> all
+            "__videos__" -> all.filter { it.isVideo }
+            else -> all.filter { (it.bucketId.ifBlank { it.bucketName }) == activeAlbumId }
+        }
+    }
+    val filteredAlbums = remember(catalog, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        catalog?.albums.orEmpty().filter { q.isEmpty() || it.name.lowercase().contains(q) }
     }
 
     Dialog(
-        onDismissRequest = { closeAnimated() },
+        onDismissRequest = {
+            when {
+                albumMenuOpen -> albumMenuOpen = false
+                expandAnim.value > 0.5f -> collapseToSheet()
+                else -> closeAnimated()
+            }
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
+        BackHandler {
+            when {
+                albumMenuOpen -> albumMenuOpen = false
+                expandAnim.value > 0.5f -> collapseToSheet()
+                else -> closeAnimated()
+            }
+        }
         val win = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect {
             win?.let { w ->
                 w.setGravity(Gravity.BOTTOM)
                 w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
-                w.setDimAmount(0.28f)
+                w.setDimAmount(0f)
             }
         }
-        Box(
+        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        BoxWithConstraints(
             Modifier
                 .fillMaxSize()
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { closeAnimated() },
-            contentAlignment = Alignment.BottomCenter,
+                .onSizeChanged { if (it.width > 0) rootWidthPx = it.width },
         ) {
+            val p = expandAnim.value.coerceIn(0f, 1f)
+            val scrimAlpha = (1f - entryFrac.value) * (0.34f * (1f - p))
+            // Smooth scrim behind sheet (tapping dismisses)
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = scrimAlpha))
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        if (p < 0.5f) closeAnimated()
+                    },
+            )
+            val containerH = maxHeight * (0.60f + 0.40f * p)
+            val topRadius = (28f * (1f - p)).dp
+            val bgCol = lerp(Color(0xFF14161B), Color(0xFF0E1014), p)
+            val swipeFrac = (swipeX.value / rootWidthPx.coerceAtLeast(1)).coerceIn(0f, 1f)
+
             Surface(
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                color = Color(0xFF14161B),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+                shape = RoundedCornerShape(topStart = topRadius, topEnd = topRadius),
+                color = bgCol,
+                border = if (p < 0.96f) BorderStroke(1.dp, Color.White.copy(alpha = 0.08f * (1f - p))) else null,
                 modifier = Modifier
+                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .fillMaxHeight(0.60f)
-                    .onSizeChanged { sheetHeightPx = it.height }
-                    .graphicsLayer { translationY = sheetOffset.value + entryFrac.value * sheetHeightPx }
+                    .height(containerH)
+                    .onSizeChanged { if (it.height > 0) sheetHeightPx = it.height }
+                    .pointerInput(albumMenuOpen) {
+                        detectHorizontalDragGestures(
+                            onHorizontalDrag = { _, drag ->
+                                if (expandAnim.value > 0.35f && (drag > 0f || swipeX.value > 0f)) {
+                                    scope.launch { swipeX.snapTo((swipeX.value + drag).coerceIn(0f, rootWidthPx.toFloat())) }
+                                }
+                            },
+                            onDragEnd = {
+                                if (expandAnim.value <= 0.35f) return@detectHorizontalDragGestures
+                                scope.launch {
+                                    if (swipeX.value > swipeThresholdPx) {
+                                        if (albumMenuOpen) {
+                                            albumMenuOpen = false
+                                            swipeX.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 420f))
+                                        } else {
+                                            closeSwipeOut()
+                                        }
+                                    } else {
+                                        swipeX.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 440f))
+                                    }
+                                }
+                            },
+                            onDragCancel = {
+                                scope.launch { swipeX.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 440f)) }
+                            },
+                        )
+                    }
+                    .graphicsLayer {
+                        translationX = swipeX.value
+                        translationY = sheetOffsetY.value + entryFrac.value * sheetHeightPx
+                        alpha = 1f - swipeFrac * 0.35f
+                    }
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
             ) {
                 Box(Modifier.fillMaxSize().navigationBarsPadding()) {
                     Column(Modifier.fillMaxSize()) {
-                        // Drag handle (drag up = full album gallery, drag down = dismiss)
-                        Box(
-                            Modifier
-                                .fillMaxWidth()
-                                .pointerInput(Unit) {
-                                    detectVerticalDragGestures(
-                                        onVerticalDrag = { _, drag ->
-                                            scope.launch {
-                                                sheetOffset.snapTo((sheetOffset.value + drag).coerceIn(-160f, 520f))
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            scope.launch {
-                                                when {
-                                                    sheetOffset.value < -90f -> {
-                                                        sheetOffset.snapTo(0f)
-                                                        fullGalleryOpen = true
-                                                    }
-                                                    sheetOffset.value > 150f -> closeAnimated()
-                                                    else -> sheetOffset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
-                                                }
-                                            }
-                                        },
-                                        onDragCancel = {
-                                            scope.launch { sheetOffset.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
-                                        },
-                                    )
-                                }
-                                .padding(top = 10.dp, bottom = 8.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(width = 38.dp, height = 4.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(Color.White.copy(alpha = 0.35f)),
-                            )
+                        // Top status bar inset grows smoothly as sheet expands full-screen
+                        if (p > 0.01f) {
+                            Spacer(Modifier.height(statusTop * p))
                         }
 
-                        // 3-column media grid
+                        // Compact handle (fades out on expand)
+                        if (p < 0.72f) {
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(((1f - p) * 22f).coerceAtLeast(0f).dp)
+                                    .graphicsLayer { alpha = (1f - p * 1.45f).coerceIn(0f, 1f) }
+                                    .pointerInput(Unit) {
+                                        detectVerticalDragGestures(
+                                            onVerticalDrag = { _, drag ->
+                                                scope.launch {
+                                                    sheetOffsetY.snapTo((sheetOffsetY.value + drag).coerceIn(-160f, 520f))
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                scope.launch {
+                                                    when {
+                                                        sheetOffsetY.value < -70f -> expandToFull()
+                                                        sheetOffsetY.value > 150f -> closeAnimated()
+                                                        else -> sheetOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow))
+                                                    }
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                scope.launch { sheetOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
+                                            },
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(width = 38.dp, height = 4.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(Color.White.copy(alpha = 0.35f)),
+                                )
+                            }
+                        }
+
+                        // Full-gallery header bar (morphs smoothly in when expanding)
+                        if (p > 0.06f) {
+                            val hdrAlpha = ((p - 0.14f) / 0.86f).coerceIn(0f, 1f)
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height((58f * p).dp)
+                                    .graphicsLayer { alpha = hdrAlpha },
+                            ) {
+                                GalleryHeaderBar(
+                                    albumTitle = activeAlbum?.name ?: Lang.t("All media"),
+                                    menuExpanded = albumMenuOpen,
+                                    hasCatalog = catalog != null,
+                                    onBack = { if (albumMenuOpen) albumMenuOpen = false else collapseToSheet() },
+                                    onToggleAlbums = { albumMenuOpen = !albumMenuOpen },
+                                    onToggleSearch = {
+                                        searchOpen = !searchOpen
+                                        if (!searchOpen) searchQuery = ""
+                                        if (searchOpen) albumMenuOpen = true
+                                    },
+                                    onCamera = { closeAnimated(); onCamera() },
+                                    onSystemPicker = { closeAnimated(); onFallbackSystemGallery() },
+                                )
+                            }
+                        }
+
+                        // Unified 3-column grid (zero dialog swap / zero scroll reset!)
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             when {
                                 permDenied -> Column(
@@ -938,17 +1156,22 @@ fun AyxChatAttachSheet(
                                 catalog == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     CircularProgressIndicator(color = Color.White)
                                 }
-                                catalog!!.allItems.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                visibleItems.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Text(Lang.t("No photos or videos yet"), color = Color.White.copy(alpha = 0.6f))
                                 }
                                 else -> LazyVerticalGrid(
                                     columns = GridCells.Fixed(3),
                                     modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 84.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    contentPadding = PaddingValues(
+                                        start = (6f - 4f * p).dp,
+                                        end = (6f - 4f * p).dp,
+                                        top = 2.dp,
+                                        bottom = 90.dp,
+                                    ),
+                                    horizontalArrangement = Arrangement.spacedBy((4f - 2f * p).dp),
+                                    verticalArrangement = Arrangement.spacedBy((4f - 2f * p).dp),
                                 ) {
-                                    items(catalog!!.allItems.take(90), key = { it.uri.toString() }) { item ->
+                                    items(visibleItems, key = { it.uri.toString() }) { item ->
                                         val idx = selected.indexOf(item.uri) + 1
                                         MediaGridCell(
                                             item = item,
@@ -969,99 +1192,123 @@ fun AyxChatAttachSheet(
                         }
                     }
 
-                    // Floating bottom dark pill dock (morphs into Send(N) when items selected!)
-                    AnimatedContent(
-                        targetState = selected.isNotEmpty(),
-                        transitionSpec = {
-                            (fadeIn(tween(180)) + scaleIn(spring(0.75f, 440f), initialScale = 0.90f)) togetherWith
-                                (fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.92f))
-                        },
-                        label = "attachDock",
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
-                    ) { hasSel ->
-                        if (hasSel) {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xEC1B1D24),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                                shadowElevation = 16.dp,
-                            ) {
-                                Row(
-                                    Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    IconButton(onClick = { selected.clear() }, modifier = Modifier.size(40.dp)) {
-                                        AyxIcon(Icons.Filled.Close, "clear", tint = Color.White, modifier = Modifier.size(20.dp))
-                                    }
+                    // Bottom dock (compact) morphs seamlessly into Send(N) when items selected (both compact & expanded)
+                    val showDock = selected.isNotEmpty() || p < 0.85f
+                    if (showDock) {
+                        val dockAlpha = if (selected.isNotEmpty()) 1f else (1f - p * 1.15f).coerceIn(0f, 1f)
+                        Box(
+                            Modifier
+                                .align(if (p > 0.55f && selected.isNotEmpty()) Alignment.BottomEnd else Alignment.BottomCenter)
+                                .padding(horizontal = 18.dp, vertical = 14.dp)
+                                .graphicsLayer { alpha = dockAlpha },
+                        ) {
+                            AnimatedContent(
+                                targetState = selected.isNotEmpty(),
+                                transitionSpec = {
+                                    (fadeIn(tween(180)) + scaleIn(spring(0.75f, 440f), initialScale = 0.90f)) togetherWith
+                                        (fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.92f))
+                                },
+                                label = "attachDock",
+                            ) { hasSel ->
+                                if (hasSel) {
                                     Surface(
-                                        onClick = {
-                                            val batch = selected.toList()
-                                            onPickMediaBatch(batch)
-                                            onDismiss()
-                                        },
                                         shape = CircleShape,
-                                        color = MaterialTheme.colorScheme.primary,
+                                        color = Color(0xEC1B1D24),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                        shadowElevation = 16.dp,
                                     ) {
                                         Row(
-                                            Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                                            Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            Text(
-                                                "${Lang.t("Send")} (${selected.size})",
-                                                color = MaterialTheme.colorScheme.onPrimary,
-                                                fontWeight = FontWeight.Bold,
-                                            )
-                                            AyxIcon(Icons.Filled.Send, "send", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
+                                            IconButton(onClick = { selected.clear() }, modifier = Modifier.size(40.dp)) {
+                                                AyxIcon(Icons.Filled.Close, "clear", tint = Color.White, modifier = Modifier.size(20.dp))
+                                            }
+                                            Surface(
+                                                onClick = {
+                                                    val batch = selected.toList()
+                                                    onPickMediaBatch(batch)
+                                                    onDismiss()
+                                                },
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            ) {
+                                                Row(
+                                                    Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    Text(
+                                                        "${Lang.t("Send")} (${selected.size})",
+                                                        color = MaterialTheme.colorScheme.onPrimary,
+                                                        fontWeight = FontWeight.Bold,
+                                                    )
+                                                    AyxIcon(Icons.Filled.Send, "send", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(18.dp))
+                                                }
+                                            }
                                         }
                                     }
-                                }
-                            }
-                        } else {
-                            Surface(
-                                shape = CircleShape,
-                                color = Color(0xEC1B1D24),
-                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                                shadowElevation = 16.dp,
-                            ) {
-                                Row(
-                                    Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    IconButton(onClick = { closeAnimated(); onCamera() }, modifier = Modifier.size(42.dp)) {
-                                        AyxIcon(Icons.Filled.PhotoCamera, "camera", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(21.dp))
-                                    }
-                                    IconButton(onClick = { closeAnimated(); onAttachFiles() }, modifier = Modifier.size(42.dp)) {
-                                        AyxIcon(Icons.Filled.AttachFile, "files", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(21.dp))
-                                    }
+                                } else {
                                     Surface(
-                                        onClick = { fullGalleryOpen = true },
                                         shape = CircleShape,
-                                        color = Color.White.copy(alpha = 0.14f),
+                                        color = Color(0xEC1B1D24),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
+                                        shadowElevation = 16.dp,
                                     ) {
                                         Row(
-                                            Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                                            Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                                         ) {
-                                            AyxIcon(Icons.Filled.Collections, "gallery", tint = Color.White, modifier = Modifier.size(19.dp))
-                                            Text(Lang.t("Gallery"), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                            IconButton(onClick = { closeAnimated(); onCamera() }, modifier = Modifier.size(42.dp)) {
+                                                AyxIcon(Icons.Filled.PhotoCamera, "camera", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(21.dp))
+                                            }
+                                            IconButton(onClick = { closeAnimated(); onAttachFiles() }, modifier = Modifier.size(42.dp)) {
+                                                AyxIcon(Icons.Filled.AttachFile, "files", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(21.dp))
+                                            }
+                                            Surface(
+                                                onClick = { expandToFull() },
+                                                shape = CircleShape,
+                                                color = Color.White.copy(alpha = 0.14f),
+                                            ) {
+                                                Row(
+                                                    Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                ) {
+                                                    AyxIcon(Icons.Filled.Collections, "gallery", tint = Color.White, modifier = Modifier.size(19.dp))
+                                                    Text(Lang.t("Gallery"), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                                }
+                                            }
+                                            IconButton(onClick = { closeAnimated(); onOpenScheduled() }, modifier = Modifier.size(42.dp)) {
+                                                AyxIcon(Icons.Filled.Schedule, "schedule", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(21.dp))
+                                            }
+                                            IconButton(onClick = { expandToFull() }, modifier = Modifier.size(42.dp)) {
+                                                AyxIcon(Icons.Filled.ExpandLess, "expand", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(22.dp))
+                                            }
                                         }
-                                    }
-                                    IconButton(onClick = { closeAnimated(); onOpenScheduled() }, modifier = Modifier.size(42.dp)) {
-                                        AyxIcon(Icons.Filled.Schedule, "schedule", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(21.dp))
-                                    }
-                                    IconButton(onClick = { fullGalleryOpen = true }, modifier = Modifier.size(42.dp)) {
-                                        AyxIcon(Icons.Filled.ExpandLess, "expand", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(22.dp))
                                     }
                                 }
                             }
                         }
                     }
+
+                    // Frosted album dropdown overlay inside the same unified Dialog
+                    AlbumDropdownOverlay(
+                        visible = albumMenuOpen && p > 0.45f,
+                        albums = filteredAlbums,
+                        activeAlbumId = activeAlbumId,
+                        searchOpen = searchOpen,
+                        searchQuery = searchQuery,
+                        topPadding = statusTop * p,
+                        onSearchChange = { searchQuery = it },
+                        onSelectAlbum = {
+                            activeAlbumId = it
+                            albumMenuOpen = false
+                        },
+                        onDismiss = { albumMenuOpen = false },
+                    )
                 }
             }
         }

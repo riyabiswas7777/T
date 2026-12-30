@@ -5532,8 +5532,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
                                 backdropState = activeSetBackdrop,
                                 backdropCaptureEnabled = !roundSet && !introVisible &&
-                                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ||
-                                        ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                                    (ChatStyle.headerBackgroundBlurDp.value > 0 ||
                                         ChatStyle.roundedBoxBlurDp.value > 0 ||
                                         AyxNaviSettings.liquidGlass.value),
                                 backdropBackground = MaterialTheme.colorScheme.background,
@@ -5723,8 +5722,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 bottomBoxEdgeOffset = if (activeNaviStyle == "new") 19.5.dp else 17.dp,
                                 backdropState = if (!introVisible) homeBackdrop else null,
                                 backdropCaptureEnabled = !roundHome && !introVisible &&
-                                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ||
-                                        ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                                    (ChatStyle.headerBackgroundBlurDp.value > 0 ||
                                         ChatStyle.roundedBoxBlurDp.value > 0 ||
                                         ChatStyle.navigationBlurDp.value > 0 ||
                                         AyxNaviSettings.liquidGlass.value),
@@ -7829,8 +7827,7 @@ private fun ChatDetail(
                   bottomCenterFromBottom = composerBottomInset + 38.dp,
                   bottomBoxEdgeOffset = 32.dp,
                   backdropState = LocalAyxChromeBackdrop.current,
-                  backdropCaptureEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ||
-                      ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                  backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 ||
                       ChatStyle.roundedBoxBlurDp.value > 0 ||
                       ChatStyle.navigationBlurDp.value > 0 ||
                       AyxNaviSettings.liquidGlass.value,
@@ -12371,7 +12368,7 @@ private fun ContactPickerLayout(
                 topEnabled = ChatStyle.headerBackgroundBlurDp.value > 0,
                 topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
                 backdropState = backdrop, backdropBackground = background,
-                backdropCaptureEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || ChatStyle.headerBackgroundBlurDp.value > 0 || ChatStyle.roundedBoxBlurDp.value > 0 || AyxNaviSettings.liquidGlass.value,
+                backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 || ChatStyle.roundedBoxBlurDp.value > 0 || AyxNaviSettings.liquidGlass.value,
             ),
         ) {
             LazyColumn(
@@ -15861,8 +15858,10 @@ private fun StyleBlurRoundedPreview(state: AyxChromeBackdropState) {
                 bottomEnabled = false,
                 bottomMaxRadius = 0.dp,
                 backdropState = state,
-                // Always capture so clear glass optics work even when Rounded Box Blur is Off (0dp).
-                backdropCaptureEnabled = true,
+                // Capture only: no full-width edge blur in this preview,
+                // so the surround stays clear and only the boxes frost.
+                backdropCaptureEnabled = ChatStyle.roundedBoxBlurDp.value > 0 ||
+                    AyxNaviSettings.liquidGlass.value,
                 backdropBackground = bg,
             ),
         ) {
@@ -15960,8 +15959,9 @@ private fun StyleBlurHeaderPreview(state: AyxChromeBackdropState, chat: Boolean)
                 bottomEnabled = false,
                 bottomMaxRadius = 0.dp,
                 backdropState = state,
-                // Always capture so clear glass optics stay live even at 0dp.
-                backdropCaptureEnabled = true,
+                // Header preview isolate: capture/blur only from header setting.
+                backdropCaptureEnabled = ChatStyle.headerBackgroundBlurDp.value > 0 ||
+                    AyxNaviSettings.liquidGlass.value,
                 backdropBackground = bg,
             ),
         ) {
@@ -17424,71 +17424,318 @@ private fun RestoringScreen(
 
 @Composable
 private fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) -> Unit, onReset: () -> Unit, onRefreshQr: () -> Unit, needsRelink: Boolean = false, onWebsitePair: () -> Unit = {}, onWebsiteLogin: () -> Unit = {}, onBack: (() -> Unit)? = null) {
-    // Website QR login fallback: option hamesha NAHI dikhta — pehle app
-    // QR load try karta hai, 12s tak QR nahi aaya (ya relink chahiye)
-    // tabhi "QR didn't loading - try this" show hota hai.
     var qrTimedOut by remember { mutableStateOf(false) }
     LaunchedEffect(qr == null) {
         if (qr == null) { delay(12000L); qrTimedOut = true } else qrTimedOut = false
     }
-    // v292: second-account link screen only (onBack != null) — a visible
-    // back button AND the system back press both return to the original
-    // account (account 1's chats). Never exits the app from here. On
-    // first-time setup onBack is null: no account to return to, back
-    // exits as before.
     if (onBack != null) BackHandler { onBack() }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        if (onBack != null) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back") }
+    val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.surface.luminance() < 0.5f
+    val accent = AYX_GREEN
+    val cardBg = if (isDark) Color(0xFF0E1014) else scheme.surfaceContainerLow
+    val cardBorder = if (isDark) Color.White.copy(alpha = 0.09f) else scheme.outlineVariant.copy(alpha = 0.45f)
+    val badgeShape = remember { ayxBadgeShape(AyxBadgeShape.COOKIE_9) }
+    val inf = androidx.compose.animation.core.rememberInfiniteTransition(label = "qrScan")
+    val badgeRot by inf.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            tween(18000, easing = LinearEasing),
+            androidx.compose.animation.core.RepeatMode.Restart,
+        ),
+        label = "qrBadgeRot",
+    )
+    val scanY by inf.animateFloat(
+        initialValue = 0.08f,
+        targetValue = 0.92f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            tween(2500, easing = CubicBezierEasing(0.45f, 0.05f, 0.55f, 0.95f)),
+            androidx.compose.animation.core.RepeatMode.Reverse,
+        ),
+        label = "qrLaserY",
+    )
+    val dotPulse by inf.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            tween(900, easing = CubicBezierEasing(0.4f, 0f, 0.6f, 1f)),
+            androidx.compose.animation.core.RepeatMode.Reverse,
+        ),
+        label = "qrDotPulse",
+    )
+    val statusColor = when {
+        needsRelink -> Color(0xFFFF6B6B)
+        qr != null -> accent
+        qrTimedOut -> Color(0xFFFFB020)
+        else -> accent
+    }
+    val statusLabel = when {
+        needsRelink -> Lang.t("Session expired")
+        qr != null -> Lang.t("Ready to scan")
+        qrTimedOut -> Lang.t("Taking longer than usual")
+        else -> Lang.t("Generating QR…")
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(if (isDark) Color(0xFF000000) else scheme.background),
+    ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(if (onBack != null) 10.dp else 28.dp))
+            if (onBack != null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        onClick = onBack,
+                        shape = CircleShape,
+                        color = cardBg,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, cardBorder),
+                        modifier = Modifier.size(42.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
             }
-        }
-        Spacer(Modifier.height(44.dp))
-        Box(Modifier.size(76.dp).clip(uiShapeFor(22)).background(Brush.linearGradient(listOf(AYX_GREEN, IOS_BLUE))), contentAlignment = Alignment.Center) {
-            AyxIcon(Icons.Filled.QrCode2, null, tint = Color.White, modifier = Modifier.size(40.dp))
-        }
-        Spacer(Modifier.height(16.dp))
-        Text(APP_NAME, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text(Lang.t("Link your WhatsApp to get started"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.height(24.dp))
-        // QR card (scan this from WhatsApp on your phone)
-        StyledSurface(shape = uiShapeFor(26), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.40f), modifier = Modifier.fillMaxWidth()) {
-            Box(Modifier.padding(18.dp), contentAlignment = Alignment.Center) {
-                Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(uiShapeFor(18)).background(MaterialTheme.colorScheme.surface), contentAlignment = Alignment.Center) {
-                    if (qr != null && !needsRelink) Image(qr, "QR", Modifier.fillMaxSize().padding(16.dp), contentScale = ContentScale.Fit)
-                    else Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (needsRelink) {
-                            Text(Lang.t("WhatsApp requires this device to be linked again."), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+
+            // Rotating expressive cookie emblem framing the QR mark
+            Box(Modifier.size(76.dp), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { rotationZ = badgeRot }
+                        .clip(badgeShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(accent.copy(alpha = 0.28f), IOS_BLUE.copy(alpha = 0.24f)),
+                            ),
+                        )
+                        .border(1.dp, accent.copy(alpha = 0.40f), badgeShape),
+                )
+                AyxIcon(
+                    Icons.Filled.QrCode2,
+                    null,
+                    tint = if (isDark) Color.White else accent,
+                    modifier = Modifier.size(34.dp),
+                )
+            }
+
+            Spacer(Modifier.height(14.dp))
+            Text(
+                APP_NAME,
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = scheme.onBackground,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                Lang.t("Link your WhatsApp to get started"),
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+
+            Spacer(Modifier.height(14.dp))
+            // Live status pill
+            Surface(
+                shape = CircleShape,
+                color = statusColor.copy(alpha = if (isDark) 0.14f else 0.12f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, statusColor.copy(alpha = 0.34f)),
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(8.dp)
+                            .graphicsLayer { alpha = if (qr != null) 1f else dotPulse }
+                            .clip(CircleShape)
+                            .background(statusColor),
+                    )
+                    Text(
+                        statusLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = statusColor,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            // Elevated glass QR card with corner scan brackets & smooth laser sweep
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = cardBg,
+                border = androidx.compose.foundation.BorderStroke(1.dp, if (qr != null && !needsRelink) accent.copy(alpha = 0.32f) else cardBorder),
+                shadowElevation = 0.dp,
+                modifier = Modifier.fillMaxWidth().widthIn(max = 360.dp),
+            ) {
+                Box(Modifier.padding(18.dp), contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(if (qr != null && !needsRelink) Color.White else if (isDark) Color(0xFF15181E) else scheme.surface),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (qr != null && !needsRelink) {
+                            Image(
+                                qr,
+                                "QR",
+                                Modifier.fillMaxSize().padding(18.dp),
+                                contentScale = ContentScale.Fit,
+                            )
                         } else {
-                            CircularProgressIndicator(color = AYX_GREEN, strokeWidth = 3.dp)
-                            Spacer(Modifier.height(12.dp)); Text(Lang.t("Generating QR…"), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                            Column(
+                                Modifier.padding(horizontal = 24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                if (needsRelink) {
+                                    Box(
+                                        Modifier.size(54.dp).clip(CircleShape).background(Color(0xFFFF6B6B).copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        AyxIcon(Icons.Filled.Refresh, null, tint = Color(0xFFFF6B6B), modifier = Modifier.size(26.dp))
+                                    }
+                                    Text(
+                                        Lang.t("WhatsApp requires this device to be linked again."),
+                                        color = scheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                } else {
+                                    AyxLoadingIndicator(size = 46.dp, color = accent)
+                                    Text(
+                                        Lang.t("Generating QR…"),
+                                        color = scheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+                        }
+
+                        // Corner scan brackets + gentle laser sweep overlay
+                        androidx.compose.foundation.Canvas(Modifier.fillMaxSize().padding(8.dp)) {
+                            val w = size.width
+                            val h = size.height
+                            val arm = w * 0.11f
+                            val strokePx = 3.2.dp.toPx()
+                            val inset = strokePx * 0.5f
+                            val brkColor = if (needsRelink) Color(0xFFFF6B6B).copy(alpha = 0.7f) else accent
+                            val cap = StrokeCap.Round
+                            // Top-left
+                            drawLine(brkColor, androidx.compose.ui.geometry.Offset(inset, arm), androidx.compose.ui.geometry.Offset(inset, inset), strokePx, cap)
+                            drawLine(brkColor, androidx.compose.ui.geometry.Offset(inset, inset), androidx.compose.ui.geometry.Offset(arm, inset), strokePx, cap)
+                            // Top-right
+                            drawLine(brkColor, androidx.compose.ui.geometry.Offset(w - arm, inset), androidx.compose.ui.geometry.Offset(w - inset, inset), strokePx, cap)
+                            drawLine(brkColor, androidx.compose.ui.geometry.Offset(w - inset, inset), androidx.compose.ui.geometry.Offset(w - inset, arm), strokePx, cap)
+                            // Bottom-left
+                            drawLine(brkColor, androidx.compose.ui.geometry.Offset(inset, h - arm), androidx.compose.ui.geometry.Offset(inset, h - inset), strokePx, cap)
+                            drawLine(brkColor, androidx.compose.ui.geometry.Offset(inset, h - inset), androidx.compose.ui.geometry.Offset(arm, h - inset), strokePx, cap)
+                            // Bottom-right
+                            drawLine(brkColor, androidx.compose.ui.geometry.Offset(w - arm, h - inset), androidx.compose.ui.geometry.Offset(w - inset, h - inset), strokePx, cap)
+                            drawLine(brkColor, androidx.compose.ui.geometry.Offset(w - inset, h - arm), androidx.compose.ui.geometry.Offset(w - inset, h - inset), strokePx, cap)
+
+                            if (qr != null && !needsRelink) {
+                                val ly = h * scanY
+                                drawRect(
+                                    brush = Brush.verticalGradient(
+                                        colorStops = arrayOf(
+                                            0f to Color.Transparent,
+                                            0.5f to accent.copy(alpha = 0.24f),
+                                            1f to Color.Transparent,
+                                        ),
+                                        startY = ly - 22.dp.toPx(),
+                                        endY = ly + 22.dp.toPx(),
+                                    ),
+                                    topLeft = androidx.compose.ui.geometry.Offset(14.dp.toPx(), (ly - 22.dp.toPx()).coerceAtLeast(0f)),
+                                    size = androidx.compose.ui.geometry.Size((w - 28.dp.toPx()).coerceAtLeast(0f), 44.dp.toPx()),
+                                )
+                                drawLine(
+                                    color = accent.copy(alpha = 0.85f),
+                                    start = androidx.compose.ui.geometry.Offset(16.dp.toPx(), ly),
+                                    end = androidx.compose.ui.geometry.Offset(w - 16.dp.toPx(), ly),
+                                    strokeWidth = 2.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                )
+                            }
                         }
                     }
                 }
             }
-        }
-        Spacer(Modifier.height(20.dp))
-        StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                LinkStep("1", Lang.t("Open WhatsApp on your phone"))
-                LinkStep("2", Lang.t("Tap Settings → Linked devices"))
-                LinkStep("3", Lang.t("Tap Link a device, then scan this QR"))
-            }
-        }
-        Spacer(Modifier.height(16.dp))
-        if (needsRelink) {
-            Button(onClick = onReset) { Text(Lang.t("Link this device again")) }
-        } else {
-            TextButton(onClick = onRefreshQr) { Text(Lang.t("Get a fresh QR code")) }
-        }
-        // Website login option hamesha dikhega QR screen pe — user ko
-        // dhundna na pade. QR fail ho to yahi raasta hai.
-        Spacer(Modifier.height(8.dp))
-        Button(onClick = onWebsiteLogin) { Text(Lang.t("QR didn't loading - try this")) }
-        Spacer(Modifier.height(30.dp))
-    }
 
+            Spacer(Modifier.height(18.dp))
+
+            // Numbered 3-step guide card
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = cardBg,
+                border = androidx.compose.foundation.BorderStroke(1.dp, cardBorder),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 360.dp),
+            ) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                    LinkStep("1", Lang.t("Open WhatsApp on your phone"))
+                    Box(Modifier.fillMaxWidth().padding(vertical = 10.dp, start = 38.dp).height(0.7.dp).background(cardBorder))
+                    LinkStep("2", Lang.t("Tap Settings → Linked devices"))
+                    Box(Modifier.fillMaxWidth().padding(vertical = 10.dp, start = 38.dp).height(0.7.dp).background(cardBorder))
+                    LinkStep("3", Lang.t("Tap Link a device, then scan this QR"))
+                }
+            }
+
+            Spacer(Modifier.height(18.dp))
+
+            // Primary action pill button
+            Button(
+                onClick = if (needsRelink) onReset else onRefreshQr,
+                shape = CircleShape,
+                colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                    containerColor = accent,
+                    contentColor = Color(0xFF04140B),
+                ),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 360.dp).height(50.dp),
+            ) {
+                AyxIcon(Icons.Filled.Refresh, null, tint = Color(0xFF04140B), modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (needsRelink) Lang.t("Link this device again") else Lang.t("Get a fresh QR code"),
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Secondary website login fallback pill button
+            OutlinedButton(
+                onClick = onWebsiteLogin,
+                shape = CircleShape,
+                border = androidx.compose.foundation.BorderStroke(1.dp, cardBorder),
+                modifier = Modifier.fillMaxWidth().widthIn(max = 360.dp).height(48.dp),
+            ) {
+                Text(
+                    Lang.t("QR didn't loading - try this"),
+                    fontWeight = FontWeight.SemiBold,
+                    color = scheme.onBackground,
+                )
+            }
+
+            Spacer(Modifier.height(30.dp))
+        }
+    }
 }
 
 // v204: website-backed pairing portal screen. Opt-in from LinkScreen's
@@ -18093,11 +18340,18 @@ private fun WebsitePairScreen(
 @Composable
 private fun LinkStep(n: String, text: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(26.dp).clip(CircleShape).background(AYX_GREEN.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier
+                .size(26.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(AYX_GREEN.copy(alpha = 0.16f))
+                .border(0.8.dp, AYX_GREEN.copy(alpha = 0.35f), RoundedCornerShape(9.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
             Text(n, style = MaterialTheme.typography.labelMedium, color = AYX_GREEN, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.width(12.dp))
-        Text(text, style = MaterialTheme.typography.bodyMedium)
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
     }
 }
 

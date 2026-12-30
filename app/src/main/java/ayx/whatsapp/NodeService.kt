@@ -544,9 +544,12 @@ class NodeService : Service() {
         scope.launch {
             var tick = 0
             while (isActive) {
-                delay(3000L)
+                delay(5000L)
                 tick++
                 if (AyxAppState.isForeground) continue
+                // Never hammer a booting/offline Node gateway from the background toast loop.
+                val liveSt = runCatching { GatewayClient.statusOn(GatewayClient.portForAccount(AccountStore.activeId())) }.getOrNull()
+                if (liveSt?.reachable != true || liveSt.connection != "open") continue
                 // Keep WakeLock/WifiLock held 24/7 while background service runs.
                 runCatching { if (wakeLock?.isHeld == false) acquireLocks() }
                 AyxEventToastPrefs.init(applicationContext)
