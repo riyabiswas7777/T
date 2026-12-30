@@ -2,7 +2,6 @@ package ayx.whatsapp
 
 import android.content.ContentUris
 import android.content.Context
-import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
@@ -55,7 +54,6 @@ object SessionMigration {
 
     private fun runOnce(ctx: Context): String {
         val authDir = File(ctx.noBackupFilesDir, "auth")
-        val uri = findUri(ctx)
         // v149: a private creds.json that merely EXISTS ends the discussion.
         // It is never inspected for a "registered" field — modern Baileys
         // leaves creds.registered=false on fully paired logins, so v148 read
@@ -63,7 +61,9 @@ object SessionMigration {
         // OVER it, and broke the very login it meant to protect. Existing
         // private creds are never overwritten by an import, full stop.
         if (privateCredsPresent(authDir)) {
-            if (uri != null) deletePublicCopies(ctx)
+            // Hamesha purge try karo — MediaStore row gayab ho par file
+            // Downloads me padi ho to bhi delete honi chahiye.
+            deletePublicCopies(ctx)
             setNoImport(ctx)
             Log.i(TAG, "private creds present - import barred; public copy purged")
             return "purged-duplicate"
@@ -72,7 +72,10 @@ object SessionMigration {
         // A legacy public backup still lying in Downloads is deleted on
         // sight, never read: an install with no private session is simply
         // not linked, and the link screen is the honest outcome.
-        if (uri != null) deletePublicCopies(ctx)
+        // Fresh install ho ya purana: external jagah par bacha har session
+        // json delete, sirf app-private naya data rahega. MediaStore row
+        // mile ya na mile, direct file scan hamesha chalta hai.
+        deletePublicCopies(ctx)
         setNoImport(ctx)
         Log.i(TAG, "no private creds - legacy public backup purged, never imported (v175)")
         return "purged-noimport"
@@ -108,20 +111,6 @@ object SessionMigration {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_NO_IMPORT, true).apply()
     }
 
-    private fun findUri(ctx: Context): Uri? {
-        val coll = MediaStore.Downloads.EXTERNAL_CONTENT_URI
-        val proj = arrayOf(MediaStore.MediaColumns._ID)
-        val sel = MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? AND " + MediaStore.MediaColumns.DISPLAY_NAME + "=?"
-        val args = arrayOf("%WhatsAyX/session%", FILE)
-        ctx.contentResolver.query(coll, proj, sel, args, null)?.use { cur ->
-            if (cur.moveToFirst()) {
-                val id = cur.getLong(cur.getColumnIndexOrThrow(MediaStore.MediaColumns._ID))
-                return ContentUris.withAppendedId(coll, id)
-            }
-        }
-        return null
-    }
-
     /**
      * Best-effort delete of the legacy public backup via EVERY mechanism:
      * the MediaStore row AND the direct file path. v148 used MediaStore only
@@ -131,14 +120,38 @@ object SessionMigration {
      * so a surviving copy can never be used again either way.
      */
     private fun deletePublicCopies(ctx: Context) {
-        runCatching { findUri(ctx)?.let { ctx.contentResolver.delete(it, null, null) } }
-            .onFailure { Log.w(TAG, "mediastore delete failed: ${it.message}") }
+        // MediaStore: WhatsAyX ke neeche bacha har ayx-session*.json row delete
+        // (sirf exact naam/session folder nahi — purane variants bhi).
+        runCatching {
+            val coll = MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            val proj = arrayOf(MediaStore.MediaColumns._ID)
+            val sel = MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ? AND " +
+                MediaStore.MediaColumns.DISPLAY_NAME + " LIKE ?"
+            val args = arrayOf("%WhatsAyX%", "ayx-session%")
+            ctx.contentResolver.query(coll, proj, sel, args, null)?.use { cur ->
+                val idCol = cur.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                while (cur.moveToNext()) {
+                    runCatching {
+                        ctx.contentResolver.delete(
+                            ContentUris.withAppendedId(coll, cur.getLong(idCol)), null, null)
+                    }
+                }
+            }
+        }.onFailure { Log.w(TAG, "mediastore delete failed: ${it.message}") }
+        // Direct file scan: Downloads/WhatsAyX + uske session subfolder me
+        // bacha har session json (creds/session naam wala) delete.
         runCatching {
             val dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-            val f = File(dl, "WhatsAyX/session/$FILE")
-            if (f.exists() && !f.delete()) Log.w(TAG, "file delete returned false: ${f.path}")
-            // tidy: drop the session folder itself when it is now empty
-            f.parentFile?.takeIf { it.list()?.isEmpty() == true }?.delete()
+            for (dir in listOf(File(dl, "WhatsAyX/session"), File(dl, "WhatsAyX"))) {
+                dir.listFiles()?.forEach { f ->
+                    val n = f.name.lowercase()
+                    if (f.isFile && (n.startsWith("ayx-session") || n == "creds.json" ||
+                            (n.contains("session") && n.endsWith(".json")))) {
+                        if (!f.delete()) Log.w(TAG, "file delete returned false: ${f.path}")
+                    }
+                }
+                dir.takeIf { it.list()?.isEmpty() == true }?.delete()
+            }
         }.onFailure { Log.w(TAG, "file delete failed: ${it.message}") }
     }
 }

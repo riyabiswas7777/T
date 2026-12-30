@@ -44,6 +44,16 @@ const AUTH_DIR = process.env.WAGW_AUTH_DIR || './auth'
 // where it has always been. Account 2 sets WAGW_DATA_DIR to its own folder
 // so its messages/chats/lidmap never mix with account 1.
 const DATA_DIR = process.env.WAGW_DATA_DIR || path.dirname(AUTH_DIR)
+// Login data sirf app-private AUTH_DIR/DATA_DIR me rehta hai (noBackupFilesDir,
+// uninstall par Android khud delete karta hai) — device storage par kabhi nahi.
+// Reset/import par bane purane auth-bak-* session copies bhi jama na hon:
+// boot par sabse naya ek rakho, baki delete.
+try {
+  const parent = path.dirname(AUTH_DIR)
+  const prefix = path.basename(AUTH_DIR) + '-bak-'
+  const baks = fs.readdirSync(parent).filter(n => n.startsWith(prefix)).sort()
+  for (const old of baks.slice(0, -1)) fs.rmSync(path.join(parent, old), { recursive: true, force: true })
+} catch (_) {}
 const customAI = require('./custom-ai').createCustomAI(DATA_DIR)
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json')
 const MEDIA_DIR = process.env.WAGW_MEDIA_DIR || path.join(DATA_DIR, 'media')
