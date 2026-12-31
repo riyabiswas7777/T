@@ -37,12 +37,12 @@ import kotlin.math.min
  * list goes idle. Idle = no render effect at all, zero cost.
  * Below API 31 it is a no-op.
  *
- * Default ON (user order 2026-12-15: "default add kr"). Toggle lives in
+ * Default OFF (user order 2026-12-31). Toggle lives in
  * Settings → Appearance → Motion blur. Persisted in SharedPreferences
  * ("ayx_motion_blur"), observable so lists update the moment it flips.
  */
 object MotionBlurSettings {
-    val enabled = androidx.compose.runtime.mutableStateOf(true)
+    val enabled = androidx.compose.runtime.mutableStateOf(false)
 
     private var prefs: SharedPreferences? = null
 
@@ -50,7 +50,7 @@ object MotionBlurSettings {
         if (prefs != null) return
         val p = ctx.getSharedPreferences("ayx_motion_blur", Context.MODE_PRIVATE)
         prefs = p
-        enabled.value = p.getBoolean("enabled", true)
+        enabled.value = p.getBoolean("enabled", false)
     }
 
     fun setEnabled(v: Boolean) {
