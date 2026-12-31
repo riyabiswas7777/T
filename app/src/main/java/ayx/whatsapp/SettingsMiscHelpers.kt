@@ -351,8 +351,10 @@ internal fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
     // about_url photo. Dono cached image, cfgVer badalne par refresh.
     val dpBmp = remember(cfgVer) { AyxSync.adminAvatarImageBitmap(ctx) }
     val profileBmp = dpBmp ?: art
-    // About photo full-width tabhi jab profile DP alag se hai (duplicate nahi).
-    if (art != null && dpBmp != null) Image(art, null, Modifier.fillMaxWidth().clip(uiShapeFor(20)), contentScale = ContentScale.FillWidth)
+    // Cover (about_url) hamesha full-width dikhega jab backend se aaya ho —
+    // DP set ho ya na ho. Pehle dpBmp null hone par cover band ho jata tha,
+    // isliye sirf about photo set hone par cover gayab lagta tha.
+    if (art != null) Image(art, null, Modifier.fillMaxWidth().clip(uiShapeFor(20)), contentScale = ContentScale.FillWidth)
     val greeting = backendCfg?.about?.greeting.orEmpty()
     if (greeting.isNotEmpty() || profileBmp != null) {
         StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {

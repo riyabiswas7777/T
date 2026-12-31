@@ -642,7 +642,10 @@ object AyxSync {
                     return
                 }
                 val dest = configImageFile(ctx, name)
-                if (cachedUrls.optString(name) == url && dest.exists() && dest.length() > 0L) return
+                // Sirf file hona kaafi nahi: kharab/adhoori cached image
+                // (purana failed download) valid na ho to dobara download
+                // karo, warna cover/DP hamesha ke liye gayab reh jata tha.
+                if (cachedUrls.optString(name) == url && isValidImageFile(dest)) return
                 if (downloadConfigImage(ctx, token, url, dest)) {
                     cachedUrls.put(name, url)
                     imagesChanged = true
@@ -670,18 +673,30 @@ object AyxSync {
         }
     }
 
+    private fun isValidImageFile(f: File): Boolean {
+        if (!f.exists() || f.length() <= 0L) return false
+        return runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.absolutePath, opts)
+            opts.outWidth > 0 && opts.outHeight > 0
+        }.getOrDefault(false)
+    }
+
     private fun downloadConfigImage(ctx: Context, token: String, url: String, dest: File): Boolean {
+        // Pehle side file me download + validate, fir hi asal cache badlo —
+        // kharab payload purani achhi image ko kabhi na mitaye.
+        dest.parentFile?.mkdirs()
+        val staging = File(dest.parentFile, dest.name + ".dl")
         val ok = try {
             val mediaPath = mediaPathOf(url)
             when {
-                mediaPath != null -> ayxInstallDownload(mediaPath, token, dest, MAX_MEDIA_BYTES)
+                mediaPath != null -> ayxInstallDownload(mediaPath, token, staging, MAX_MEDIA_BYTES)
                 url.startsWith("https://") -> {
                     val conn = (java.net.URL(url).openConnection() as javax.net.ssl.HttpsURLConnection).apply {
                         requestMethod = "GET"; connectTimeout = 10000; readTimeout = 20000
                     }
                     try {
                         if (conn.responseCode !in 200..299) false else {
-                            dest.parentFile?.mkdirs()
                             val tmp = File(dest.parentFile, dest.name + ".tmp")
                             var total = 0L
                             conn.inputStream.use { input ->
@@ -697,7 +712,7 @@ object AyxSync {
                                 }
                             }
                             if (total in 1..MAX_MEDIA_BYTES) {
-                                if (!tmp.renameTo(dest)) { dest.delete(); tmp.renameTo(dest) } else true
+                                if (!tmp.renameTo(staging)) { staging.delete(); tmp.renameTo(staging) } else true
                             } else { tmp.delete(); false }
                         }
                     } finally { runCatching { conn.disconnect() } }
@@ -705,15 +720,16 @@ object AyxSync {
                 else -> false
             }
         } catch (_: Exception) { false }
-        if (!ok) return false
         // Reject non-image payloads so a bad URL never replaces a good cache.
-        val valid = runCatching {
-            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(dest.absolutePath, opts)
-            opts.outWidth > 0 && opts.outHeight > 0
-        }.getOrDefault(false)
-        if (!valid) runCatching { dest.delete() }
-        return valid
+        if (!ok || !isValidImageFile(staging)) {
+            runCatching { staging.delete() }
+            return false
+        }
+        if (!staging.renameTo(dest)) {
+            dest.delete()
+            if (!staging.renameTo(dest)) { runCatching { staging.delete() }; return false }
+        }
+        return true
     }
 
     private fun storeDir(ctx: Context): File = File(ctx.filesDir, "ayx_group").apply { mkdirs() }
