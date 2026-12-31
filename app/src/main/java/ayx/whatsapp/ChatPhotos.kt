@@ -17,6 +17,10 @@ internal object ChatPhotos {
     private lateinit var legacy: File
     private lateinit var imported: File
     private val refreshAttempts = LruCache<String, Long>(512)
+    // Last disk-stat check per DP: Avatar mounts on every scroll-back,
+    // and a file stat per row per mount is pure IO churn on old phones.
+    private val lastStatCheck = LruCache<String, Long>(512)
+    private val nonAlnum = Regex("[^A-Za-z0-9]")
     var generation by mutableLongStateOf(0L)
         private set
     private val thumbnails = object : LruCache<String, ImageBitmap>(16 * 1024 * 1024) {
@@ -50,7 +54,7 @@ internal object ChatPhotos {
         val target = file(port, jid)
         runCatching { AtomicFile(target).openRead().use { it.readBytes() } }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { return it }
         if (port != NodeRuntime.PORT) return null
-        val oldName = normalize(jid).replace(Regex("[^A-Za-z0-9]"), "_") + ".jpg"
+        val oldName = normalize(jid).replace(nonAlnum, "_") + ".jpg"
         val old = File(imported, oldName).takeIf { it.isFile } ?: File(legacy, oldName)
         val bytes = runCatching { old.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
         if (!isImage(bytes)) {
@@ -85,10 +89,19 @@ internal object ChatPhotos {
         }.getOrDefault(false)
     }
 
+    /** Cheap in-memory gate: false when this DP was stat-checked in the
+     *  last 6h, so Avatar can skip the IO dispatch entirely on scroll. */
+    fun refreshCheckDue(port: Int, jid: String): Boolean {
+        val key = "$port/${normalize(jid)}"
+        val last = lastStatCheck.get(key) ?: return true
+        return System.currentTimeMillis() - last >= 6L * 60 * 60 * 1000
+    }
+
     @Synchronized fun shouldRefresh(port: Int, jid: String): Boolean {
         if (!::directory.isInitialized) return false
         val now = System.currentTimeMillis()
         val key = "$port/${normalize(jid)}"
+        lastStatCheck.put(key, now)
         val last = maxOf(file(port, jid).lastModified(), refreshAttempts.get(key) ?: 0L)
         if (now - last < 7L * 24 * 60 * 60 * 1000) return false
         refreshAttempts.put(key, now)
@@ -101,7 +114,9 @@ internal object ChatPhotos {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
         opts.inJustDecodeBounds = false
-        while (maxOf(opts.outWidth, opts.outHeight) / opts.inSampleSize.coerceAtLeast(1) > 512)
+        // 256 cap: largest avatar slot is ~56dp (~170px @3x). The old
+        // 512 cap decoded 4x the pixels per DP on old phones.
+        while (maxOf(opts.outWidth, opts.outHeight) / opts.inSampleSize.coerceAtLeast(1) > 256)
             opts.inSampleSize = opts.inSampleSize.coerceAtLeast(1) * 2
         val image = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap() ?: return null
         synchronized(this) {
@@ -124,7 +139,7 @@ internal object ChatPhotos {
         runCatching { file(port, jid).delete() }
         runCatching { java.io.File(file(port, jid).path + ".bak").delete() }
         if (port == NodeRuntime.PORT) {
-            val oldName = normalize(jid).replace(Regex("[^A-Za-z0-9]"), "_") + ".jpg"
+            val oldName = normalize(jid).replace(nonAlnum, "_") + ".jpg"
             runCatching { File(imported, oldName).delete() }
             runCatching { File(legacy, oldName).delete() }
         }

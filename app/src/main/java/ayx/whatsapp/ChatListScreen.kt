@@ -253,7 +253,10 @@ internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBi
     val normJid = ChatPhotos.normalize(jid)
     val port = GatewayClient.activePort
     val dp = cache[normJid] ?: ChatPhotos.peek(port, normJid)
-    LaunchedEffect(port, normJid) {
+    // Cached DP + recent disk check: no effect/IO at all on scroll-back.
+    val needsLoad = dp == null || ChatPhotos.refreshCheckDue(port, normJid)
+    LaunchedEffect(port, normJid, needsLoad) {
+        if (!needsLoad) return@LaunchedEffect
         val epoch = ChatPhotos.generation
         if (dp == null) {
             suspend fun load(): ImageBitmap? {
@@ -450,7 +453,13 @@ internal fun rememberHomeRows(
         }
     }
     val (ayxTickets, ayxUnread) = supportData
-    return remember(messages, chats, tailMsgs, ayxTickets, ayxUnread) {
+    // groupBy + merge + sort over every chat/message ran on the MAIN
+    // thread on every poll — visible as scroll jank on old phones.
+    // Compute on Default; produceState keeps the previous rows on
+    // screen until the new ones land (no blank/flicker).
+    val prevRows = remember { arrayOfNulls<List<ChatRow>>(1) }
+    val homeRows by produceState(prevRows[0] ?: emptyList(), messages, chats, tailMsgs, ayxTickets, ayxUnread) {
+        value = withContext(Dispatchers.Default) {
         val byJid = LinkedHashMap<String, ChatRow>()
         for ((jid, msgs) in messages.groupBy { it.chat }) {
             if (jid == "status@broadcast") continue
@@ -526,7 +535,10 @@ internal fun rememberHomeRows(
                 PinnedStore.isChatPinned(row.jid) ||
                 (row.info?.let { isRealChatInfo(it) } == true)
         }.sortedByDescending { it.lastTs }
+        }
+        prevRows[0] = value
     }
+    return homeRows
 }
 
 
@@ -542,11 +554,17 @@ internal fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitm
             rows.filter { row ->
                 (ChatFlags.reveal || ChatFlags.hidden[row.jid] != true) &&
                     (query.isBlank() || row.jid.contains(query) || chatTitleOfRow(row).contains(query, true))
-            }.sortedWith(
-                compareByDescending<ChatRow> { PinnedStore.isChatPinned(it.jid) }
-                    .thenByDescending { it.lastTs }
-                    .thenByDescending { PinnedStore.pinnedAt(it.jid) },
-            )
+            }.let { filtered ->
+                // Pinned snapshot once per sort: reading the snapshot map
+                // inside the comparator cost a map lookup per comparison
+                // (1346 chats = ~14k lookups per poll on old phones).
+                val pinned = PinnedStore.pinnedChats.toMap()
+                filtered.sortedWith(
+                    compareByDescending<ChatRow> { pinned.containsKey(it.jid) }
+                        .thenByDescending { it.lastTs }
+                        .thenByDescending { pinned[it.jid] ?: 0L },
+                )
+            }
         }
     }
     // v265: NO entrance stagger on the home list. The index*35ms cascade
@@ -600,7 +618,7 @@ internal fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitm
                 }
             }
         } else {
-            itemsIndexed(groups, key = { _, e -> e.jid }) { itemIndex, entry ->
+            itemsIndexed(groups, key = { _, e -> e.jid }, contentType = { _, _ -> "chat" }) { itemIndex, entry ->
             val name = chatTitleOfRow(entry)
             val ui = LocalUiStyle.current
             val rowCard = if (ui.isDefault) Modifier

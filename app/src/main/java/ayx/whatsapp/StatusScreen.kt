@@ -480,7 +480,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
                 }
             }
         }
-        if (fUnread.isNotEmpty()) itemsIndexed(fUnread.toList(), key = { _, e -> "u:" + e.key }) { idx, entry ->
+        if (fUnread.isNotEmpty()) itemsIndexed(fUnread.toList(), key = { _, e -> "u:" + e.key }, contentType = { _, _ -> "status" }) { idx, entry ->
             AyxFadeInListItem(key = "$statusMountKey:u:${entry.key}", index = idx, delayMs = statusStaggerMs(idx)) {
                 StatusRow(entry.key, entry.value, seen = false, dpCache = dpCache, onOpen = onOpen, onLongPress = { s, rect ->
                     statusHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -490,7 +490,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
             }
         }
         if (fRead.isNotEmpty()) item { StatusSectionHeader(Lang.t("Viewed updates")) }
-        itemsIndexed(fRead.toList(), key = { _, e -> "v:" + e.key }) { idx, entry ->
+        itemsIndexed(fRead.toList(), key = { _, e -> "v:" + e.key }, contentType = { _, _ -> "status" }) { idx, entry ->
             AyxFadeInListItem(key = "$statusMountKey:v:${entry.key}", index = unread.size + idx, delayMs = statusStaggerMs(unread.size + idx)) {
                 StatusRow(entry.key, entry.value, seen = true, dpCache = dpCache, onOpen = onOpen, onLongPress = { s, rect ->
                     statusHaptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -500,7 +500,7 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
             }
         }
         if (fMuted.isNotEmpty()) item { StatusSectionHeader(Lang.t("Muted updates")) }
-        itemsIndexed(fMuted.toList(), key = { _, e -> "m:" + e.key }) { idx, entry ->
+        itemsIndexed(fMuted.toList(), key = { _, e -> "m:" + e.key }, contentType = { _, _ -> "status" }) { idx, entry ->
             AyxFadeInListItem(key = "$statusMountKey:m:${entry.key}", index = unread.size + read.size + idx, delayMs = statusStaggerMs(unread.size + read.size + idx)) {
                 StatusRow(entry.key, entry.value, seen = StatusData.groupSeen(entry.value), dpCache = dpCache, onOpen = onOpen, onLongPress = { s, rect ->
                     statusHaptics.performHapticFeedback(HapticFeedbackType.LongPress)

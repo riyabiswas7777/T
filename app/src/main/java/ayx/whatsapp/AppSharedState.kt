@@ -498,9 +498,9 @@ internal suspend fun loadPreview(ctx: Context, m: GatewayClient.Msg): ImageBitma
             val hasLocal = file.isFile && file.length() > 0L
             if (m.mediaType == "video") {
                 // Local file first; network frame only as fallback.
-                val local = if (hasLocal) statusVideoFrame(720) { setDataSource(file.absolutePath) } else null
+                val local = if (hasLocal) statusVideoFrame(540) { setDataSource(file.absolutePath) } else null
                 val bmp = local ?: ayxPreviewFetchGate.withPermit {
-                    statusVideoFrame(720) {
+                    statusVideoFrame(540) {
                         val headers = HashMap<String, String>()
                         GatewayAuth.token()?.let { headers["X-Api-Token"] = it }
                         setDataSource(GatewayClient.mediaUrl(name), headers)
