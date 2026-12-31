@@ -22,6 +22,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -1035,9 +1036,30 @@ internal fun AudienceSheet(contacts: List<DeviceContact>, dpCache: MutableMap<St
         return
     }
 
-    Dialog(onDismissRequest = { onDone(aud, sel) }) {
-        StyledSurface(shape = uiShapeFor(22), color = dialogBg()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    // Bada center dialog nahi: header ke niche se smooth chhota box
+    // dropdown, top se scale+fade khulta hai.
+    var shown by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { shown = true }
+    val boxP by animateFloatAsState(if (shown) 1f else 0f, spring(dampingRatio = 0.82f, stiffness = 420f), label = "audBox")
+    Dialog(
+        onDismissRequest = { onDone(aud, sel) },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDone(aud, sel) }) {
+        StyledSurface(
+            shape = uiShapeFor(22), color = dialogBg(),
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 72.dp, start = 16.dp, end = 16.dp)
+                .widthIn(max = 320.dp).fillMaxWidth()
+                .graphicsLayer {
+                    scaleX = 0.92f + 0.08f * boxP
+                    scaleY = 0.92f + 0.08f * boxP
+                    translationY = (1f - boxP) * -14.dp.toPx()
+                    alpha = boxP
+                    transformOrigin = TransformOrigin(0.5f, 0f)
+                }
+                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(Lang.t("Choose audience"), fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 4.dp))
                 AudRadio(Lang.t("My contacts"), aud == "all") { aud = "all"; onDone("all", emptySet()) }
                 Row(
@@ -1062,8 +1084,8 @@ internal fun AudienceSheet(contacts: List<DeviceContact>, dpCache: MutableMap<St
                         Text(if (aud == "only" && sel.isNotEmpty()) Lang.f("%s included · Edit >", sel.size) else Lang.t("Select people >"), style = MaterialTheme.typography.bodySmall, color = AYX_GREEN)
                     }
                 }
-                Button(onClick = { onDone(aud, sel) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text(Lang.t("Done")) }
             }
+        }
         }
     }
 }

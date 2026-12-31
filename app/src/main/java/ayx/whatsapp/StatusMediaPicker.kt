@@ -736,15 +736,16 @@ fun AyxStatusPickerSheet(
             )
             val sheetBlur = rememberSheetMotionBlur(ef)
             Surface(
-                // Dialog screen ke ANDAR: left/right 12dp margin, edge chipka
-                // nahi. Bottom nav-bar ke just upar flush (purana behaviour).
+                // Status dialog complete left-right screen edge tak (Claude
+                // dialog jaisa), height wahi. Chat sheet 12dp andar rahega.
+                // Bottom nav-bar ke just upar flush.
                 shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
                 color = Color(0xFF14161B),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
                 shadowElevation = 18.dp,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(start = 12.dp, end = 12.dp, bottom = navBottom)
+                    .padding(start = if (chatMode) 12.dp else 0.dp, end = if (chatMode) 12.dp else 0.dp, bottom = navBottom)
                     .fillMaxWidth()
                     .height(sheetHeight)
                     .onSizeChanged { if (it.height > 0) sheetHeightPx = it.height }

@@ -515,12 +515,23 @@ fun IosContextOverlay(
         val clampedPx = desiredTop.coerceAtMost(maxBottom - totalH).coerceAtLeast(minTopPx)
         with(density) { clampedPx.toDp() }
     } else 0.dp
-    // Smooth spring shift once when expanding/collapsing reactions instead of stuttering per frame.
-    val topSpacerDp by animateDpAsState(
-        targetValue = rawTopSpacerDp,
-        animationSpec = spring(dampingRatio = 0.84f, stiffness = 380f),
-        label = "ctxTopSpacer",
-    )
+    // Pehli placement SNAP: viewport measure hone se pehle raw=0 hota tha,
+    // fir spacer 0 se anchor tak animate hota tha — menu upar se aata tha.
+    // Ab jaha long-press wahi pehli frame se; baad ke shift (reaction
+    // expand) hi smooth spring.
+    val topSpacerAnim = remember { Animatable(0f) }
+    var spacerPlaced by remember { mutableStateOf(false) }
+    LaunchedEffect(rawTopSpacerDp) {
+        if (!spacerPlaced) {
+            if (viewportHPx > 0 || !anchored || anchor == null) {
+                topSpacerAnim.snapTo(rawTopSpacerDp.value)
+                spacerPlaced = true
+            }
+        } else {
+            topSpacerAnim.animateTo(rawTopSpacerDp.value, spring(dampingRatio = 0.84f, stiffness = 380f))
+        }
+    }
+    val topSpacerDp = topSpacerAnim.value.dp
 
     Dialog(
         onDismissRequest = onDismiss,

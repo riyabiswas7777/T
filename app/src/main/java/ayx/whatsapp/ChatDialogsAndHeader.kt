@@ -2,6 +2,7 @@ package ayx.whatsapp
 
 import ayx.whatsapp.ui.ayxDialogAlpha
 import android.content.Context
+import android.net.Uri
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.zIndex
 import android.provider.Settings
@@ -282,15 +283,36 @@ internal fun MessageActionSheet(
                 }
             } else Surface(color = spec.first, shape = spec.third, shadowElevation = 0.dp, modifier = Modifier.widthIn(max = 300.dp)) {
                 Column(Modifier.clip(spec.third)) {
-                    if (showMedia) {
+                    // Video long-press: image jaisa preview, auto loop play.
+                    if (m.mediaType == "video" && !m.deleted && mediaName != null) {
+                        Box(Modifier.width(260.dp).heightIn(min = 180.dp, max = 320.dp).background(Color.Black)) {
+                            if (copyPreview != null) Image(copyPreview, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+                            ExoVideoPlayer(
+                                uri = Uri.parse(StatusMediaCache.localUri(ctx, mediaName) ?: GatewayClient.mediaUrl(mediaName)),
+                                headers = buildMap { GatewayAuth.token()?.let { put("X-Api-Token", it) } },
+                                modifier = Modifier.matchParentSize(),
+                                autoPlay = true,
+                                looping = true,
+                            )
+                        }
+                    } else if (showMedia) {
                         Image(copyPreview!!, "message media", Modifier.widthIn(min = 200.dp, max = 300.dp).heightIn(max = 260.dp), contentScale = ContentScale.Crop)
+                    }
+                    // Voice note long-press: [audio] nahi, play wala preview.
+                    if (m.mediaType == "audio" && !m.deleted) {
+                        Column(Modifier.widthIn(min = 240.dp, max = 300.dp).padding(horizontal = 12.dp, vertical = 10.dp)) {
+                            Text(Lang.t("Voice note"), color = spec.second, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                            if (mediaName != null) AudioPlayer(GatewayClient.mediaUrl(mediaName), spec.second)
+                        }
                     }
                     val preview = when {
                         m.deleted -> "This message was deleted"
                         m.text.isNotBlank() -> m.text
-                        showMedia -> ""
+                        showMedia || m.mediaType == "audio" || m.mediaType == "video" -> ""
                         m.mediaType == "sticker" -> "Sticker"
-                        m.mediaType != null -> "[${m.mediaType}]"
+                        m.mediaType == "image" -> "Photo"
+                        m.mediaType == "document" -> "Document"
+                        m.mediaType != null -> m.mediaType.replaceFirstChar { it.uppercase() }
                         else -> ""
                     }
                     if (preview.isNotBlank()) {

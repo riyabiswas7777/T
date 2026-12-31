@@ -361,7 +361,15 @@ class NodeService : Service() {
                 ?: alt?.takeIf { it.isNotBlank() }?.let { GatewayClient.dpCachedBytes(it, acctPort) }
         } catch (_: Exception) { null }
         val dp = dpBytes?.let { MediaTools.decodeDisplayBitmap(it, 256) }
-        val rawBody = if (text.isNotBlank() && !GatewayClient.isOpaqueBlobText(text)) text else if (!mediaType.isNullOrBlank()) "[$mediaType]" else ""
+        val rawBody = if (text.isNotBlank() && !GatewayClient.isOpaqueBlobText(text)) text else when (mediaType?.trim()?.lowercase()) {
+            "audio" -> "\uD83C\uDFA4 Voice note"
+            "image" -> "\uD83D\uDCF7 Photo"
+            "video" -> "\uD83C\uDFA5 Video"
+            "sticker" -> "Sticker"
+            "document" -> "\uD83D\uDCC4 Document"
+            null, "" -> ""
+            else -> "[$mediaType]"
+        }
         val (displayTitle, senderPrefix) = ContactStore.resolveNotificationTitle(
             jid = chat,
             rawName = name,
