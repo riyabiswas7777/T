@@ -81,6 +81,10 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.ViewModule
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -610,6 +614,12 @@ fun AyxStatusPickerSheet(
     onDismiss: () -> Unit,
     onSystemPicker: (() -> Unit)? = null,
     onCamera: (() -> Unit)? = null,
+    title: String = "Add status",
+    showStatusActions: Boolean = true,
+    onText: (() -> Unit)? = null,
+    onMusic: (() -> Unit)? = null,
+    onLayout: (() -> Unit)? = null,
+    onVoice: (() -> Unit)? = null,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -622,6 +632,9 @@ fun AyxStatusPickerSheet(
     var previewItem by remember { mutableStateOf<PickerMedia?>(null) }
     var previewIndex by remember { mutableIntStateOf(-1) }
     var previewOpen by remember { mutableStateOf(false) }
+    var albumId by remember { mutableStateOf("__all__") }
+    var albumMenu by remember { mutableStateOf(false) }
+    var sheetFrac by remember { mutableStateOf(0.75f) }
 
     val perms = if (Build.VERSION.SDK_INT >= 33) {
         arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
@@ -693,8 +706,10 @@ fun AyxStatusPickerSheet(
         // dialog windows that report no inset, so the handle never hides
         // under the status icons.
         val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val sheetHeight = (screenHeightDp - if (statusTop > 0.dp) statusTop else 32.dp)
-            .coerceAtLeast(320.dp)
+        // WhatsApp jaisa: sheet screen ke ~75% se khulti hai (upar status
+        // list dikhti rehti hai), handle upar drag karne par full hoti hai.
+        // Height screen-config se fixed fraction — kata bug nahi aayega.
+        val sheetHeight = (screenHeightDp * sheetFrac).coerceAtLeast(320.dp)
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val ef = entryFrac.value.coerceIn(0f, 1f)
             val scrimAlpha = (1f - ef) * 0.36f
@@ -739,7 +754,9 @@ fun AyxStatusPickerSheet(
                                 .pointerInput(Unit) {
                                     detectVerticalDragGestures(
                                         onVerticalDrag = { _, drag ->
-                                            if (drag > 0f || sheetOffsetY.value > 0f) {
+                                            if (drag < 0f && sheetOffsetY.value <= 0f) {
+                                                sheetFrac = (sheetFrac - drag / 1400f).coerceIn(0.75f, 0.97f)
+                                            } else if (drag > 0f || sheetOffsetY.value > 0f) {
                                                 scope.launch {
                                                     sheetOffsetY.snapTo((sheetOffsetY.value + drag).coerceIn(0f, sheetHeightPx.toFloat()))
                                                 }
@@ -774,6 +791,73 @@ fun AyxStatusPickerSheet(
                             )
                         }
 
+
+                        // WhatsApp-style header: X | Add status (center)
+                        Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                            IconButton(onClick = { slideDownThen(onDismiss) }, modifier = Modifier.align(Alignment.CenterStart)) {
+                                AyxIcon(Icons.Filled.Close, "close", tint = Color.White, modifier = Modifier.size(24.dp))
+                            }
+                            Text(Lang.t(title), color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Medium,
+                                modifier = Modifier.align(Alignment.Center))
+                        }
+                        if (showStatusActions) {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                val actions = listOf(
+                                    Triple(Icons.Filled.Edit, "Text", onText),
+                                    Triple(Icons.Filled.MusicNote, "Music", onMusic),
+                                    Triple(Icons.Filled.ViewModule, "Layout", onLayout),
+                                    Triple(Icons.Filled.Mic, "Voice", onVoice),
+                                )
+                                for ((icon, label, act) in actions) {
+                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                        Surface(
+                                            onClick = { if (act != null) slideDownThen(act) },
+                                            shape = RoundedCornerShape(50),
+                                            color = Color(0xFF2A2D33),
+                                            modifier = Modifier.size(width = 68.dp, height = 48.dp),
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                AyxIcon(icon, label, tint = Color.White, modifier = Modifier.size(24.dp))
+                                            }
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(Lang.t(label), color = Color.White.copy(alpha = 0.85f), fontSize = 13.sp)
+                                    }
+                                }
+                            }
+                        }
+                        // Recents dropdown (albums)
+                        Box(Modifier.fillMaxWidth().padding(start = 18.dp, top = 6.dp, bottom = 8.dp)) {
+                            Row(
+                                Modifier.clickable(
+                                    interactionSource = remember { MutableInteractionSource() }, indication = null,
+                                ) { albumMenu = true },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    if (albumId == "__all__") Lang.t("Recents")
+                                    else catalog?.albums?.firstOrNull { it.id == albumId }?.name ?: Lang.t("Recents"),
+                                    color = Color.White.copy(alpha = 0.85f), fontSize = 16.sp, fontWeight = FontWeight.Medium,
+                                )
+                                AyxIcon(Icons.Filled.ArrowDropDown, "albums", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(22.dp))
+                            }
+                            DropdownMenu(expanded = albumMenu, onDismissRequest = { albumMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text(Lang.t("Recents")) },
+                                    onClick = { albumId = "__all__"; albumMenu = false },
+                                )
+                                catalog?.albums?.filter { it.id != "__all__" }?.forEach { alb ->
+                                    DropdownMenuItem(
+                                        text = { Text("${alb.name} (${alb.count})") },
+                                        onClick = { albumId = alb.id; albumMenu = false },
+                                    )
+                                }
+                            }
+                        }
+
                         Box(Modifier.weight(1f).fillMaxWidth()) {
                             when {
                                 permDenied -> Column(
@@ -798,14 +882,34 @@ fun AyxStatusPickerSheet(
                                 catalog!!.allItems.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Text(Lang.t("No photos or videos yet"), color = Color.White.copy(alpha = 0.6f))
                                 }
-                                else -> LazyVerticalGrid(
-                                    columns = GridCells.Fixed(3),
+                                else -> {
+                                    val shownItems = when (albumId) {
+                                        "__all__" -> catalog!!.allItems
+                                        "__videos__" -> catalog!!.allItems.filter { it.isVideo }
+                                        else -> catalog!!.allItems.filter { it.bucketId == albumId || it.bucketName == albumId }
+                                    }
+                                    LazyVerticalGrid(
+                                    columns = GridCells.Fixed(4),
                                     modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 2.dp, bottom = 86.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    contentPadding = PaddingValues(start = 2.dp, end = 2.dp, top = 2.dp, bottom = 24.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
-                                    itemsIndexed(catalog!!.allItems, key = { _, it -> it.uri.toString() }) { index, item ->
+                                    if (onCamera != null) {
+                                        item(key = "__camera__") {
+                                            Column(
+                                                Modifier.aspectRatio(1f).background(Color(0xFF1E2126))
+                                                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { slideDownThen(onCamera) },
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.Center,
+                                            ) {
+                                                AyxIcon(Icons.Filled.PhotoCamera, "camera", tint = Color(0xFF25D366), modifier = Modifier.size(28.dp))
+                                                Spacer(Modifier.height(6.dp))
+                                                Text(Lang.t("Camera"), color = Color.White.copy(alpha = 0.8f), fontSize = 13.sp)
+                                            }
+                                        }
+                                    }
+                                    itemsIndexed(shownItems, key = { _, it -> it.uri.toString() }) { index, item ->
                                         MediaGridCell(
                                             item = item,
                                             selectedIndex = 0,
@@ -823,58 +927,12 @@ fun AyxStatusPickerSheet(
                                             onToggleSelect = {},
                                         )
                                     }
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // Floating bottom dark pill dock (matching Image 2 exactly)
-                    Surface(
-                        shape = CircleShape,
-                        color = Color(0xEC1B1D24),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f)),
-                        shadowElevation = 16.dp,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            if (onCamera != null) {
-                                IconButton(
-                                    onClick = { slideDownThen(onCamera) },
-                                    modifier = Modifier.size(42.dp),
-                                ) {
-                                    AyxIcon(Icons.Filled.PhotoCamera, "camera", tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(21.dp))
-                                }
-                            }
-                            if (onSystemPicker != null) {
-                                Surface(
-                                    onClick = { slideDownThen(onSystemPicker) },
-                                    shape = CircleShape,
-                                    color = Color.White.copy(alpha = 0.14f),
-                                ) {
-                                    Row(
-                                        Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        AyxIcon(Icons.Filled.Collections, "gallery", tint = Color.White, modifier = Modifier.size(19.dp))
-                                        Text(Lang.t("Gallery"), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                                    }
-                                }
-                            }
-                            IconButton(
-                                onClick = { slideDownThen(onDismiss) },
-                                modifier = Modifier.size(42.dp),
-                            ) {
-                                AyxIcon(Icons.Filled.Close, "close", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
-                            }
-                        }
-                    }
                 }
             }
 
@@ -890,7 +948,7 @@ fun AyxStatusPickerSheet(
             ) {
                 val item = previewItem
                 if (item != null) {
-                    val allItems = catalog?.allItems.orEmpty()
+                    val allItems = when (albumId) { "__all__" -> catalog?.allItems.orEmpty(); "__videos__" -> catalog?.allItems.orEmpty().filter { it.isVideo }; else -> catalog?.allItems.orEmpty().filter { it.bucketId == albumId || it.bucketName == albumId } }
                     var dragX by remember(previewIndex) { mutableStateOf(0f) }
                     Box(
                         Modifier

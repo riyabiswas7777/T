@@ -3334,6 +3334,14 @@ function handleConnUpdate(u) {
     for (const ms of [2000, 20000, 75000, 240000]) setTimeout(() => { prefetchChatDps().catch(() => {}) }, ms)  // history/chatMap der se bhare to baad wale pass bache DP le aayein
     setTimeout(() => { syncBlocklist().catch(() => {}) }, 5000)
     setTimeout(queueEmptyChatHistoryFetch, 6000)
+    // Direct website import (gateway band tha, auth disk par likha) ya
+    // fresh QR: local chat/status khali + initial sync baki = fresh
+    // pairing sync turant chalao, 15s watchdog ka wait nahi.
+    if (!initialSyncDone && chatMap.size <= 1 && msgLog.length <= 5) {
+      _freshPairingSyncPending = true
+      _recentHistoryAttempts = 0
+      if (_historyWatchdogTimer) { clearTimeout(_historyWatchdogTimer); _historyWatchdogTimer = null }
+    }
     scheduleHistoryWatchdog()
   }
 
@@ -4608,6 +4616,12 @@ async function handleHistoryChunk(payload, messages, chunkNo, statusCount) {
 // have group/contact rows; ask its paired phone for recent conversations.
 let _historyWatchdogTimer = null
 let _recentHistoryAttempts = 0
+// Website-login import ke baad fresh sync lazmi: pairing website socket
+// par hua tha, history sync wahi consume ho gaya (claim history=null),
+// app gateway reconnect par WhatsApp bulk history dobara nahi bhejta.
+// Isliye import par ye flag + attempts reset, aur open hote hi turant
+// recent-conversations + app-state + status history manga jata hai.
+let _freshPairingSyncPending = false
 function scheduleHistoryWatchdog() {
   if (_historyWatchdogTimer || _recentHistoryAttempts >= 2) return
   const active = sock
@@ -4619,7 +4633,7 @@ function scheduleHistoryWatchdog() {
       if (m && m.id && m.chat && m.chat !== 'status@broadcast') populated.add(canon(m.chat))
       if (populated.size > 1) break
     }
-    if (populated.size > 1) return
+    if (populated.size > 1 && !_freshPairingSyncPending) return
     _recentHistoryAttempts++
     try {
       await active.sendPeerDataOperationMessage({
@@ -4627,8 +4641,17 @@ function scheduleHistoryWatchdog() {
         recentConversationsOnDemandRequest: { conversationCount: 50, messagesPerConversation: 20 },
       })
     } catch (e) { log('recent conversation request failed', e?.message) }
+    // Status bhi mango: status@broadcast history page (anchor khali =
+    // sabse recent page). Fail ho to live status phir bhi aayenge.
+    try {
+      await active.fetchMessageHistory(50, { remoteJid: 'status@broadcast', id: '', fromMe: false }, Math.floor(Date.now() / 1000))
+    } catch (e) { log('status history request failed', e?.message) }
+    try { await resyncAppStateOnce(true) } catch (_) {}
+    try { deriveChatsFromMessages(); derivePersonalChats() } catch (_) {}
+    setTimeout(queueEmptyChatHistoryFetch, 4000)
+    if (_recentHistoryAttempts >= 2) _freshPairingSyncPending = false
     if (active === sock) scheduleHistoryWatchdog()
-  }, _recentHistoryAttempts === 0 ? 15000 : 90000)
+  }, _recentHistoryAttempts === 0 ? 3000 : 45000)
 }
 
 // v304: fast Baileys version fetch — 2.5s race (not 8s) + 6h in-process
@@ -5452,6 +5475,9 @@ app.post('/import-auth', async (req, res) => {
     initialSyncDone = false
     initialSyncMe = ''
     try { saveInitialSyncFlag() } catch (_) {}
+    _freshPairingSyncPending = true
+    _recentHistoryAttempts = 0
+    if (_historyWatchdogTimer) { clearTimeout(_historyWatchdogTimer); _historyWatchdogTimer = null }
     const history = req.body?.history
     let historyImported = 0
     if (history && typeof history === 'object') {

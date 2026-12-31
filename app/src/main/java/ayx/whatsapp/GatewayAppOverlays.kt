@@ -326,6 +326,18 @@ internal fun GatewayAppState.GatewayAppOverlays() {
         onDismiss = { statusPickerOpen = false },
         onSystemPicker = { statusPickerOpen = false; launchStatusPicker(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
         onCamera = { ensureCameraPermission("status") },
+        onText = { statusPickerOpen = false; textStatusDlg = true },
+        onMusic = { notify(Lang.t("Pick a photo or video, then add music in the editor")) },
+        onLayout = { notify(Lang.t("Pick photos from Recents for layout status")) },
+        onVoice = { statusPickerOpen = false; textStatusDlg = true },
+    )
+    // Chat media add: same WhatsApp-style sheet (Recents grid + preview).
+    if (chatMediaPickerOpen) AyxStatusPickerSheet(
+        onPick = { uri, _ -> chatMediaPickerOpen = false; stagePicked(listOf(uri)) },
+        onDismiss = { chatMediaPickerOpen = false },
+        onCamera = { chatMediaPickerOpen = false; ensureCameraPermission("chat") },
+        title = "Recents",
+        showStatusActions = false,
     )
     // S5: status upload progress overlay.
     if (statusUploading) {
@@ -919,8 +931,8 @@ internal fun GatewayAppState.GatewayAppOverlays() {
                             }
                         },
                         onAttach = { launchPicker("*/*") },
-                        onPickChatPhoto = { launchPhotoPicker(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
-                        onPickChatVideo = { launchVideoPicker(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) },
+                        onPickChatPhoto = { chatMediaPickerOpen = true },
+                        onPickChatVideo = { chatMediaPickerOpen = true },
                         onPickChatMediaBatch = { uris -> stagePicked(uris) },
                         onAddCustomSticker = { launchCustomStickerPicker("image/*") },
                         onPickTelegramZip = { launchTelegramStickerZipPicker(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },

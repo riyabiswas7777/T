@@ -1046,10 +1046,7 @@ internal fun ProfileScreen(
             Box(contentAlignment = Alignment.BottomEnd) {
                 Box(Modifier.size(126.dp).clip(CircleShape).clickable(enabled = !dpUploading) { onPickPhoto() }) {
                     key(myJid, dpVersion) {
-                        if (myJid != null) Avatar(myJid, savedName.ifBlank { "Me" }, dpCache, 126.dp, retry = true)
-                        else Box(Modifier.size(126.dp).clip(CircleShape).background(Color.Black), contentAlignment = Alignment.Center) {
-                            Text("W", color = AYX_GREEN, fontWeight = FontWeight.ExtraBold, fontSize = 60.sp)
-                        }
+                        Avatar(myJid ?: "me", savedName.ifBlank { "Me" }, dpCache, 126.dp, retry = true)
                     }
                     if (dpUploading) {
                         Box(

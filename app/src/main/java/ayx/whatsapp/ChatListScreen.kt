@@ -8,6 +8,7 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Image
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -297,16 +298,20 @@ internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBi
             }
         }
     }
-    Box(Modifier.size(size).clip(shape).background(if (dp != null) MaterialTheme.colorScheme.primaryContainer else Color.Black), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(size).clip(shape).background(Color.Black), contentAlignment = Alignment.Center) {
         if (dp != null) Image(dp, "dp", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Text(
-            // Raju order 2026-12-31: no grey head-and-body placeholder —
-            // DP ki jagah bas "W" (WhatsAyX) dikhao jab DP nahi/load nahi.
-            "W",
-            color = AYX_GREEN,
-            fontWeight = FontWeight.ExtraBold,
-            fontSize = (size.value * 0.48f).sp,
-        )
+        else {
+            // Raju order 2026-12-31: jiska DP nahi, uske liye 4 alag
+            // placeholder DP — contact (jid) ke hisaab se stable alag-alag,
+            // circle crop perfect (square center-cropped assets).
+            val ph = when ((normJid.hashCode() and Int.MAX_VALUE) % 4) {
+                0 -> R.drawable.dp_placeholder_1
+                1 -> R.drawable.dp_placeholder_2
+                2 -> R.drawable.dp_placeholder_3
+                else -> R.drawable.dp_placeholder_4
+            }
+            Image(painterResource(ph), "dp", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        }
     }
 }
 

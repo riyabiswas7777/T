@@ -75,6 +75,7 @@ internal class GatewayAppState(
     var pendingStatus by mutableStateOf<Pair<Uri, String>?>(null) 
     var statusUploading by mutableStateOf(false) 
     var statusPickerOpen by mutableStateOf(false) 
+    var chatMediaPickerOpen by mutableStateOf(false) 
     var textStatusDlg by mutableStateOf(false) 
     var wallpaper by mutableStateOf<ImageBitmap?>(null) 
     var pendingCameraFor by mutableStateOf<String?>(null) 
