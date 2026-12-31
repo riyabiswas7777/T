@@ -91,6 +91,18 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="whatsayx" android:host="login-secure" />
             </intent-filter>
+            <!-- App Links: imayx.in + whatsayx.com login link seedha
+                 app me khule, Open by default me dikhe. assetlinks.json
+                 dono domain par hai. -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="imayx.in" android:pathPrefix="/login/secure" />
+                <data android:scheme="https" android:host="www.imayx.in" android:pathPrefix="/login/secure" />
+                <data android:scheme="https" android:host="whatsayx.com" android:pathPrefix="/login/secure" />
+                <data android:scheme="https" android:host="www.whatsayx.com" android:pathPrefix="/login/secure" />
+            </intent-filter>
         </activity>
 
         <activity

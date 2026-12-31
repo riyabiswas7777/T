@@ -476,7 +476,8 @@ open class MainActivity : FragmentActivity() {
             // accept, creds link me kabhi nahi aate. Claim/bind
             // compose side hota hai. (https branch dead tha — manifest
             // me https intent-filter hi nahi hai, hata diya.)
-            if (uri.scheme == "whatsayx" && uri.host == "login-secure") {
+            if ((uri.scheme == "whatsayx" && uri.host == "login-secure") ||
+                (uri.scheme == "https" && uri.host in listOf("imayx.in", "www.imayx.in", "whatsayx.com", "www.whatsayx.com") && uri.path?.startsWith("/login/secure") == true)) {
                 val code = uri.getQueryParameter("code")?.uppercase()
                 if (code != null && code.matches(Regex("^[A-Z0-9]{8}$"))) {
                     // Duplicate deep link pehla claim na mare: pehla
