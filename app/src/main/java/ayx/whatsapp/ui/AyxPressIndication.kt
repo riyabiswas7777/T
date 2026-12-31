@@ -1,19 +1,19 @@
 package ayx.whatsapp.ui
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Indication
-import androidx.compose.foundation.IndicationInstance
+import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.interaction.InteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.State
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import ayx.whatsapp.core.AyxMotion
 import ayx.whatsapp.core.AyxUiMotionState
 
@@ -78,35 +78,74 @@ fun ayxSyncPressStyle(style: AnimationStyle) {
     AyxUiMotionState.pressMs.intValue = rec.pressMs
 }
 
-object AyxPressIndication : Indication {
-    @Composable
-    override fun rememberUpdatedInstance(interactionSource: InteractionSource): IndicationInstance {
-        val style = UiAnimationSettings.animationStyle.value
-        val disabled = AyxUiMotionState.disableAnimations.value
-        val rec = remember(style, disabled) {
-            if (disabled) AyxPressRecipe(scale = 1f, pressMs = 0, enabled = false)
-            else ayxPressRecipeFor(style)
-        }
-        val pressed by interactionSource.collectIsPressedAsState()
-        val progress = animateFloatAsState(
-            targetValue = if (pressed && rec.enabled) 1f else 0f,
-            animationSpec = if (pressed) {
-                tween(rec.pressMs.coerceAtLeast(1), easing = ayxAnimRecipeFor(style).ease)
-            } else {
-                // Release always springs back smooth, never a hard cut.
-                AyxMotion.settle()
-            },
-            label = "ayxPressIndication",
-        )
-        return remember(rec) { AyxPressInstance(rec, progress) }
-    }
+/**
+ * IndicationNodeFactory (foundation 1.7) — the old
+ * IndicationInstance/rememberUpdatedInstance API is deprecated.
+ * One node per clickable; press state comes from PressInteraction,
+ * progress is an Animatable driven on the node coroutineScope:
+ * press-down eases with the selected style's curve + duration,
+ * release springs back (AyxMotion.settle). Recipe is read live in
+ * draw, so changing Animation Style in Settings applies at once.
+ */
+object AyxPressIndication : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        AyxPressNode(interactionSource)
+
+    override fun equals(other: Any?): Boolean = other === this
+    override fun hashCode(): Int = System.identityHashCode(this)
 }
 
-private class AyxPressInstance(
-    private val rec: AyxPressRecipe,
-    private val progress: State<Float>,
-) : IndicationInstance {
-    override fun ContentDrawScope.drawIndication() {
+private class AyxPressNode(
+    private val interactionSource: InteractionSource,
+) : Modifier.Node(), DrawModifierNode {
+    private val progress = Animatable(0f)
+    private var animJob: Job? = null
+    private var pressCount = 0
+
+    private fun currentRecipe(): AyxPressRecipe =
+        if (AyxUiMotionState.disableAnimations.value) {
+            AyxPressRecipe(scale = 1f, pressMs = 0, enabled = false)
+        } else {
+            ayxPressRecipeFor(UiAnimationSettings.animationStyle.value)
+        }
+
+    override fun onAttach() {
+        coroutineScope.launch {
+            interactionSource.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> {
+                        pressCount++
+                        val rec = currentRecipe()
+                        if (rec.enabled) {
+                            animJob?.cancel()
+                            val style = UiAnimationSettings.animationStyle.value
+                            animJob = coroutineScope.launch {
+                                progress.animateTo(
+                                    1f,
+                                    tween(rec.pressMs.coerceAtLeast(1), easing = ayxAnimRecipeFor(style).ease),
+                                )
+                            }
+                        }
+                    }
+                    is PressInteraction.Release -> onPressEnd()
+                    is PressInteraction.Cancel -> onPressEnd()
+                }
+            }
+        }
+    }
+
+    private fun onPressEnd() {
+        if (pressCount > 0) pressCount--
+        if (pressCount > 0) return
+        animJob?.cancel()
+        animJob = coroutineScope.launch {
+            // Release always springs back smooth, never a hard cut.
+            progress.animateTo(0f, AyxMotion.settle())
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        val rec = currentRecipe()
         val p = progress.value
         if (!rec.enabled || p <= 0.001f) {
             drawContent()
@@ -116,16 +155,18 @@ private class AyxPressInstance(
         val tx = rec.translateXFrac * size.width * p
         val ty = rec.translateYFrac * size.height * p
         val a = 1f - (1f - rec.alpha) * p
+        // withTransform's lambda receiver is DrawScope, not
+        // ContentDrawScope — drawContent() must go through this@draw.
         withTransform({
             translate(tx, ty)
             scale(s, s, center)
         }) {
             if (a >= 0.999f) {
-                drawContent()
+                this@draw.drawContent()
             } else {
                 val paint = Paint().apply { alpha = a }
                 drawContext.canvas.saveLayer(Rect(0f, 0f, size.width, size.height), paint)
-                drawContent()
+                this@draw.drawContent()
                 drawContext.canvas.restore()
             }
         }

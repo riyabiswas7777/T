@@ -8,7 +8,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.snap
@@ -295,7 +295,7 @@ internal fun ayxAnimRecipeFor(style: AnimationStyle): AyxAnimRecipe = when (styl
  * back-lag). Styles with an enter delay keep their tween (springs
  * have no delay); fade stays on the style's easing curve.
  */
-private fun <T> ayxPageSpring(durMs: Int, delayMs: Int, ease: CubicBezierEasing): AnimationSpec<T> =
+private fun <T> ayxPageSpring(durMs: Int, delayMs: Int, ease: CubicBezierEasing): FiniteAnimationSpec<T> =
     if (delayMs > 0) {
         tween(durMs, delayMillis = delayMs, easing = ease)
     } else {
