@@ -610,7 +610,7 @@ private fun VoiceNoteStyleGrid() {
 
 
 @Composable
-internal fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -> Unit, onOpenIconStyle: () -> Unit, onOpenBlurAnim: () -> Unit, onOpenStyleBlur: () -> Unit, onOpenFont: () -> Unit, onOpenEmoji: () -> Unit, onOpenLookFeel: () -> Unit) {
+internal fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () -> Unit, onOpenIconStyle: () -> Unit, onOpenBlurAnim: () -> Unit, onOpenStyleBlur: () -> Unit, onOpenFont: () -> Unit, onOpenEmoji: () -> Unit, onOpenLookFeel: () -> Unit, onOpenTextFolder: () -> Unit = {}, onOpenIconsFolder: () -> Unit = {}) {
     val ctx = LocalContext.current
     // v271 (user): the old Accent Color page is gone — palettes on the
     // Look & feel page are the only accent now. Theme + palette live on
@@ -725,31 +725,22 @@ internal fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () 
         )
     }
 
-    SettingsGroup(Lang.t("Text")) {
-        UiNavRow(
-            icon = Icons.Filled.Animation,
+    SettingsGroup(Lang.t("Text & Icons Folders")) {
+        AyxSettingsFolderRow(
+            icon = Icons.Filled.TextFields,
             tint = Color(0xFF82AAFF),
-            title = Lang.t("Text Animation"),
-            desc = Lang.t("Typing, delete and cursor effects"),
-            value = if (TextAnimSettings.enabled.value) "On" else "Off",
-            onClick = onOpenTextAnim,
+            title = "Text & Fonts",
+            subtitle = "Text animation, message motion, font & emoji",
+            onClick = onOpenTextFolder,
         )
         UiDivider()
-        UiNavRow(
-            icon = Icons.Filled.MotionPhotosOn,
-            tint = Color(0xFFE88BD0),
-            title = Lang.t("Message Motion"),
-            desc = Lang.t("Entrance animation for chat messages"),
-            value = if (MessageMotionSettings.enabled.value) "On" else "Off",
-            onClick = onOpenMsgMotion,
+        AyxSettingsFolderRow(
+            icon = Icons.Filled.Category,
+            tint = Color(0xFFFF7EB6),
+            title = "Icons & App Icon",
+            subtitle = "In-app icon style & launcher app icon",
+            onClick = onOpenIconsFolder,
         )
-    }
-
-    // v190 (H): App font + Emoji + Message translation moved here from
-    // General — same rows, same stores/keys, only the location changed.
-    SettingsGroup(Lang.t("Font & Emoji")) {
-        ActionRow(Icons.Filled.TextFields, CAT_GENERAL, Lang.t("App font"), Lang.f("Current: %s  ·  preview, pick or upload .ttf/.otf", FontStore.appFont)) { onOpenFont() }
-        ActionRow(Icons.Filled.EmojiEmotions, CAT_GENERAL, Lang.t("Emoji"), Lang.f("Current: %s  ·  download & apply emoji style", EmojiStore.selected)) { onOpenEmoji() }
     }
 
     SettingsGroup(Lang.t("Message translation")) {
@@ -767,24 +758,6 @@ internal fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () 
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             FilledTonalButton(onClick = { TranslateStore.chooseLang(tlang.trim().ifBlank { "English" }); AyxToast.show(ctx, Lang.t("Translate language saved"), Toast.LENGTH_SHORT) }) { Text(Lang.t("Save")) }
         }
-    }
-
-    SettingsGroup(Lang.t("Icons")) {
-        UiNavRow(
-            icon = Icons.Filled.Category,
-            tint = Color(0xFF82AAFF),
-            title = Lang.t("Icon Style"),
-            desc = Lang.t("Icons across chats, composer and menus"),
-            value = IconPackRegistry.nameOf(IconStyleSettings.style.value),
-            onClick = onOpenIconStyle,
-        )
-    }
-
-    // v299: App Icon picker — the v298 picker lived in the orphaned
-    // AyxAppearanceScreen (never called), so it never appeared in the app.
-    // Now reachable here, right after the in-app icon style.
-    SettingsGroup(Lang.t("App Icon")) {
-        AppIconPicker()
     }
 
     SettingsGroup(Lang.t("Status")) {

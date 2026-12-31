@@ -54,7 +54,56 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
 /**
- * Settings -> Appearance -> UI
+ * Settings -> UI Hub: clean organized folders for Interface & Layout,
+ * Gestures, Message Box & Sending, Chat Style, and Voice (Voice to Text).
+ */
+@Composable
+fun AyxUiFoldersHome(onOpen: (String) -> Unit) {
+    SettingsGroup(Lang.t("Customize UI")) {
+        AyxSettingsFolderRow(
+            icon = Icons.Filled.RoundedCorner,
+            tint = Color(0xFF4DD0C4),
+            title = "Interface & Layout",
+            subtitle = "Round frame, theme palette, header & nav bar",
+            onClick = { onOpen("uilayout") },
+        )
+        UiDivider()
+        AyxSettingsFolderRow(
+            icon = Icons.Filled.Tune,
+            tint = Color(0xFFFFB26B),
+            title = "Gestures",
+            subtitle = "Swipes, double-tap, haptics & live preview",
+            onClick = { onOpen("gestures") },
+        )
+        UiDivider()
+        AyxSettingsFolderRow(
+            icon = Icons.Filled.Chat,
+            tint = Color(0xFF82AAFF),
+            title = "Message Box & Sending",
+            subtitle = "Enter key, composer buttons & drafts",
+            onClick = { onOpen("composer") },
+        )
+        UiDivider()
+        AyxSettingsFolderRow(
+            icon = Icons.Filled.SmartButton,
+            tint = Color(0xFFFF7EB6),
+            title = "Chat Style",
+            subtitle = "Bubble spacing, avatars, timestamps & ticks",
+            onClick = { onOpen("chatstyle") },
+        )
+        UiDivider()
+        AyxSettingsFolderRow(
+            icon = Icons.Filled.Settings,
+            tint = Color(0xFF25D366),
+            title = "Voice",
+            subtitle = "Voice to Text (~42 MB Whisper Tiny model)",
+            onClick = { onOpen("voice") },
+        )
+    }
+}
+
+/**
+ * Settings -> UI -> Interface & Layout
  * Implements AyX M3E theme tokens + exact Image 1/2 solid-top header frame with
  * rounded-top-corner content sheet, pinned bar pill, AyX 64x32 nav indicator,
  * scroll behavior modes, bubble corner slider, and low-end device auto-lock.

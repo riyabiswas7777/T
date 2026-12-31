@@ -138,8 +138,16 @@ internal fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClien
             "chat" -> SettingsSubPage(topInset) { ChatSettings(onOpenWallpaper = { onPage("wallpaper") }, onOpenGlassBubbles = { onPage("glassbubbles") }, onOpenAppearance = { onPage("appearance") }) }
             "wallpaper" -> SettingsSubPage(topInset) { WallpaperSettings(ctx, wallpaperVersion, onPickWallpaper, onRemoveWallpaper) }
             "glassbubbles" -> SettingsSubPage(topInset) { GlassBubblesSettingsPage() }
-            "appearance" -> SettingsSubPage(topInset) { AppearanceSettings(onOpenTextAnim = { onPage("textanim") }, onOpenMsgMotion = { onPage("msgmotion") }, onOpenIconStyle = { onPage("iconstyle") }, onOpenBlurAnim = { onPage("bluranim") }, onOpenStyleBlur = { onPage("styleblur") }, onOpenFont = { onPage("font") }, onOpenEmoji = { onPage("emoji") }, onOpenLookFeel = { onPage("lookfeel") }) }
-            "ui" -> SettingsSubPage(topInset) { AyxUiSettingsScreen() }
+            "appearance" -> SettingsSubPage(topInset) { AppearanceSettings(onOpenTextAnim = { onPage("textanim") }, onOpenMsgMotion = { onPage("msgmotion") }, onOpenIconStyle = { onPage("iconstyle") }, onOpenBlurAnim = { onPage("bluranim") }, onOpenStyleBlur = { onPage("styleblur") }, onOpenFont = { onPage("font") }, onOpenEmoji = { onPage("emoji") }, onOpenLookFeel = { onPage("lookfeel") }, onOpenTextFolder = { onPage("textfolder") }, onOpenIconsFolder = { onPage("iconsfolder") }) }
+            "textfolder" -> SettingsSubPage(topInset) { AyxTextStyleFolderPage(onOpenTextAnim = { onPage("textanim") }, onOpenMsgMotion = { onPage("msgmotion") }, onOpenFont = { onPage("font") }, onOpenEmoji = { onPage("emoji") }) }
+            "iconsfolder" -> SettingsSubPage(topInset) { AyxAppIconsFolderPage(onOpenIconStyle = { onPage("iconstyle") }) }
+            "ui" -> SettingsSubPage(topInset) { AyxUiFoldersHome(onOpen = onPage) }
+            "uilayout" -> SettingsSubPage(topInset) { AyxUiSettingsScreen() }
+            "gestures" -> AyxGesturesSettingsPage(topInset = topInset)
+            "composer" -> AyxComposerSettingsPage(topInset = topInset)
+            "chatstyle" -> AyxChatStyleSettingsPage(topInset = topInset)
+            "voice" -> SettingsSubPage(topInset) { AyxVoiceHubPage(onOpenVoiceToText = { onPage("voicetotext") }) }
+            "voicetotext" -> SettingsSubPage(topInset) { AyxVoiceToTextSettingsPage() }
             "language" -> SettingsSubPage(topInset) { LanguageSettingsPage() }
             "styleblur" -> SettingsSubPage(topInset) { StyleBlurSettingsPage() }
             "lookfeel" -> SettingsSubPage(topInset) { LookFeelScreen(onOpenFont = { onPage("font") }) }
@@ -218,7 +226,15 @@ internal fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (
         SettingsSearchEntry("general", "Run in background", "General · Auto-restart gateway after reboot", "background battery restart gateway", Icons.Filled.CloudOff, CAT_AI, highlight = "Run in background"),
         SettingsSearchEntry("general", "General", "Online, privacy and messages", "online privacy messages", Icons.Filled.Tune, CAT_GENERAL),
         SettingsSearchEntry("protection", "Application protection", "App passcode, fingerprint and face unlock", "passcode fingerprint lock pin", Icons.Filled.Lock, CAT_GENERAL),
-        SettingsSearchEntry("ui", "UI", "Round frame, theme palette, header & nav bar", "ui round frame ayx header navigation bar corner bubble", Icons.Filled.RoundedCorner, CAT_AUTOREPLY),
+        SettingsSearchEntry("ui", "UI", "Interface, Gestures, Message Box, Chat Style & Voice", "ui round frame header navigation bar gestures composer chat style voice", Icons.Filled.RoundedCorner, CAT_AUTOREPLY),
+        SettingsSearchEntry("uilayout", "Interface & Layout", "Round frame, theme palette, header & nav bar", "interface layout round frame corner theme palette header nav", Icons.Filled.RoundedCorner, CAT_AUTOREPLY),
+        SettingsSearchEntry("gestures", "Gestures", "Swipes, double-tap, edge sensitivity & haptics", "gestures swipe reply back double tap haptics pinch zoom", Icons.Filled.Tune, CAT_WALLPAPER),
+        SettingsSearchEntry("composer", "Message Box & Sending", "Enter key, buttons, multiline & drafts", "message box sending composer enter mic camera attach draft", Icons.Filled.Chat, CAT_AI),
+        SettingsSearchEntry("chatstyle", "Chat Style", "Bubble roundness, spacing, avatars, timestamps & ticks", "chat style bubble spacing avatar timestamp ticks date pill", Icons.Filled.Palette, CAT_APPEARANCE),
+        SettingsSearchEntry("voice", "Voice", "Voice features and Voice to Text model", "voice speech transcript whisper", Icons.Filled.Tune, Color(0xFF25D366)),
+        SettingsSearchEntry("voicetotext", "Voice to Text", "Download ~42 MB Whisper Tiny speech model", "voice to text whisper transcribe model download 40mb", Icons.Filled.Download, Color(0xFF25D366)),
+        SettingsSearchEntry("textfolder", "Text & Fonts", "Text animation, message motion, font & emoji", "text font emoji animation motion", Icons.Filled.Animation, CAT_APPEARANCE),
+        SettingsSearchEntry("iconsfolder", "Icons & App Icon", "In-app icon style and launcher icon", "icon style app icon launcher", Icons.Filled.Palette, CAT_APPEARANCE),
         SettingsSearchEntry("ai", "AI Assistant", "AI replies, groups and language", "ai reply gemini groq language", Icons.Filled.AutoAwesome, CAT_AI),
         SettingsSearchEntry("apiconfig", "AI API", "API keys and providers", "api key provider gemini groq openrouter", Icons.Filled.AutoAwesome, CAT_AI),
         SettingsSearchEntry("imageai", "Image AI", "AI image editing", "image edit ai photo", Icons.Filled.AutoAwesome, CAT_AI),

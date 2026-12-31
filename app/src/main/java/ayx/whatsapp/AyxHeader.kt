@@ -931,22 +931,22 @@ fun Modifier.ayxLiquidGlassBackdrop(
         }
 }
 
-const val AYX_GLASS_TINT_ALPHA = 0.04f
-const val AYX_GLASS_TINT_ALPHA_NO_BACKDROP = 0.34f
+const val AYX_GLASS_TINT_ALPHA = 0.28f
+const val AYX_GLASS_TINT_ALPHA_NO_BACKDROP = 0.56f
 
 @Composable
 internal fun ayxLiquidBlurDp(blurOverrideDp: Int? = null): Float {
     if (blurOverrideDp != null) return blurOverrideDp.toFloat().coerceIn(0f, 10f)
     val rb = ChatStyle.roundedBoxBlurDp.value
-    return if (rb <= 0) 0f else minOf(rb.toFloat(), 5f)
+    return if (rb <= 0) 0f else minOf(maxOf(rb.toFloat(), 6f), 10f)
 }
 
 @Composable
 internal fun ayxGlassTintAlpha(hasBackdrop: Boolean): Float {
     if (!hasBackdrop) return AYX_GLASS_TINT_ALPHA_NO_BACKDROP
-    if (Build.VERSION.SDK_INT < 33) return 0.24f
+    if (Build.VERSION.SDK_INT < 33) return 0.38f
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    return if (dark) AYX_GLASS_TINT_ALPHA else 0.16f
+    return if (dark) AYX_GLASS_TINT_ALPHA else 0.34f
 }
 
 /** Zero white/grey haze on dark themes so glass stays crystal clear with no glow. */
@@ -1025,8 +1025,8 @@ fun Modifier.ayxGlass(
     val raw = ChatStyle.headerAlpha()
     val a = when {
         transparent -> minOf(raw, 0.28f)
-        blurOn -> 0.60f
-        else -> 0.78f
+        blurOn -> 0.68f
+        else -> 0.84f
     }
     val tint = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = a)
     return this
@@ -1034,7 +1034,7 @@ fun Modifier.ayxGlass(
         .then(
             if (blurOn) Modifier.ayxGlassBackdrop(
                 state = backdrop,
-                blurRadiusDp = ayxHardBlurRadiusDp(roundedDp),
+                blurRadiusDp = ayxHardBlurRadiusDp(maxOf(roundedDp, 18)),
                 enabled = true,
             ) else Modifier
         )

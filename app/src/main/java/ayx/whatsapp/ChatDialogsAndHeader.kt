@@ -61,6 +61,14 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.InsertDriveFile
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Phone
+import android.content.Intent
+import android.net.Uri
+import android.provider.ContactsContract
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Settings
@@ -718,19 +726,23 @@ internal fun ChatInfoSheet(
     onAvatarClick: () -> Unit,
     onOpenMedia: (GatewayClient.Msg) -> Unit,
     onNotify: (String) -> Unit,
+    lastStatus: String = "",
+    allChats: List<GatewayClient.ChatInfo> = emptyList(),
+    onOpenChat: (String) -> Unit = {},
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var media by remember(jid) { mutableStateOf<List<GatewayClient.Msg>>(emptyList()) }
+    val mutePrefs = remember { ctx.getSharedPreferences("ayx_muted_chats_v1", Context.MODE_PRIVATE) }
+    var isMuted by remember(jid) { mutableStateOf(mutePrefs.getBoolean(jid, false)) }
+    var allMsgs by remember(jid) { mutableStateOf<List<GatewayClient.Msg>>(emptyList()) }
     var loading by remember(jid) { mutableStateOf(true) }
     var reloadTick by remember(jid) { mutableStateOf(0) }
     var pvFileCount by remember(jid) { mutableStateOf(0) }
     var pvBytes by remember(jid) { mutableStateOf(0L) }
-    var voiceFileCount by remember(jid) { mutableStateOf(0) }
-    var voiceBytes by remember(jid) { mutableStateOf(0L) }
+    var activeTab by remember(jid) { mutableStateOf("media") } // "media" | "docs" | "links" | "groups"
+    var menuOpen by remember(jid) { mutableStateOf(false) }
     var confirmClear by remember(jid) { mutableStateOf(false) }
     var confirmDeleteContact by remember(jid) { mutableStateOf(false) }
-    // v164: group member count (0 = unknown → subtitle stays "Group")
     var memberCount by remember(jid) { mutableStateOf(0) }
 
     LaunchedEffect(jid) {
@@ -746,39 +758,68 @@ internal fun ChatInfoSheet(
                 val page = runCatching { GatewayClient.getChatMessages(jid, before, 500) }.getOrDefault(emptyList())
                 if (page.isEmpty()) break
                 acc += page
-                // Bound the scan: the gateway log is finite, but a huge
-                // group history must not page forever on the info page.
-                if (page.size < 500 || acc.size >= 6000) break
+                if (page.size < 500 || acc.size >= 4000) break
                 val nb = page.minOf { it.ts }
                 if (nb <= 0L || nb == before) break
                 before = nb
             }
         }
-        val filtered = acc.filter {
-            it.mediaName != null && !it.deleted &&
-                (it.mediaType == "image" || it.mediaType == "video" || it.mediaType == "audio")
-        }.distinctBy { it.mediaName }.sortedByDescending { it.ts }
-        media = filtered
+        allMsgs = acc.filter { !it.deleted }.sortedByDescending { it.ts }
         val dir = AppStorage.mediaDir(ctx)
         withContext(Dispatchers.IO) {
-            var c = 0; var b = 0L; var vc = 0; var vb = 0L
-            for (m in filtered) {
-                val f = File(dir, m.mediaName!!)
-                if (f.exists()) {
-                    if (m.mediaType == "audio") { vc++; vb += f.length() } else { c++; b += f.length() }
-                }
+            var c = 0; var b = 0L
+            for (m in allMsgs) {
+                val mn = m.mediaName ?: continue
+                if (m.mediaType != "image" && m.mediaType != "video") continue
+                val f = File(dir, mn)
+                if (f.exists()) { c++; b += f.length() }
             }
-            pvFileCount = c; pvBytes = b; voiceFileCount = vc; voiceBytes = vb
+            pvFileCount = c; pvBytes = b
         }
         loading = false
     }
 
-    val pv = media.filter { it.mediaType == "image" || it.mediaType == "video" }
-    val voice = media.filter { it.mediaType == "audio" }
-    val subtitle = when {
+    val pv = remember(allMsgs) {
+        allMsgs.filter { it.mediaName != null && (it.mediaType == "image" || it.mediaType == "video") }
+            .distinctBy { it.mediaName }
+    }
+    val docs = remember(allMsgs) {
+        allMsgs.filter { it.mediaName != null && (it.mediaType == "document" || it.mediaType == "audio") }
+            .distinctBy { it.mediaName }
+    }
+    val links = remember(allMsgs) {
+        val urlRe = Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE)
+        allMsgs.flatMap { m -> urlRe.findAll(m.text).map { it.value } }.distinct().take(60)
+    }
+    val groupsList = remember(allChats, isGroup, jid) {
+        if (isGroup) emptyList() else allChats.filter { it.jid.endsWith("@g.us") && it.jid != jid }.take(20)
+    }
+
+    val phoneRaw = if (!isGroup && jid.endsWith("@s.whatsapp.net")) "+" + jid.substringBefore("@").substringBefore(":") else ""
+    val statusLine = when {
         isGroup -> if (memberCount > 0) "$memberCount members" else "Group"
-        jid.endsWith("@s.whatsapp.net") -> "+" + jid.substringBefore("@").substringBefore(":")
+        lastStatus.isNotBlank() -> lastStatus
+        phoneRaw.isNotBlank() -> phoneRaw
         else -> ""
+    }
+
+    fun toggleMute() {
+        val next = !isMuted
+        isMuted = next
+        mutePrefs.edit().putBoolean(jid, next).apply()
+        onNotify(if (next) Lang.t("Notifications muted") else Lang.t("Notifications enabled"))
+    }
+
+    fun openAddContact() {
+        val digits = jid.substringBefore("@").substringBefore(":").filter { it.isDigit() }
+        val intent = Intent(ContactsContract.Intents.Insert.ACTION).apply {
+            type = ContactsContract.RawContacts.CONTENT_TYPE
+            if (digits.isNotEmpty()) putExtra(ContactsContract.Intents.Insert.PHONE, "+$digits")
+            putExtra(ContactsContract.Intents.Insert.NAME, title)
+        }
+        runCatching { ctx.startActivity(intent) }.onFailure {
+            onNotify(Lang.t("Could not open contacts app"))
+        }
     }
 
     val doClear: () -> Unit = {
@@ -803,105 +844,238 @@ internal fun ChatInfoSheet(
         }
     }
 
-    // v165 ROOT-CAUSE FIX: this page is emitted BEFORE the Scaffold in
-    // GatewayApp, so without a zIndex the Scaffold (drawn later, opaque,
-    // touch-consuming) paints OVER the page — both entry points set the
-    // state correctly but the page sat buried and untouchable under the
-    // chat. Every other pre-Scaffold overlay lifts itself (viewers via
-    // fullscreenOverlay zIndex 100f, status viewer via zIndex(100f)).
-    // zIndex(50f) puts the page above the Scaffold but still below the
-    // media viewers (100f), so gallery taps keep opening them on top;
-    // the tap blocker stops touches leaking to the chat underneath.
-    Box(Modifier.fillMaxSize().zIndex(50f).background(MaterialTheme.colorScheme.background).pointerInput(Unit) { detectTapGestures { } }) {
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val cardBg = if (dark) Color(0xFF1A1C22) else MaterialTheme.colorScheme.surfaceContainer
+
+    Box(Modifier.fillMaxSize().zIndex(50f).background(if (dark) Color(0xFF0E1014) else MaterialTheme.colorScheme.background).pointerInput(Unit) { detectTapGestures { } }) {
         LazyColumn(Modifier.fillMaxSize().statusBarsPadding()) {
-            item {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Minimal top bar: back arrow + overflow menu (Clear photos / Delete contact)
+            item(key = "pi_top") {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onClose) { AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back") }
-                    Text(if (isGroup) Lang.t("Group info") else Lang.t("Chat info"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                }
-            }
-            item {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Box(Modifier.clip(CircleShape).clickable { onAvatarClick() }) { Avatar(jid, title, dpCache, 96.dp, CircleShape) }
-                    Spacer(Modifier.height(12.dp))
-                    Text(Lang.t(title), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-                    if (subtitle.isNotEmpty()) Text(Lang.t(subtitle), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            item {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    Text(Lang.t("Storage"), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-                    Spacer(Modifier.height(8.dp))
-                    InfoRow("Photos & videos", if (pvFileCount > 0) "$pvFileCount · ${AppStorage.fmtSize(pvBytes)}" else "0")
-                    Spacer(Modifier.height(6.dp))
-                    InfoRow("Voice messages", if (voiceFileCount > 0) "$voiceFileCount · ${AppStorage.fmtSize(voiceBytes)}" else "0")
-                    Spacer(Modifier.height(12.dp))
-                    OutlinedButton(onClick = { confirmClear = true }, enabled = pvFileCount > 0, modifier = Modifier.fillMaxWidth()) {
-                        Text(Lang.t("Clear photos & videos"))
-                    }
-                    Text(
-                        Lang.t("Only this chat's saved photos and videos are deleted. Messages, voice notes and stickers stay."),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp),
-                    )
-                    if (!isGroup) {
-                        Spacer(Modifier.height(10.dp))
-                        OutlinedButton(
-                            onClick = { confirmDeleteContact = true },
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = AYX_RED),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(Lang.t("Delete contact"))
+                    Spacer(Modifier.weight(1f))
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) { AyxIcon(Icons.Filled.MoreVert, "more") }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }, shape = RoundedCornerShape(18.dp), containerColor = dialogBg()) {
+                            DropdownMenuItem(
+                                text = { Text(Lang.t("Clear photos & videos")) },
+                                leadingIcon = { AyxIcon(Icons.Filled.Storage, null) },
+                                enabled = pvFileCount > 0,
+                                onClick = { menuOpen = false; confirmClear = true },
+                            )
+                            if (!isGroup) {
+                                DropdownMenuItem(
+                                    text = { Text(Lang.t("Delete contact"), color = AYX_RED) },
+                                    leadingIcon = { AyxIcon(Icons.Filled.Delete, null, tint = AYX_RED) },
+                                    onClick = { menuOpen = false; confirmDeleteContact = true },
+                                )
+                            }
                         }
                     }
                 }
             }
-            item {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(Lang.t("Media, links, and docs"), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
-                    if (!loading) Text(Lang.f("%s", pv.size + voice.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            // Centered circular avatar + name + last seen status (Image 5)
+            item(key = "pi_hero") {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.clip(CircleShape).clickable { onAvatarClick() }) { Avatar(jid, title, dpCache, 98.dp, CircleShape) }
+                    Spacer(Modifier.height(14.dp))
+                    Text(Lang.t(title), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                    if (statusLine.isNotEmpty()) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            Lang.t(statusLine),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (statusLine.equals("online", ignoreCase = true)) AYX_GREEN else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            // 3 Action Tiles: Message · Mute · Add contact (NO Call, NO Video!)
+            item(key = "pi_actions") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    @Composable
+                    fun ActionTile(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, active: Boolean = false, onClick: () -> Unit) {
+                        Surface(
+                            onClick = onClick,
+                            shape = RoundedCornerShape(18.dp),
+                            color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else cardBg,
+                            modifier = Modifier.weight(1f).height(66.dp),
+                        ) {
+                            Column(Modifier.fillMaxSize().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                                AyxIcon(icon, label, tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
+                                Spacer(Modifier.height(4.dp))
+                                Text(Lang.t(label), style = MaterialTheme.typography.labelMedium, maxLines = 1, color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                    }
+                    ActionTile(Icons.Filled.Chat, "Message", onClick = onClose)
+                    ActionTile(if (isMuted) Icons.Filled.NotificationsOff else Icons.Filled.Notifications, if (isMuted) "Unmute" else "Mute", active = isMuted, onClick = { toggleMute() })
+                    if (!isGroup) {
+                        ActionTile(Icons.Filled.PersonAdd, "Add contact", onClick = { openAddContact() })
+                    }
+                }
+            }
+            // Phone / Number info card (NO join date!)
+            if (phoneRaw.isNotBlank()) {
+                item(key = "pi_phone") {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = cardBg,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Box(Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)), contentAlignment = Alignment.Center) {
+                                AyxIcon(Icons.Filled.Phone, null, modifier = Modifier.size(20.dp))
+                            }
+                            Column {
+                                Text(phoneRaw, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                                Text(Lang.t("Phone"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+            // Notifications card (live mute toggle)
+            item(key = "pi_notif") {
+                Surface(
+                    onClick = { toggleMute() },
+                    shape = RoundedCornerShape(22.dp),
+                    color = cardBg,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Box(Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)), contentAlignment = Alignment.Center) {
+                            AyxIcon(if (isMuted) Icons.Filled.NotificationsOff else Icons.Filled.Notifications, null, modifier = Modifier.size(20.dp))
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(Lang.t("Notifications"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                            Text(if (isMuted) Lang.t("Muted") else Lang.t("Enabled"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            // Segmented pill tabs: Media | Docs | Links | Groups (Image 5!)
+            item(key = "pi_tabs") {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf("media" to "Media", "docs" to "Docs", "links" to "Links", "groups" to "Groups").forEach { (id, lbl) ->
+                        val sel = activeTab == id
+                        Surface(
+                            onClick = { activeTab = id },
+                            shape = CircleShape,
+                            color = if (sel) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent,
+                        ) {
+                            Text(
+                                Lang.t(lbl),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = if (sel) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (sel) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                            )
+                        }
+                    }
                 }
             }
             if (loading) {
-                item {
-                    Box(Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                item(key = "pi_loading") {
+                    Box(Modifier.fillMaxWidth().padding(42.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 }
-            } else if (pv.isEmpty() && voice.isEmpty()) {
-                item {
-                    Text(Lang.t("No media in this chat yet"), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                }
-            }
-            items(pv.chunked(3)) { rowMsgs ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    for (m in rowMsgs) {
-                        InfoGalleryCell(m, previewCache, Modifier.weight(1f)) { onOpenMedia(m) }
-                    }
-                    repeat(3 - rowMsgs.size) { Spacer(Modifier.weight(1f)) }
-                }
-            }
-            if (voice.isNotEmpty()) {
-                item {
-                    Text(Lang.t("Voice messages"), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp))
-                }
-                items(voice) { m ->
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
-                        if (isGroup && !m.fromMe) {
-                            Text(groupSenderName(m), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.weight(1f)) { AudioPlayer(GatewayClient.mediaUrl(m.mediaName!!), MaterialTheme.colorScheme.onSurface) }
-                            Spacer(Modifier.width(8.dp))
-                            Text(fmt(m.ts), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                when (activeTab) {
+                    "media" -> {
+                        if (pv.isEmpty()) {
+                            item(key = "pi_empty_media") {
+                                ProfileEmptyState(Icons.Filled.Image, "No media to show", "Share photos and videos in this chat and access them on any of your devices.")
+                            }
+                        } else {
+                            items(pv.chunked(3), key = { row -> "pm_${row.first().mediaName}" }) { rowMsgs ->
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    for (m in rowMsgs) InfoGalleryCell(m, previewCache, Modifier.weight(1f)) { onOpenMedia(m) }
+                                    repeat(3 - rowMsgs.size) { Spacer(Modifier.weight(1f)) }
+                                }
+                            }
                         }
                     }
+                    "docs" -> {
+                        if (docs.isEmpty()) {
+                            item(key = "pi_empty_docs") {
+                                ProfileEmptyState(Icons.Filled.InsertDriveFile, "No documents yet", "Shared files and voice notes will appear here.")
+                            }
+                        } else {
+                            items(docs, key = { "pd_${it.mediaName}" }) { m ->
+                                Surface(shape = RoundedCornerShape(16.dp), color = cardBg, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                                    if (m.mediaType == "audio" && m.mediaName != null) {
+                                        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Box(Modifier.weight(1f)) { AudioPlayer(GatewayClient.mediaUrl(m.mediaName), MaterialTheme.colorScheme.onSurface) }
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(fmt(m.ts), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    } else {
+                                        Row(Modifier.padding(12.dp).clickable { onOpenMedia(m) }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            AyxIcon(Icons.Filled.InsertDriveFile, null, modifier = Modifier.size(22.dp))
+                                            Text(m.text.ifBlank { m.mediaName ?: "Document" }, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                            Text(fmt(m.ts), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "links" -> {
+                        if (links.isEmpty()) {
+                            item(key = "pi_empty_links") {
+                                ProfileEmptyState(Icons.Filled.Link, "No links yet", "Links shared in this conversation will appear here.")
+                            }
+                        } else {
+                            items(links, key = { "pl_$it" }) { url ->
+                                Surface(
+                                    onClick = { runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = cardBg,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                                ) {
+                                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        AyxIcon(Icons.Filled.Link, null, tint = MaterialTheme.colorScheme.primary)
+                                        Text(url, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "groups" -> {
+                        if (groupsList.isEmpty()) {
+                            item(key = "pi_empty_groups") {
+                                ProfileEmptyState(Icons.Filled.Group, "No groups to show", "Groups in this account appear here.")
+                            }
+                        } else {
+                            items(groupsList, key = { "pg_${it.jid}" }) { g ->
+                                Surface(
+                                    onClick = { onClose(); onOpenChat(g.jid) },
+                                    shape = RoundedCornerShape(16.dp),
+                                    color = cardBg,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                                ) {
+                                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Avatar(g.jid, g.name, dpCache, 40.dp, CircleShape)
+                                        Text(g.name.ifBlank { "Group" }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            item { Spacer(Modifier.height(32.dp)) }
+            item(key = "pi_bot") { Spacer(Modifier.height(36.dp)) }
         }
     }
     if (confirmClear) {
-        AlertDialog(tonalElevation = 0.dp, 
+        AlertDialog(
+            tonalElevation = 0.dp,
             onDismissRequest = { confirmClear = false },
             containerColor = dialogBg(),
             shape = uiShapeFor(24),
@@ -912,7 +1086,8 @@ internal fun ChatInfoSheet(
         )
     }
     if (confirmDeleteContact) {
-        AlertDialog(tonalElevation = 0.dp, 
+        AlertDialog(
+            tonalElevation = 0.dp,
             onDismissRequest = { confirmDeleteContact = false },
             containerColor = dialogBg(),
             shape = uiShapeFor(24),
@@ -933,6 +1108,19 @@ internal fun ChatInfoSheet(
             },
             dismissButton = { TextButton(onClick = { confirmDeleteContact = false }) { Text(Lang.t("Cancel")) } },
         )
+    }
+}
+
+@Composable
+private fun ProfileEmptyState(icon: androidx.compose.ui.graphics.vector.ImageVector, title: String, subtitle: String) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 42.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        AyxSettingsIconBadge(icon = icon, badgeShape = AyxBadgeShape.COOKIE_12, tone = 2, size = 96.dp)
+        Text(Lang.t(title), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+        Text(Lang.t(subtitle), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
     }
 }
 

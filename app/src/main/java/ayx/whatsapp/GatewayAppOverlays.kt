@@ -416,17 +416,28 @@ internal fun GatewayAppState.GatewayAppOverlays() {
         modifier = Modifier.zIndex(50f),
         label = "infoOverlay",
     ) { ij ->
-        if (ij != null) ChatInfoSheet(
-            jid = ij,
-            title = infoTitle,
-            isGroup = ij.endsWith("@g.us"),
-            dpCache = dpCache,
-            previewCache = previewCache,
-            onClose = { infoChat = null },
-            onAvatarClick = { dpView = ij },
-            onOpenMedia = { openMedia(it) },
-            onNotify = { notify(it) },
-        )
+        if (ij != null) {
+            val pres = listPresence[ij]
+            val pText = when {
+                pres?.online == true -> "online"
+                (pres?.lastSeen ?: 0L) > 0L -> "seen " + fmt(pres!!.lastSeen)
+                else -> ""
+            }
+            ChatInfoSheet(
+                jid = ij,
+                title = infoTitle,
+                isGroup = ij.endsWith("@g.us"),
+                dpCache = dpCache,
+                previewCache = previewCache,
+                onClose = { infoChat = null },
+                onAvatarClick = { dpView = ij },
+                onOpenMedia = { openMedia(it) },
+                onNotify = { notify(it) },
+                lastStatus = pText,
+                allChats = chats,
+                onOpenChat = { openChat = it },
+            )
+        }
     }
 
     // v202: swipeable chat media viewer — left/right swipes through ALL

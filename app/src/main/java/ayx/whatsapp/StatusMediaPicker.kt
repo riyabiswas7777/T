@@ -822,9 +822,6 @@ fun AyxStatusPickerSheet(
                                 .fillMaxWidth()
                                 .padding(horizontal = 8.dp)
                                 .height(50.dp)
-                                .clip(RoundedCornerShape(25.dp))
-                                .background(Color.White.copy(alpha = 0.06f))
-                                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(25.dp))
                                 .padding(horizontal = 4.dp),
                         ) {
                             if (chatMode) {
@@ -909,7 +906,7 @@ fun AyxStatusPickerSheet(
                                     LazyVerticalGrid(
                                     columns = GridCells.Fixed(if (chatMode) 3 else 4),
                                     modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+                                    contentPadding = PaddingValues(start = 10.dp, end = 10.dp, top = 4.dp, bottom = 10.dp),
                                     horizontalArrangement = Arrangement.spacedBy(3.dp),
                                     verticalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
