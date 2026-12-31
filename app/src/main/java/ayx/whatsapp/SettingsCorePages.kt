@@ -308,7 +308,17 @@ internal fun SettingsHome(
     val ctx = LocalContext.current
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val rowBg = if (dark) Color(0xFF141518) else MaterialTheme.colorScheme.surfaceContainer
-    val showFeedback = AyxSync.configVersion.value >= 0 && !AyxSync.feedbackUnavailable.value && AyxSync.feedbackEnabled(ctx)
+    // feedbackEnabled() pehli baar app_config.json file read + JSON parse
+    // karta hai — composition (main thread) me mat karo, Settings khulte
+    // hi frame rukta tha. IO par check, tab tak pichli known state.
+    val cfgVer = AyxSync.configVersion.value
+    val feedbackOff = AyxSync.feedbackUnavailable.value
+    var showFeedback by remember { mutableStateOf(cfgVer >= 0 && !feedbackOff) }
+    LaunchedEffect(cfgVer, feedbackOff) {
+        showFeedback = withContext(Dispatchers.IO) {
+            cfgVer >= 0 && !feedbackOff && AyxSync.feedbackEnabled(ctx)
+        }
+    }
     val langName = Lang.languages.firstOrNull { it.first == Lang.code.value }?.second ?: "English"
 
     // Exact AyX M3E Settings list: original WhatsAyX names, AyX scalloped icon badges,
@@ -335,6 +345,7 @@ internal fun SettingsHome(
     }
 
     val cardsMode = AyxUiPrefs.settingsHomeLayout.value == "cards"
+    val (cardsSpin, cardsReduce) = rememberAyxSettingsCardsSpin(listState, cardsMode)
     // Hoisted LazyListState preserves scroll offset when returning from any sub-page.
     LazyColumn(
         state = listState,
@@ -349,14 +360,13 @@ internal fun SettingsHome(
     ) {
         // Header search icon handles search — no duplicate search pill above General.
         if (cardsMode) {
-            item(key = "ayx_cards_grid") {
-                AyxSettingsCardsGrid(
-                    listState = listState,
-                    showFeedback = showFeedback,
-                    langName = langName,
-                    onOpen = onOpen,
-                )
-            }
+            ayxSettingsCardsItems(
+                spin = cardsSpin,
+                reduce = cardsReduce,
+                showFeedback = showFeedback,
+                langName = langName,
+                onOpen = onOpen,
+            )
         } else {
             // AyX Material 3 Expressive segmented settings rows (2dp gap, 24dp outer corners, scalloped icon badges).
             itemsIndexed(items, key = { _, it -> "xrow_${it.page}" }) { idx, item ->
@@ -672,9 +682,11 @@ private fun StatusCard(status: GatewayClient.Status) {
     var liveStatus by remember { mutableStateOf(status) }
     LaunchedEffect(status) { liveStatus = status }
     LaunchedEffect(Unit) {
+        // Pehla status caller se mila hua hai; turant dobara poll
+        // Settings ke first frame se takrata tha.
         while (true) {
-            runCatching { GatewayClient.status() }.getOrNull()?.let { liveStatus = it }
             delay(1500)
+            runCatching { GatewayClient.status() }.getOrNull()?.let { liveStatus = it }
         }
     }
     val rawConnected = liveStatus.registered && liveStatus.connection == "open"
@@ -689,6 +701,16 @@ private fun StatusCard(status: GatewayClient.Status) {
         }
     }
     val connected = rawConnected || graceReconnect
+    // creds.json read+parse IO par, sirf jab engine unreachable ho;
+    // pehle har recomposition (1.5s poll) par main thread file padhta tha.
+    val statusCtx = LocalContext.current
+    var locallyPaired by remember { mutableStateOf(false) }
+    LaunchedEffect(liveStatus.reachable, liveStatus.registered) {
+        locallyPaired = if (liveStatus.reachable || liveStatus.registered) false
+            else withContext(Dispatchers.IO) {
+                localPairedSession(statusCtx, AccountStore.active().authDir)
+            }
+    }
     // v298: honest status — "Reconnecting…" used to show for a dead session
     // (needRelogin) and while a QR was waiting, which is how the app got
     // stuck on it. The title now says what is actually true.
@@ -697,7 +719,7 @@ private fun StatusCard(status: GatewayClient.Status) {
         liveStatus.needRelogin -> "Session expired"
         liveStatus.hasQr -> "Scan QR to link"
         liveStatus.registered -> "Reconnecting…"
-        !liveStatus.reachable && localPairedSession(androidx.compose.ui.platform.LocalContext.current, AccountStore.active().authDir) -> "Linked · engine starting…"
+        !liveStatus.reachable && locallyPaired -> "Linked · engine starting…"
         else -> "Not linked"
     }
     // Save queued while the gateway boots (extraction after an update):

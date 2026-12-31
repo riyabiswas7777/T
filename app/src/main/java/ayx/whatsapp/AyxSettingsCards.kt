@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -84,17 +85,16 @@ private const val SPIN_OUT_STIFFNESS = 26f
  *  - Original WhatsAyX section names, no profile photo in header
  */
 @Composable
-fun AyxSettingsCardsGrid(
+fun rememberAyxSettingsCardsSpin(
     listState: LazyListState,
-    showFeedback: Boolean,
-    langName: String,
-    onOpen: (String) -> Unit,
-) {
+    active: Boolean,
+): Pair<Animatable<Float, *>, Boolean> {
     val spin = remember { Animatable(0f) }
     val ctx = LocalContext.current
     val reduce = AyxMotion.isReducedMotion(ctx)
-    if (!reduce) {
-        LaunchedEffect(listState) {
+    // Hook unconditional: cards/list flip par slot count na badle.
+    LaunchedEffect(listState, active, reduce) {
+        if (active && !reduce) {
             snapshotFlow {
                 listState.firstVisibleItemIndex * 180f + listState.firstVisibleItemScrollOffset * 0.45f
             }.collectLatest { px ->
@@ -105,11 +105,24 @@ fun AyxSettingsCardsGrid(
             }
         }
     }
+    return spin to reduce
+}
 
-    Column(
-        Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
+/**
+ * Rows as separate LazyColumn items: pehle pura grid ek hi item tha,
+ * isliye Settings khulte hi saare 14 cards (watermark path, 3 spring
+ * animations har card) first frame me compose/measure/draw hote the —
+ * wahi halka lag tha. Ab sirf screen par dikhne wali rows banti hain,
+ * baki scroll par. Layout/spacing bilkul wahi (8dp).
+ */
+fun LazyListScope.ayxSettingsCardsItems(
+    spin: Animatable<Float, *>,
+    reduce: Boolean,
+    showFeedback: Boolean,
+    langName: String,
+    onOpen: (String) -> Unit,
+) {
+    item(key = "cards_row_hero", contentType = "cards_row") {
         // Row 1: Tall Appearance hero card + General / UI stacked right column (explicit height avoids IntrinsicSize collapsing UI to 0dp!)
         Row(
             Modifier.fillMaxWidth().height(228.dp),
@@ -155,6 +168,8 @@ fun AyxSettingsCardsGrid(
                 )
             }
         }
+    }
+    item(key = "cards_row_sound", contentType = "cards_row") {
         // Row 2: Sound | Track my partner (directly under Appearance)
         CardPairRow(112.dp) {
             BentoCard(
@@ -180,6 +195,8 @@ fun AyxSettingsCardsGrid(
                 onClick = { onOpen("partnertrack") },
             )
         }
+    }
+    item(key = "cards_row_ai", contentType = "cards_row") {
         // Row 3: Wide AI Assistant card
         BentoCard(
             icon = Icons.Filled.AutoAwesome,
@@ -192,6 +209,8 @@ fun AyxSettingsCardsGrid(
             modifier = Modifier.fillMaxWidth().heightIn(min = 96.dp),
             onClick = { onOpen("ai") },
         )
+    }
+    item(key = "cards_row_chat", contentType = "cards_row") {
         // Row 3: Chat | Language
         CardPairRow(112.dp) {
             BentoCard(
@@ -217,6 +236,8 @@ fun AyxSettingsCardsGrid(
                 onClick = { onOpen("language") },
             )
         }
+    }
+    item(key = "cards_row_sync", contentType = "cards_row") {
         // Row 4: Sync | Updates
         CardPairRow(112.dp) {
             BentoCard(
@@ -242,6 +263,8 @@ fun AyxSettingsCardsGrid(
                 onClick = { onOpen("updates") },
             )
         }
+    }
+    item(key = "cards_row_broadcast", contentType = "cards_row") {
         // Row 5: Broadcast | About
         CardPairRow(112.dp) {
             BentoCard(
@@ -267,6 +290,8 @@ fun AyxSettingsCardsGrid(
                 onClick = { onOpen("about") },
             )
         }
+    }
+    item(key = "cards_row_support", contentType = "cards_row") {
         // Row 6: Support Development
         BentoCard(
             icon = Icons.Filled.Favorite,
@@ -279,7 +304,9 @@ fun AyxSettingsCardsGrid(
             modifier = Modifier.fillMaxWidth().heightIn(min = 84.dp),
             onClick = { onOpen("support") },
         )
-        if (showFeedback) {
+    }
+    if (showFeedback) {
+        item(key = "cards_row_feedback", contentType = "cards_row") {
             BentoCard(
                 icon = Icons.Filled.SupportAgent,
                 title = "Feedback",
