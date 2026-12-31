@@ -3452,8 +3452,8 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 val interactionBusy = openChat == null && (homePagerScrolling ||
                     System.currentTimeMillis() < chatTransitionUntil)
                 val fetchDue = !interactionBusy &&
-                    (openChat != null || !ayxBootQuiet() || chats.isEmpty() || messages.isEmpty() ||
-                    System.currentTimeMillis() - lastDataFetchAt >= 5_000L)
+                    (openChat != null || !ayxBootQuiet() || chats.isEmpty() || messages.isEmpty() || statuses.isEmpty() ||
+                    System.currentTimeMillis() - lastDataFetchAt >= 3_000L)
                 if (fetchDue && (status.dataRev == 0 || status.dataRev != lastFetchedDataRev || chats.isEmpty() || messages.isEmpty())) {
                     lastDataFetchAt = System.currentTimeMillis()
                     // Incremental: full 2000-message feed har second parse
@@ -3475,7 +3475,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     // every 10s after. Fetching + merging + persisting the
                     // full status list every second was pure startup load.
                     val statusFetchDue = status.registered && (chatsPage == statusPageIdx ||
-                        System.currentTimeMillis() - lastStatusFetchAt >= if (ayxBootQuiet()) 20_000L else 10_000L)
+                        System.currentTimeMillis() - lastStatusFetchAt >= if (statuses.isEmpty()) 3_000L else if (ayxBootQuiet()) 10_000L else 10_000L)
                     if (statusFetchDue) lastStatusFetchAt = System.currentTimeMillis()
                     val statusesDeferred = if (statusFetchDue) async(Dispatchers.IO) { runCatching { GatewayClient.getStatuses() }.getOrNull() } else null
                     // v302: assign ONLY when the fetched data actually changed.
@@ -3637,7 +3637,7 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 throw ce
             } catch (_: Exception) {
             }
-            delay(if (openChat != null) 300L else 1000L)
+            delay(if (openChat != null) 300L else if (Build.VERSION.SDK_INT <= 30) 1500L else 1000L)
         }
     }
     LaunchedEffect(toast) { if (toast != null) { delay(2500); toast = null } }
@@ -21203,8 +21203,14 @@ private fun StatusEditor(uri: Uri, type: String, contacts: List<DeviceContact>, 
  */
 @Composable
 private fun PhotoCropDialog(ctx: android.content.Context, uri: android.net.Uri, onApply: (ByteArray) -> Unit, onCancel: () -> Unit, initialRatioIdx: Int = 0, maxEdgePx: Int = 0) {
-    val ratios = listOf("Original" to 0f, "1:1" to 1f, "4:3" to 4f / 3f, "3:4" to 3f / 4f, "16:9" to 16f / 9f, "9:16" to 9f / 16f)
+    val ratios = listOf("Original" to 0f, "1:1" to 1f, "4:3" to 4f / 3f, "3:4" to 3f / 4f, "16:9" to 16f / 9f, "9:16" to 9f / 16f, "Custom" to -1f)
     var ratioIdx by remember(uri, initialRatioIdx) { mutableStateOf(initialRatioIdx.coerceIn(0, ratios.lastIndex)) }
+    // Custom crop: normalized rect (l,t,r,b) user haath se drag/resize karta hai.
+    var cropL by remember(uri) { mutableStateOf(0.1f) }
+    var cropT by remember(uri) { mutableStateOf(0.1f) }
+    var cropR by remember(uri) { mutableStateOf(0.9f) }
+    var cropB by remember(uri) { mutableStateOf(0.9f) }
+    val isCustom = ratios[ratioIdx].second < 0f
     var working by remember { mutableStateOf(true) }
     // Decode once (downsampled if huge).
     val bmp = remember(uri) {
@@ -21235,7 +21241,14 @@ private fun PhotoCropDialog(ctx: android.content.Context, uri: android.net.Uri, 
     }
     val preview = remember(bmp, ratioIdx) {
         val b = bmp ?: return@remember null
-        runCatching { cropped(b, ratios[ratioIdx].second).asImageBitmap() }.getOrNull()
+        runCatching { if (isCustom) b.asImageBitmap() else cropped(b, ratios[ratioIdx].second).asImageBitmap() }.getOrNull()
+    }
+    fun customCropped(src: android.graphics.Bitmap): android.graphics.Bitmap {
+        val x = (cropL * src.width).toInt().coerceIn(0, src.width - 1)
+        val y = (cropT * src.height).toInt().coerceIn(0, src.height - 1)
+        val w = ((cropR - cropL) * src.width).toInt().coerceIn(1, src.width - x)
+        val h = ((cropB - cropT) * src.height).toInt().coerceIn(1, src.height - y)
+        return android.graphics.Bitmap.createBitmap(src, x, y, w, h)
     }
     Dialog(onDismissRequest = onCancel, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = Color.Black) {
@@ -21252,6 +21265,61 @@ private fun PhotoCropDialog(ctx: android.content.Context, uri: android.net.Uri, 
                         else Text(Lang.t("Preview unavailable"), color = Color.White)
                     } else if (preview != null) {
                         Image(preview, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                        if (isCustom) {
+                            // Drag = box move, corner handles = resize. Box image ke upar normalized coords me.
+                            BoxWithConstraints(Modifier.fillMaxSize()) {
+                                val boxW = maxWidth; val boxH = maxHeight
+                                val density = LocalDensity.current
+                                // Fit letterbox: image container ke beech me hoti hai, crop rect image-space me hai.
+                                val imgAspect = (bmp?.width ?: 1).toFloat() / (bmp?.height ?: 1).toFloat()
+                                val contAspect = boxW.value / boxH.value
+                                val fracW = if (imgAspect > contAspect) 1f else imgAspect / contAspect
+                                val fracH = if (imgAspect > contAspect) contAspect / imgAspect else 1f
+                                val offX = (1f - fracW) / 2f; val offY = (1f - fracH) / 2f
+                                fun mapX(v: Float) = offX + v * fracW
+                                fun mapY(v: Float) = offY + v * fracH
+                                fun pxToNormX(px: Float) = px / with(density) { boxW.toPx() } / fracW
+                                fun pxToNormY(px: Float) = px / with(density) { boxH.toPx() } / fracH
+                                // dim outside
+                                Box(Modifier.fillMaxWidth().height(boxH * mapY(cropT)).background(Color.Black.copy(alpha = 0.55f)))
+                                Box(Modifier.fillMaxWidth().height(boxH * (1f - mapY(cropB))).align(Alignment.BottomCenter).background(Color.Black.copy(alpha = 0.55f)))
+                                Box(Modifier.width(boxW * mapX(cropL)).height(boxH * (mapY(cropB) - mapY(cropT))).offset(y = boxH * mapY(cropT)).background(Color.Black.copy(alpha = 0.55f)))
+                                Box(Modifier.width(boxW * (1f - mapX(cropR))).height(boxH * (mapY(cropB) - mapY(cropT))).offset(x = boxW * mapX(cropR), y = boxH * mapY(cropT)).background(Color.Black.copy(alpha = 0.55f)))
+                                // crop box (move)
+                                Box(
+                                    Modifier.offset(x = boxW * mapX(cropL), y = boxH * mapY(cropT))
+                                        .width(boxW * (mapX(cropR) - mapX(cropL))).height(boxH * (mapY(cropB) - mapY(cropT)))
+                                        .border(2.dp, Color.White)
+                                        .pointerInput(Unit) {
+                                            detectDragGestures { change, drag ->
+                                                change.consume()
+                                                val dx = pxToNormX(drag.x).coerceIn(-cropL, 1f - cropR)
+                                                val dy = pxToNormY(drag.y).coerceIn(-cropT, 1f - cropB)
+                                                cropL += dx; cropR += dx; cropT += dy; cropB += dy
+                                            }
+                                        }
+                                )
+                                // corner handles (resize)
+                                val corners = listOf(0 to 0, 1 to 0, 0 to 1, 1 to 1)
+                                corners.forEach { (cx, cy) ->
+                                    Box(
+                                        Modifier.offset(
+                                            x = boxW * mapX(if (cx == 0) cropL else cropR) - 14.dp,
+                                            y = boxH * mapY(if (cy == 0) cropT else cropB) - 14.dp,
+                                        ).size(28.dp).clip(CircleShape).background(Color.White)
+                                            .pointerInput(cx, cy) {
+                                                detectDragGestures { change, drag ->
+                                                    change.consume()
+                                                    if (cx == 0) cropL = (cropL + pxToNormX(drag.x)).coerceIn(0f, cropR - 0.08f)
+                                                    else cropR = (cropR + pxToNormX(drag.x)).coerceIn(cropL + 0.08f, 1f)
+                                                    if (cy == 0) cropT = (cropT + pxToNormY(drag.y)).coerceIn(0f, cropB - 0.08f)
+                                                    else cropB = (cropB + pxToNormY(drag.y)).coerceIn(cropT + 0.08f, 1f)
+                                                }
+                                            }
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -21272,7 +21340,7 @@ private fun PhotoCropDialog(ctx: android.content.Context, uri: android.net.Uri, 
                     working = true
                     Thread {
                         try {
-                            val croppedBmp = cropped(b, ratios[ratioIdx].second)
+                            val croppedBmp = if (isCustom) customCropped(b) else cropped(b, ratios[ratioIdx].second)
                             val finalBmp = if (maxEdgePx > 0 && maxOf(croppedBmp.width, croppedBmp.height) > maxEdgePx) {
                                 val scale = maxEdgePx.toFloat() / maxOf(croppedBmp.width, croppedBmp.height).toFloat()
                                 android.graphics.Bitmap.createScaledBitmap(
@@ -24664,6 +24732,32 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
     var ytLibLoading by remember { mutableStateOf(false) }
     var ytLibError by remember { mutableStateOf("") }
     var popularOrder by remember { mutableStateOf(PopularSongs.LIST) }
+    var loadingMore by remember { mutableStateOf(false) }
+    fun mergeSongs(old: List<GatewayClient.Song>, more: List<GatewayClient.Song>): List<GatewayClient.Song> {
+        if (more.isEmpty()) return old
+        val seen = HashSet<String>(); val out = ArrayList<GatewayClient.Song>(old.size + more.size)
+        for (sg in old + more) { val k = sg.videoId.ifBlank { sg.url.ifBlank { sg.title + "|" + sg.artist } }; if (seen.add(k)) out.add(sg) }
+        return out
+    }
+    fun loadMoreSongs(kind: String) {
+        if (loadingMore) return
+        loadingMore = true
+        scope.launch {
+            runCatching {
+                when (kind) {
+                    "trending" -> ytDefaultSongs = mergeSongs(ytDefaultSongs, YouTubeMusicClient.loadMoreTrending())
+                    "search" -> results = mergeSongs(results, MusicProviders.searchMore(provider, ctx))
+                    "liked" -> ytLikedSongs = mergeSongs(ytLikedSongs, YouTubeMusicClient.loadMoreBrowse("VLLM").ifEmpty { YouTubeMusicClient.loadMoreBrowse("FEmusic_liked_videos") })
+                    "recent" -> ytHistorySongs = mergeSongs(ytHistorySongs, YouTubeMusicClient.loadMoreBrowse("FEmusic_history"))
+                    "playlist" -> selectedYtPlaylist?.let { pl ->
+                        val norm = if (pl.id.startsWith("VL") || pl.id.startsWith("FE") || pl.id.startsWith("MPRE") || pl.id.startsWith("RD")) pl.id else "VL" + pl.id
+                        ytPlaylistTracks = mergeSongs(ytPlaylistTracks, YouTubeMusicClient.loadMoreBrowse(norm))
+                    }
+                }
+            }
+            loadingMore = false
+        }
+    }
     var isRefreshing by remember { mutableStateOf(false) }
     val pullRefreshState = rememberPullToRefreshState()
 
@@ -25325,6 +25419,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                             items(ytDefaultSongs) { sg ->
                                                 SongRow(sg, showLyrics = false, onTap = { selectSong(sg) })
                                             }
+                                            item { LaunchedEffect(ytDefaultSongs.size) { loadMoreSongs("trending") }; if (loadingMore) LinearProgressIndicator(Modifier.fillMaxWidth().padding(8.dp)) }
                                         } else if (!ytDefaultLoading) {
                                             item { Text(Lang.t("Popular"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
                                             items(popularOrder) { entry ->
@@ -25399,6 +25494,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                                 items(ytPlaylistTracks) { sg ->
                                                     SongRow(sg, showLyrics = false, onTap = { selectSong(sg) })
                                                 }
+                                                item { LaunchedEffect(ytPlaylistTracks.size) { loadMoreSongs("playlist") }; if (loadingMore) LinearProgressIndicator(Modifier.fillMaxWidth().padding(8.dp)) }
                                             } else if (!ytLibLoading) {
                                                 item {
                                                     Text(
@@ -25476,6 +25572,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                             items(activeList) { sg ->
                                                 SongRow(sg, showLyrics = false, onTap = { selectSong(sg) })
                                             }
+                                            item { LaunchedEffect(activeList.size, ytFolder) { loadMoreSongs(if (ytFolder == "recent") "recent" else "liked") }; if (loadingMore) LinearProgressIndicator(Modifier.fillMaxWidth().padding(8.dp)) }
                                         } else if (!ytLibLoading) {
                                             item {
                                                 Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -25507,6 +25604,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                                 itemsIndexed(results) { _, sg ->
                                     SongRow(sg, showLyrics = true, onTap = { selectSong(sg) })
                                 }
+                                item { LaunchedEffect(results.size) { loadMoreSongs("search") }; if (loadingMore) LinearProgressIndicator(Modifier.fillMaxWidth().padding(8.dp)) }
                             }
                         }
                     }

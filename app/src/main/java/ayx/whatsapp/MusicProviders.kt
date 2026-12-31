@@ -106,15 +106,33 @@ object MusicProviders {
     private const val MAX_SEARCH_PAGES = 5
     private const val SEARCH_PAGE_SIZE = 30
 
+    @Volatile private var saavnQuery: String = ""
+    @Volatile private var saavnNextPage: Int = 0
     private fun searchSaavnList(q: String): List<GatewayClient.Song> {
         val out = ArrayList<GatewayClient.Song>()
         val seen = HashSet<String>()
-        for (page in 1..MAX_SEARCH_PAGES) {
+        saavnQuery = q; saavnNextPage = 0
+        for (page in 1..2) {
             val rows = runCatching { searchSaavnPage(q, page) }.getOrDefault(emptyList())
             for (s in rows) if (seen.add(s.url)) out.add(s)
-            if (rows.size < SEARCH_PAGE_SIZE) break
+            saavnNextPage = page + 1
+            if (rows.size < SEARCH_PAGE_SIZE) { saavnNextPage = 0; break }
         }
         return out
+    }
+    /** Scroll par aur pages, unlimited. */
+    suspend fun searchMore(provider: String, ctx: Context): List<GatewayClient.Song> = withContext(Dispatchers.IO) {
+        if (provider == YTMUSIC) return@withContext YouTubeMusicClient.loadMoreSearch()
+        val q = saavnQuery; var page = saavnNextPage
+        if (q.isBlank() || page <= 0) return@withContext emptyList()
+        val out = ArrayList<GatewayClient.Song>()
+        repeat(2) {
+            val rows = runCatching { searchSaavnPage(q, page) }.getOrDefault(emptyList())
+            out.addAll(rows); page++
+            if (rows.size < SEARCH_PAGE_SIZE) { page = 0; return@repeat }
+        }
+        saavnNextPage = page
+        out
     }
 
     private fun searchSaavnPage(q: String, page: Int): List<GatewayClient.Song> {

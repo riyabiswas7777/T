@@ -16,6 +16,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -63,6 +64,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -76,6 +78,7 @@ import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Send
@@ -112,6 +115,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -265,7 +269,7 @@ private suspend fun loadMediaCatalog(ctx: Context): MediaCatalog = withContext(D
 }
 
 @Composable
-private fun MediaThumbImage(uri: Uri, modifier: Modifier = Modifier, px: Int = 256) {
+private fun MediaThumbImage(uri: Uri, modifier: Modifier = Modifier, px: Int = 256, contentScale: ContentScale = ContentScale.Crop) {
     val ctx = LocalContext.current
     val cacheKey = "$uri@$px"
     var thumb by remember(cacheKey) { mutableStateOf(MediaThumbCache.get(cacheKey)) }
@@ -287,7 +291,7 @@ private fun MediaThumbImage(uri: Uri, modifier: Modifier = Modifier, px: Int = 2
         }
     }
     if (thumb != null) {
-        Image(thumb!!, null, modifier = modifier, contentScale = ContentScale.Crop)
+        Image(thumb!!, null, modifier = modifier, contentScale = contentScale)
     } else {
         Box(modifier.background(Color(0xFF1A1D22)))
     }
@@ -583,10 +587,22 @@ private fun AlbumDropdownOverlay(
 }
 
 /**
- * Compact rounded bottom-sheet Status Picker (same 60% height, handle, 3-column grid,
- * and floating bottom pill dock — NO "All media" full-screen bar).
- * Smoothly slides straight downward with motion-graphics easing on Back, scrim tap,
- * drag-down, or media selection.
+ * Full-height rounded bottom-sheet Status Picker (handle, 3-column grid, and
+ * floating bottom pill dock — NO "All media" full-screen bar).
+ *
+ * Kata-sheet fix: the sheet height is a FIXED dp derived from the screen
+ * configuration (screen height minus the status-bar inset), never from the
+ * Dialog window's measured maxHeight. The old `height(maxHeight * 0.60f)`
+ * depended on when the dialog window finished resizing to MATCH_PARENT, so
+ * on some opens the sheet settled at a partial ("aadha kata") height with the
+ * status list peeking above it and the grid clipped. Entry translation also
+ * uses that same fixed height from the first frame (no guessed 1200px), the
+ * scale origin is the bottom edge, and the entry tween always snaps to rest.
+ *
+ * Pick flow: tapping a photo/video opens an in-dialog full-screen preview
+ * (this dialog stays composed underneath, grid scroll intact). Back / the
+ * back arrow returns to the grid; only "Next" calls [onPick] (parent then
+ * opens the StatusEditor). The picker itself never closes on a tap.
  */
 @Composable
 fun AyxStatusPickerSheet(
@@ -601,6 +617,11 @@ fun AyxStatusPickerSheet(
     var permDenied by remember { mutableStateOf(false) }
     var loadTick by remember { mutableIntStateOf(0) }
     var closing by remember { mutableStateOf(false) }
+    // In-dialog preview: previewItem is retained while the exit animation runs,
+    // previewOpen drives visibility. Back from preview = grid again, picker stays.
+    var previewItem by remember { mutableStateOf<PickerMedia?>(null) }
+    var previewIndex by remember { mutableIntStateOf(-1) }
+    var previewOpen by remember { mutableStateOf(false) }
 
     val perms = if (Build.VERSION.SDK_INT >= 33) {
         arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
@@ -626,12 +647,21 @@ fun AyxStatusPickerSheet(
         }
     }
 
+    // Fixed sheet height from the screen itself (see doc above): full height
+    // below the status bar, identical on every open, window-measure independent.
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp.dp
+    val density = LocalDensity.current
     val entryFrac = remember { Animatable(1f) }
     val sheetOffsetY = remember { Animatable(0f) }
-    var sheetHeightPx by remember { mutableIntStateOf(1200) }
+    var sheetHeightPx by remember(screenHeightDp) {
+        mutableIntStateOf(with(density) { screenHeightDp.roundToPx() })
+    }
 
     LaunchedEffect(Unit) {
-        entryFrac.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 360f))
+        // Tween (not spring) + snap: entry always reaches rest, never parks
+        // half-open if the animation is interrupted mid-flight.
+        entryFrac.animateTo(0f, tween(340, easing = FastOutSlowInEasing))
+        entryFrac.snapTo(0f)
     }
 
     fun slideDownThen(action: () -> Unit, durationMs: Int = 230) {
@@ -645,10 +675,12 @@ fun AyxStatusPickerSheet(
     }
 
     Dialog(
-        onDismissRequest = { slideDownThen(onDismiss) },
+        onDismissRequest = { if (previewOpen) previewOpen = false else slideDownThen(onDismiss) },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        BackHandler { slideDownThen(onDismiss) }
+        // Back from preview returns to the grid (picker stays open); back from
+        // the grid dismisses the sheet.
+        BackHandler { if (previewOpen) previewOpen = false else slideDownThen(onDismiss) }
         val win = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect {
             win?.let { w ->
@@ -657,6 +689,12 @@ fun AyxStatusPickerSheet(
                 w.setDimAmount(0f)
             }
         }
+        // Status-bar inset: sheet top sits just below it. Fallback gap covers
+        // dialog windows that report no inset, so the handle never hides
+        // under the status icons.
+        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val sheetHeight = (screenHeightDp - if (statusTop > 0.dp) statusTop else 32.dp)
+            .coerceAtLeast(320.dp)
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val ef = entryFrac.value.coerceIn(0f, 1f)
             val scrimAlpha = (1f - ef) * 0.36f
@@ -675,12 +713,18 @@ fun AyxStatusPickerSheet(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .height(maxHeight * 0.60f)
+                    // Fixed full height (screen-derived) — NOT maxHeight-based,
+                    // so a late/flaky dialog-window measure can never leave
+                    // the sheet at a partial, clipped height.
+                    .height(sheetHeight)
                     .onSizeChanged { if (it.height > 0) sheetHeightPx = it.height }
                     .graphicsLayer {
                         val sc = 1f - ef * 0.035f
                         scaleX = sc
                         scaleY = sc
+                        // Bottom-edge origin: scaling never lifts the sheet's
+                        // bottom off the screen edge (no floating gap/kata).
+                        transformOrigin = TransformOrigin(0.5f, 1f)
                         translationY = sheetOffsetY.value + ef * sheetHeightPx
                         alpha = 1f - ef * 0.18f
                     }
@@ -761,13 +805,20 @@ fun AyxStatusPickerSheet(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
-                                    items(catalog!!.allItems, key = { it.uri.toString() }) { item ->
+                                    itemsIndexed(catalog!!.allItems, key = { _, it -> it.uri.toString() }) { index, item ->
                                         MediaGridCell(
                                             item = item,
                                             selectedIndex = 0,
                                             singlePickMode = true,
                                             onTap = {
-                                                slideDownThen({ onPick(item.uri, if (item.isVideo) "video" else "image") }, durationMs = 155)
+                                                // Preview INSIDE this dialog — the picker
+                                                // does not close on pick. Only the
+                                                // preview's "Next" calls onPick.
+                                                if (!closing) {
+                                                    previewItem = item
+                                                    previewIndex = index
+                                                    previewOpen = true
+                                                }
                                             },
                                             onToggleSelect = {},
                                         )
@@ -821,6 +872,144 @@ fun AyxStatusPickerSheet(
                                 modifier = Modifier.size(42.dp),
                             ) {
                                 AyxIcon(Icons.Filled.Close, "close", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(20.dp))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ---- In-dialog status preview (picker stays open underneath) ----
+            // Back / back-arrow / "Gallery" -> grid again. "Next" is the only
+            // path that calls onPick and closes the picker (parent then opens
+            // the StatusEditor). Swipe left/right moves through the catalog.
+            AnimatedVisibility(
+                visible = previewOpen,
+                enter = fadeIn(tween(170)) + scaleIn(tween(210, easing = FastOutSlowInEasing), initialScale = 0.96f),
+                exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.97f),
+                modifier = Modifier.fillMaxSize(),
+            ) {
+                val item = previewItem
+                if (item != null) {
+                    val allItems = catalog?.allItems.orEmpty()
+                    var dragX by remember(previewIndex) { mutableStateOf(0f) }
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .background(Color.Black)
+                            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                            .pointerInput(previewIndex, allItems.size) {
+                                detectHorizontalDragGestures(
+                                    onHorizontalDrag = { _, drag -> dragX += drag },
+                                    onDragEnd = {
+                                        val next = when {
+                                            dragX < -90f -> previewIndex + 1
+                                            dragX > 90f -> previewIndex - 1
+                                            else -> previewIndex
+                                        }.coerceIn(0, (allItems.size - 1).coerceAtLeast(0))
+                                        if (next != previewIndex && next in allItems.indices) {
+                                            previewIndex = next
+                                            previewItem = allItems[next]
+                                        }
+                                        dragX = 0f
+                                    },
+                                    onDragCancel = { dragX = 0f },
+                                )
+                            },
+                    ) {
+                        MediaThumbImage(
+                            uri = item.uri,
+                            px = 1024,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        if (item.isVideo) {
+                            Box(
+                                Modifier
+                                    .align(Alignment.Center)
+                                    .size(68.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.55f))
+                                    .border(1.5.dp, Color.White.copy(alpha = 0.85f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AyxIcon(Icons.Filled.PlayArrow, "video", tint = Color.White, modifier = Modifier.size(34.dp))
+                            }
+                        }
+                        // Top bar: back to grid + type/duration + counter
+                        Row(
+                            Modifier
+                                .align(Alignment.TopCenter)
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(onClick = { previewOpen = false }) {
+                                AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = Color.White)
+                            }
+                            Text(
+                                if (item.isVideo) "${Lang.t("Video")} • ${fmtDur(item.durationMs)}" else Lang.t("Photo"),
+                                color = Color.White,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            if (allItems.size > 1 && previewIndex >= 0) {
+                                Text(
+                                    "${previewIndex + 1} / ${allItems.size}",
+                                    color = Color.White.copy(alpha = 0.75f),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.padding(end = 12.dp),
+                                )
+                            }
+                        }
+                        // Bottom bar: back to gallery / Next (-> StatusEditor)
+                        Row(
+                            Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .padding(horizontal = 18.dp, vertical = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                onClick = { previewOpen = false },
+                                shape = CircleShape,
+                                color = Color.White.copy(alpha = 0.16f),
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    AyxIcon(Icons.Filled.Collections, "gallery", tint = Color.White, modifier = Modifier.size(18.dp))
+                                    Text(Lang.t("Gallery"), color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                }
+                            }
+                            Spacer(Modifier.weight(1f))
+                            Surface(
+                                onClick = {
+                                    previewOpen = false
+                                    slideDownThen({ onPick(item.uri, if (item.isVideo) "video" else "image") })
+                                },
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.primary,
+                                shadowElevation = 10.dp,
+                            ) {
+                                Row(
+                                    Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        Lang.t("Next"),
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                    )
+                                    AyxIcon(Icons.Filled.Send, "next", tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(17.dp))
+                                }
                             }
                         }
                     }

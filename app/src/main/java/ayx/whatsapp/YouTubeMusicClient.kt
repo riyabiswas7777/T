@@ -189,6 +189,15 @@ object YouTubeMusicClient {
     @Volatile private var cachedPlaylists: List<YtmPlaylist> = emptyList()
     @Volatile private var playlistsFetchedAt: Long = 0L
     private val playlistTracksCache = ConcurrentHashMap<String, List<GatewayClient.Song>>()
+    // Unlimited scroll: har feed/search ka continuation token rakho,
+    // scroll end par agli page aati rahegi, list kabhi khatm nahi hogi
+    // jab tak server token deta hai.
+    private val feedCont = ConcurrentHashMap<String, String>()
+    private val feedSeenTokens = ConcurrentHashMap<String, MutableSet<String>>()
+    @Volatile private var searchCont: String? = null
+    @Volatile private var searchVisitor: String = ""
+    @Volatile private var searchQuery: String = ""
+    private val loadMoreMutex = Mutex()
 
     private val resolveLocks = ConcurrentHashMap<String, CompletableDeferred<GatewayClient.Song?>>()
     private val lyricsCache = ConcurrentHashMap<String, List<Pair<Long, String>>>()
@@ -462,7 +471,7 @@ object YouTubeMusicClient {
                 var cont = findContinuationToken(json)
                 val seenTokens = HashSet<String>()
                 var page = 1
-                while (!cont.isNullOrBlank() && page < 8 && seenTokens.add(cont)) {
+                while (!cont.isNullOrBlank() && page < 3 && seenTokens.add(cont)) {
                     val nextBody = JSONObject().apply {
                         put("context", webRemixContextJson(visitor))
                         put("continuation", cont)
@@ -481,6 +490,8 @@ object YouTubeMusicClient {
                     cont = findContinuationToken(nextJson)
                     page++
                 }
+                // Baaki pages scroll par: continuation save karo.
+                searchCont = cont; searchVisitor = visitor; searchQuery = query
                 collected.values.toList()
             }
             if (res.isSuccess) {
@@ -521,12 +532,12 @@ object YouTubeMusicClient {
             }
             // 1) Apna feed (login pe personal, country account/device se)
             if (authCookie.isNotEmpty()) {
-                runCatching { browsePagedSongs("FEmusic_home", maxPages = 30) }
+                runCatching { browsePagedSongs("FEmusic_home", maxPages = 6) }
                     .onSuccess { addAll(it) }
                     .onFailure { Log.w("YTM", "home feed failed: ${it.message}") }
             }
             // 2) Explore — feed ke sath supplement, akele bhi chalega
-            runCatching { browsePagedSongs("FEmusic_explore", maxPages = 30) }
+            runCatching { browsePagedSongs("FEmusic_explore", maxPages = 6) }
                 .onSuccess { addAll(it) }
                 .onFailure { Log.w("YTM", "explore failed: ${it.message}") }
 
@@ -563,10 +574,10 @@ object YouTubeMusicClient {
                 // newest-liked FIRST (even for older-release songs), whereas
                 // FEmusic_liked_videos is a library shelf that often returns only page 1
                 // or a sticky non-recent sort. Use VLLM primary + FEmusic_liked_videos supplement.
-                val vllmRes = runCatching { browsePagedSongs("VLLM", maxPages = 8) }
+                val vllmRes = runCatching { browsePagedSongs("VLLM", maxPages = 6) }
                 val vllmList = vllmRes.getOrDefault(emptyList())
                 val shelfRes = if (vllmList.isEmpty()) {
-                    runCatching { browsePagedSongs("FEmusic_liked_videos", maxPages = 8, preferRecentlyAdded = true) }
+                    runCatching { browsePagedSongs("FEmusic_liked_videos", maxPages = 6, preferRecentlyAdded = true) }
                 } else null
                 val shelfList = shelfRes?.getOrDefault(emptyList()).orEmpty()
                 val finalList = if (vllmList.isNotEmpty()) vllmList else shelfList
@@ -610,7 +621,7 @@ object YouTubeMusicClient {
                 var lastErr = ""
 
                 // 1) Recent listening history
-                runCatching { browsePagedSongs("FEmusic_history", maxPages = 5) }
+                runCatching { browsePagedSongs("FEmusic_history", maxPages = 6) }
                     .onSuccess { items -> items.forEach { if (it.videoId.isNotBlank()) collected.putIfAbsent(it.videoId, it) } }
                     .onFailure { lastErr = it.message ?: "history failed"; Log.w("YTM", "history failed: $lastErr") }
 
@@ -695,7 +706,7 @@ object YouTubeMusicClient {
         if (!forceRefresh) {
             playlistTracksCache[normId]?.takeIf { it.isNotEmpty() }?.let { return@withContext it to "" }
         }
-        val res = runCatching { browsePagedSongs(normId, maxPages = 12) }
+        val res = runCatching { browsePagedSongs(normId, maxPages = 6) }
         if (res.isSuccess) {
             val tracks = res.getOrDefault(emptyList())
             if (tracks.isNotEmpty()) playlistTracksCache[normId] = tracks
@@ -808,7 +819,65 @@ object YouTubeMusicClient {
             cont = findContinuationToken(nextRoot)
             page++
         }
+        if (!cont.isNullOrBlank()) {
+            feedCont[browseId] = cont
+            feedSeenTokens[browseId] = seenTokens
+        } else feedCont.remove(browseId)
         return collected.values.toList()
+    }
+
+    /** Scroll end par agli pages — feed/search/liked/history/playlist sab unlimited. */
+    suspend fun loadMoreBrowse(browseId: String, pages: Int = 3): List<GatewayClient.Song> = withContext(Dispatchers.IO) {
+        loadMoreMutex.withLock {
+            var cont = feedCont[browseId] ?: return@withLock emptyList()
+            val seen = feedSeenTokens.getOrPut(browseId) { HashSet() }
+            val collected = LinkedHashMap<String, GatewayClient.Song>()
+            var page = 0
+            while (cont.isNotBlank() && page < pages && seen.add(cont)) {
+                val root = runCatching { browseJson(null, cont) }.getOrNull() ?: break
+                val batch = ArrayList<GatewayClient.Song>()
+                collectSongsRecursive(root, batch)
+                batch.forEach { if (it.videoId.isNotBlank()) collected.putIfAbsent(it.videoId, it) }
+                cont = findContinuationToken(root) ?: ""
+                page++
+            }
+            if (cont.isNotBlank()) feedCont[browseId] = cont else feedCont.remove(browseId)
+            collected.values.toList()
+        }
+    }
+
+    suspend fun loadMoreTrending(): List<GatewayClient.Song> {
+        val out = LinkedHashMap<String, GatewayClient.Song>()
+        if (authCookie.isNotEmpty()) loadMoreBrowse("FEmusic_home").forEach { out.putIfAbsent(it.videoId, it) }
+        loadMoreBrowse("FEmusic_explore").forEach { out.putIfAbsent(it.videoId, it) }
+        if (out.isEmpty()) loadMoreSearch().forEach { out.putIfAbsent(it.videoId, it) }
+        return out.values.toList()
+    }
+
+    suspend fun loadMoreSearch(pages: Int = 3): List<GatewayClient.Song> = withContext(Dispatchers.IO) {
+        loadMoreMutex.withLock {
+            var cont = searchCont ?: return@withLock emptyList()
+            val collected = LinkedHashMap<String, GatewayClient.Song>()
+            val seen = HashSet<String>()
+            var page = 0
+            while (cont.isNotBlank() && page < pages && seen.add(cont)) {
+                val body = JSONObject().apply {
+                    put("context", webRemixContextJson(searchVisitor))
+                    put("continuation", cont)
+                }
+                val json = runCatching {
+                    postJson("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", body, webRemixHeaders(searchVisitor))
+                }.getOrNull() ?: break
+                val batch = ArrayList<GatewayClient.Song>()
+                collectSongsRecursive(json, batch)
+                if (batch.isEmpty()) parseSearchResults(json).forEach { batch.add(it) }
+                batch.forEach { if (it.videoId.isNotBlank()) collected.putIfAbsent(it.videoId, it) }
+                cont = findContinuationToken(json) ?: ""
+                page++
+            }
+            searchCont = cont.ifBlank { null }
+            collected.values.toList()
+        }
     }
 
     private suspend fun browsePagedPlaylists(browseId: String, maxPages: Int = 50): List<YtmPlaylist> {

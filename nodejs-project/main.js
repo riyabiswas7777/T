@@ -261,6 +261,80 @@ let _authDead = false
 // it from GET /status and only re-fetches /messages + /chats when it
 // moved, instead of re-fetching + re-parsing both lists every second.
 let _dataRev = 1
+// Status revision: alag counter taaki app sirf status badalne par bhi
+// /statuses fresh le sake, chahe chat/history bulk-sync chal raha ho.
+let _statusRev = 1
+// Bulk sync (history chunk / chats.set / contacts / derive) ke dauran
+// har message/chat par _dataRev++ hota tha — app ka 1s poll har baar
+// /messages(2000)+/chats+/statuses refetch+parse karta tha aur purane
+// phone par wahi lag ban jata tha. Bulk me rev coalesce karo; slicer
+// har ~250ms flush karta hai taaki chats/status progressively dikhein,
+// poll storm ke bina.
+let _bulkSyncDepth = 0
+let _bulkDataRevPending = false
+function bumpDataRev() {
+  if (_bulkSyncDepth > 0) { _bulkDataRevPending = true; return }
+  _dataRev++
+}
+function flushBulkDataRev() {
+  if (_bulkDataRevPending) { _bulkDataRevPending = false; _dataRev++ }
+}
+// Time-sliced loop helper: fixed count (har 100 msg) ki jagah asal
+// elapsed time dekho — media stat/extract mehenga ho to jaldi yield,
+// sasta ho to faltu yield nahi. Budget 8ms = ek frame se kam, HTTP
+// poll (/status, /chats, /statuses) hamesha beech me jawab dega.
+const _yieldLoop = () => new Promise(r => setImmediate(r))
+function makeTimeSlicer(budgetMs) {
+  const budget = budgetMs || 8
+  let last = Date.now()
+  let n = 0
+  return async () => {
+    if (++n % 16 !== 0) return
+    const now = Date.now()
+    if (now - last >= budget) { await _yieldLoop(); last = Date.now() }
+  }
+}
+// msgLog generation: delete/clear se log replace ho to chal raha
+// history-merge purana array wapas na chipka de.
+let _msgLogGen = 0
+// History merge ke dauran aaya live message: merge khatam hone par
+// head par lagega, beech me unshift merge ke indices bigaad deta tha.
+let _msgLogPendingLive = null
+function msgLogUnshift(entry) {
+  if (_msgLogPendingLive) { _msgLogPendingLive.push(entry); return }
+  msgLog.unshift(entry)
+  if (msgLog.length > MSGLOG_CAP) msgLog = msgLog.slice(0, MSGLOG_CAP)
+}
+// Baileys bulk lists (chats.set / contacts.set / groups) login par
+// hazaron entries ek sync loop me process karte the — wahi pehla
+// bada block tha, chat list hi late dikhti thi. Ab ek serialized
+// sliced queue: order wahi, event loop beech me HTTP ko jawab deta
+// hai, dataRev har ~250ms flush (progressive list). Chhoti live
+// list (<=4) turant sync, queue ke peeche nahi.
+let _bulkListQueue = Promise.resolve()
+function processBulkList(list, fn, label) {
+  if (!Array.isArray(list) || !list.length) return
+  if (list.length <= 4) {
+    for (const item of list) { try { fn(item) } catch (e) { log(label, e?.message) } }
+    return
+  }
+  _bulkListQueue = _bulkListQueue.then(async () => {
+    _bulkSyncDepth++
+    const tick = makeTimeSlicer(8)
+    let lastFlush = Date.now()
+    try {
+      for (const item of list) {
+        try { fn(item) } catch (e) { log(label, e?.message) }
+        await tick()
+        if (Date.now() - lastFlush >= 250) { lastFlush = Date.now(); flushBulkDataRev() }
+      }
+    } finally {
+      _bulkSyncDepth--
+      flushBulkDataRev()
+      try { saveChatsDebounced() } catch (_) {}
+    }
+  }).catch(e => log(label + ' queue err', e?.message))
+}
 // v298: when status.connection last changed — the watchdog only restarts a
 // 'close'/'connecting' socket that has been stuck in that state for a while,
 // never a healthy handshake that is merely slow.
@@ -374,7 +448,7 @@ async function baileysGetMessage(key) {
 const RAWSTORE_CAP = 100000  // history sync: app-side limit nahi — jo server bheje sab rahe
 const RAWSTORE_FILE = path.join(DATA_DIR, 'rawstore.json')
 const RAWSTORE_DISK_CAP = 20000  // outgoing + history-media raw disk pe (restart ke baad bhi on-demand download)
-const _outgoingRawIds = []   // oldest-first ids of OUTGOING sends (the disk list)
+const _outgoingRawIds = new Map()   // id -> true, insertion-ordered LRU (disk list); Map = O(1) move/evict
 let _rawStoreDirty = false
 let _rawStoreTimer = null
 function storeRaw(id, key, message) {
@@ -385,10 +459,12 @@ function storeRaw(id, key, message) {
   } catch (_) {}
 }
 function _persistRawId(id) {
-  const i = _outgoingRawIds.indexOf(id)
-  if (i >= 0) _outgoingRawIds.splice(i, 1)
-  _outgoingRawIds.push(id)
-  while (_outgoingRawIds.length > RAWSTORE_DISK_CAP) _outgoingRawIds.shift()
+  // History sync me har media message yahan aata hai — purana
+  // indexOf+splice+shift 20000-entry array par O(n) tha, chunk ke
+  // hazaron media = event loop block. Map delete+set O(1) hai.
+  _outgoingRawIds.delete(id)
+  _outgoingRawIds.set(id, true)
+  while (_outgoingRawIds.size > RAWSTORE_DISK_CAP) _outgoingRawIds.delete(_outgoingRawIds.keys().next().value)
   markRawStoreDirty()
 }
 function storeRawSent(id, key, message) {
@@ -416,18 +492,26 @@ function markRawStoreDirty() {
     writeRawStoreDisk()
   }, 15000)
 }
-function writeRawStoreDisk() {
+let _rawStoreWriting = false
+async function writeRawStoreDisk() {
+  if (_rawStoreWriting) { markRawStoreDirty(); return }
+  _rawStoreWriting = true
   try {
     const obj = {}
-    for (const id of _outgoingRawIds) {
+    const tick = makeTimeSlicer(8)
+    for (const id of _outgoingRawIds.keys()) {
       const e = rawStore.get(id)
       if (e && e.key && e.message) obj[id] = { key: e.key, message: e.message }
+      await tick()
     }
-    // atomic replace: temp file + rename, never a half-written rawstore.json
-    const tmp = RAWSTORE_FILE + '.tmp'
-    fs.writeFileSync(tmp, JSON.stringify(obj))
-    fs.renameSync(tmp, RAWSTORE_FILE)
+    // Chunked stringify + async write: pehle 20000 raw messages ka
+    // ek hi JSON.stringify+writeFileSync har 15s event loop rokta tha.
+    const text = await stringifyChunked(obj)
+    const tmp = RAWSTORE_FILE + '.tmp-' + process.pid + '-' + (++_atomicTmpSeq)
+    await fs.promises.writeFile(tmp, text)
+    await fs.promises.rename(tmp, RAWSTORE_FILE)
   } catch (e) { log('rawstore write failed', e?.message) }
+  _rawStoreWriting = false
 }
 // JSON turns Buffers into {type:'Buffer',data:[...]} — revive them so a
 // restored message is byte-identical (decrypt-retry re-encodes binary
@@ -454,7 +538,7 @@ function loadRawStoreDisk() {
       if (n >= RAWSTORE_DISK_CAP) break
       if (e && e.key && e.message) {
         rawStore.set(id, { key: reviveBuffers(e.key), message: reviveBuffers(e.message) })
-        _outgoingRawIds.push(id)
+        _outgoingRawIds.set(id, true)
         n++
       }
     }
@@ -497,7 +581,7 @@ function storeStatusRaw(id, key, message) {
     while (_statusRawOrder.length > 180) _statusRawOrder.shift()
     _statusRawDirty = true
     if (_statusRawTimer) return
-    _statusRawTimer = setTimeout(() => {
+    _statusRawTimer = setTimeout(async () => {
       _statusRawTimer = null
       if (!_statusRawDirty) return
       _statusRawDirty = false
@@ -510,9 +594,9 @@ function storeStatusRaw(id, key, message) {
           const e = rawStore.get(sid)
           if (e && e.key && e.message) obj[sid] = { key: e.key, message: e.message }
         }
-        const tmp = STATUS_RAW_FILE + '.tmp'
-        fs.writeFileSync(tmp, JSON.stringify(obj))
-        fs.renameSync(tmp, STATUS_RAW_FILE)
+        const tmp = STATUS_RAW_FILE + '.tmp-' + process.pid + '-' + (++_atomicTmpSeq)
+        await fs.promises.writeFile(tmp, await stringifyChunked(obj))
+        await fs.promises.rename(tmp, STATUS_RAW_FILE)
       } catch (_) {}
     }, 3000)
   } catch (_) {}
@@ -968,13 +1052,15 @@ function notePairedIdentity(meId) {
 // Overlapping schedules coalesce into one follow-up run. The sync
 // save*Now() path remains only for final flush on process exit.
 async function stringifyChunked(data) {
-  const yieldLoop = () => new Promise(r => setImmediate(r))
+  // Time-sliced: thumb-wale entries bade hote hain, 1000-entry slice
+  // purane phone par 100ms+ block karta tha. 8ms budget par yield.
+  const tick = makeTimeSlicer(8)
   if (Array.isArray(data)) {
     const parts = ['[']
     for (let i = 0; i < data.length; i++) {
       if (i) parts.push(',')
       parts.push(JSON.stringify(data[i]) || 'null')
-      if (i % 1000 === 999) await yieldLoop()
+      await tick()
     }
     parts.push(']')
     return parts.join('')
@@ -984,7 +1070,7 @@ async function stringifyChunked(data) {
   for (let i = 0; i < keys.length; i++) {
     if (i) parts.push(',')
     parts.push(JSON.stringify(keys[i]) + ':' + (JSON.stringify(data[keys[i]]) || 'null'))
-    if (i % 1000 === 999) await yieldLoop()
+    await tick()
   }
   parts.push('}')
   return parts.join('')
@@ -1027,6 +1113,7 @@ function loadChats() {
   } catch (_) {}
 }
 let _chatsTimer = null
+let _chatsSaveFirstAt = 0
 const _chatsSaver = makeAsyncSaver(CHATS_FILE, () => [...chatMap.values()], 'saveChats')
 function saveChatsNow() {
   if (_chatsTimer) { clearTimeout(_chatsTimer); _chatsTimer = null }
@@ -1034,8 +1121,14 @@ function saveChatsNow() {
   try { atomicWriteFileSync(CHATS_FILE, JSON.stringify([...chatMap.values()])) } catch (e) { log('saveChats err', e?.message) }
 }
 function saveChatsDebounced() {
-  if (_chatsTimer) return
-  _chatsTimer = setTimeout(() => { _chatsTimer = null; _chatsSaver.schedule() }, 1500)
+  // Trailing debounce + max-wait: pehle fixed timer tha, lagatar sync
+  // me har 1.5s pura save chal padta tha. Ab sync rukne ke 1.5s baad,
+  // lekin 15s se zyada der nahi.
+  const now = Date.now()
+  if (!_chatsTimer) _chatsSaveFirstAt = now
+  if (_chatsTimer) clearTimeout(_chatsTimer)
+  const wait = Math.max(0, Math.min(1500, _chatsSaveFirstAt + 15000 - now))
+  _chatsTimer = setTimeout(() => { _chatsTimer = null; _chatsSaveFirstAt = 0; _chatsSaver.schedule() }, wait)
 }
 function touchChat(jid, f) {
   if (!jid || jid === 'status@broadcast') return
@@ -1056,8 +1149,21 @@ function touchChat(jid, f) {
   }
   // lastKey (on-demand history anchor) bhi peeche nahi jayega
   if (f && f.lastKey && prev.lastKey && (f.lastKey.ts || 0) < (prev.lastKey.ts || 0)) next.lastKey = prev.lastKey
+  // No-change fast path: history replay me wahi purani row baar-baar
+  // touch hoti thi — har baar dataRev++ (app refetch) + save schedule.
+  // Kuch asal me badla hi nahi to chup raho.
+  if (chatMap.has(jid)) {
+    let same = true
+    for (const k of Object.keys(next)) {
+      if (k === 'lastKey') {
+        const a = prev.lastKey, b = next.lastKey
+        if ((a && a.id) !== (b && b.id) || ((a && a.ts) || 0) !== ((b && b.ts) || 0)) { same = false; break }
+      } else if (next[k] !== prev[k]) { same = false; break }
+    }
+    if (same) return
+  }
   chatMap.set(jid, next)
-  _dataRev++  // v304: a chat row changed — the app's poll re-fetches on this
+  bumpDataRev()  // v304: a chat row changed — the app's poll re-fetches on this (bulk me coalesced)
   saveChatsDebounced()
 }
 function chatsList() {
@@ -1104,10 +1210,20 @@ function applyBaileysChat(c) {
 // lastTs fresh hai to kuch nahi karte (dataRev spam nahi).
 let _derivedChatsLast = 0
 let _msgChatsDistinct = 0
-function deriveChatsFromMessages() {
+let _deriveChatsRunning = false
+let _deriveChatsPending = false
+async function deriveChatsFromMessages() {
+  // Har history chunk ke baad pura msgLog scan hota tha (500k tak) —
+  // sync ke beech baar-baar. Ab time-sliced hai aur chal raha ho to
+  // dobara queue nahi, sirf ek rerun flag.
+  if (_deriveChatsRunning) { _deriveChatsPending = true; return 0 }
+  _deriveChatsRunning = true
+  _bulkSyncDepth++
   try {
+    const tick = makeTimeSlicer(8)
     const latest = new Map()
     for (const e of msgLog) {
+      await tick()
       if (!e || !e.chat) continue
       const jid = canon(e.chat)
       if (!jid || jid === 'status@broadcast') continue
@@ -1118,6 +1234,7 @@ function deriveChatsFromMessages() {
     _msgChatsDistinct = latest.size
     let made = 0
     for (const [jid, e] of latest) {
+      await tick()
       const row = chatMap.get(jid)
       const wantName = jid.endsWith('@g.us') ? (e.chatName || '') : (e.name || '')
       if (row && (row.lastTs || 0) >= (e.ts || 0) && row.lastText && (row.name || !wantName)) continue
@@ -1136,6 +1253,12 @@ function deriveChatsFromMessages() {
     if (made) log('deriveChats: msgLog se', made, 'chat rows bane, total chats', chatMap.size)
     return made
   } catch (err) { log('deriveChats err', err?.message); return 0 }
+  finally {
+    _bulkSyncDepth--
+    flushBulkDataRev()
+    _deriveChatsRunning = false
+    if (_deriveChatsPending) { _deriveChatsPending = false; setImmediate(() => deriveChatsFromMessages()) }
+  }
 }
 // Groups recovery: history chats array me groups na aayein to bhi
 // participating groups chatMap me lao (subject ke sath). Connect ke
@@ -1148,8 +1271,14 @@ function deriveChatsFromMessages() {
 // resolve karke. Messages server jitne dega utne hi, lekin chat
 // list me personal chats dikhenge pakka.
 let _personalDerivedLast = 0
-function derivePersonalChats() {
+let _derivePersonalRunning = false
+let _derivePersonalPending = false
+async function derivePersonalChats() {
+  if (_derivePersonalRunning) { _derivePersonalPending = true; return 0 }
+  _derivePersonalRunning = true
+  _bulkSyncDepth++
   try {
+    const tick = makeTimeSlicer(8)
     const me = baseJid(status.me || (sock && sock.user && sock.user.id) || '')
     const cand = new Map()  // phoneJid -> {name, ts}
     const add = (raw, name, ts) => {
@@ -1161,12 +1290,13 @@ function derivePersonalChats() {
       if (ts && ts > cur.ts) cur.ts = ts
       cand.set(j, cur)
     }
-    for (const [j, c] of contacts) add(j, displayName(c?.name, c?.verifiedName, c?.notify), 0)
-    for (const j of Object.keys(nameStore)) add(j, nameStore[j], 0)
+    for (const [j, c] of contacts) { await tick(); add(j, displayName(c?.name, c?.verifiedName, c?.notify), 0) }
+    for (const j of Object.keys(nameStore)) { await tick(); add(j, nameStore[j], 0) }
     for (const st of statuses) { if (st && !st.mine) add(st.sender, st.name || '', st.ts || 0) }
     for (const j of presences.keys()) add(j, '', 0)
     let made = 0
     for (const [j, v] of cand) {
+      await tick()
       const row = chatMap.get(j)
       if (row && (row.name || !v.name)) continue
       touchChat(j, { ...(v.name ? { name: v.name } : {}), ...(!row && v.ts ? { lastTs: v.ts } : {}) })
@@ -1176,6 +1306,12 @@ function derivePersonalChats() {
     if (made) { log('derivePersonal: ', made, 'personal chat rows bane, total chats', chatMap.size); setTimeout(queueEmptyChatHistoryFetch, 3000) }
     return made
   } catch (e) { log('derivePersonal err', e?.message); return 0 }
+  finally {
+    _bulkSyncDepth--
+    flushBulkDataRev()
+    _derivePersonalRunning = false
+    if (_derivePersonalPending) { _derivePersonalPending = false; setImmediate(() => derivePersonalChats()) }
+  }
 }
 // App-state resync: chats/contacts/name patches app-state se aate
 // hain. Key missing ho to Baileys key-share request bhejta hai;
@@ -1268,7 +1404,11 @@ async function fetchAllGroupChats() {
     } catch (_) { communities = {} }
     let made = 0
     const seen = new Set()
+    const _gTick = makeTimeSlicer(8)
+    _bulkSyncDepth++
+    try {
     for (const g of [...Object.values(groups || {}), ...Object.values(communities || {})]) {
+      await _gTick()
       if (!g || !g.id || !String(g.id).endsWith('@g.us')) continue
       const jid = canon(g.id)
       if (seen.has(jid)) continue
@@ -1296,17 +1436,32 @@ async function fetchAllGroupChats() {
     }
     _groupFetchDiag = { ok: true, groups: Object.keys(groups || {}).length, communities: Object.keys(communities || {}).length, made, at: Date.now() }
     if (made) log('groupFetch: ', made, 'group chat rows bane, total chats', chatMap.size)
+    } finally { _bulkSyncDepth--; flushBulkDataRev() }
   } catch (e) { _groupFetchDiag = { ok: false, err: String((e && e.message) || e).slice(0, 80), at: Date.now() }; log('groupFetch err', e?.message) }
 }
 let _statusTimer = null
 function saveStatusesDebounced() {
   if (_statusTimer) return
-  _statusTimer = setTimeout(() => { _statusTimer = null; try { fs.writeFileSync(STATUS_FILE, JSON.stringify(statuses.slice(0, 120))) } catch (_) {} }, 1500)
+  _statusTimer = setTimeout(async () => {
+    _statusTimer = null
+    try {
+      const tmp = STATUS_FILE + '.tmp-' + process.pid + '-' + (++_atomicTmpSeq)
+      await fs.promises.writeFile(tmp, await stringifyChunked(statuses.slice(0, 120)))
+      await fs.promises.rename(tmp, STATUS_FILE)
+    } catch (_) {}
+  }, 1500)
 }
 let _statusDelTimer = null
 function saveStatusDeletedDebounced() {
   if (_statusDelTimer) return
-  _statusDelTimer = setTimeout(() => { _statusDelTimer = null; try { fs.writeFileSync(STATUS_DELETED_FILE, JSON.stringify(statusDeleted.slice(0, 120))) } catch (_) {} }, 1500)
+  _statusDelTimer = setTimeout(async () => {
+    _statusDelTimer = null
+    try {
+      const tmp = STATUS_DELETED_FILE + '.tmp-' + process.pid + '-' + (++_atomicTmpSeq)
+      await fs.promises.writeFile(tmp, await stringifyChunked(statusDeleted.slice(0, 120)))
+      await fs.promises.rename(tmp, STATUS_DELETED_FILE)
+    } catch (_) {}
+  }, 1500)
 }
 // SD2: record a deleted status as a tombstone (idempotent by id).
 // v266: keep the MEDIA linkage on the tombstone (name/type/thumb from
@@ -1338,6 +1493,7 @@ function tombstoneStatus(entry) {
       ...(entry.songTitle ? { songTitle: entry.songTitle, songArtist: entry.songArtist || '' } : {}),
       ...(mn ? { mediaName: mn, mediaType: mt, ...(th ? { thumb: th } : {}) } : {}) })
     if (statusDeleted.length > 120) statusDeleted.length = 120
+    _statusRev++
     _dataRev++
   }
   saveStatusDeletedDebounced()
@@ -1480,9 +1636,11 @@ function saveSettings() {
 }
 
 let saveMsgTimer = null
+let _msgSaveFirstAt = 0
 let nameStore = {}
 try { nameStore = JSON.parse(fs.readFileSync(NAMES_FILE, 'utf8')) } catch (_) { nameStore = {} }
 let _namesTimer = null
+let _namesSaveFirstAt = 0
 const _namesSaver = makeAsyncSaver(NAMES_FILE, () => ({ ...nameStore }), 'saveNames')
 function saveNamesNow() {
   if (_namesTimer) { clearTimeout(_namesTimer); _namesTimer = null }
@@ -1490,8 +1648,11 @@ function saveNamesNow() {
   try { fs.writeFileSync(NAMES_FILE, JSON.stringify(nameStore)) } catch (e) { log('saveNames err', e?.message) }
 }
 function saveNamesDebounced() {
-  if (_namesTimer) return
-  _namesTimer = setTimeout(() => { _namesTimer = null; _namesSaver.schedule() }, 1500)
+  const now = Date.now()
+  if (!_namesTimer) _namesSaveFirstAt = now
+  if (_namesTimer) clearTimeout(_namesTimer)
+  const wait = Math.max(0, Math.min(1500, _namesSaveFirstAt + 15000 - now))
+  _namesTimer = setTimeout(() => { _namesTimer = null; _namesSaveFirstAt = 0; _namesSaver.schedule() }, wait)
 }
 function rememberName(jid, name) {
   const s = displayName(name)
@@ -1501,6 +1662,7 @@ function rememberName(jid, name) {
   if (nameStore[kj] !== s) {
     nameStore[kj] = s
     saveNamesDebounced()
+    bumpDataRev()  // chatsList nameOf() se naam leta hai — poll fresh naam le
   }
   if (!kj.endsWith('@g.us')) {
     for (const key of new Set([kj, baseJid(jid)].filter(Boolean))) {
@@ -1509,7 +1671,7 @@ function rememberName(jid, name) {
         c.name = s
         chatMap.set(key, c)
         saveChatsDebounced()
-        _dataRev++
+        bumpDataRev()
       }
     }
   }
@@ -1581,8 +1743,13 @@ function saveMessagesNow() {
   catch (e) { log('saveMsg err', e?.message) }
 }
 function saveMessagesDebounced() {
-  if (saveMsgTimer) return
-  saveMsgTimer = setTimeout(() => { saveMsgTimer = null; _messagesSaver.schedule() }, 2000)
+  // Trailing + max-wait 20s: history sync ke beech har 2s pure
+  // msgLog ka stringify chal raha tha, sync se CPU ke liye ladta tha.
+  const now = Date.now()
+  if (!saveMsgTimer) _msgSaveFirstAt = now
+  if (saveMsgTimer) clearTimeout(saveMsgTimer)
+  const wait = Math.max(0, Math.min(2000, _msgSaveFirstAt + 20000 - now))
+  saveMsgTimer = setTimeout(() => { saveMsgTimer = null; _msgSaveFirstAt = 0; _messagesSaver.schedule() }, wait)
 }
 // Final flush helpers. Async = immediate coalesced save without
 // blocking /status (sync-complete, socket close). Sync = process
@@ -1619,7 +1786,20 @@ function loadMessages() {
       for (const e of msgLog) { if (e && e.chat && String(e.chat).endsWith('@lid') && lidToPn.has(baseJid(e.chat))) e.chat = lidToPn.get(baseJid(e.chat)); if (e && e.id) msgStore.set(e.id, e) }
       // Rebuild chat last-* from the persisted log so the chat list is
       // complete even before Baileys re-syncs chats on reconnect.
-      for (const e of msgLog) if (e && e.chat) touchChat(e.chat, { lastTs: e.ts || 0, lastText: e.text || '', lastFromMe: !!e.fromMe, lastMediaType: (e.media && e.media.type) || '', ...(e.chatName ? { chatName: e.chatName } : {}), ...(!String(e.chat).endsWith('@g.us') && e.name ? { name: e.name } : {}), ...(String(e.chat).endsWith('@g.us') && e.chatName ? { name: e.chatName } : {}) })
+      // Sirf har chat ka latest entry touch karo — pehle har message
+      // par touchChat (spread+name resolve) boot ko seconds rokta tha.
+      const _latestByChat = new Map()
+      const _nameByChat = new Map()
+      for (const e of msgLog) {
+        if (!e || !e.chat) continue
+        const cur = _latestByChat.get(e.chat)
+        if (!cur || (e.ts || 0) > (cur.ts || 0)) _latestByChat.set(e.chat, e)
+        if (!_nameByChat.has(e.chat) && (e.chatName || e.name)) _nameByChat.set(e.chat, e)
+      }
+      for (const e of _latestByChat.values()) {
+        const named = _nameByChat.get(e.chat) || e
+        touchChat(e.chat, { lastTs: e.ts || 0, lastText: e.text || '', lastFromMe: !!e.fromMe, lastMediaType: (e.media && e.media.type) || '', ...(named.chatName ? { chatName: named.chatName } : {}), ...(!String(e.chat).endsWith('@g.us') && named.name ? { name: named.name } : {}), ...(String(e.chat).endsWith('@g.us') && named.chatName ? { name: named.chatName } : {}) })
+      }
       log('loaded', arr.length, 'messages from disk')
     }
   } catch (_) {}
@@ -2104,7 +2284,14 @@ try { const o = JSON.parse(fs.readFileSync(LIDMAP_FILE, 'utf8')); for (const [l,
 let _lidSave = null
 function saveLidMap() {
   if (_lidSave) return
-  _lidSave = setTimeout(() => { _lidSave = null; try { fs.writeFileSync(LIDMAP_FILE, JSON.stringify(Object.fromEntries(lidToPn))) } catch (_) {} }, 1500)
+  _lidSave = setTimeout(async () => {
+    _lidSave = null
+    try {
+      const tmp = LIDMAP_FILE + '.tmp-' + process.pid + '-' + (++_atomicTmpSeq)
+      await fs.promises.writeFile(tmp, await stringifyChunked(Object.fromEntries(lidToPn)))
+      await fs.promises.rename(tmp, LIDMAP_FILE)
+    } catch (_) {}
+  }, 1500)
 }
 function baseJid(j) {   // strip the ":device" part
   if (!j) return j
@@ -2125,14 +2312,47 @@ function learnLid(a, b) {
   if (lidToPn.get(lid) === pn) return
   lidToPn.set(lid, pn); pnToLid.set(pn, lid); saveLidMap()
   learnAlias(lid, pn)
-  migrateLid(lid, pn)
+  queueLidMigration(lid, pn)
 }
 // re-key everything already stored under the lid → the phone number (merges the duplicate chats)
-function migrateLid(lid, pn) {
+// BATCHED + SLICED: pehle har naye lid<->pn pair par pura msgLog +
+// msgStore scan hota tha. History sync me sainkadon naye pair aate
+// hain, log 100k+ ho to wahi sabse bada event-loop block tha —
+// chats late, /status atka, status gayab. Ab pairs jama hote hain,
+// ek sliced pass sabko migrate karta hai. canon() map turant update
+// hota hai (learnLid me), isliye naye entries pehle se sahi id par
+// jate hain; purane rows is pass me merge hote hain.
+const _pendingLidMigrations = new Map()  // lid -> pn
+let _lidMigrationRunning = false
+function queueLidMigration(lid, pn) {
+  _pendingLidMigrations.set(lid, pn)
+  if (_lidMigrationRunning) return
+  _lidMigrationRunning = true
+  setImmediate(runLidMigrations)
+}
+async function runLidMigrations() {
   try {
-    let ch = false
-    for (const e of msgLog) if (e && e.chat === lid) { e.chat = pn; ch = true }
-    for (const e of msgStore.values()) if (e && e.chat === lid) e.chat = pn
+    while (_pendingLidMigrations.size) {
+      const batch = new Map(_pendingLidMigrations)
+      _pendingLidMigrations.clear()
+      await migrateLidBatch(batch)
+    }
+  } catch (e) { log('lid migration err', e?.message) }
+  _lidMigrationRunning = false
+  if (_pendingLidMigrations.size) queueLidMigration([..._pendingLidMigrations.keys()][0], [..._pendingLidMigrations.values()][0])
+}
+async function migrateLidBatch(batch) {
+  let ch = false
+  const tick = makeTimeSlicer(8)
+  for (const e of msgLog) {
+    await tick()
+    if (e && batch.has(e.chat)) { e.chat = batch.get(e.chat); ch = true }
+  }
+  for (const e of msgStore.values()) {
+    await tick()
+    if (e && batch.has(e.chat)) e.chat = batch.get(e.chat)
+  }
+  for (const [lid, pn] of batch) {
     if (chatHistory.has(lid)) { chatHistory.set(pn, (chatHistory.get(pn) || []).concat(chatHistory.get(lid))); chatHistory.delete(lid) }
     if (nameStore[lid]) { if (!nameStore[pn]) nameStore[pn] = nameStore[lid]; delete nameStore[lid]; saveNamesDebounced() }
     const cl = contacts.get(lid)
@@ -2157,10 +2377,11 @@ function migrateLid(lid, pn) {
       }
       chatMap.delete(lid)
       saveChatsDebounced()
+      ch = true
     }
     for (const st of statuses) if (st && !st.mine && baseJid(st.sender) === lid) { st.sender = pn; ch = true }
-    if (ch) { saveMessagesDebounced(); saveStatusesDebounced() }
-  } catch (_) {}
+  }
+  if (ch) { saveMessagesDebounced(); saveStatusesDebounced(); bumpDataRev(); flushBulkDataRev() }
 }
 async function resolveLid(jid) {   // canonical id, asking Baileys' own LID store when we don't know it yet
   const b = baseJid(jid)
@@ -2206,6 +2427,7 @@ function upsertGatewayContact(c) {
     if (verifiedName && chat && chat.verifiedName !== verifiedName) {
       chat.verifiedName = verifiedName
       saveChatsDebounced()
+      bumpDataRev()
     }
     const best = name || verifiedName || notify
     if (best) rememberName(j, best)
@@ -2740,7 +2962,10 @@ function remember(id, entry) {
   const peerName = (entry && entry.chat && !String(entry.chat).endsWith('@g.us'))
     ? (isSelfChat(entry.chat) ? 'Rani' : ((!entry.fromMe && entry.name && entry.name !== '~') ? entry.name : nameOf(entry.chat)))
     : ''
-  if (id && msgStore.has(id) && msgLog.some(m => m && m.id === id)) {   // same message delivered twice → update, never double
+  // msgStore.has hi kaafi hai: har stored entry msgLog me bhi hai
+  // (delete/clear dono jagah se hatata hai). Pehle yahan msgLog.some()
+  // pura log scan karta tha — redelivery/history-echo par O(500k).
+  if (id && msgStore.has(id)) {   // same message delivered twice → update, never double
     const old = msgStore.get(id)
     const prevStatus = old.status | 0, prevMedia = old.media, prevMediaType = old.mediaType
     Object.assign(old, entry, { id })
@@ -2769,8 +2994,7 @@ function remember(id, entry) {
     }
     if (bumped) _dataRev++
   }
-  msgLog.unshift(entry)
-  if (msgLog.length > MSGLOG_CAP) msgLog = msgLog.slice(0, MSGLOG_CAP)
+  msgLogUnshift(entry)
   touchChat(entry.chat, { lastTs: entry.ts || 0, lastText: entry.text || '', lastFromMe: !!entry.fromMe, lastMediaType: (entry.media && entry.media.type) || '', ...(peerName ? { name: peerName } : {}), ...(entry.chatName ? { chatName: entry.chatName } : {}) })
   saveMessagesDebounced()
   return true   // brand-new message
@@ -3088,7 +3312,7 @@ function handleConnUpdate(u) {
     _presenceSubCount = 0
     // No gateway-side outbox flush: the app's SendQueue owns the queue
     // (see note above) and flushes on its own poll loop.
-    setTimeout(async () => { try { const ls = new Set(); for (const e of msgLog) if (e && String(e.chat).endsWith('@lid')) ls.add(e.chat); for (const st of statuses) if (st && !st.mine && String(st.sender).endsWith('@lid')) ls.add(baseJid(st.sender)); for (const l of ls) await resolveLid(l) } catch (_) {} }, 4000)
+    setTimeout(async () => { try { const ls = new Set(); const tick = makeTimeSlicer(8); for (const e of msgLog) { await tick(); if (e && String(e.chat).endsWith('@lid')) ls.add(e.chat) } for (const st of statuses) if (st && !st.mine && String(st.sender).endsWith('@lid')) ls.add(baseJid(st.sender)); for (const l of ls) await resolveLid(l) } catch (_) {} }, 4000)
     applyPresence()
     if (settings.stayOffline) {
       // Freeze re-assert burst right after (re)connect — an app update
@@ -3390,7 +3614,21 @@ function withTimeout(promise, ms, label) {
   ]).finally(() => { if (t) clearTimeout(t) })
 }
 
-async function enrichMedia(msg, entry) {
+// Media download limiter: history/status sync me sainkadon download
+// ek sath chal padte the — socket + CPU + disk sab jam, chat/status
+// list hi late. Max 3 parallel; status media queue me aage.
+let _mediaDlActive = 0
+const _mediaDlWaiters = []
+function acquireMediaDl(priority) {
+  if (_mediaDlActive < 3) { _mediaDlActive++; return Promise.resolve() }
+  return new Promise(r => { if (priority) _mediaDlWaiters.unshift(r); else _mediaDlWaiters.push(r) })
+}
+function releaseMediaDl() {
+  const next = _mediaDlWaiters.shift()
+  if (next) next()
+  else _mediaDlActive--
+}
+async function enrichMedia(msg, entry, priority) {
   const kind = mediaKind(msg.message)
   if (!kind) return
   const [type, node, ext] = kind
@@ -3415,6 +3653,7 @@ async function enrichMedia(msg, entry) {
       return
     }
     const job = (async () => {
+      await acquireMediaDl(!!priority)
       try {
         // top-level media downloads via downloadMediaMessage; nested business-header
         // media (interactive/template/buttons) must download the node directly.
@@ -3431,10 +3670,10 @@ async function enrichMedia(msg, entry) {
           })(), 20000, 'media-dl')
         }
         if (!buf || !buf.length) return false
-        fs.mkdirSync(MEDIA_DIR, { recursive: true })
+        await fs.promises.mkdir(MEDIA_DIR, { recursive: true })
         const tmp = outPath + '.tmp.' + process.pid
-        fs.writeFileSync(tmp, buf)
-        fs.renameSync(tmp, outPath)
+        await fs.promises.writeFile(tmp, buf)
+        await fs.promises.rename(tmp, outPath)
         entry.media.saved = true
         pruneMediaDir()
         log('media saved', name, type)
@@ -3442,7 +3681,7 @@ async function enrichMedia(msg, entry) {
       } catch (e) {
         log('media dl err', e?.message)
         return false
-      }
+      } finally { releaseMediaDl() }
     })()
     _mediaInflight.set(name, job)
     try { await job } finally { if (_mediaInflight.get(name) === job) _mediaInflight.delete(name) }
@@ -3454,7 +3693,12 @@ async function enrichMedia(msg, entry) {
 const MEDIA_CAP_BYTES = 120 * 1024 * 1024
 const MEDIA_PROTECT_MS = 12 * 3600 * 1000
 setTimeout(() => { try { pruneMediaDir() } catch (_) {} }, 10000)
+let _pruneMediaLastAt = 0
 function pruneMediaDir() {
+  // Har download ke baad pura media dir scan hota tha; sync me 50+
+  // status download = 50+ full readdir+stat. Minute me ek baar kaafi.
+  if (Date.now() - _pruneMediaLastAt < 60000) return
+  _pruneMediaLastAt = Date.now()
   try {
     const files = fs.readdirSync(MEDIA_DIR).map(f => {
       const p = path.join(MEDIA_DIR, f)
@@ -3536,6 +3780,9 @@ function upsertStatusEntry(sEntry) {
   else statuses.unshift(sEntry)
   statuses.sort((a, b) => (b.ts || 0) - (a.ts || 0))
   if (statuses.length > 120) statuses.length = 120
+  // Status hamesha turant: bulk-sync coalescing status par nahi lagegi,
+  // app ke agle poll (dataRev/statusRev) par status dikhega hi.
+  _statusRev++
   _dataRev++
   saveStatusesDebounced()
 }
@@ -3552,7 +3799,12 @@ async function ingestStatusMessage(msg) {
   let sndr = msg.key.fromMe
     ? ((sock && sock.user && sock.user.id) || 'me')
     : (msg.key.participant || msg.participant || msg.key.remoteJidAlt || msg.key.participantAlt || msg.key.participantPn || msg.key.senderPn)
-  if (sndr && !msg.key.fromMe) sndr = await resolveLid(sndr)
+  if (sndr && !msg.key.fromMe) {
+    // LID resolve atke to status queue hi ruk jati thi; 1.5s me na mile
+    // to @lid sender ke sath hi status dikhao, naam /statuses par
+    // nameOf/canon se fresh resolve hoga jab mapping aa jayegi.
+    sndr = await Promise.race([resolveLid(sndr), new Promise(r => setTimeout(() => r(sndr), 1500))]).catch(() => sndr)
+  }
   const fromMe = !!msg.key.fromMe || (!!sndr && ((myPn && baseJid(sndr) === baseJid(myPn)) || (myLid && baseJid(sndr) === myLid)))
   if (fromMe && myPn) sndr = myPn
   if (!sndr) return
@@ -3609,8 +3861,8 @@ async function ingestStatusMessage(msg) {
   if (!_hasMedia && !_hasText && !_hasSong) return
   upsertStatusEntry(sEntry)
   if (kind) {
-    enrichMedia(msg, sEntry)
-      .then(() => { _dataRev++; saveStatusesDebounced() })
+    enrichMedia(msg, sEntry, true)
+      .then(() => { _statusRev++; _dataRev++; saveStatusesDebounced() })
       .catch(() => {})
   }
 }
@@ -3661,7 +3913,9 @@ async function handleMessagesBatch({ messages, type }) {
       // learn lid <-> number from the message itself, then use ONE canonical id for storage/UI
       learnLid(msg.key.remoteJid, msg.key.remoteJidAlt); learnLid(msg.key.remoteJid, msg.key.senderPn)
       learnLid(msg.key.participant, msg.key.participantAlt); learnLid(msg.key.participant, msg.key.participantPn)
-      const chatJid0 = (from && String(from).endsWith('@lid')) ? await resolveLid(from) : from
+      const chatJid0 = (from && String(from).endsWith('@lid'))
+        ? await Promise.race([resolveLid(from), new Promise(r => setTimeout(() => r(from), 1500))]).catch(() => from)
+        : from
       const chatJid = (isSelfChat(chatJid0) && selfChatJid()) ? selfChatJid() : chatJid0
       const sender = msg.key.participant ? canon(msg.key.participant) : '' // group: who sent it
 
@@ -4054,13 +4308,18 @@ async function fetchHistoryWithAlias(chatJid, anchor, count) {
   if (lastErr) log('history fetch gave up', chatJid, lastErr?.message || lastErr)
   return false
 }
-function queueEmptyChatHistoryFetch() {
+let _syncJobBatchFull = false
+async function queueEmptyChatHistoryFetch() {
   try {
     if (!sock || status.connection !== 'open' || typeof sock.fetchMessageHistory !== 'function') return
-    deriveChatsFromMessages()  // sync job sab derived rows ko bhi cover kare
+    await deriveChatsFromMessages()  // sync job sab derived rows ko bhi cover kare
     // Sabse purana local message per chat = older-history anchor.
+    // Sliced scan: pura msgLog ek saans me scan karna sync ke beech
+    // event loop rokta tha.
     const oldest = new Map()
+    const _qTick = makeTimeSlicer(8)
     for (const e of msgLog) {
+      await _qTick()
       if (!e || !e.chat || !e.id) continue
       const cur = oldest.get(e.chat)
       if (!cur || (e.ts || 0) < (cur.ts || 0)) oldest.set(e.chat, e)
@@ -4073,6 +4332,7 @@ function queueEmptyChatHistoryFetch() {
     const BATCH_CAP = 15
     let added = 0
     for (const row of chatMap.values()) {
+      await _qTick()
       if (added >= BATCH_CAP) break
       if (!row || !row.jid || row.jid === 'status@broadcast') continue
       if (_syncJobDone.has(row.jid)) continue
@@ -4097,10 +4357,10 @@ function queueEmptyChatHistoryFetch() {
       _syncJob.total = _syncJobDone.size + _emptyFetchQueue.length
       log('message sync job queue', _emptyFetchQueue.length, 'done', _syncJobDone.size, 'total', _syncJob.total)
     }
+    if (added >= BATCH_CAP) _syncJobBatchFull = true
     if (_emptyFetchRunning) return
     _emptyFetchRunning = true
     _syncJob.running = true
-    const batchWasFull = added >= BATCH_CAP
     ;(async () => {
       try {
         while (_emptyFetchQueue.length) {
@@ -4109,6 +4369,16 @@ function queueEmptyChatHistoryFetch() {
           _emptyFetchQueued.delete(item.jid)
           _emptyFetchAt.set(item.jid, Date.now())
           while (Date.now() - _lastLiveMsgAt < 3000) await new Promise(r => setTimeout(r, 500))
+          // Initial history sync ko priority: chunk process ho raha ho
+          // ya queue me ho to syncJob naya fetch nahi marega — pehle
+          // dono ek sath ladte the, chats/status dono late. Cap 90s
+          // taaki sync kabhi complete na ho to job hamesha na atke.
+          const _histWaitStart = Date.now()
+          while ((_historyProcessing || _historyQueued > 0 || Date.now() - _historyLastAt < 3000) && Date.now() - _histWaitStart < 90000) {
+            await new Promise(r => setTimeout(r, 500))
+            if (!sock || status.connection !== 'open') break
+          }
+          if (!sock || status.connection !== 'open') break
           const ok = await fetchHistoryWithAlias(item.jid, item.anchor, 500)
           if (ok) { _syncJobDone.add(item.jid); _syncJob.done = _syncJobDone.size }
           await new Promise(r => setTimeout(r, 8000))
@@ -4116,6 +4386,8 @@ function queueEmptyChatHistoryFetch() {
       } catch (e) { log('message sync job err', e?.message) }
       _emptyFetchRunning = false
       _syncJob.running = false
+      const batchWasFull = _syncJobBatchFull
+      _syncJobBatchFull = false
       if (!_emptyFetchQueue.length && !batchWasFull) {
         _syncJob.finishedAt = Date.now()
         log('message sync job done', _syncJob.done, '/', _syncJob.total)
@@ -4132,123 +4404,204 @@ let _historyChunks = 0
 let _historyLastAt = 0
 let _historySyncCompleteAt = 0
 let _lastChunk = null  // diag: last history chunk ke counts
-async function handleHistory(payload) {
-  const { messages, contacts: cts, chats, isLatest, progress, syncType } = payload || {}
+// Chunk processing serialized hai: pehle har messaging-history.set
+// apna async loop chala deta tha, kai chunk ek sath msgLog sort /
+// derive / save ke liye ladte the. Status messages chunk queue se
+// ALAG priority lane me hain — chunk aate hi status pehle ingest
+// hota hai, hazaron chat messages ke peeche nahi rukta. Yahi wajah
+// thi: gateway me statuses 56 the, app me "No recent updates" —
+// status chunk ke aakhir me tha aur beech me event loop atka tha.
+let _historyQueue = Promise.resolve()
+let _historyQueued = 0
+let _historyProcessing = false
+let _statusIngestQueue = Promise.resolve()
+function handleHistory(payload) {
+  const messages = (payload && payload.messages) || []
   _historyChunks++
   _historyLastAt = Date.now()
-  log('history.set chunk', _historyChunks, 'chats', (chats || []).length, 'messages', (messages || []).length, 'contacts', (cts || []).length, 'syncType', syncType, 'progress', progress, 'isLatest', !!isLatest)
-  // Ek contact throw kare to pura chunk (chats+messages) drop ho
-  // jata tha — status live aata rehta tha, chats gayab. Per-item try.
-  if (cts) for (const c of cts) { try { upsertGatewayContact(c) } catch (e) { log('history contact skip', e?.message) } }
-  let chatRows = 0
-  if (Array.isArray(chats)) for (const c of chats) { try { applyBaileysChat(c); chatRows++ } catch (_) {} }
-  let n = 0, enriched = 0, skipped = 0, _hi = 0
-  for (const msg of messages || []) {
-    // Live message ko raasta do: bada history chunk event loop na roke
-    if (++_hi % 100 === 0) await new Promise(r => setImmediate(r))
-    try {
-      if (!msg.message || !msg.key) { skipped++; continue }
-      msg.message = unwrapInner(msg.message) || msg.message
-      learnLid(msg.key.remoteJid, msg.key.remoteJidAlt); learnLid(msg.key.participant, msg.key.participantAlt)
-      const from0 = msg.key.remoteJid
-      if (!from0) { skipped++; continue }
-      const fromC = from0 === 'status@broadcast' ? from0 : canon(from0)
-      const from = (isSelfChat(fromC) && selfChatJid()) ? selfChatJid() : fromC
-      if (from === 'status@broadcast') {
-        await ingestStatusMessage(msg)
-        continue
+  const chunkNo = _historyChunks
+  // Status pehle, turant: partition sasta hai (sirf remoteJid check).
+  const statusMsgs = []
+  const restMsgs = []
+  for (const m of messages) {
+    if (m && m.key && m.key.remoteJid === 'status@broadcast') statusMsgs.push(m)
+    else restMsgs.push(m)
+  }
+  if (statusMsgs.length) {
+    _statusIngestQueue = _statusIngestQueue.then(async () => {
+      const tick = makeTimeSlicer(8)
+      for (const m of statusMsgs) {
+        try { await ingestStatusMessage(m) } catch (e) { log('history status skip', e?.message) }
+        await tick()
       }
-      const fromMe = !!msg.key.fromMe
-      const sender = msg.key.participant ? canon(msg.key.participant) : ''
-      const ts = tsMs(msg.messageTimestamp)
-      // Dedupe merge: pehle se stored blank/media-less entry ko history
-      // wali puri copy se enrich karo — skip karne se media hamesha
-      // ke liye gayab reh jata tha.
-      if (msg.key.id && msgStore.has(msg.key.id)) {
-        const old = msgStore.get(msg.key.id)
-        let changed = false
-        if (old && !old.media && historyMediaMeta(msg, old)) changed = true
-        if (old && !old.text) { const t = extractText(msg.message); if (t) { old.text = t; changed = true } }
-        if (old) { const b = extractButtons(msg.message); if (b && b.length > ((old.buttons && old.buttons.length) || 0)) { old.buttons = b; changed = true } }
-        if (old && old.media) storeRawPersist(msg.key.id, msg.key, msg.message)
-        else if (msg.key.id) storeRaw(msg.key.id, msg.key, msg.message)
-        if (changed) enriched++
-        // Dedupe path pe bhi verified business name / pushname seekho —
-        // pehle sirf verifiedBizName wale pe hota tha, khali business
-        // chat number hi dikhata rehta tha.
-        if (!fromMe) {
-          const nm = resolveName(msg, from.endsWith('@g.us') ? msg.key.participant : from)
-          if (nm && old && !displayName(old.name)) { old.name = nm; enriched++ }
+    }).catch(e => log('status ingest lane err', e?.message))
+  }
+  _historyQueued++
+  const run = _historyQueue.then(async () => {
+    _historyQueued--
+    _historyProcessing = true
+    try { await handleHistoryChunk(payload, restMsgs, chunkNo, statusMsgs.length) }
+    finally { _historyProcessing = false }
+  }).catch(e => log('history chunk err', e?.message))
+  _historyQueue = run
+  return run
+}
+// Naye history entries ko sorted msgLog me sliced merge karo — pura
+// msgLog.sort() (500k tak) ek hi block me event loop rokta tha.
+async function mergeHistoryEntries(newEntries) {
+  if (!newEntries.length) return
+  newEntries.sort((a, b) => (b.ts || 0) - (a.ts || 0))
+  const base = msgLog
+  const gen = _msgLogGen
+  _msgLogPendingLive = []
+  const merged = new Array(base.length + newEntries.length)
+  let i = 0, j = 0, k = 0
+  const tick = makeTimeSlicer(8)
+  while (i < base.length || j < newEntries.length) {
+    if (j >= newEntries.length || (i < base.length && (base[i].ts || 0) >= (newEntries[j].ts || 0))) merged[k++] = base[i++]
+    else merged[k++] = newEntries[j++]
+    if (k % 4096 === 0) await tick()
+  }
+  const pending = _msgLogPendingLive
+  _msgLogPendingLive = null
+  if (gen !== _msgLogGen) {
+    // Merge ke beech delete/clear se log replace ho gaya: merged
+    // purana array wapas mat chipkao. Log khali (logout/clear) hai
+    // to entries bhi chhodo, warna current log me jod ke sort karo
+    // (ye rare path hai, block chalega).
+    if (msgLog.length) {
+      for (const e of newEntries) msgLog.push(e)
+      msgLog.sort((a, b) => (b.ts || 0) - (a.ts || 0))
+      if (msgLog.length > MSGLOG_CAP) msgLog = msgLog.slice(0, MSGLOG_CAP)
+    }
+  } else {
+    msgLog = merged.length > MSGLOG_CAP ? merged.slice(0, MSGLOG_CAP) : merged
+  }
+  // Merge ke dauran aaye live messages head par, arrival order me.
+  for (const e of pending) msgLogUnshift(e)
+}
+async function handleHistoryChunk(payload, messages, chunkNo, statusCount) {
+  const { contacts: cts, chats, isLatest, progress, syncType } = payload || {}
+  _historyLastAt = Date.now()
+  log('history.set chunk', chunkNo, 'chats', (chats || []).length, 'messages', messages.length, 'status', statusCount || 0, 'contacts', (cts || []).length, 'syncType', syncType, 'progress', progress, 'isLatest', !!isLatest)
+  _bulkSyncDepth++
+  let lastRevFlush = Date.now()
+  const tick = makeTimeSlicer(8)
+  const slicedTick = async () => {
+    await tick()
+    // Progressive fresh data: app poll ko har ~250ms naya dataRev
+    // mile, taaki chats sync ke beech me hi dikhne lagein.
+    if (Date.now() - lastRevFlush >= 250) { lastRevFlush = Date.now(); flushBulkDataRev() }
+  }
+  try {
+    // 1) Chats pehle (home list turant), sliced.
+    let chatRows = 0
+    if (Array.isArray(chats)) {
+      for (const c of chats) {
+        try { applyBaileysChat(c); chatRows++ } catch (_) {}
+        await slicedTick()
+      }
+      flushBulkDataRev()
+    }
+    // 2) Contacts sliced. Ek contact throw kare to pura chunk drop
+    // nahi hota — per-item try.
+    if (cts) {
+      for (const c of cts) {
+        try { upsertGatewayContact(c) } catch (e) { log('history contact skip', e?.message) }
+        await slicedTick()
+      }
+      flushBulkDataRev()
+    }
+    // 3) Messages sliced (status lane me pehle hi ja chuke).
+    let n = 0, enriched = 0, skipped = 0
+    const newEntries = []
+    for (const msg of messages) {
+      await slicedTick()
+      try {
+        if (!msg.message || !msg.key) { skipped++; continue }
+        msg.message = unwrapInner(msg.message) || msg.message
+        learnLid(msg.key.remoteJid, msg.key.remoteJidAlt); learnLid(msg.key.participant, msg.key.participantAlt)
+        const from0 = msg.key.remoteJid
+        if (!from0) { skipped++; continue }
+        const fromC = canon(from0)
+        const from = (isSelfChat(fromC) && selfChatJid()) ? selfChatJid() : fromC
+        const fromMe = !!msg.key.fromMe
+        const sender = msg.key.participant ? canon(msg.key.participant) : ''
+        const ts = tsMs(msg.messageTimestamp)
+        // Dedupe merge: pehle se stored blank/media-less entry ko history
+        // wali puri copy se enrich karo — skip karne se media hamesha
+        // ke liye gayab reh jata tha.
+        if (msg.key.id && msgStore.has(msg.key.id)) {
+          const old = msgStore.get(msg.key.id)
+          let changed = false
+          if (old && !old.media && historyMediaMeta(msg, old)) changed = true
+          if (old && !old.text) { const t = extractText(msg.message); if (t) { old.text = t; changed = true } }
+          if (old) { const b = extractButtons(msg.message); if (b && b.length > ((old.buttons && old.buttons.length) || 0)) { old.buttons = b; changed = true } }
+          if (old && old.media) storeRawPersist(msg.key.id, msg.key, msg.message)
+          else if (msg.key.id) storeRaw(msg.key.id, msg.key, msg.message)
+          if (changed) enriched++
+          if (!fromMe) {
+            const nm = resolveName(msg, from.endsWith('@g.us') ? msg.key.participant : from)
+            if (nm && old && !displayName(old.name)) { old.name = nm; enriched++ }
+          }
+          if (!chatMap.has(from)) {
+            touchChat(from, { lastTs: ts, lastText: (old && old.text) || extractText(msg.message) || '', lastFromMe: fromMe, lastMediaType: (old && old.media && old.media.type) || '' })
+          }
+          skipped++
+          continue
         }
-        // Dedupe pe bhi chat row pakka karo — pehle yahan continue ho
-        // jata tha aur row na ho to chat home pe dikhta hi nahi tha.
-        if (!chatMap.has(from)) {
-          touchChat(from, { lastTs: ts, lastText: (old && old.text) || extractText(msg.message) || '', lastFromMe: fromMe, lastMediaType: (old && old.media && old.media.type) || '' })
+        const nameTarget = (from && String(from).endsWith('@g.us') && sender) ? sender : from
+        const resolvedName = isSelfChat(from) ? 'Rani' : resolveName(msg, nameTarget)
+        const entry = { chat: from, name: resolvedName, ...(sender ? { sender } : {}), fromMe, text: extractText(msg.message), buttons: extractButtons(msg.message), ts, id: msg.key.id }
+        const hasMedia = historyMediaMeta(msg, entry)
+        if (!entry.text && !(entry.buttons && entry.buttons.length) && !hasMedia) { skipped++; continue }
+        if (from && String(from).endsWith('@g.us')) entry.chatName = cachedGroupSubject(from)
+        if (fromMe) entry.status = (typeof msg.status === 'number' ? msg.status : 0)
+        if (msg.key.id) {
+          msgStore.set(msg.key.id, entry)
+          if (hasMedia) storeRawPersist(msg.key.id, msg.key, msg.message)
+          else storeRaw(msg.key.id, msg.key, msg.message)
         }
-        skipped++
-        continue
-      }
-      const nameTarget = (from && String(from).endsWith('@g.us') && sender) ? sender : from
-      const resolvedName = isSelfChat(from) ? 'Rani' : resolveName(msg, nameTarget)
-      const entry = { chat: from, name: resolvedName, ...(sender ? { sender } : {}), fromMe, text: extractText(msg.message), buttons: extractButtons(msg.message), ts, id: msg.key.id }
-      const hasMedia = historyMediaMeta(msg, entry)
-      // same blank/internal guard as live ingest: protocol/system entries
-      // in history (esp. self-chat app-state sync) must not become empty
-      // pills. Captionless media keeps its entry (media meta present).
-      if (!entry.text && !(entry.buttons && entry.buttons.length) && !hasMedia) { skipped++; continue }
-      if (from && String(from).endsWith('@g.us')) entry.chatName = cachedGroupSubject(from)
-      if (fromMe) entry.status = (typeof msg.status === 'number' ? msg.status : 0)
-      if (msg.key.id) {
-        msgStore.set(msg.key.id, entry)
-        // Raw persist media ke liye (restart ke baad on-demand download),
-        // baaki raw in-memory (quotes/forward).
-        if (hasMedia) storeRawPersist(msg.key.id, msg.key, msg.message)
-        else storeRaw(msg.key.id, msg.key, msg.message)
-      }
-      msgLog.push(entry)
-      touchChat(from, {
-        lastTs: ts,
-        lastText: entry.text || '',
-        lastFromMe: fromMe,
-        lastMediaType: (entry.media && entry.media.type) || '',
-        ...(msg.key.id ? { lastKey: { id: msg.key.id, fromMe, remoteJid: from, ...(sender ? { participant: sender } : {}), ts } } : {}),
-        ...(!from.endsWith('@g.us') && resolvedName ? { name: resolvedName } : {}),
-        ...(entry.chatName ? { chatName: entry.chatName } : {}),
-      })
-      n++
-    } catch (e) { skipped++; log('history msg skip', e?.message) }
+        newEntries.push(entry)
+        touchChat(from, {
+          lastTs: ts,
+          lastText: entry.text || '',
+          lastFromMe: fromMe,
+          lastMediaType: (entry.media && entry.media.type) || '',
+          ...(msg.key.id ? { lastKey: { id: msg.key.id, fromMe, remoteJid: from, ...(sender ? { participant: sender } : {}), ts } } : {}),
+          ...(!from.endsWith('@g.us') && resolvedName ? { name: resolvedName } : {}),
+          ...(entry.chatName ? { chatName: entry.chatName } : {}),
+        })
+        n++
+      } catch (e) { skipped++; log('history msg skip', e?.message) }
+    }
+    if (n > 0 || enriched > 0) _historyRev++
+    if (newEntries.length) await mergeHistoryEntries(newEntries)
+    // Har chunk pe dataRev bump (dedupe-only chunk pe bhi app refresh
+    // ho — QR login empty-chat fix) + coalesced async persist.
+    _bulkDataRevPending = true
+    flushBulkDataRev()
+    const accountHistory = [0, 2, 3].includes(syncType)
+    const syncComplete = accountHistory && (chatRows > 0 || n > 0 || enriched > 0) &&
+      (progress >= 100 || (progress == null && isLatest === true))
+    if (syncComplete) _historySyncCompleteAt = Date.now()
+    if (syncComplete) flushPersistAsync()
+    else { saveMessagesDebounced(); saveChatsDebounced(); saveNamesDebounced() }
+    if (syncComplete && !initialSyncDone) { initialSyncDone = true; saveInitialSyncFlag() }
+    _lastChunk = { chats: (chats || []).length, messages: messages.length + (statusCount || 0), contacts: (cts || []).length, added: n, skipped, chatRows, syncType: syncType ?? null, progress: progress ?? null, at: Date.now() }
+    log('history.set added', n, 'enriched', enriched, 'skipped', skipped, 'chats', chatRows, 'syncType', syncType, 'progress', progress, 'isLatest', !!isLatest)
+    // Chunk ke baad messages se chat rows derive — chats array khali
+    // aaya ho tab bhi home pe sab chats dikhenge. Dono sliced +
+    // coalesced hain, chunk queue ko nahi rokte.
+    deriveChatsFromMessages(); derivePersonalChats()
+    if (syncType === proto.HistorySync.HistorySyncType.RECENT_CONVERSATIONS_ON_DEMAND && chatRows) {
+      setTimeout(queueEmptyChatHistoryFetch, 2000)
+    }
+    if (syncComplete) { setTimeout(queueEmptyChatHistoryFetch, 2000); setTimeout(() => { fetchAllGroupChats().catch(() => {}) }, 4000) }
+  } finally {
+    _bulkSyncDepth--
+    flushBulkDataRev()
   }
-  if (n > 0 || enriched > 0) {
-    _historyRev++
-    msgLog.sort((a, b) => b.ts - a.ts)
-    if (msgLog.length > MSGLOG_CAP) msgLog = msgLog.slice(0, MSGLOG_CAP)
-  }
-  // Har chunk pe dataRev bump (dedupe-only chunk pe bhi app refresh
-  // ho — QR login empty-chat fix) + COALESCED ASYNC persist. Pehle
-  // yahan synchronous full save tha jo event loop block karke engine
-  // ko "down" dikhata tha; ab chunked async save hai, aur sync
-  // complete hone pe immediate final flush (async, non-blocking).
-  _dataRev++
-  // Bootstrap, full and recent are the account conversation streams. A
-  // completed on-demand page or a push-name batch says nothing about them.
-  const accountHistory = [0, 2, 3].includes(syncType)
-  const syncComplete = accountHistory && (chatRows > 0 || n > 0 || enriched > 0) &&
-    (progress >= 100 || (progress == null && isLatest === true))
-  if (syncComplete) _historySyncCompleteAt = Date.now()
-  if (syncComplete) flushPersistAsync()
-  else { saveMessagesDebounced(); saveChatsDebounced(); saveNamesDebounced() }
-  // Initial-sync flag sirf sync COMPLETE hone pe (isLatest / progress
-  // 100). Pehle pehle chunk pe hi set ho jata tha chahe sync adhura ho.
-  if (syncComplete && !initialSyncDone) { initialSyncDone = true; saveInitialSyncFlag() }
-  _lastChunk = { chats: (chats || []).length, messages: (messages || []).length, contacts: (cts || []).length, added: n, skipped, chatRows, syncType: syncType ?? null, progress: progress ?? null, at: Date.now() }
-  log('history.set added', n, 'enriched', enriched, 'skipped', skipped, 'chats', chatRows, 'syncType', syncType, 'progress', progress, 'isLatest', !!isLatest)
-  // Chunk ke baad messages se chat rows derive — chats array khali
-  // aaya ho tab bhi home pe sab chats dikhenge.
-  deriveChatsFromMessages(); derivePersonalChats()
-  if (syncType === proto.HistorySync.HistorySyncType.RECENT_CONVERSATIONS_ON_DEMAND && chatRows) {
-    setTimeout(queueEmptyChatHistoryFetch, 2000)
-  }
-  if (syncComplete) { setTimeout(queueEmptyChatHistoryFetch, 2000); setTimeout(() => { fetchAllGroupChats().catch(() => {}) }, 4000) }
 }
 
 // Per-chat backfill needs a message key. A newly linked device may only
@@ -4261,7 +4614,11 @@ function scheduleHistoryWatchdog() {
   _historyWatchdogTimer = setTimeout(async () => {
     _historyWatchdogTimer = null
     if (active !== sock || status.connection !== 'open' || !isPaired()) return
-    const populated = new Set(msgLog.filter(m => m?.id && m.chat && m.chat !== 'status@broadcast').map(m => canon(m.chat)))
+    const populated = new Set()
+    for (const m of msgLog) {
+      if (m && m.id && m.chat && m.chat !== 'status@broadcast') populated.add(canon(m.chat))
+      if (populated.size > 1) break
+    }
     if (populated.size > 1) return
     _recentHistoryAttempts++
     try {
@@ -4570,12 +4927,12 @@ async function _startSocketInner() {
       else if (item && item.all && item.jid === 'status@broadcast') { for (const s of statuses) tombstoneStatus(s); statuses = []; saveStatusesDebounced(); log('all statuses cleared on primary') }
     } catch (_) {}
   })
-  const addContacts = (list) => { for (const c of list || []) { try { upsertGatewayContact(c) } catch (e) { log('contact skip', e?.message) } } }
+  const addContacts = (list) => processBulkList(list || [], (c) => upsertGatewayContact(c), 'contact skip')
   try { sock.ev.on('lid-mapping.update', (m) => { try { if (m) learnLid(m.lid, m.pn) } catch (_) {} }) } catch (_) {}
   sock.ev.on('contacts.upsert', addContacts)
   sock.ev.on('contacts.update', (list) => {
-    addContacts(list)
-    for (const c of list || []) {
+    processBulkList(list || [], (c) => {
+      upsertGatewayContact(c)
       if (c && c.id && c.imgUrl !== undefined) {
         const ids = [c.id, canon(c.id), pnToLid.get(baseJid(c.id)), lidToPn.get(baseJid(c.id))].filter(Boolean)
         if (typeof c.imgUrl === 'string' && /^https?:\/\//.test(c.imgUrl)) {
@@ -4585,7 +4942,7 @@ async function _startSocketInner() {
           for (const id of ids) dpCache.delete(baseJid(id))
         }
       }
-    }
+    }, 'contact skip')
   })
   sock.ev.on('contacts.set', ({ contacts: cs }) => addContacts(cs))
   // FULL CHAT LIST: Baileys syncs the real chat list (incl. chats with NO
@@ -4595,15 +4952,31 @@ async function _startSocketInner() {
   // Defensive: event names/payloads vary by Baileys version — never crash.
   try { sock.ev.on('blocklist.set', (list) => { blockedSet.clear(); for (const j of list || []) blockedSet.add(baseJid(String(j))); saveBlockedDebounced(); _dataRev++ }) } catch (_) {}
   try { sock.ev.on('blocklist.update', ({ blocklist, type }) => { for (const j of blocklist || []) setBlocked(j, type !== 'remove') }) } catch (_) {}
-  try { sock.ev.on('chats.set', ({ chats: cs }) => { log('chats.set', (cs || []).length); for (const c of cs || []) { try { applyBaileysChat(c) } catch (e) { log('chat skip', e?.message) } } _dataRev++; saveChatsDebounced() }) } catch (_) {}
-  try { sock.ev.on('chats.upsert', (cs) => { for (const c of cs || []) { try { applyBaileysChat(c) } catch (e) { log('chat skip', e?.message) } } }) } catch (_) {}
-  try { sock.ev.on('chats.update', (cs) => { for (const c of cs || []) { if (c && c.id) { const jid = canon(typeof c.id === 'string' ? c.id : String(c.id)); const vn = displayName(c.verifiedName, c.verifiedBizName); const nm = displayName(c.displayName, vn, c.name); if (jid && jid !== 'status@broadcast') { if (vn || nm) upsertGatewayContact({ id: jid, verifiedName: vn, notify: nm }); touchChat(jid, { ...(nm ? { name: nm } : {}), ...(vn ? { verifiedName: vn } : {}), ...(c.archived != null ? { archived: !!c.archived } : {}), ...(c.mute != null || c.muted != null ? { muted: !!(c.mute ?? c.muted) } : {}), ...(c.unreadCount != null ? { unreadCount: Number(c.unreadCount) || 0 } : {}) }) } } } }) } catch (_) {}
+  try { sock.ev.on('chats.set', ({ chats: cs }) => { log('chats.set', (cs || []).length); processBulkList(cs || [], (c) => applyBaileysChat(c), 'chat skip'); _dataRev++ }) } catch (_) {}
+  try { sock.ev.on('chats.upsert', (cs) => processBulkList(cs || [], (c) => applyBaileysChat(c), 'chat skip')) } catch (_) {}
+  try { sock.ev.on('chats.update', (cs) => processBulkList(cs || [], (c) => { if (c && c.id) { const jid = canon(typeof c.id === 'string' ? c.id : String(c.id)); const vn = displayName(c.verifiedName, c.verifiedBizName); const nm = displayName(c.displayName, vn, c.name); if (jid && jid !== 'status@broadcast') { if (vn || nm) upsertGatewayContact({ id: jid, verifiedName: vn, notify: nm }); touchChat(jid, { ...(nm ? { name: nm } : {}), ...(vn ? { verifiedName: vn } : {}), ...(c.archived != null ? { archived: !!c.archived } : {}), ...(c.mute != null || c.muted != null ? { muted: !!(c.mute ?? c.muted) } : {}), ...(c.unreadCount != null ? { unreadCount: Number(c.unreadCount) || 0 } : {}) }) } } }, 'chat update skip')) } catch (_) {}
   // chats.delete pe row tabhi hatao jab us chat ke messages local me
   // na hon — warna history-sync ke beech aaya delete event pure chat
   // ko home se gayab kar deta tha, messages hote hue bhi.
-  try { sock.ev.on('groups.upsert', (gs) => { for (const g of gs || []) { try { if (g && g.id && String(g.id).endsWith('@g.us')) { const jid = canon(g.id); const row = chatMap.get(jid); if (row || !(g.isCommunity && !g.isCommunityAnnounce)) touchChat(jid, { ...(g.subject ? { name: String(g.subject).trim(), chatName: String(g.subject).trim() } : {}), ...groupCommFields(g) }) } } catch (_) {} } }) } catch (_) {}
-  try { sock.ev.on('groups.update', (gs) => { for (const g of gs || []) { try { if (g && g.id && String(g.id).endsWith('@g.us') && chatMap.get(canon(g.id))) { const jid = canon(g.id); const row = chatMap.get(jid); const comm = groupCommFields({ ...row, ...g, participants: (g.participants && g.participants.length) ? g.participants : undefined }); const announceOnly = g.announce !== undefined || g.isCommunityAnnounce !== undefined ? comm.announceOnly : !!row.announceOnly; const iAmAdmin = (g.participants && g.participants.length) ? comm.iAmAdmin : !!row.iAmAdmin; touchChat(jid, { ...(g.subject ? { name: String(g.subject).trim(), chatName: String(g.subject).trim() } : {}), ...comm, announceOnly, iAmAdmin, groupCanSend: !announceOnly || iAmAdmin }) } } catch (_) {} } }) } catch (_) {}
-  try { sock.ev.on('chats.delete', (jids) => { for (const j of jids || []) { const jid = canon(typeof j === 'string' ? j : String(j)); if (jid && !msgLog.some(e => e && canon(e.chat) === jid)) chatMap.delete(jid) } saveChatsDebounced() }) } catch (_) {}
+  try { sock.ev.on('groups.upsert', (gs) => processBulkList(gs || [], (g) => { if (g && g.id && String(g.id).endsWith('@g.us')) { const jid = canon(g.id); const row = chatMap.get(jid); if (row || !(g.isCommunity && !g.isCommunityAnnounce)) touchChat(jid, { ...(g.subject ? { name: String(g.subject).trim(), chatName: String(g.subject).trim() } : {}), ...groupCommFields(g) }) } }, 'group skip')) } catch (_) {}
+  try { sock.ev.on('groups.update', (gs) => processBulkList(gs || [], (g) => { if (g && g.id && String(g.id).endsWith('@g.us') && chatMap.get(canon(g.id))) { const jid = canon(g.id); const row = chatMap.get(jid); const comm = groupCommFields({ ...row, ...g, participants: (g.participants && g.participants.length) ? g.participants : undefined }); const announceOnly = g.announce !== undefined || g.isCommunityAnnounce !== undefined ? comm.announceOnly : !!row.announceOnly; const iAmAdmin = (g.participants && g.participants.length) ? comm.iAmAdmin : !!row.iAmAdmin; touchChat(jid, { ...(g.subject ? { name: String(g.subject).trim(), chatName: String(g.subject).trim() } : {}), ...comm, announceOnly, iAmAdmin, groupCanSend: !announceOnly || iAmAdmin }) } }, 'group update skip')) } catch (_) {}
+  try { sock.ev.on('chats.delete', (jids) => {
+    // Ek sliced pass: pehle har jid par pura msgLog.some() scan tha.
+    const want = new Set((jids || []).map(j => canon(typeof j === 'string' ? j : String(j))).filter(Boolean))
+    if (!want.size) return
+    ;(async () => {
+      const found = new Set()
+      const tick = makeTimeSlicer(8)
+      for (const e of msgLog) {
+        await tick()
+        if (e && e.chat) { const c = canon(e.chat); if (want.has(c)) found.add(c) }
+        if (found.size >= want.size) break
+      }
+      let changed = false
+      for (const jid of want) if (!found.has(jid) && chatMap.delete(jid)) changed = true
+      if (changed) { bumpDataRev(); flushBulkDataRev(); saveChatsDebounced() }
+    })().catch(() => {})
+  }) } catch (_) {}
   sock.ev.on('message-receipt.update', (updates) => {
     if (updates && updates.length) markSocketActive()  // F3: receipts prove the socket is alive
     for (const u of updates || []) {
@@ -4908,7 +5281,12 @@ app.get('/status', (req, res) => res.json({
   needRelogin: !!status.needRelogin,
   loggedOutAt: status.loggedOutAt || null,
   dataRev: _dataRev,  // v304: increments on every message/chat/receipt change
+  statusRev: _statusRev,  // sirf status badalne par — app /statuses fresh le
+  statuses: visibleStatusesCount(),
   historyRev: _historyRev,
+  historyChunks: _historyChunks,
+  historySyncDone: !!_historySyncCompleteAt,
+  historyProcessing: _historyProcessing || _historyQueued > 0,
   blocked: [...blockedSet],
   syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total },
   consecutive408: _consecutive408,
@@ -5162,7 +5540,7 @@ app.post('/send', async (req, res) => {
     if (sentId) {
       storeRawSent(sentId, r.key, r.message)  // A+: decrypt-retry + quotes/forwards + disk backup
       const entry = { chat: canon(jid), fromMe: true, text, ts: Date.now(), id: sentId, status: 2 }
-      if (!msgStore.has(sentId)) { adoptPendingStatus(entry); msgStore.set(sentId, entry); msgLog.unshift(entry); saveMessagesDebounced() }
+      if (!msgStore.has(sentId)) { adoptPendingStatus(entry); msgStore.set(sentId, entry); msgLogUnshift(entry); saveMessagesDebounced() }
     }
     res.json({ ok: true, id: sentId })
   } catch (e) {
@@ -5377,13 +5755,12 @@ app.post('/message/delete', async (req, res) => {
       }
     }
     if (id) {
-      msgLog = msgLog.filter(m => !(m && m.id === id))
+      msgLog = msgLog.filter(m => !(m && m.id === id)); _msgLogGen++
       msgStore.delete(id)
       rawStore.delete(id)
-      const oi = _outgoingRawIds.indexOf(id)
-      if (oi >= 0) { _outgoingRawIds.splice(oi, 1); markRawStoreDirty() }
+      if (_outgoingRawIds.delete(id)) markRawStoreDirty()
     } else if (text != null) {
-      msgLog = msgLog.filter(m => !(m && (m.chat === jid || canon(m.chat) === canonChat) && m.text === text && Math.abs((m.ts || 0) - ts) < 6000))
+      msgLog = msgLog.filter(m => !(m && (m.chat === jid || canon(m.chat) === canonChat) && m.text === text && Math.abs((m.ts || 0) - ts) < 6000)); _msgLogGen++
     }
     for (const targetChat of new Set([jid, canonChat].filter(Boolean))) {
       const c = chatMap.get(targetChat)
@@ -5450,7 +5827,7 @@ app.post('/chat/delete', async (req, res) => {
         log('chat delete wa err', waErr)
       }
     }
-    msgLog = msgLog.filter(m => !(m && (candSet.has(m.chat) || candSet.has(canon(m.chat)))))
+    msgLog = msgLog.filter(m => !(m && (candSet.has(m.chat) || candSet.has(canon(m.chat))))); _msgLogGen++
     for (const [k, v] of msgStore) if (v && (candSet.has(v.chat) || candSet.has(canon(v.chat)))) msgStore.delete(k)
     for (const cj of candSet) {
       chatHistory.delete(cj)
@@ -5758,7 +6135,7 @@ app.post('/sendmedia', async (req, res) => {
             ...(viewOnce ? { viewOnce: true } : {}),
             ...(albumId ? { albumId } : {}),
           }
-          adoptPendingStatus(entry); msgStore.set(id, entry); msgLog.unshift(entry); _dataRev++; saveMessagesDebounced()
+          adoptPendingStatus(entry); msgStore.set(id, entry); msgLogUnshift(entry); _dataRev++; saveMessagesDebounced()
         }
         mediaUploads.set(uploadId, { state: 'done', jid, type: storeType, id })
         log('sendmedia done', uploadId, 'id=' + id)
@@ -5888,7 +6265,7 @@ app.post('/sendsticker', async (req, res) => {
         }
         adoptPendingStatus(entry)
         msgStore.set(id, entry)
-        msgLog.unshift(entry)
+        msgLogUnshift(entry)
         _dataRev++
         saveMessagesDebounced()
       }
@@ -6010,6 +6387,13 @@ async function prefetchChatDps() {
         // badhta hi nahi tha, 2026-12-31).
         const waitStart = Date.now()
         while (Date.now() - _lastLiveMsgAt < 1500 && Date.now() - waitStart < 5000) await new Promise(r => setTimeout(r, 300))
+        // History sync ko priority: DP query burst sync ke beech me
+        // socket/CPU ke liye ladta tha. Cap 60s/item.
+        const histWaitStart = Date.now()
+        while ((_historyProcessing || _historyQueued > 0) && Date.now() - histWaitStart < 60000) {
+          await new Promise(r => setTimeout(r, 500))
+          if (!sock || status.connection !== 'open') return
+        }
         const r = await fetchDpUrl(nj)
         // Transient fail (timeout) cache mat karo — app ka /dp retry
         // aur agla prefetch dono fresh try karenge.
@@ -6124,17 +6508,30 @@ function deEnt(str) {
 }
 app.get('/music/search', async (req, res) => {
   const diag = []
+  // Pagination (unlimited scroll): ?page=2 ya ?continuation=2 (pichhle
+  // response ka nextPage/continuation wapas bhejo). Purana shape
+  // {items, error} waisa hi hai; songs/nextPage/hasMore/continuation/
+  // page/total sirf add hue hain, purana app bina change chalega.
+  const rawPage = req.query.page ?? req.query.p ?? req.query.continuation ?? req.query.nextPage ?? 1
+  const page = Math.min(Math.max(parseInt(rawPage, 10) || 1, 1), 100000)
+  const limit = Math.min(Math.max(parseInt(req.query.limit || req.query.n || '25', 10) || 25, 1), 50)
+  const emptyPage = { items: [], songs: [], page, limit, nextPage: null, hasMore: false, continuation: null, total: 0 }
   try {
     const q = String(req.query.q || '').trim()
-    if (!q) return res.json({ items: [] })
+    if (!q) return res.json({ ...emptyPage, error: '' })
     let items = []
-    // JioSaavn official API (direct) + DES decrypt
+    let total = 0
+    let rawCount = 0
+    // JioSaavn official API (direct) + DES decrypt. Upstream p/n hi
+    // page hai — limit har page par same rakho warna overlap/gap hoga.
     try {
-      const url = (process.env.AYX_JIOSAAVN_API || 'https://www.jiosaavn.com/api.php') + '?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&q=' + encodeURIComponent(q) + '&p=1&n=30'
+      const url = (process.env.AYX_JIOSAAVN_API || 'https://www.jiosaavn.com/api.php') + '?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&q=' + encodeURIComponent(q) + '&p=' + page + '&n=' + limit
       const body = await httpGet(url, { 'User-Agent': 'Mozilla/5.0 (Linux; Android 12)', 'Accept': 'application/json', 'Referer': (process.env.AYX_JIOSAAVN_REFERER || 'https://www.jiosaavn.com/') })
       let data
       try { data = JSON.parse(body) } catch (pe) { data = JSON.parse(body.replace(/^[^{\[]*/, '')) }
       const results = (data && data.results) ? data.results : []
+      rawCount = results.length
+      total = parseInt((data && data.total) || '0', 10) || 0
       diag.push('results=' + results.length)
       let noMedia = 0, noDec = 0
       for (const it of results) {
@@ -6145,13 +6542,22 @@ app.get('/music/search', async (req, res) => {
         if (!audio) { noDec++; continue }
         let artist = ''
         try { artist = (mi.artistMap && mi.artistMap.primary_artists ? mi.artistMap.primary_artists.map(a => a.name).join(', ') : '') || it.primary_artists || it.subtitle || '' } catch (_) {}
-        items.push({ title: deEnt(it.title || it.song || ''), artist: deEnt(artist), image: String(it.image || '').replace('150x150', '500x500'), url: audio, duration: parseInt(mi.duration || it.duration || '0', 10) || 0 })
+        items.push({ id: String(it.id || ''), title: deEnt(it.title || it.song || ''), artist: deEnt(artist), image: String(it.image || '').replace('150x150', '500x500'), url: audio, duration: parseInt(mi.duration || it.duration || '0', 10) || 0 })
       }
       diag.push('playable=' + items.length + (noMedia ? ' noMedia=' + noMedia : '') + (noDec ? ' noDec=' + noDec : ''))
     } catch (e) { diag.push('jio_err=' + (e && e.message)) }
-    log('music "' + q + '" ' + diag.join(' | '))
-    res.json({ items: items.slice(0, 25), error: items.length === 0 ? diag.join(' | ') : '' })
-  } catch (e) { res.json({ items: [], error: (e && e.message) + ' | ' + diag.join('|') }) }
+    // hasMore raw results par hai, playable par nahi: kuch gaane
+    // decrypt na hon to bhi agli page ke gaane miss nahi honge.
+    const hasMore = rawCount > 0 && (total > 0 ? page * limit < total : rawCount >= limit)
+    items = items.slice(0, limit)  // upstream kabhi n se zyada deta hai; page size fixed rakho
+    const nextPage = hasMore ? page + 1 : null
+    log('music "' + q + '" page=' + page + ' ' + diag.join(' | '))
+    res.json({
+      items, songs: items, page, limit,
+      nextPage, hasMore, continuation: nextPage ? String(nextPage) : null, total,
+      error: items.length === 0 && rawCount === 0 ? diag.join(' | ') : '',
+    })
+  } catch (e) { res.json({ ...emptyPage, error: (e && e.message) + ' | ' + diag.join('|') }) }
 })
 
 app.get('/music/lyrics', async (req, res) => {
@@ -6848,7 +7254,7 @@ async function handleSendReplyRoute(req, res) {
       const entry = { chat: canon(jid), fromMe: true, text, ts: Date.now(), id: sentId, status: 2 }
       const qMeta = quotedOf(sentRaw && sentRaw.message) || (quoted && quoted.key ? { text: extractText(quoted.message) || (isStatusQuote ? 'Status' : '[media]'), sender: quoted.key.participant || '', id: quoted.key.id || quotedId } : null)
       if (qMeta) entry.quoted = qMeta
-      if (!msgStore.has(sentId)) { adoptPendingStatus(entry); msgStore.set(sentId, entry); msgLog.unshift(entry); saveMessagesDebounced() }
+      if (!msgStore.has(sentId)) { adoptPendingStatus(entry); msgStore.set(sentId, entry); msgLogUnshift(entry); saveMessagesDebounced() }
     }
     res.json({ ok: true, id: sentId })
   } catch (e) {
@@ -7011,7 +7417,8 @@ app.post('/clearcache', (req, res) => {
 app.post('/cleardata', async (req, res) => {
   try {
     await resetLogin(() => {
-      msgLog = []; msgStore.clear(); rawStore.clear(); statuses = []; deletedList = []
+      msgLog = []; _msgLogGen++; msgStore.clear(); rawStore.clear(); statuses = []; deletedList = []
+      _dataRev++; _statusRev++
       chatMap.clear()
       groupSubjects = {}
       for (const k of Object.keys(statusViewers)) delete statusViewers[k]
@@ -7048,7 +7455,7 @@ app.post('/sendraw', async (req, res) => {
     if (sentId) {
       storeRawSent(sentId, r.key, r.message)  // A+: decrypt-retry + quotes/forwards + disk backup
       const entry = { chat: canon(jid), fromMe: true, text, ts: Date.now(), id: sentId, status: 2 }
-      if (!msgStore.has(sentId)) { adoptPendingStatus(entry); msgStore.set(sentId, entry); msgLog.unshift(entry); saveMessagesDebounced() }
+      if (!msgStore.has(sentId)) { adoptPendingStatus(entry); msgStore.set(sentId, entry); msgLogUnshift(entry); saveMessagesDebounced() }
     }
     res.json({ ok: true, id: sentId })
   } catch (e) {
@@ -7116,7 +7523,7 @@ app.post('/interactive/respond', async (req, res) => {
     const entry = { chat: canon(jid), fromMe: true, text: storeText, buttons: storeButtons, ts: Date.now(), id: sentId, status: 2 }
     const qMeta = rawQuoted?.message ? { text: extractText(rawQuoted.message), sender: rawQuoted.key?.participant || '', id: quotedId } : null
     if (qMeta && qMeta.text) entry.quoted = qMeta
-    if (!msgStore.has(sentId)) { adoptPendingStatus(entry); msgStore.set(sentId, entry); msgLog.unshift(entry); _dataRev++; saveMessagesDebounced() }
+    if (!msgStore.has(sentId)) { adoptPendingStatus(entry); msgStore.set(sentId, entry); msgLogUnshift(entry); _dataRev++; saveMessagesDebounced() }
     res.json({ ok: true, id: sentId })
     ;(async () => {
       let relayAttempted = false
@@ -7971,7 +8378,17 @@ app.get('/me', async (req, res) => {
   } catch (_) {}
   res.json({ jid, name: liveName || savedProfile.name || '', about: savedProfile.bio || '', number, resolved, lid: isLid, hasDp })
 })
+function visibleStatusesCount() {
+  const cutoff = Date.now() - 24 * 3600 * 1000
+  let n = 0
+  for (const x of statuses) {
+    if (!x || !x.ts || x.ts <= cutoff) continue
+    if ((x.mediaName || (x.media && x.media.name)) || (x.text && String(x.text).trim()) || (x.songTitle && String(x.songTitle).trim()) || x.bg) n++
+  }
+  return n
+}
 app.get('/statuses', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
   const cutoff = Date.now() - 24 * 3600 * 1000
   statuses = statuses.filter(x => x && x.ts && x.ts > cutoff)
   const myIds = myIdentitySet()
@@ -7981,12 +8398,17 @@ app.get('/statuses', (req, res) => {
     const mn = s.mediaName || (s.media && s.media.name) || ''
     const txt = s.text ? String(s.text).trim() : ''
     const song = s.songTitle ? String(s.songTitle).trim() : ''
-    return !!(mn || txt || song)
+    return !!(mn || txt || song || s.bg)
   }).map(s => {
     const mn = s.mediaName || (s.media && s.media.name) || ''
     const mt = s.mediaType || (s.media && s.media.type) || ''
     const th = s.thumb || (s.media && s.media.thumb) || ''
-    const out = { sender: s.sender, name: s.name || '', text: s.text || '', ts: s.ts, mine: !!s.mine, id: s.id || '' }
+    // Sender/naam read-time par fresh resolve: status contacts sync
+    // se pehle aa gaya ho (priority lane) to naam khali reh jata tha,
+    // sender @lid par atka rehta tha — app use pehchan nahi pata tha.
+    const sender = canon(baseJid(s.sender)) || s.sender
+    const mine = !!s.mine || myIds.has(baseJid(sender)) || myIds.has(baseJid(s.sender))
+    const out = { sender, name: mine ? 'My Status' : (s.name || nameOf(sender) || nameOf(s.sender) || ''), text: s.text || '', ts: s.ts, mine, id: s.id || '' }
     if (mn) out.media = { name: mn, type: mt, thumb: th }
     if (s.bg) out.bg = s.bg   // coloured text status background
     if (s.songTitle) { out.songTitle = s.songTitle; out.songArtist = s.songArtist || '' }   // v276: music sticker
@@ -8014,13 +8436,15 @@ app.get('/statuses', (req, res) => {
     // v266: carry the media linkage on the tombstone so the app can
     // still play a status it never saw live (posted + deleted between
     // Status-tab polls). Without the name the app had no way to fetch it.
-    const dOut = { sender: d.sender, name: d.name || '', text: d.text || '', ts: d.ts, mine: !!d.mine, id: d.id, deleted: true }
+    const dSender = canon(baseJid(d.sender)) || d.sender
+    const dOut = { sender: dSender, name: d.name || nameOf(dSender) || '', text: d.text || '', ts: d.ts, mine: !!d.mine, id: d.id, deleted: true }
     if (d.bg) dOut.bg = d.bg
     if (d.songTitle) { dOut.songTitle = d.songTitle; dOut.songArtist = d.songArtist || '' }
     if (d.mediaName) dOut.media = { name: d.mediaName, type: d.mediaType || '', thumb: d.thumb || '' }
     items.push(dOut)
   }
-  res.json({ items })
+  items.sort((a, b) => (b.ts || 0) - (a.ts || 0))
+  res.json({ items, dataRev: _dataRev, statusRev: _statusRev, count: items.length })
 })
 // v307: notification event stream (see emitNotifEvent). The client holds
 // this GET open; on connect it first gets a replay of stored incoming
@@ -8051,7 +8475,7 @@ app.get('/diag', (req, res) => {
     lastUpsert: _diagLastUpsert ? { agoSec: Math.round((now - _diagLastUpsert.at) / 1000), type: _diagLastUpsert.type, n: _diagLastUpsert.n } : null,
     lastClose: _diagLastClose ? { code: _diagLastClose.code, msg: _diagLastClose.msg, agoSec: Math.round((now - _diagLastClose.at) / 1000) } : null,
     consecutive403: _consecutive403, consecutive408: _consecutive408, ipv4Only: !!(_useIpv4Only || _remoteGwConfig.ipv4Only), remoteConfigVer: _remoteGwConfig.configVersion || 0, waVersion: _baileysVersionCache,
-    dpErr: _dpErr, privacyErr: _privacyErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, chats: chatMap.size, msgChats: _msgChatsDistinct, derivedChats: _derivedChatsLast, lastChunk: _lastChunk ? { chats: _lastChunk.chats, messages: _lastChunk.messages, contacts: _lastChunk.contacts, added: _lastChunk.added, skipped: _lastChunk.skipped, chatRows: _lastChunk.chatRows, syncType: _lastChunk.syncType, progress: _lastChunk.progress, agoSec: Math.round((now - _lastChunk.at) / 1000) } : null, historyChunks: _historyChunks, historySyncDone: !!_historySyncCompleteAt, initialSyncDone, personalChats: [...chatMap.keys()].filter(j => String(j).endsWith('@s.whatsapp.net')).length, groupChats: [...chatMap.keys()].filter(j => String(j).endsWith('@g.us')).length, personalDerived: _personalDerivedLast, contacts: contacts.size, groupFetch: _groupFetchDiag, appState: _appStateDiag, dpPrefetch: _dpPrefetch, dpCached: [...dpCache.values()].filter(v => v && v.url).length, syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total }, statuses: statuses.length, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
+    dpErr: _dpErr, privacyErr: _privacyErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, chats: chatMap.size, msgChats: _msgChatsDistinct, derivedChats: _derivedChatsLast, lastChunk: _lastChunk ? { chats: _lastChunk.chats, messages: _lastChunk.messages, contacts: _lastChunk.contacts, added: _lastChunk.added, skipped: _lastChunk.skipped, chatRows: _lastChunk.chatRows, syncType: _lastChunk.syncType, progress: _lastChunk.progress, agoSec: Math.round((now - _lastChunk.at) / 1000) } : null, historyChunks: _historyChunks, historySyncDone: !!_historySyncCompleteAt, initialSyncDone, personalChats: [...chatMap.keys()].filter(j => String(j).endsWith('@s.whatsapp.net')).length, groupChats: [...chatMap.keys()].filter(j => String(j).endsWith('@g.us')).length, personalDerived: _personalDerivedLast, contacts: contacts.size, groupFetch: _groupFetchDiag, appState: _appStateDiag, dpPrefetch: _dpPrefetch, dpCached: [...dpCache.values()].filter(v => v && v.url).length, syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total }, statuses: visibleStatusesCount(), statusesRaw: statuses.length, statusRev: _statusRev, historyQueued: _historyQueued, historyProcessing: _historyProcessing, bulkDepth: _bulkSyncDepth, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
     presence: {
       known: presences.size, subscribed: presenceSubscribed.size, subOk: _presenceSubCount,
       lastUpdateAgoSec: _presenceLastUpdateAt ? Math.round((now - _presenceLastUpdateAt) / 1000) : null,
@@ -8070,6 +8494,7 @@ app.post('/ensure-live', async (req, res) => {
   } catch (e) { res.json({ ok: false, open: false, error: String(e && e.message || e) }) }
 })
 app.get('/messages', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
   // Per-chat pagination for the open chat (ChatDetail "load older"):
   // ?chat=<jid>&before=<ts>&limit=<n> returns that chat's messages older
   // than `before` (newest-first, max 2000/page, app pages until exhausted
@@ -8093,7 +8518,10 @@ app.get('/messages', (req, res) => {
     // and the app's chat refetch / load-older retry picks them up.
     // Throttled per chat so scroll paging never spams the socket.
     if (items.length < limit && req.query.localOnly !== 'true') {
-      let anchor = mine.length ? mine.filter(m => m.id).sort((a, b) => (a.ts || 0) - (b.ts || 0))[0] : null
+      // mine newest-first hai: sabse purana id-wala peeche se scan,
+      // pura sort nahi (badi chat me har load-older par sort hota tha).
+      let anchor = null
+      for (let i = mine.length - 1; i >= 0; i--) { if (mine[i] && mine[i].id) { anchor = mine[i]; break } }
       if (!anchor) {
         // Local chat bilkul khali: chat row ke saved last-message key se
         // anchor banao, warna WhatsApp se history mang hi nahi sakte the
@@ -8125,7 +8553,17 @@ app.get('/messages', (req, res) => {
 // FULL CHAT LIST: every chat Baileys knows (1:1 + groups, incl. chats
 // with no messages yet + archived/muted), newest activity first.
 // The app merges this with message-derived chats — never drops a chat.
-app.get('/chats', (req, res) => res.json({ items: chatsList() }))
+let _chatsJsonCache = { rev: -1, json: '' }
+app.get('/chats', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store')
+  // Poll par har baar map+sort+nameOf+stringify hota tha; dataRev na
+  // badla ho to wahi JSON. Bulk sync me rev 250ms par flush hota
+  // hai, isliye list progressive fresh rehti hai.
+  if (_chatsJsonCache.rev !== _dataRev) {
+    _chatsJsonCache = { rev: _dataRev, json: JSON.stringify({ items: chatsList(), dataRev: _dataRev }) }
+  }
+  res.type('application/json').send(_chatsJsonCache.json)
+})
 app.get('/deleted', (req, res) => res.json({ items: deletedList }))
 
 const _mediaInflight = new Map()
@@ -8190,8 +8628,8 @@ app.post('/logout', async (req, res) => {
   try {
     if (req.body?.onlyIfExpired && !status.needRelogin) return res.status(409).json({ ok: false })
     await resetLogin(() => {
-      msgStore.clear(); rawStore.clear(); deletedList = []; msgLog = []; chatHistory.clear(); dpCache.clear(); presences.clear(); statuses = []
-      _outgoingRawIds.length = 0
+      msgStore.clear(); rawStore.clear(); deletedList = []; msgLog = []; _msgLogGen++; chatHistory.clear(); dpCache.clear(); presences.clear(); statuses = []; _dataRev++; _statusRev++
+      _outgoingRawIds.clear()
       chatMap.clear()
       initialSyncDone = false; initialSyncMe = '' // v297: logout → next pairing re-does the one bulk history sync
       try { fs.rmSync(MESSAGES_FILE, { force: true }) } catch (_) {}
