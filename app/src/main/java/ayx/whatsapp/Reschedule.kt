@@ -462,13 +462,13 @@ object Reschedule {
         }
     }
 
-    private fun notifIcon(ctx: Context): Int =
-        ctx.applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info
+    private fun notifIcon(ctx: Context): Int = R.drawable.ic_notification
 
     fun notifySimple(ctx: Context, title: String, body: String, tag: String = "reschedule") {
         ensureChannel(ctx)
         val n = NotificationCompat.Builder(ctx, CHANNEL_REMINDERS)
             .setSmallIcon(notifIcon(ctx))
+            .apply { appIconBitmap(ctx)?.let { setLargeIcon(it) } }
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))

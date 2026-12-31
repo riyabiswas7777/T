@@ -94,10 +94,7 @@ fun broadcastItemsToJson(items: List<BroadcastItem>): String {
     return arr.toString()
 }
 
-private fun notifIcon(c: Context): Int {
-    val id = c.resources.getIdentifier("ic_notification", "drawable", c.packageName)
-    return if (id != 0) id else android.R.drawable.ic_dialog_email
-}
+private fun notifIcon(c: Context): Int = R.drawable.ic_notification
 
 class BroadcastService : Service() {
     private val errHandler = kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
@@ -233,6 +230,7 @@ class BroadcastService : Service() {
         return b.setContentTitle(Lang.t("Broadcast sending"))
             .setContentText(text)
             .setSmallIcon(notifIcon(this))
+            .apply { appIconBitmap(this@BroadcastService)?.let { setLargeIcon(it) } }
             .setOnlyAlertOnce(true)
             .build()
     }
@@ -251,6 +249,7 @@ class BroadcastService : Service() {
         mgr.notify(DONE_NOTIF_ID, b.setContentTitle(Lang.t("Broadcast complete"))
             .setContentText(text)
             .setSmallIcon(notifIcon(this))
+            .apply { appIconBitmap(this@BroadcastService)?.let { setLargeIcon(it) } }
             .setAutoCancel(true)
             .build())
     }

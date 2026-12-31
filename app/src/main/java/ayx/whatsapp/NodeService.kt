@@ -220,11 +220,9 @@ class NodeService : Service() {
                     ).apply { setShowBadge(false); setSound(null, null); enableVibration(false) }
                 )
             }
-            val iconId = resources.getIdentifier("ic_stat_ayx", "drawable", packageName)
-                .takeIf { it != 0 }
-                ?: resources.getIdentifier("ic_notification", "drawable", packageName)
             val n = androidx.core.app.NotificationCompat.Builder(this, chId)
-                .setSmallIcon(if (iconId != 0) iconId else android.R.drawable.stat_sys_upload)
+                .setSmallIcon(R.drawable.ic_notification)
+                .apply { appIconBitmap(this@NodeService)?.let { setLargeIcon(it) } }
                 .setContentTitle("WhatsAyX")
                 .setContentText(Lang.t("Uploading status in background…"))
                 .setOngoing(true)

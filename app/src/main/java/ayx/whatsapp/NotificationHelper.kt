@@ -16,18 +16,22 @@ import androidx.core.app.RemoteInput
 import androidx.core.app.Person
 import androidx.core.graphics.drawable.IconCompat
 
-private fun notifIcon(c: android.content.Context): Int {
-    val id = c.resources.getIdentifier("ic_notification", "drawable", c.packageName)
-    return if (id != 0) id else android.R.drawable.ic_dialog_email
-}
+private fun notifIcon(c: android.content.Context): Int = R.drawable.ic_notification
 
 /** Consistent AyX accent for ALL notification cards so they look uniform. */
 private const val NOTIF_COLOR = 0xFF25D366.toInt()
 
-/** App icon as a Bitmap for notifications that have no sender photo (keeps card layout uniform). */
-private fun appIconBitmap(c: android.content.Context): Bitmap? = runCatching {
-    val id = c.applicationInfo.icon.takeIf { it != 0 } ?: return null
-    android.graphics.BitmapFactory.decodeResource(c.resources, id)
+/** App icon as a Bitmap for notifications that have no sender photo (keeps card layout uniform).
+ *  The launcher icon is an adaptive-icon XML, so decodeResource returns
+ *  null; render the drawable to a canvas instead (works on Android 11). */
+internal fun appIconBitmap(c: android.content.Context): Bitmap? = runCatching {
+    val d = c.packageManager.getApplicationIcon(c.packageName)
+    val size = 192
+    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(bmp)
+    d.setBounds(0, 0, size, size)
+    d.draw(canvas)
+    bmp
 }.getOrNull()
 
 object AppNav {
@@ -135,6 +139,7 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(ctx, CHANNEL_GATEWAY_MIN)
             .setSmallIcon(notifIcon(ctx))
+            .apply { appIconBitmap(ctx)?.let { setLargeIcon(it) } }
             .setContentTitle("WhatsAyX")
             .setContentText(text)
             .setColor(NOTIF_COLOR)
@@ -223,6 +228,7 @@ object NotificationHelper {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val n = NotificationCompat.Builder(ctx, CHANNEL_UPDATES)
                 .setSmallIcon(notifIcon(ctx))
+                .apply { appIconBitmap(ctx)?.let { setLargeIcon(it) } }
                 .setContentTitle("WhatsAyX")
                 .setContentText("Please login again")
                 .setColor(NOTIF_COLOR)
@@ -413,6 +419,7 @@ object NotificationHelper {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(false)
             .setAutoCancel(true)
+            .apply { if (coverBmp == null && dpBmp == null) appIconBitmap(ctx)?.let { setLargeIcon(it) } }
         if (coverBmp != null || dpBmp != null) {
             val rv = android.widget.RemoteViews(ctx.packageName, R.layout.notif_activity_toast)
             rv.setTextViewText(R.id.notif_title_text, title)
