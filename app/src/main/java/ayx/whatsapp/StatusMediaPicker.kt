@@ -132,6 +132,8 @@ import ayx.whatsapp.ui.motionBlurRadiusFor
 import ayx.whatsapp.ui.safeBlurEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 data class PickerMedia(
@@ -163,14 +165,22 @@ internal object MediaThumbCache {
     fun get(key: String): ImageBitmap? = synchronized(cache) { cache.get(key) }
 
     fun getAnyForUri(uri: Uri): ImageBitmap? = synchronized(cache) {
-        val prefix = "$uri@"
-        val snap = cache.snapshot()
-        snap.entries.firstOrNull { it.key.startsWith(prefix) }?.value
+        cache.get(uri.toString()) ?: cache.snapshot().entries.firstOrNull { it.key.startsWith("$uri@") }?.value
     }
 
     fun put(key: String, bmp: ImageBitmap) {
         synchronized(cache) { cache.put(key, bmp) }
     }
+}
+
+// Catalog process-cache: dialog dobara khulte hi grid turant (spinner/lag nahi),
+// 20s se purana ho to background refresh, purana grid dikhta rehta hai.
+internal object MediaCatalogCache {
+    @Volatile var catalog: MediaCatalog? = null
+    @Volatile var loadedAtMs: Long = 0L
+    fun peek(): MediaCatalog? = catalog
+    fun isFresh(): Boolean = catalog != null && System.currentTimeMillis() - loadedAtMs < 20_000L
+    fun store(c: MediaCatalog) { catalog = c; loadedAtMs = System.currentTimeMillis() }
 }
 
 private val SheetExitEasing = CubicBezierEasing(0.32f, 0f, 0.2f, 1f)
@@ -200,6 +210,8 @@ private fun fmtDur(ms: Long): String {
     val s = (ms / 1000L).coerceAtLeast(0L)
     return "${s / 60}:${(s % 60).toString().padStart(2, '0')}"
 }
+
+private val thumbDecodeGate = Semaphore(4)
 
 private suspend fun loadMediaCatalog(ctx: Context): MediaCatalog = withContext(Dispatchers.IO) {
     val out = ArrayList<PickerMedia>(256)
@@ -289,17 +301,18 @@ private suspend fun loadMediaCatalog(ctx: Context): MediaCatalog = withContext(D
                 coverUri = list.first().uri,
             )
         }
-    MediaCatalog(allItems = sorted, albums = albums)
+    MediaCatalog(allItems = sorted, albums = albums).also { MediaCatalogCache.store(it) }
 }
 
 @Composable
-private fun MediaThumbImage(uri: Uri, modifier: Modifier = Modifier, px: Int = 256, contentScale: ContentScale = ContentScale.Crop) {
+private fun MediaThumbImage(uri: Uri, modifier: Modifier = Modifier, px: Int = 224, contentScale: ContentScale = ContentScale.Crop) {
     val ctx = LocalContext.current
-    val cacheKey = "$uri@$px"
+    val cacheKey = uri.toString()
     var thumb by remember(cacheKey) { mutableStateOf(MediaThumbCache.get(cacheKey)) }
     LaunchedEffect(cacheKey) {
         if (thumb != null) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
+            thumbDecodeGate.withPermit {
             runCatching {
                 if (Build.VERSION.SDK_INT >= 29) {
                     ctx.contentResolver.loadThumbnail(uri, Size(px, px), null)?.asImageBitmap()
@@ -308,6 +321,7 @@ private fun MediaThumbImage(uri: Uri, modifier: Modifier = Modifier, px: Int = 2
                     ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts)?.asImageBitmap() }
                 }
             }.getOrNull()
+            }
         }
         if (loaded != null) {
             MediaThumbCache.put(cacheKey, loaded)
@@ -419,7 +433,7 @@ private fun GalleryHeaderBar(
     Row(
         modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp)
+            .padding(horizontal = 8.dp)
             .height(50.dp)
             .clip(RoundedCornerShape(25.dp))
             .background(Color.White.copy(alpha = 0.06f))
@@ -623,7 +637,7 @@ fun AyxStatusPickerSheet(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var catalog by remember { mutableStateOf<MediaCatalog?>(null) }
+    var catalog by remember { mutableStateOf(MediaCatalogCache.peek()) }
     var permDenied by remember { mutableStateOf(false) }
     var loadTick by remember { mutableIntStateOf(0) }
     var closing by remember { mutableStateOf(false) }
@@ -647,7 +661,7 @@ fun AyxStatusPickerSheet(
     LaunchedEffect(loadTick) {
         val granted = perms.any { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
         if (granted) {
-            catalog = loadMediaCatalog(ctx)
+            if (!MediaCatalogCache.isFresh()) catalog = loadMediaCatalog(ctx)
         } else if (loadTick == 0) {
             permLauncher.launch(perms)
         } else {
@@ -742,19 +756,17 @@ fun AyxStatusPickerSheet(
                 shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
                 color = Color(0xFF14161B),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
-                shadowElevation = 18.dp,
+                shadowElevation = 6.dp,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(start = if (chatMode) 12.dp else 0.dp, end = if (chatMode) 12.dp else 0.dp, bottom = navBottom)
+                    .padding(bottom = navBottom)
                     .fillMaxWidth()
                     .height(sheetHeight)
                     .onSizeChanged { if (it.height > 0) sheetHeightPx = it.height }
                     .graphicsLayer {
+                        // Scale nahi: scale se left/right gap dikhta tha aur
+                        // har frame poora grid re-raster hota tha (lag).
                         translationY = sheetOffsetY.value + ef * sheetHeightPx
-                        val sc = 1f - ef * 0.02f
-                        scaleX = sc
-                        scaleY = sc
-                        transformOrigin = TransformOrigin(0.5f, 1f)
                         renderEffect = sheetBlur
                     }
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
@@ -808,7 +820,7 @@ fun AyxStatusPickerSheet(
                         Box(
                             Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp)
+                                .padding(horizontal = 8.dp)
                                 .height(50.dp)
                                 .clip(RoundedCornerShape(25.dp))
                                 .background(Color.White.copy(alpha = 0.06f))
@@ -889,11 +901,11 @@ fun AyxStatusPickerSheet(
                                     Text(Lang.t("No photos or videos yet"), color = Color.White.copy(alpha = 0.6f))
                                 }
                                 else -> {
-                                    val shownItems = when (albumId) {
+                                    val shownItems = remember(catalog, albumId) { when (albumId) {
                                         "__all__" -> catalog!!.allItems
                                         "__videos__" -> catalog!!.allItems.filter { it.isVideo }
                                         else -> catalog!!.allItems.filter { it.bucketId == albumId || it.bucketName == albumId }
-                                    }
+                                    } }
                                     LazyVerticalGrid(
                                     columns = GridCells.Fixed(if (chatMode) 3 else 4),
                                     modifier = Modifier.fillMaxSize(),
@@ -915,7 +927,7 @@ fun AyxStatusPickerSheet(
                                             }
                                         }
                                     }
-                                    itemsIndexed(shownItems, key = { _, it -> it.uri.toString() }) { _, item ->
+                                    itemsIndexed(shownItems, key = { _, it -> it.uri.toString() }, contentType = { _, it -> if (it.isVideo) "video" else "image" }) { _, item ->
                                         MediaGridCell(
                                             item = item,
                                             selectedIndex = 0,
@@ -949,7 +961,7 @@ fun AyxMediaGalleryDialog(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var catalog by remember { mutableStateOf<MediaCatalog?>(null) }
+    var catalog by remember { mutableStateOf(MediaCatalogCache.peek()) }
     var activeAlbumId by remember { mutableStateOf("__all__") }
     var albumMenuOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
@@ -986,7 +998,7 @@ fun AyxMediaGalleryDialog(
     LaunchedEffect(loadTick) {
         val granted = perms.any { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
         if (granted) {
-            catalog = loadMediaCatalog(ctx)
+            if (!MediaCatalogCache.isFresh()) catalog = loadMediaCatalog(ctx)
         } else if (loadTick == 0) {
             permLauncher.launch(perms)
         } else {
@@ -1083,7 +1095,7 @@ fun AyxMediaGalleryDialog(
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            items(visibleItems, key = { it.uri.toString() }) { item ->
+                            items(visibleItems, key = { it.uri.toString() }, contentType = { if (it.isVideo) "video" else "image" }) { item ->
                                 val selIdx = if (multiSelect) selected.indexOf(item.uri) + 1 else 0
                                 MediaGridCell(
                                     item = item,
@@ -1194,7 +1206,7 @@ fun AyxChatAttachSheet(
     val ctx = LocalContext.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
-    var catalog by remember { mutableStateOf<MediaCatalog?>(null) }
+    var catalog by remember { mutableStateOf(MediaCatalogCache.peek()) }
     var activeAlbumId by remember { mutableStateOf("__all__") }
     var albumMenuOpen by remember { mutableStateOf(false) }
     var searchOpen by remember { mutableStateOf(false) }
@@ -1220,7 +1232,7 @@ fun AyxChatAttachSheet(
     LaunchedEffect(loadTick) {
         val granted = perms.any { ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED }
         if (granted) {
-            catalog = loadMediaCatalog(ctx)
+            if (!MediaCatalogCache.isFresh()) catalog = loadMediaCatalog(ctx)
         } else if (loadTick == 0) {
             permLauncher.launch(perms)
         } else {
@@ -1333,7 +1345,7 @@ fun AyxChatAttachSheet(
             val topRadius = (32f * (1f - p)).dp
             // Compact dialog screen ke ANDAR (12dp left/right margin);
             // full gallery expand par margin smooth 0 = poori screen.
-            val sideMargin = (12f * (1f - p)).dp
+            val sideMargin = 0.dp // hamesha complete left-right edge tak
             val sheetBlur = rememberSheetMotionBlur(ef)
             val bgCol = lerp(Color(0xFF14161B), Color(0xFF0E1014), p)
             val swipeFrac = (swipeX.value / rootWidthPx.coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -1342,7 +1354,7 @@ fun AyxChatAttachSheet(
                 shape = RoundedCornerShape(topStart = topRadius, topEnd = topRadius),
                 color = bgCol,
                 border = if (p < 0.96f) BorderStroke(1.dp, Color.White.copy(alpha = 0.08f * (1f - p))) else null,
-                shadowElevation = (18f * (1f - p)).dp,
+                shadowElevation = (6f * (1f - p)).dp,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(start = sideMargin, end = sideMargin)
@@ -1378,9 +1390,6 @@ fun AyxChatAttachSheet(
                         )
                     }
                     .graphicsLayer {
-                        val sc = 1f - ef * 0.035f
-                        scaleX = sc
-                        scaleY = sc
                         translationX = swipeX.value
                         translationY = sheetOffsetY.value + ef * sheetHeightPx
                         alpha = (1f - swipeFrac * 0.35f) * (1f - ef * 0.18f)
@@ -1442,12 +1451,12 @@ fun AyxChatAttachSheet(
                         // Header hamesha 50dp round pill. Compact = Gallery
                         // title left + count + close (status se alag UI);
                         // expand par album header me crossfade.
-                        Box(Modifier.fillMaxWidth().height(54.dp)) {
+                        Box(Modifier.fillMaxWidth().height(50.dp)) {
                             if (p < 0.65f) {
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 12.dp)
+                                        .padding(horizontal = 8.dp)
                                         .height(50.dp)
                                         .graphicsLayer { alpha = ((0.65f - p) / 0.30f).coerceIn(0f, 1f) }
                                         .clip(RoundedCornerShape(25.dp))
@@ -1538,7 +1547,7 @@ fun AyxChatAttachSheet(
                                     horizontalArrangement = Arrangement.spacedBy((6f - 4f * p).dp),
                                     verticalArrangement = Arrangement.spacedBy((6f - 4f * p).dp),
                                 ) {
-                                    items(visibleItems, key = { it.uri.toString() }) { item ->
+                                    items(visibleItems, key = { it.uri.toString() }, contentType = { if (it.isVideo) "video" else "image" }) { item ->
                                         val idx = selected.indexOf(item.uri) + 1
                                         MediaGridCell(
                                             item = item,
