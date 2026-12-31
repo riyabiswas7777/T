@@ -154,6 +154,7 @@ internal class GatewayAppState(
     lateinit var introNowState: State<Boolean>
     var googlePickLimit: Int = 20
     var webLoginUrl: String = ""
+    var websiteLoginAction: () -> Unit = {}
 
     lateinit var launchUnlock: (Intent) -> Unit
     lateinit var launchRevealUnlock: (Intent) -> Unit

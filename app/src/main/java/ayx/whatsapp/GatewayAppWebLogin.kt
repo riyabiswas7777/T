@@ -247,6 +247,7 @@ internal fun GatewayAppState.GatewayAppWebLogin() {
                 notify(Lang.t("Tap Start on the website and scan the QR code"))
                 startWebLoginPoll(webLoginCode, postStart = true)
             }
+            this.websiteLoginAction = websiteLoginAction
             // Restart ke baad persisted code ka claim poll resume —
             // browser dobara nahi khulta, sirf claim sunta hai, aur
             // start POST dobara nahi jata (session reset na ho).
