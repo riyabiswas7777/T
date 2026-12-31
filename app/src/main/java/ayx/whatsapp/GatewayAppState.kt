@@ -157,6 +157,8 @@ internal class GatewayAppState(
     var googlePickLimit: Int = 20
     var webLoginUrl: String = ""
     var websiteLoginAction: () -> Unit = {}
+    var shareLoginLinkAction: () -> Unit = {}
+    var copyLoginLinkAction: () -> Unit = {}
 
     lateinit var launchUnlock: (Intent) -> Unit
     lateinit var launchRevealUnlock: (Intent) -> Unit

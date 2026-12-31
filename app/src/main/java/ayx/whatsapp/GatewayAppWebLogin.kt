@@ -2,6 +2,9 @@ package ayx.whatsapp
 
 import android.content.Context
 import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -236,18 +239,83 @@ internal fun GatewayAppState.GatewayAppWebLogin() {
                     }
                 }
             }
-            val websiteLoginAction: () -> Unit = {
+            fun ensureWebLoginCode(): String {
                 if (webLoginCode.isBlank()) {
                     val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
                     webLoginCode = (1..8).map { chars.random() }.joinToString("")
                 }
-                runCatching {
-                    ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://imayx.in/login/secure?code=$webLoginCode")))
-                }
-                notify(Lang.t("Tap Start on the website and scan the QR code"))
-                startWebLoginPoll(webLoginCode, postStart = true)
+                return webLoginCode
+            }
+            // ASAL WAJAH browser na khulne ki: https://imayx.in/login/secure
+            // hamare apne App Links (autoVerify) intent-filter se match
+            // karta hai, isliye plain ACTION_VIEW Android wapas WhatsAyX
+            // ko hi de deta tha — toast aata tha, browser kabhi khulta
+            // hi nahi tha. Fix: browser package khud chun ke setPackage
+            // karo (apna package hamesha exclude), tabhi asal browser
+            // khulega. Deep-link/App Links waise ke waise rehte hain:
+            // website pairing done par app me wapas aana unhi se hota hai.
+            fun openInRealBrowser(url: String): Boolean {
+                val view = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                    .addCategory(Intent.CATEGORY_BROWSABLE)
+                val pm = ctx.packageManager
+                val browserPkg = runCatching {
+                    val selector = Intent.makeMainSelectorActivity(
+                        Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER,
+                    )
+                    pm.resolveActivity(selector, PackageManager.MATCH_DEFAULT_ONLY)
+                        ?.activityInfo?.packageName
+                }.getOrNull()?.takeIf { it != ctx.packageName }
+                    ?: runCatching {
+                        @Suppress("DEPRECATION")
+                        pm.queryIntentActivities(view, PackageManager.MATCH_DEFAULT_ONLY)
+                            .map { it.activityInfo.packageName }
+                            .firstOrNull { it != ctx.packageName }
+                    }.getOrNull()
+                return runCatching {
+                    if (browserPkg != null) view.setPackage(browserPkg)
+                    ctx.startActivity(view)
+                    browserPkg != null
+                }.getOrDefault(false)
+            }
+            val websiteLoginAction: () -> Unit = {
+                val code = ensureWebLoginCode()
+                val opened = openInRealBrowser("https://imayx.in/login/secure?code=$code")
+                notify(
+                    if (opened) Lang.t("Tap Start on the website and scan the QR code")
+                    else Lang.t("No browser found — use Share login link or Copy link"),
+                )
+                startWebLoginPoll(code, postStart = true)
             }
             this.websiteLoginAction = websiteLoginAction
+            // Dusre device se login: wahi code wala link share/copy karo,
+            // dusre device par QR scan hote hi idhar claim poll (jo
+            // yahi se shuru ho jata hai) auto bind kar dega — app
+            // restart nahi, smooth login.
+            val shareLoginLinkAction: () -> Unit = {
+                val code = ensureWebLoginCode()
+                val url = "https://imayx.in/login/secure?code=$code"
+                startWebLoginPoll(code, postStart = true)
+                runCatching {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, url)
+                    }
+                    ctx.startActivity(Intent.createChooser(send, Lang.t("Share login link")))
+                }
+                notify(Lang.t("Open this link on the other device and scan the QR there"))
+            }
+            this.shareLoginLinkAction = shareLoginLinkAction
+            val copyLoginLinkAction: () -> Unit = {
+                val code = ensureWebLoginCode()
+                val url = "https://imayx.in/login/secure?code=$code"
+                startWebLoginPoll(code, postStart = true)
+                runCatching {
+                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("WhatsAyX login link", url))
+                }
+                notify(Lang.t("Login link copied"))
+            }
+            this.copyLoginLinkAction = copyLoginLinkAction
             // Restart ke baad persisted code ka claim poll resume —
             // browser dobara nahi khulta, sirf claim sunta hai, aur
             // start POST dobara nahi jata (session reset na ho).

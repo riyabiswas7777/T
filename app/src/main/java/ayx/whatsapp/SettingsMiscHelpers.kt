@@ -450,6 +450,8 @@ internal fun RestoringScreen(
     onRestart: () -> Unit = {},
     onWebsiteLogin: () -> Unit = {},
     webLoginUrl: String = "",
+    onShareLoginLink: () -> Unit = {},
+    onCopyLoginLink: () -> Unit = {},
 ) {
     // 10s me QR/gateway nahi aaya to website login URL seedha
     // screen par — tap karke website se login kar sakte ho.
@@ -552,6 +554,11 @@ internal fun RestoringScreen(
                 modifier = Modifier.clickable { onWebsiteLogin() }.padding(8.dp),
             )
             Button(onClick = onWebsiteLogin) { Text(Lang.t("Link via imayx.in (fallback)")) }
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onShareLoginLink) { Text(Lang.t("Share login link")) }
+                OutlinedButton(onClick = onCopyLoginLink) { Text(Lang.t("Copy link")) }
+            }
         }
         Spacer(Modifier.height(30.dp))
     }

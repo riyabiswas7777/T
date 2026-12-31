@@ -110,6 +110,8 @@ internal fun GatewayAppState.GatewayAppRoutes(pad: PaddingValues, linkState: Str
                         },
                         onRestart = { SessionBackup.restartApp(ctx) },
                         onWebsiteLogin = websiteLoginAction,
+                        onShareLoginLink = shareLoginLinkAction,
+                        onCopyLoginLink = copyLoginLinkAction,
                         webLoginUrl = webLoginUrl,
                     )
                 }
@@ -141,6 +143,8 @@ internal fun GatewayAppState.GatewayAppRoutes(pad: PaddingValues, linkState: Str
                     } },
                     onWebsitePair = { webPairOpen = true },
                     onWebsiteLogin = websiteLoginAction,
+                        onShareLoginLink = shareLoginLinkAction,
+                        onCopyLoginLink = copyLoginLinkAction,
                     webLoginUrl = webLoginUrl,
                     // v292: second-account link screen only — account 1 is
                     // linked (saved number), so there is an original account

@@ -73,7 +73,7 @@ import org.json.JSONObject
 
 
 @Composable
-internal fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) -> Unit, onReset: () -> Unit, onRefreshQr: () -> Unit, needsRelink: Boolean = false, onWebsitePair: () -> Unit = {}, onWebsiteLogin: () -> Unit = {}, webLoginUrl: String = "", onBack: (() -> Unit)? = null) {
+internal fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String) -> Unit, onReset: () -> Unit, onRefreshQr: () -> Unit, needsRelink: Boolean = false, onWebsitePair: () -> Unit = {}, onWebsiteLogin: () -> Unit = {}, webLoginUrl: String = "", onShareLoginLink: () -> Unit = {}, onCopyLoginLink: () -> Unit = {}, onBack: (() -> Unit)? = null) {
     var qrTimedOut by remember { mutableStateOf(false) }
     LaunchedEffect(qr == null) {
         if (qr == null) { delay(10000L); qrTimedOut = true } else qrTimedOut = false
@@ -85,35 +85,6 @@ internal fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String)
     val accent = AYX_GREEN
     val cardBg = if (isDark) Color(0xFF0E1014) else scheme.surfaceContainerLow
     val cardBorder = if (isDark) Color.White.copy(alpha = 0.09f) else scheme.outlineVariant.copy(alpha = 0.45f)
-    val badgeShape = remember { ayxBadgeShape(AyxBadgeShape.COOKIE_9) }
-    val inf = androidx.compose.animation.core.rememberInfiniteTransition(label = "qrScan")
-    val badgeRot by inf.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            tween(18000, easing = LinearEasing),
-            androidx.compose.animation.core.RepeatMode.Restart,
-        ),
-        label = "qrBadgeRot",
-    )
-    val scanY by inf.animateFloat(
-        initialValue = 0.08f,
-        targetValue = 0.92f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            tween(2500, easing = CubicBezierEasing(0.45f, 0.05f, 0.55f, 0.95f)),
-            androidx.compose.animation.core.RepeatMode.Reverse,
-        ),
-        label = "qrLaserY",
-    )
-    val dotPulse by inf.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            tween(900, easing = CubicBezierEasing(0.4f, 0f, 0.6f, 1f)),
-            androidx.compose.animation.core.RepeatMode.Reverse,
-        ),
-        label = "qrDotPulse",
-    )
     val statusColor = when {
         needsRelink -> Color(0xFFFF6B6B)
         qr != null -> accent
@@ -157,29 +128,6 @@ internal fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String)
                 Spacer(Modifier.height(10.dp))
             }
 
-            // Rotating expressive cookie emblem framing the QR mark
-            Box(Modifier.size(76.dp), contentAlignment = Alignment.Center) {
-                Box(
-                    Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { rotationZ = badgeRot }
-                        .clip(badgeShape)
-                        .background(
-                            Brush.linearGradient(
-                                listOf(accent.copy(alpha = 0.28f), IOS_BLUE.copy(alpha = 0.24f)),
-                            ),
-                        )
-                        .border(1.dp, accent.copy(alpha = 0.40f), badgeShape),
-                )
-                AyxIcon(
-                    Icons.Filled.QrCode2,
-                    null,
-                    tint = if (isDark) Color.White else accent,
-                    modifier = Modifier.size(34.dp),
-                )
-            }
-
-            Spacer(Modifier.height(14.dp))
             Text(
                 APP_NAME,
                 style = MaterialTheme.typography.headlineSmall,
@@ -194,41 +142,32 @@ internal fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String)
                 textAlign = TextAlign.Center,
             )
 
-            Spacer(Modifier.height(14.dp))
-            // Live status pill
-            Surface(
-                shape = CircleShape,
-                color = statusColor.copy(alpha = if (isDark) 0.14f else 0.12f),
-                border = androidx.compose.foundation.BorderStroke(1.dp, statusColor.copy(alpha = 0.34f)),
+            Spacer(Modifier.height(10.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        Modifier
-                            .size(8.dp)
-                            .graphicsLayer { alpha = if (qr != null) 1f else dotPulse }
-                            .clip(CircleShape)
-                            .background(statusColor),
-                    )
-                    Text(
-                        statusLabel,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = statusColor,
-                    )
-                }
+                Box(
+                    Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(statusColor),
+                )
+                Text(
+                    statusLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = statusColor,
+                )
             }
 
             Spacer(Modifier.height(20.dp))
 
             // Elevated glass QR card with corner scan brackets & smooth laser sweep
             Surface(
-                shape = RoundedCornerShape(28.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = cardBg,
-                border = androidx.compose.foundation.BorderStroke(1.dp, if (qr != null && !needsRelink) accent.copy(alpha = 0.32f) else cardBorder),
+                border = androidx.compose.foundation.BorderStroke(1.dp, cardBorder),
                 shadowElevation = 0.dp,
                 modifier = Modifier.fillMaxWidth().widthIn(max = 360.dp),
             ) {
@@ -237,7 +176,7 @@ internal fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String)
                         Modifier
                             .fillMaxWidth()
                             .aspectRatio(1f)
-                            .clip(RoundedCornerShape(22.dp))
+                            .clip(RoundedCornerShape(12.dp))
                             .background(if (qr != null) Color.White else if (isDark) Color(0xFF15181E) else scheme.surface),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -282,52 +221,6 @@ internal fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String)
                             }
                         }
 
-                        // Corner scan brackets + gentle laser sweep overlay
-                        androidx.compose.foundation.Canvas(Modifier.fillMaxSize().padding(8.dp)) {
-                            val w = size.width
-                            val h = size.height
-                            val arm = w * 0.11f
-                            val strokePx = 3.2.dp.toPx()
-                            val inset = strokePx * 0.5f
-                            val brkColor = if (needsRelink) Color(0xFFFF6B6B).copy(alpha = 0.7f) else accent
-                            val cap = StrokeCap.Round
-                            // Top-left
-                            drawLine(brkColor, androidx.compose.ui.geometry.Offset(inset, arm), androidx.compose.ui.geometry.Offset(inset, inset), strokePx, cap)
-                            drawLine(brkColor, androidx.compose.ui.geometry.Offset(inset, inset), androidx.compose.ui.geometry.Offset(arm, inset), strokePx, cap)
-                            // Top-right
-                            drawLine(brkColor, androidx.compose.ui.geometry.Offset(w - arm, inset), androidx.compose.ui.geometry.Offset(w - inset, inset), strokePx, cap)
-                            drawLine(brkColor, androidx.compose.ui.geometry.Offset(w - inset, inset), androidx.compose.ui.geometry.Offset(w - inset, arm), strokePx, cap)
-                            // Bottom-left
-                            drawLine(brkColor, androidx.compose.ui.geometry.Offset(inset, h - arm), androidx.compose.ui.geometry.Offset(inset, h - inset), strokePx, cap)
-                            drawLine(brkColor, androidx.compose.ui.geometry.Offset(inset, h - inset), androidx.compose.ui.geometry.Offset(arm, h - inset), strokePx, cap)
-                            // Bottom-right
-                            drawLine(brkColor, androidx.compose.ui.geometry.Offset(w - arm, h - inset), androidx.compose.ui.geometry.Offset(w - inset, h - inset), strokePx, cap)
-                            drawLine(brkColor, androidx.compose.ui.geometry.Offset(w - inset, h - arm), androidx.compose.ui.geometry.Offset(w - inset, h - inset), strokePx, cap)
-
-                            if (qr != null) {
-                                val ly = h * scanY
-                                drawRect(
-                                    brush = Brush.verticalGradient(
-                                        colorStops = arrayOf(
-                                            0f to Color.Transparent,
-                                            0.5f to accent.copy(alpha = 0.24f),
-                                            1f to Color.Transparent,
-                                        ),
-                                        startY = ly - 22.dp.toPx(),
-                                        endY = ly + 22.dp.toPx(),
-                                    ),
-                                    topLeft = androidx.compose.ui.geometry.Offset(14.dp.toPx(), (ly - 22.dp.toPx()).coerceAtLeast(0f)),
-                                    size = androidx.compose.ui.geometry.Size((w - 28.dp.toPx()).coerceAtLeast(0f), 44.dp.toPx()),
-                                )
-                                drawLine(
-                                    color = accent.copy(alpha = 0.85f),
-                                    start = androidx.compose.ui.geometry.Offset(16.dp.toPx(), ly),
-                                    end = androidx.compose.ui.geometry.Offset(w - 16.dp.toPx(), ly),
-                                    strokeWidth = 2.dp.toPx(),
-                                    cap = StrokeCap.Round,
-                                )
-                            }
-                        }
                     }
                 }
             }
@@ -385,6 +278,31 @@ internal fun LinkScreen(qr: ImageBitmap?, pairingCode: String?, onPair: (String)
                     color = scheme.onBackground,
                 )
             }
+            Spacer(Modifier.height(8.dp))
+            // Dusre device se login: link share/copy karo, waha QR
+            // scan hote hi idhar auto login ho jayga.
+            Row(
+                Modifier.fillMaxWidth().widthIn(max = 360.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = onShareLoginLink,
+                    shape = CircleShape,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, cardBorder),
+                    modifier = Modifier.weight(1f).height(46.dp),
+                ) {
+                    Text(Lang.t("Share login link"), fontWeight = FontWeight.SemiBold, color = scheme.onBackground)
+                }
+                OutlinedButton(
+                    onClick = onCopyLoginLink,
+                    shape = CircleShape,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, cardBorder),
+                    modifier = Modifier.weight(1f).height(46.dp),
+                ) {
+                    Text(Lang.t("Copy link"), fontWeight = FontWeight.SemiBold, color = scheme.onBackground)
+                }
+            }
+
             // Unlink state me website URL hamesha screen par (fresh
             // QR ke sath dono milein); warna 10s QR na aaye tab.
             if (needsRelink || (qr == null && qrTimedOut)) {

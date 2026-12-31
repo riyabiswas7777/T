@@ -720,7 +720,24 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                     }
                 } else Modifier,
             ) {
-            if (AyxHeaderSettings.floating.value) {
+            if (!isSessionActive) {
+                // Link device / Connecting: bada pill header nahi —
+                // saaf chhota header, bas title. Simple original style.
+                Row(
+                    Modifier.fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.statusBars)
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        homeTitleText,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                    )
+                }
+            } else if (AyxHeaderSettings.floating.value) {
                 // v310: floating glass header — avatar | title pill | search + settings.
                 // Settings pages share the Home header exactly: same
                 // glass pill/circles sampled from the same backdrop

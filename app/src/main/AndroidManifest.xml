@@ -42,6 +42,13 @@
             <action android:name="android.intent.action.SEND" />
             <data android:mimeType="message/rfc822" />
         </intent>
+        <!-- Website login URL asal browser me kholne ke liye browser
+             apps dikhne chahiye (Android 11+ visibility). -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
     </queries>
 
     <application
