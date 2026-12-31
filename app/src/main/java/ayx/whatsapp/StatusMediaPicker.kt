@@ -1193,12 +1193,6 @@ fun AyxChatAttachSheet(
             }
         }
     }
-    fun pickNow(uri: Uri, type: String) {
-        if (picked || closing) return
-        picked = true
-        onPick(uri, type) // seedha status preview/editor, Next screen nahi
-    }
-
     val activeAlbum = catalog?.albums?.firstOrNull { it.id == activeAlbumId } ?: catalog?.albums?.firstOrNull()
     val visibleItems = remember(catalog, activeAlbumId) {
         val all = catalog?.allItems.orEmpty()
