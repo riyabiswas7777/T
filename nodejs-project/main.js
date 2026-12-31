@@ -4622,8 +4622,25 @@ let _recentHistoryAttempts = 0
 // Isliye import par ye flag + attempts reset, aur open hote hi turant
 // recent-conversations + app-state + status history manga jata hai.
 let _freshPairingSyncPending = false
+// status@broadcast history sahi anchor + ms timestamp se mango. Anchor =
+// sabse purana known status (mine ya dusre ka, participant samet); ek bhi
+// known na ho to khali id + abhi ka ms time (recent page ki koshish).
+async function requestStatusHistory(active) {
+  try {
+    if (!active || typeof active.fetchMessageHistory !== 'function') return false
+    const known = statuses.filter(x => x && x.id).sort((a, b) => (a.ts || 0) - (b.ts || 0))
+    const oldest = known[0]
+    const key = oldest
+      ? { remoteJid: 'status@broadcast', id: oldest.id, fromMe: !!oldest.mine, ...(oldest.mine ? {} : { participant: oldest.sender }) }
+      : { remoteJid: 'status@broadcast', id: '', fromMe: false }
+    const ts = oldest && oldest.ts ? oldest.ts : Date.now()
+    await active.fetchMessageHistory(50, key, ts)
+    log('status history requested', oldest ? 'anchor ' + oldest.id : 'no-anchor', 'known', known.length)
+    return true
+  } catch (e) { log('status history request failed', e?.message); return false }
+}
 function scheduleHistoryWatchdog() {
-  if (_historyWatchdogTimer || _recentHistoryAttempts >= 2) return
+  if (_historyWatchdogTimer || _recentHistoryAttempts >= 4) return
   const active = sock
   _historyWatchdogTimer = setTimeout(async () => {
     _historyWatchdogTimer = null
@@ -4633,7 +4650,7 @@ function scheduleHistoryWatchdog() {
       if (m && m.id && m.chat && m.chat !== 'status@broadcast') populated.add(canon(m.chat))
       if (populated.size > 1) break
     }
-    if (populated.size > 1 && !_freshPairingSyncPending) return
+    if (populated.size > 1 && !_freshPairingSyncPending && statuses.length > 0) return
     _recentHistoryAttempts++
     try {
       await active.sendPeerDataOperationMessage({
@@ -4641,17 +4658,16 @@ function scheduleHistoryWatchdog() {
         recentConversationsOnDemandRequest: { conversationCount: 50, messagesPerConversation: 20 },
       })
     } catch (e) { log('recent conversation request failed', e?.message) }
-    // Status bhi mango: status@broadcast history page (anchor khali =
-    // sabse recent page). Fail ho to live status phir bhi aayenge.
-    try {
-      await active.fetchMessageHistory(50, { remoteJid: 'status@broadcast', id: '', fromMe: false }, Math.floor(Date.now() / 1000))
-    } catch (e) { log('status history request failed', e?.message) }
+    // Status bhi mango. PURANA BUG: anchor id khali + timestamp SECONDS me
+    // tha, jabki oldestMsgTimestampMs MILLISECONDS mangta hai — phone
+    // request ignore kar deta tha, isliye chat aaya status nahi aaya.
+    await requestStatusHistory(active)
     try { await resyncAppStateOnce(true) } catch (_) {}
     try { deriveChatsFromMessages(); derivePersonalChats() } catch (_) {}
     setTimeout(queueEmptyChatHistoryFetch, 4000)
-    if (_recentHistoryAttempts >= 2) _freshPairingSyncPending = false
+    if (_recentHistoryAttempts >= 4 || (populated.size > 1 && statuses.length > 0)) _freshPairingSyncPending = false
     if (active === sock) scheduleHistoryWatchdog()
-  }, _recentHistoryAttempts === 0 ? 3000 : 45000)
+  }, _recentHistoryAttempts === 0 ? 3000 : 30000)
 }
 
 // v304: fast Baileys version fetch — 2.5s race (not 8s) + 6h in-process
@@ -5082,11 +5098,10 @@ async function _startSocketInner() {
       _lastStatusPdoMs = now
       setTimeout(async () => {
         try {
-          if (!sock || status.connection !== 'open' || typeof sock.fetchMessageHistory !== 'function') return
-          const mine = statuses.filter(s => s && s.mine && s.id).sort((a, b) => (a.ts || 0) - (b.ts || 0))
-          if (!mine.length) return
-          const oldest = mine[0]
-          await sock.fetchMessageHistory(50, { remoteJid: 'status@broadcast', id: oldest.id, fromMe: true }, oldest.ts || (Date.now() - 24 * 3600 * 1000))
+          if (!sock || status.connection !== 'open') return
+          // Statuses khali hain (website-login ke baad wala case) to bhi
+          // mango — purana code sirf apne status par chalta tha.
+          await requestStatusHistory(sock)
         } catch (_) {}
       }, 4500)
     })

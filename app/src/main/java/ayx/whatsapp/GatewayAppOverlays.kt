@@ -136,6 +136,7 @@ internal fun GatewayAppState.GatewayAppOverlays() {
             val t = mediaType
             val isScheduled = scheduleAt > 0L
             pendingStatus = null
+            statusReturnToPicker = false
             // Only show active upload progress overlay for immediate uploads — NOT local scheduling!
             if (!isScheduled) statusUploading = true
             // 'all' audience: send to every WhatsApp contact on the device so distribution never depends on
@@ -314,7 +315,7 @@ internal fun GatewayAppState.GatewayAppOverlays() {
                 }
             }
             }
-        }, onCancel = { pendingStatus = null })
+        }, onCancel = { pendingStatus = null; if (statusReturnToPicker) { statusReturnToPicker = false; statusPickerOpen = true } })
     }
     // v280: in-app status media picker (Nagram XF story-gallery style).
     // The system picker stays as the fallback when media access is denied.
@@ -322,14 +323,10 @@ internal fun GatewayAppState.GatewayAppOverlays() {
     // only composed when a status was already picked, so the FAB tap (which
     // sets statusPickerOpen while pendingStatus is null) never opened it.
     if (statusPickerOpen) AyxStatusPickerSheet(
-        onPick = { uri, type -> statusPickerOpen = false; pendingStatus = uri to type },
+        onPick = { uri, type -> statusPickerOpen = false; statusReturnToPicker = true; pendingStatus = uri to type },
         onDismiss = { statusPickerOpen = false },
         onSystemPicker = { statusPickerOpen = false; launchStatusPicker(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
-        onCamera = { ensureCameraPermission("status") },
-        onText = { statusPickerOpen = false; textStatusDlg = true },
-        onMusic = { notify(Lang.t("Pick a photo or video, then add music in the editor")) },
-        onLayout = { notify(Lang.t("Pick photos from Recents for layout status")) },
-        onVoice = { statusPickerOpen = false; textStatusDlg = true },
+        onCamera = { statusPickerOpen = false; ensureCameraPermission("status") },
     )
     // Chat media add: same WhatsApp-style sheet (Recents grid + preview).
     if (chatMediaPickerOpen) AyxStatusPickerSheet(
@@ -337,7 +334,6 @@ internal fun GatewayAppState.GatewayAppOverlays() {
         onDismiss = { chatMediaPickerOpen = false },
         onCamera = { chatMediaPickerOpen = false; ensureCameraPermission("chat") },
         title = "Recents",
-        showStatusActions = false,
     )
     // S5: status upload progress overlay.
     if (statusUploading) {
