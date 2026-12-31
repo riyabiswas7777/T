@@ -3107,7 +3107,7 @@ function handleConnUpdate(u) {
     setTimeout(() => { deriveChatsFromMessages(); derivePersonalChats() }, 3000)
     setTimeout(() => { fetchAllGroupChats().catch(() => {}) }, 8000)
     setTimeout(() => { resyncAppStateOnce(false).catch(() => {}) }, 12000)
-    for (const ms of [15000, 75000, 240000]) setTimeout(() => { prefetchChatDps().catch(() => {}) }, ms)  // history/chatMap der se bhare to baad wale pass bache DP le aayein
+    for (const ms of [2000, 20000, 75000, 240000]) setTimeout(() => { prefetchChatDps().catch(() => {}) }, ms)  // history/chatMap der se bhare to baad wale pass bache DP le aayein
     setTimeout(() => { syncBlocklist().catch(() => {}) }, 5000)
     setTimeout(queueEmptyChatHistoryFetch, 6000)
     scheduleHistoryWatchdog()
@@ -5969,6 +5969,11 @@ async function fetchDpUrl(nj) {
     // notFound/privacy = asal "DP nahi milegi" (negative cache sirf 15m).
     // Dono false + url null = transient (timeout/sync burst) — negative
     // cache mat lagao, app retry karega.
+    const meId = sock && sock.user && sock.user.id ? baseJid(sock.user.id) : ''
+    const isMe = meId && (nj === meId || cands.includes(meId) || (sock.user.lid && nj === baseJid(sock.user.lid)))
+    // Own DP par privacy/not-found negative cache kabhi nahi: apni DP
+    // hamesha retry hogi, upar W atka nahi rahega.
+    if (isMe) return { url: null, privacy: false, notFound: false, cands }
     return { url: null, privacy: sawPrivacy, notFound: sawNotFound && !sawPrivacy, cands }
   })()
   _dpFlight.set(nj, run)
@@ -5984,7 +5989,8 @@ async function prefetchChatDps() {
     // Recent chats pehle. Fresh URL (24h) / privacy-negative (24h) /
     // transient-negative (10m) skip — pehle 1h pe sab refetch hota tha
     // aur sequential 800ms gap se 300 DP me hi minutes lagte the.
-    const todo = [...chatMap.values()].sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0)).map(r => r.jid)
+    const meJid = sock.user && sock.user.id ? baseJid(sock.user.id) : ''
+    const todo = [meJid, ...[...chatMap.values()].sort((a, b) => (b.lastTs || 0) - (a.lastTs || 0)).map(r => r.jid)].filter(Boolean)
       .filter(j => {
         const c = dpCache.get(baseJid(j))
         if (!c) return true
@@ -5999,7 +6005,11 @@ async function prefetchChatDps() {
       while (idx < todo.length) {
         if (!sock || status.connection !== 'open') return
         const nj = baseJid(todo[idx++])
-        while (Date.now() - _lastLiveMsgAt < 1500) await new Promise(r => setTimeout(r, 300))
+        // Live-msg wait cap 5s: sync burst me har msg timer reset karta
+        // tha aur worker hamesha ke liye ruk sakta tha (prefetch total
+        // badhta hi nahi tha, 2026-12-31).
+        const waitStart = Date.now()
+        while (Date.now() - _lastLiveMsgAt < 1500 && Date.now() - waitStart < 5000) await new Promise(r => setTimeout(r, 300))
         const r = await fetchDpUrl(nj)
         // Transient fail (timeout) cache mat karo — app ka /dp retry
         // aur agla prefetch dono fresh try karenge.

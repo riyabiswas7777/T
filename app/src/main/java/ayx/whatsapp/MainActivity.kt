@@ -6651,7 +6651,12 @@ internal fun Avatar(jid: String, name: String, cache: MutableMap<String, ImageBi
                 // the placeholder shows meanwhile.
                 val disk = withContext(Dispatchers.IO) { ChatPhotos.read(port, normJid) }
                 val bytes = disk ?: run {
-                    while (ayxBootQuiet() || AyxInteractionGate.pagerScrolling) delay(120L)
+                    // Boot-quiet wait cap 8s: sync burst me dataRev badalta
+                    // rehta hai aur quiet 150s tak true reh sakta tha —
+                    // fresh login par sab DP W placeholder atke rehte the
+                    // (2026-12-31). Own DP (retry=true) turant fetch.
+                    var waited = 0L
+                    while (!retry && (ayxBootQuiet() || AyxInteractionGate.pagerScrolling) && waited < 8000L) { delay(120L); waited += 120L }
                     GatewayClient.dpBytesOn(port, normJid)
                 } ?: return null
                 return withContext(Dispatchers.Default) { ChatPhotos.decode(port, normJid, bytes, epoch) }
