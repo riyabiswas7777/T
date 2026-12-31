@@ -6,11 +6,16 @@ import android.graphics.drawable.ColorDrawable
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.view.Display
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import ayx.whatsapp.ui.AyxPressIndication
+import ayx.whatsapp.ui.UiAnimationSettings
+import ayx.whatsapp.ui.ayxSyncPressStyle
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
@@ -100,7 +105,18 @@ fun WhatsAyxTheme(content: @Composable () -> Unit) {
     val perfHigh = LookFeelStore.resolvedPerf(appCtx) != "lite" || LookFeelStore.smoothMotion.value
     val appFam = FontStore.appFamily(appCtx)
     val appTypo = remember(appFam) { FontStore.typographyFor(appFam) }
-    CompositionLocalProvider(LocalUiStyle provides rememberUiStyle(), LocalAyxTheme provides rememberAyxTheme()) {
+    // Selected Animation Style drives EVERYTHING smooth: screen
+    // transition + back (AyxAnimatedScreen) and now button/row press
+    // too — global press indication instead of per-button ripple, and
+    // the style mirrored for ayxPress/FABs. Style change in Settings
+    // recomposes here, so press updates live with the transition.
+    val animStyle = UiAnimationSettings.animationStyle.value
+    SideEffect { ayxSyncPressStyle(animStyle) }
+    CompositionLocalProvider(
+        LocalUiStyle provides rememberUiStyle(),
+        LocalAyxTheme provides rememberAyxTheme(),
+        LocalIndication provides AyxPressIndication,
+    ) {
         MaterialTheme(colorScheme = scheme, typography = appTypo, shapes = rememberUiShapes()) {
             val view = LocalView.current
             val windowBgArgb = MaterialTheme.colorScheme.background.toArgb()

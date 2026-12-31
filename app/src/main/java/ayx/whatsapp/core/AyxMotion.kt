@@ -68,20 +68,30 @@ fun Modifier.ayxPress(
     pressedAlpha: Float = 1f,
 ): Modifier = composed {
     val ctx = LocalContext.current
-    val reduced = AyxMotion.isReducedMotion(ctx) || AyxUiMotionState.disableAnimations.value
+    val reduced = AyxMotion.isReducedMotion(ctx) || AyxUiMotionState.disableAnimations.value ||
+        !AyxUiMotionState.pressEnabled.value
     if (reduced) return@composed this
+    // Selected Animation Style drives press too (mirrored into
+    // AyxUiMotionState by the theme). An explicit non-default scale /
+    // alpha from the caller (e.g. FAB 0.92/0.95) still wins; the
+    // style's press duration always applies. Release springs back.
+    val styleScale = AyxUiMotionState.pressScale.floatValue
+    val styleAlpha = AyxUiMotionState.pressAlpha.floatValue
+    val styleMs = AyxUiMotionState.pressMs.intValue.coerceIn(1, 200)
+    val effScale = if (pressedScale == 0.97f) styleScale else pressedScale
+    val effAlpha = if (pressedAlpha >= 0.999f) styleAlpha else pressedAlpha
     val pressed by source.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
-        targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = if (pressed) tween(AyxMotion.PRESS_MS, easing = AyxMotion.EaseOutStrong) else AyxMotion.settle(),
+        targetValue = if (pressed) effScale else 1f,
+        animationSpec = if (pressed) tween(styleMs, easing = AyxMotion.EaseOutStrong) else AyxMotion.settle(),
         label = "ayxPressScale",
     )
-    if (pressedAlpha >= 0.999f) {
+    if (effAlpha >= 0.999f) {
         graphicsLayer { scaleX = pressScale; scaleY = pressScale }
     } else {
         val pressAlpha by animateFloatAsState(
-            targetValue = if (pressed) pressedAlpha else 1f,
-            animationSpec = tween(AyxMotion.PRESS_MS, easing = AyxMotion.EaseOutStrong),
+            targetValue = if (pressed) effAlpha else 1f,
+            animationSpec = if (pressed) tween(styleMs, easing = AyxMotion.EaseOutStrong) else AyxMotion.settle(),
             label = "ayxPressAlpha",
         )
         graphicsLayer { scaleX = pressScale; scaleY = pressScale; alpha = pressAlpha }

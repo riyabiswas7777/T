@@ -507,10 +507,13 @@ internal fun GatewayAppState.GatewayAppOverlays() {
             if (LookFeelStore.disableAnimations.value || (targetState == null && statusExitedBySwipe))
                 EnterTransition.None togetherWith ExitTransition.None
             else {
-                // Silky GPU-only scale+fade (zero full-screen blur realloc lag on Status open/back).
-                val enter = scaleIn(tween(210, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), initialScale = 0.90f) + fadeIn(tween(180))
-                val exit = scaleOut(tween(170, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)), targetScale = 0.90f) + fadeOut(tween(150))
-                (enter togetherWith exit).using(SizeTransform(clip = true) { _, _ -> snap() })
+                // Selected Animation Style hi status open/back par bhi
+                // (pehle hardcoded scale tha, style badalne par status
+                // alag feel hota tha). GPU-only, zero blur realloc lag.
+                ayxTransitionFor(
+                    UiAnimationSettings.animationStyle.value,
+                    backwards = targetState == null && initialState != null,
+                ).using(SizeTransform(clip = true) { _, _ -> snap() })
             }
         },
         label = "storyViewerOverlay",

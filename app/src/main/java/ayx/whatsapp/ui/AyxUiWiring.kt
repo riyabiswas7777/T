@@ -8,9 +8,11 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -285,8 +287,25 @@ internal fun ayxAnimRecipeFor(style: AnimationStyle): AyxAnimRecipe = when (styl
 }
 
 /**
+ * Page movement spec: critically-damped spring (smooth, no overshoot,
+ * no hard stop) whose stiffness is derived from the style's duration,
+ * so every selected Animation Style keeps its own pace/feel while
+ * forward AND back glide on spring physics. Stiffness is bounded so
+ * outgoing heavy screens still settle + dispose promptly (zero
+ * back-lag). Styles with an enter delay keep their tween (springs
+ * have no delay); fade stays on the style's easing curve.
+ */
+private fun <T> ayxPageSpring(durMs: Int, delayMs: Int, ease: CubicBezierEasing): AnimationSpec<T> =
+    if (delayMs > 0) {
+        tween(durMs, delayMillis = delayMs, easing = ease)
+    } else {
+        val omega = 6600f / durMs.coerceAtLeast(80)
+        spring(dampingRatio = 1f, stiffness = (omega * omega).coerceIn(350f, 2600f))
+    }
+
+/**
  * Curated smooth & soft transitions (56 presets).
- * Finite tweens only so outgoing heavy screens always dispose promptly with zero back-lag.
+ * Slide/scale on bounded springs (above), fade on finite tweens.
  */
 internal fun ayxTransitionFor(style: AnimationStyle, backwards: Boolean = false): ContentTransform {
     if (style == AnimationStyle.NONE || style.durationMs <= 0) {
@@ -299,47 +318,54 @@ internal fun ayxTransitionFor(style: AnimationStyle, backwards: Boolean = false)
     val dir = if (backwards) -1 else 1
     val z = if (backwards) -1f else 1f
     val ease = rec.ease
+    // Movement (slide/scale) on spring, fade on the style curve.
+    val enterMove = ayxPageSpring<androidx.compose.ui.unit.IntOffset>(dur, rec.enterDelayMs, ease)
+    val enterScaleSpec = ayxPageSpring<Float>(dur, rec.enterDelayMs, ease)
+    val exitMove = ayxPageSpring<androidx.compose.ui.unit.IntOffset>(exitDur, 0, ease)
+    val exitScaleSpec = ayxPageSpring<Float>(exitDur, 0, ease)
+    val backMove = ayxPageSpring<androidx.compose.ui.unit.IntOffset>(dur, 0, ease)
+    val backScaleSpec = ayxPageSpring<Float>(dur, 0, ease)
 
     if (rec.overlayCover && backwards) {
         var enter: EnterTransition = when (rec.axis) {
-            AyxAxis.X -> slideInHorizontally(tween(dur, easing = ease)) { (rec.exitFrac * it).toInt() }
-            AyxAxis.Y -> slideInVertically(tween(dur, easing = ease)) { (rec.exitFrac * it).toInt() }
+            AyxAxis.X -> slideInHorizontally(backMove) { (rec.exitFrac * it).toInt() }
+            AyxAxis.Y -> slideInVertically(backMove) { (rec.exitFrac * it).toInt() }
             AyxAxis.NONE -> EnterTransition.None
         }
-        if (rec.exitScale != 1f) enter += scaleIn(tween(dur, easing = ease), initialScale = rec.exitScale)
+        if (rec.exitScale != 1f) enter += scaleIn(backScaleSpec, initialScale = rec.exitScale)
         if (rec.fadeExit) enter += fadeIn(tween(dur, easing = ease), initialAlpha = 0.58f)
         if (enter == EnterTransition.None) enter = fadeIn(tween(dur, easing = ease))
 
         var exit: ExitTransition = when (rec.axis) {
-            AyxAxis.X -> slideOutHorizontally(tween(dur, easing = ease)) { (rec.enterFrac * it).toInt() }
-            AyxAxis.Y -> slideOutVertically(tween(dur, easing = ease)) { (rec.enterFrac * it).toInt() }
+            AyxAxis.X -> slideOutHorizontally(backMove) { (rec.enterFrac * it).toInt() }
+            AyxAxis.Y -> slideOutVertically(backMove) { (rec.enterFrac * it).toInt() }
             AyxAxis.NONE -> ExitTransition.None
         }
-        if (rec.enterScale != 1f) exit += scaleOut(tween(dur, easing = ease), targetScale = rec.enterScale)
+        if (rec.enterScale != 1f) exit += scaleOut(backScaleSpec, targetScale = rec.enterScale)
         if (rec.fadeEnter) exit += fadeOut(tween(dur, easing = ease))
         if (exit == ExitTransition.None) exit = fadeOut(tween(dur, easing = ease))
         return ContentTransform(enter, exit, z)
     }
 
     var enter: EnterTransition = when (rec.axis) {
-        AyxAxis.X -> slideInHorizontally(tween(dur, delayMillis = rec.enterDelayMs, easing = ease)) { (dir * rec.enterFrac * it).toInt() }
-        AyxAxis.Y -> slideInVertically(tween(dur, delayMillis = rec.enterDelayMs, easing = ease)) { (dir * rec.enterFrac * it).toInt() }
+        AyxAxis.X -> slideInHorizontally(enterMove) { (dir * rec.enterFrac * it).toInt() }
+        AyxAxis.Y -> slideInVertically(enterMove) { (dir * rec.enterFrac * it).toInt() }
         AyxAxis.NONE -> EnterTransition.None
     }
     if (rec.enterScale != 1f) {
-        enter += scaleIn(tween(dur, delayMillis = rec.enterDelayMs, easing = ease), initialScale = rec.enterScale)
+        enter += scaleIn(enterScaleSpec, initialScale = rec.enterScale)
     }
     if (rec.fadeEnter || enter == EnterTransition.None) {
         enter += fadeIn(tween(dur, delayMillis = rec.enterDelayMs, easing = ease))
     }
 
     var exit: ExitTransition = when (rec.axis) {
-        AyxAxis.X -> slideOutHorizontally(tween(exitDur, easing = ease)) { (dir * rec.exitFrac * it).toInt() }
-        AyxAxis.Y -> slideOutVertically(tween(exitDur, easing = ease)) { (dir * rec.exitFrac * it).toInt() }
+        AyxAxis.X -> slideOutHorizontally(exitMove) { (dir * rec.exitFrac * it).toInt() }
+        AyxAxis.Y -> slideOutVertically(exitMove) { (dir * rec.exitFrac * it).toInt() }
         AyxAxis.NONE -> ExitTransition.None
     }
     if (rec.exitScale != 1f) {
-        exit += scaleOut(tween(exitDur, easing = ease), targetScale = rec.exitScale)
+        exit += scaleOut(exitScaleSpec, targetScale = rec.exitScale)
     }
     if (rec.overlayCover && rec.fadeExit) {
         exit += fadeOut(keyframes {
