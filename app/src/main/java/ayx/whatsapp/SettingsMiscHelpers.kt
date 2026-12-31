@@ -347,13 +347,22 @@ internal fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
         }
     }
 
-    if (art != null) Image(art, null, Modifier.fillMaxWidth().clip(uiShapeFor(20)), contentScale = ContentScale.FillWidth)
-
+    // Profile photo backend se: app_config.dp_url (admin DP), na ho to
+    // about_url photo. Dono cached image, cfgVer badalne par refresh.
+    val dpBmp = remember(cfgVer) { AyxSync.adminAvatarImageBitmap(ctx) }
+    val profileBmp = dpBmp ?: art
+    // About photo full-width tabhi jab profile DP alag se hai (duplicate nahi).
+    if (art != null && dpBmp != null) Image(art, null, Modifier.fillMaxWidth().clip(uiShapeFor(20)), contentScale = ContentScale.FillWidth)
     val greeting = backendCfg?.about?.greeting.orEmpty()
-    if (greeting.isNotEmpty()) {
+    if (greeting.isNotEmpty() || profileBmp != null) {
         StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(greeting, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (profileBmp != null) {
+                    Image(profileBmp, null, Modifier.size(56.dp).clip(CircleShape), contentScale = ContentScale.Crop)
+                    Spacer(Modifier.width(14.dp))
+                }
+                if (greeting.isNotEmpty())
+                    Text(greeting, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             }
         }
     }
