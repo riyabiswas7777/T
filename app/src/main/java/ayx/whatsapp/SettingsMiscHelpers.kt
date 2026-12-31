@@ -347,24 +347,14 @@ internal fun AboutSettings(ctx: Context, onLogout: () -> Unit) {
         }
     }
 
-    // Profile photo backend se: app_config.dp_url (admin DP), na ho to
-    // about_url photo. Dono cached image, cfgVer badalne par refresh.
-    val dpBmp = remember(cfgVer) { AyxSync.adminAvatarImageBitmap(ctx) }
-    val profileBmp = dpBmp ?: art
-    // Cover (about_url) hamesha full-width dikhega jab backend se aaya ho —
-    // DP set ho ya na ho. Pehle dpBmp null hone par cover band ho jata tha,
-    // isliye sirf about photo set hone par cover gayab lagta tha.
+    // Sirf cover (about_url) full-width dikhega jab backend se aaya ho.
+    // Profile DP circle About me nahi chahiye (user order) — greeting akela.
     if (art != null) Image(art, null, Modifier.fillMaxWidth().clip(uiShapeFor(20)), contentScale = ContentScale.FillWidth)
     val greeting = backendCfg?.about?.greeting.orEmpty()
-    if (greeting.isNotEmpty() || profileBmp != null) {
+    if (greeting.isNotEmpty()) {
         StyledSurface(shape = uiShapeFor(20), color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f), modifier = Modifier.fillMaxWidth()) {
             Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (profileBmp != null) {
-                    Image(profileBmp, null, Modifier.size(56.dp).clip(CircleShape), contentScale = ContentScale.Crop)
-                    Spacer(Modifier.width(14.dp))
-                }
-                if (greeting.isNotEmpty())
-                    Text(greeting, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                Text(greeting, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
             }
         }
     }
