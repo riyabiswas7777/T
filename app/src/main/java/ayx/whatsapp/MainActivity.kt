@@ -24753,6 +24753,7 @@ private fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fal
                         val norm = if (pl.id.startsWith("VL") || pl.id.startsWith("FE") || pl.id.startsWith("MPRE") || pl.id.startsWith("RD")) pl.id else "VL" + pl.id
                         ytPlaylistTracks = mergeSongs(ytPlaylistTracks, YouTubeMusicClient.loadMoreBrowse(norm))
                     }
+                    else -> Unit // unknown kind: nothing to load
                 }
             }
             loadingMore = false
