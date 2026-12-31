@@ -194,6 +194,12 @@ object YouTubeMusicClient {
     // jab tak server token deta hai.
     private val feedCont = ConcurrentHashMap<String, String>()
     private val feedSeenTokens = ConcurrentHashMap<String, MutableSet<String>>()
+    private val feedSeenIds = ConcurrentHashMap<String, MutableSet<String>>()
+    @Volatile private var searchSeenIds: MutableSet<String> = HashSet()
+    @Volatile private var playlistCont: String? = null
+    @Volatile private var playlistBrowseId: String = ""
+    private val playlistSeenTokens: MutableSet<String> = HashSet()
+    private val playlistSeenIds: MutableSet<String> = HashSet()
     @Volatile private var searchCont: String? = null
     @Volatile private var searchVisitor: String = ""
     @Volatile private var searchQuery: String = ""
@@ -471,7 +477,7 @@ object YouTubeMusicClient {
                 var cont = findContinuationToken(json)
                 val seenTokens = HashSet<String>()
                 var page = 1
-                while (!cont.isNullOrBlank() && page < 3 && seenTokens.add(cont)) {
+                while (!cont.isNullOrBlank() && page < 8 && collected.size < 40 && seenTokens.add(cont)) {
                     val nextBody = JSONObject().apply {
                         put("context", webRemixContextJson(visitor))
                         put("continuation", cont)
@@ -491,7 +497,10 @@ object YouTubeMusicClient {
                     page++
                 }
                 // Baaki pages scroll par: continuation save karo.
+                // Seen ids bhi rakho taaki duplicate-only page par
+                // pagination dead na ho (20-song limit wali galti).
                 searchCont = cont; searchVisitor = visitor; searchQuery = query
+                searchSeenIds = HashSet(collected.keys)
                 collected.values.toList()
             }
             if (res.isSuccess) {
@@ -819,6 +828,7 @@ object YouTubeMusicClient {
             cont = findContinuationToken(nextRoot)
             page++
         }
+        feedSeenIds[browseId] = HashSet(collected.keys)
         if (!cont.isNullOrBlank()) {
             feedCont[browseId] = cont
             feedSeenTokens[browseId] = seenTokens
@@ -831,13 +841,16 @@ object YouTubeMusicClient {
         loadMoreMutex.withLock {
             var cont = feedCont[browseId] ?: return@withLock emptyList()
             val seen = feedSeenTokens.getOrPut(browseId) { HashSet() }
+            val seenIds = feedSeenIds.getOrPut(browseId) { HashSet() }
             val collected = LinkedHashMap<String, GatewayClient.Song>()
             var page = 0
-            while (cont.isNotBlank() && page < pages && seen.add(cont)) {
+            // Duplicate-only page aaye to rukna nahi: naye gaane milne
+            // tak (ya token khatm hone tak) page badhate raho.
+            while (cont.isNotBlank() && page < 10 && (collected.isEmpty() || page < pages) && seen.add(cont)) {
                 val root = runCatching { browseJson(null, cont) }.getOrNull() ?: break
                 val batch = ArrayList<GatewayClient.Song>()
                 collectSongsRecursive(root, batch)
-                batch.forEach { if (it.videoId.isNotBlank()) collected.putIfAbsent(it.videoId, it) }
+                batch.forEach { if (it.videoId.isNotBlank() && seenIds.add(it.videoId)) collected.putIfAbsent(it.videoId, it) }
                 cont = findContinuationToken(root) ?: ""
                 page++
             }
@@ -860,7 +873,7 @@ object YouTubeMusicClient {
             val collected = LinkedHashMap<String, GatewayClient.Song>()
             val seen = HashSet<String>()
             var page = 0
-            while (cont.isNotBlank() && page < pages && seen.add(cont)) {
+            while (cont.isNotBlank() && page < 10 && (collected.isEmpty() || page < pages) && seen.add(cont)) {
                 val body = JSONObject().apply {
                     put("context", webRemixContextJson(searchVisitor))
                     put("continuation", cont)
@@ -871,7 +884,7 @@ object YouTubeMusicClient {
                 val batch = ArrayList<GatewayClient.Song>()
                 collectSongsRecursive(json, batch)
                 if (batch.isEmpty()) parseSearchResults(json).forEach { batch.add(it) }
-                batch.forEach { if (it.videoId.isNotBlank()) collected.putIfAbsent(it.videoId, it) }
+                batch.forEach { if (it.videoId.isNotBlank() && searchSeenIds.add(it.videoId)) collected.putIfAbsent(it.videoId, it) }
                 cont = findContinuationToken(json) ?: ""
                 page++
             }
@@ -880,22 +893,45 @@ object YouTubeMusicClient {
         }
     }
 
-    private suspend fun browsePagedPlaylists(browseId: String, maxPages: Int = 50): List<YtmPlaylist> {
+    private suspend fun browsePagedPlaylists(browseId: String, maxPages: Int = 6): List<YtmPlaylist> {
         val collected = LinkedHashMap<String, YtmPlaylist>()
         val seenTokens = HashSet<String>()
         var root = browseJson(browseId, null)
         var page = 0
+        var cont: String? = null
         while (true) {
             val batch = ArrayList<YtmPlaylist>()
             collectPlaylistsRecursive(root, batch)
             batch.forEach { collected.putIfAbsent(it.id, it) }
             page++
-            if (page >= maxPages) break
-            val cont = findContinuationToken(root) ?: break
-            if (!seenTokens.add(cont)) break
+            cont = findContinuationToken(root)
+            if (page >= maxPages || cont.isNullOrBlank() || !seenTokens.add(cont)) break
             root = runCatching { browseJson(null, cont) }.getOrNull() ?: break
         }
+        // Baaki playlists scroll par (unlimited).
+        playlistBrowseId = browseId
+        playlistCont = cont?.takeIf { it.isNotBlank() && it !in seenTokens }
+        playlistSeenTokens.clear(); playlistSeenTokens.addAll(seenTokens)
+        playlistSeenIds.clear(); playlistSeenIds.addAll(collected.keys)
         return collected.values.toList()
+    }
+
+    suspend fun loadMorePlaylists(pages: Int = 3): List<YtmPlaylist> = withContext(Dispatchers.IO) {
+        loadMoreMutex.withLock {
+            var cont = playlistCont ?: return@withLock emptyList()
+            val collected = LinkedHashMap<String, YtmPlaylist>()
+            var page = 0
+            while (cont.isNotBlank() && page < 10 && (collected.isEmpty() || page < pages) && playlistSeenTokens.add(cont)) {
+                val root = runCatching { browseJson(null, cont) }.getOrNull() ?: break
+                val batch = ArrayList<YtmPlaylist>()
+                collectPlaylistsRecursive(root, batch)
+                batch.forEach { if (playlistSeenIds.add(it.id)) collected.putIfAbsent(it.id, it) }
+                cont = findContinuationToken(root) ?: ""
+                page++
+            }
+            playlistCont = cont.ifBlank { null }
+            collected.values.toList()
+        }
     }
 
     /**

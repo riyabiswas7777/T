@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -210,6 +212,8 @@ internal fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fa
     var ytLibError by remember { mutableStateOf("") }
     var popularOrder by remember { mutableStateOf(PopularSongs.LIST) }
     var loadingMore by remember { mutableStateOf(false) }
+    var pendingLoadMore by remember { mutableStateOf<String?>(null) }
+    val musicListState = rememberLazyListState()
     fun mergeSongs(old: List<GatewayClient.Song>, more: List<GatewayClient.Song>): List<GatewayClient.Song> {
         if (more.isEmpty()) return old
         val seen = HashSet<String>(); val out = ArrayList<GatewayClient.Song>(old.size + more.size)
@@ -217,7 +221,9 @@ internal fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fa
         return out
     }
     fun loadMoreSongs(kind: String) {
-        if (loadingMore) return
+        // Chal raha ho to request girayegi nahi — khatm hote hi chalegi.
+        // Pehle yahi drop pagination ko hamesha ke liye band kar deta tha.
+        if (loadingMore) { pendingLoadMore = kind; return }
         loadingMore = true
         scope.launch {
             runCatching {
@@ -230,10 +236,35 @@ internal fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fa
                         val norm = if (pl.id.startsWith("VL") || pl.id.startsWith("FE") || pl.id.startsWith("MPRE") || pl.id.startsWith("RD")) pl.id else "VL" + pl.id
                         ytPlaylistTracks = mergeSongs(ytPlaylistTracks, YouTubeMusicClient.loadMoreBrowse(norm))
                     }
+                    "playlists" -> {
+                        val seenPl = ytPlaylists.map { it.id }.toHashSet()
+                        ytPlaylists = ytPlaylists + YouTubeMusicClient.loadMorePlaylists().filter { seenPl.add(it.id) }
+                    }
                     else -> Unit // unknown kind: nothing to load
                 }
             }
             loadingMore = false
+            pendingLoadMore?.let { pendingLoadMore = null; loadMoreSongs(it) }
+        }
+    }
+    // Scroll end ke paas pahuncho to agli page — har list ke liye.
+    // (Purana end-item LaunchedEffect ek baar miss/duplicate par dead
+    // ho jata tha, isliye 20 gaane par ruk jata tha.)
+    LaunchedEffect(q, provider, ytFolder, selectedYtPlaylist?.id) {
+        snapshotFlow {
+            val info = musicListState.layoutInfo
+            (info.visibleItemsInfo.lastOrNull()?.index ?: -1) to info.totalItemsCount
+        }.collect { (lastVisible, total) ->
+            if (total <= 0 || lastVisible < total - 6) return@collect
+            val kind = when {
+                q.trim().length >= 2 -> "search"
+                provider != MusicProviders.YTMUSIC -> null
+                ytFolder == "default" -> if (ytDefaultSongs.isNotEmpty()) "trending" else null
+                ytFolder == "playlists" -> if (selectedYtPlaylist != null) "playlist" else "playlists"
+                ytFolder == "recent" -> "recent"
+                else -> "liked"
+            }
+            if (kind != null) loadMoreSongs(kind)
         }
     }
     var isRefreshing by remember { mutableStateOf(false) }
@@ -888,7 +919,7 @@ internal fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fa
                         state = pullRefreshState,
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        LazyColumn(Modifier.fillMaxSize()) {
+                        LazyColumn(Modifier.fillMaxSize(), state = musicListState) {
                             if (q.trim().length < 2) {
                                 if (provider == MusicProviders.YTMUSIC) {
                                     if (ytFolder == "default") {
@@ -897,7 +928,7 @@ internal fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fa
                                             items(ytDefaultSongs) { sg ->
                                                 SongRow(sg, showLyrics = false, onTap = { selectSong(sg) })
                                             }
-                                            item { LaunchedEffect(ytDefaultSongs.size) { loadMoreSongs("trending") }; if (loadingMore) LinearProgressIndicator(Modifier.fillMaxWidth().padding(8.dp)) }
+                                            item { if (loadingMore) LinearProgressIndicator(Modifier.fillMaxWidth().padding(8.dp)) }
                                         } else if (!ytDefaultLoading) {
                                             item { Text(Lang.t("Popular"), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 8.dp, start = 2.dp)) }
                                             items(popularOrder) { entry ->
@@ -972,7 +1003,7 @@ internal fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fa
                                                 items(ytPlaylistTracks) { sg ->
                                                     SongRow(sg, showLyrics = false, onTap = { selectSong(sg) })
                                                 }
-                                                item { LaunchedEffect(ytPlaylistTracks.size) { loadMoreSongs("playlist") }; if (loadingMore) LinearProgressIndicator(Modifier.fillMaxWidth().padding(8.dp)) }
+                                                item { if (loadingMore) LinearProgressIndicator(Modifier.fillMaxWidth().padding(8.dp)) }
                                             } else if (!ytLibLoading) {
                                                 item {
                                                     Text(
@@ -1050,7 +1081,7 @@ internal fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fa
                                             items(activeList) { sg ->
                                                 SongRow(sg, showLyrics = false, onTap = { selectSong(sg) })
                                             }
-                                            item { LaunchedEffect(activeList.size, ytFolder) { loadMoreSongs(if (ytFolder == "recent") "recent" else "liked") }; if (loadingMore) LinearProgressIndicator(Modifier.fillMaxWidth().padding(8.dp)) }
+                                            item { if (loadingMore) LinearProgressIndicator(Modifier.fillMaxWidth().padding(8.dp)) }
                                         } else if (!ytLibLoading) {
                                             item {
                                                 Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
@@ -1082,7 +1113,7 @@ internal fun MusicSearchSheet(initialQuery: String = "", autoFocus: Boolean = fa
                                 itemsIndexed(results) { _, sg ->
                                     SongRow(sg, showLyrics = true, onTap = { selectSong(sg) })
                                 }
-                                item { LaunchedEffect(results.size) { loadMoreSongs("search") }; if (loadingMore) LinearProgressIndicator(Modifier.fillMaxWidth().padding(8.dp)) }
+                                item { if (loadingMore) LinearProgressIndicator(Modifier.fillMaxWidth().padding(8.dp)) }
                             }
                         }
                     }

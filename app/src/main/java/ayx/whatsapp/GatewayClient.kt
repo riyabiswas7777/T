@@ -674,10 +674,41 @@ object GatewayClient {
             emptyList()
         } catch (e: Exception) { emptyList() }
     }
-    suspend fun searchMusic(q: String): Pair<List<Song>, String> = withContext(Dispatchers.IO) {
-        try {
+    @Volatile private var musicSearchQuery: String = ""
+    @Volatile private var musicSearchNextPage: Int = 0
+    @Volatile private var musicSearchSeenUrls: MutableSet<String> = HashSet()
+
+    /** Gateway music search, page by page — scroll par searchMusicMore(). */
+    suspend fun searchMusic(q: String, page: Int = 1, limit: Int = 25): Pair<List<Song>, String> = withContext(Dispatchers.IO) {
+        val (songs, err, next) = searchMusicPage(q, page, limit)
+        if (page <= 1) {
+            musicSearchQuery = q
+            musicSearchSeenUrls = HashSet(songs.map { it.url })
+        } else songs.forEach { musicSearchSeenUrls.add(it.url) }
+        musicSearchNextPage = next
+        songs to err
+    }
+
+    /** Agli pages, unlimited — duplicate-only page par bhi aage badho. */
+    suspend fun searchMusicMore(limit: Int = 25): List<Song> = withContext(Dispatchers.IO) {
+        val q = musicSearchQuery; var page = musicSearchNextPage
+        if (q.isBlank() || page <= 0) return@withContext emptyList()
+        val out = ArrayList<Song>()
+        var fetched = 0
+        while (page > 0 && fetched < 6 && (out.isEmpty() || fetched < 2)) {
+            val (rows, _, next) = searchMusicPage(q, page, limit)
+            for (s in rows) if (musicSearchSeenUrls.add(s.url)) out.add(s)
+            fetched++
+            page = next
+        }
+        musicSearchNextPage = page
+        out
+    }
+
+    private fun searchMusicPage(q: String, page: Int, limit: Int): Triple<List<Song>, String, Int> {
+        return try {
             val enc = java.net.URLEncoder.encode(q, "UTF-8")
-            val c = (URL("$base/music/search?q=$enc").openConnection() as HttpURLConnection).apply { connectTimeout = 4000; readTimeout = 30000; GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) } }
+            val c = (URL("$base/music/search?q=$enc&page=$page&limit=$limit").openConnection() as HttpURLConnection).apply { connectTimeout = 4000; readTimeout = 30000; GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) } }
             val txt = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
             val obj = JSONObject(txt)
             val arr = obj.optJSONArray("items")
@@ -685,8 +716,9 @@ object GatewayClient {
                 val o = arr.getJSONObject(i); val url = o.optString("url")
                 if (url.isBlank()) null else Song(o.optString("title"), o.optString("artist"), o.optString("image").ifEmpty { null }, url, o.optInt("duration", 0))
             }
-            songs to obj.optString("error")
-        } catch (e: Exception) { emptyList<Song>() to (e.message ?: "connection error") }
+            val next = if (obj.optBoolean("hasMore", false)) obj.optInt("nextPage", page + 1) else 0
+            Triple(songs, obj.optString("error"), next)
+        } catch (e: Exception) { Triple(emptyList(), e.message ?: "connection error", 0) }
     }
 
     private val _statusUploads = MutableStateFlow<List<StatusUploadInfo>>(emptyList())

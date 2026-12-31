@@ -108,39 +108,50 @@ object MusicProviders {
 
     @Volatile private var saavnQuery: String = ""
     @Volatile private var saavnNextPage: Int = 0
-    private fun searchSaavnList(q: String): List<GatewayClient.Song> {
+    @Volatile private var saavnSeenUrls: MutableSet<String> = HashSet()
+    // trackState=false: matcher/cover jaise side search asal search ki
+    // pagination state ko na chhuein, warna scroll pagination mar jati thi.
+    private fun searchSaavnList(q: String, trackState: Boolean = true): List<GatewayClient.Song> {
         val out = ArrayList<GatewayClient.Song>()
         val seen = HashSet<String>()
-        saavnQuery = q; saavnNextPage = 0
+        if (trackState) { saavnQuery = q; saavnNextPage = 0 }
         for (page in 1..2) {
-            val rows = runCatching { searchSaavnPage(q, page) }.getOrDefault(emptyList())
+            val (rows, hasMore) = runCatching { searchSaavnPage(q, page) }.getOrDefault(emptyList<GatewayClient.Song>() to false)
             for (s in rows) if (seen.add(s.url)) out.add(s)
-            saavnNextPage = page + 1
-            if (rows.size < SEARCH_PAGE_SIZE) { saavnNextPage = 0; break }
+            if (trackState) saavnNextPage = if (hasMore) page + 1 else 0
+            if (!hasMore) break
         }
+        if (trackState) saavnSeenUrls = HashSet(seen)
         return out
     }
-    /** Scroll par aur pages, unlimited. */
+    /** Scroll par aur pages, unlimited — duplicate-only page par bhi aage badho. */
     suspend fun searchMore(provider: String, ctx: Context): List<GatewayClient.Song> = withContext(Dispatchers.IO) {
         if (provider == YTMUSIC) return@withContext YouTubeMusicClient.loadMoreSearch()
         val q = saavnQuery; var page = saavnNextPage
         if (q.isBlank() || page <= 0) return@withContext emptyList()
         val out = ArrayList<GatewayClient.Song>()
-        repeat(2) {
-            val rows = runCatching { searchSaavnPage(q, page) }.getOrDefault(emptyList())
-            out.addAll(rows); page++
-            if (rows.size < SEARCH_PAGE_SIZE) { page = 0; return@repeat }
+        var fetched = 0
+        while (page > 0 && fetched < 6 && (out.isEmpty() || fetched < 2)) {
+            val (rows, hasMore) = runCatching { searchSaavnPage(q, page) }.getOrDefault(emptyList<GatewayClient.Song>() to false)
+            for (s in rows) if (saavnSeenUrls.add(s.url)) out.add(s)
+            fetched++
+            page = if (hasMore) page + 1 else 0
         }
         saavnNextPage = page
         out
     }
 
-    private fun searchSaavnPage(q: String, page: Int): List<GatewayClient.Song> {
+    private fun searchSaavnPage(q: String, page: Int): Pair<List<GatewayClient.Song>, Boolean> {
         val url = Env.JIOSAAVN_API + "?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&q=" +
             enc(q) + "&p=" + page + "&n=" + SEARCH_PAGE_SIZE
         val body = httpText(url, headers = mapOf("Referer" to Env.JIOSAAVN_REFERER, "Accept" to "application/json"))
         val data = try { JSONObject(body) } catch (pe: Exception) { JSONObject(body.replace(Regex("^[^\\{\\[]*"), "")) }
-        val results = data.optJSONArray("results") ?: return emptyList()
+        val results = data.optJSONArray("results") ?: return emptyList<GatewayClient.Song>() to false
+        // hasMore RAW results/total par hai: kuch gaane decrypt na hon
+        // to playable count page size se kam padta tha aur pagination
+        // wahi band ho jati thi (limited songs wali galti).
+        val total = data.optInt("total", 0)
+        val hasMore = results.length() > 0 && (if (total > 0) page * SEARCH_PAGE_SIZE < total else results.length() >= SEARCH_PAGE_SIZE)
         val out = ArrayList<GatewayClient.Song>()
         for (i in 0 until results.length()) {
             val it = results.optJSONObject(i) ?: continue
@@ -164,7 +175,7 @@ object MusicProviders {
                 audio,
                 dur))
         }
-        return out
+        return out to hasMore
     }
 
     // The standard route used by open-source JioSaavn clients: DES-ECB
@@ -187,7 +198,7 @@ object MusicProviders {
         runCatching {
             val q = (title + " " + artist).trim()
             if (q.isBlank()) return@runCatching null
-            val rows = runCatching { searchSaavnPage(q, 1) }.getOrDefault(emptyList())
+            val rows = runCatching { searchSaavnPage(q, 1).first }.getOrDefault(emptyList())
             rows.firstOrNull()?.image?.takeIf { it.isNotBlank() }
         }.getOrNull()
     }
@@ -236,7 +247,7 @@ object MusicProviders {
         withContext(Dispatchers.IO) {
             try {
                 val q = (song.title + " " + song.artist).trim()
-                val saavn = runCatching { searchSaavnList(q) }.getOrDefault(emptyList())
+                val saavn = runCatching { searchSaavnList(q, trackState = false) }.getOrDefault(emptyList())
                 val best = pickMatch(song, saavn) ?: return@withContext null
                 song.copy(url = best.url,
                     durationSec = if (best.durationSec > 0) best.durationSec else song.durationSec)
