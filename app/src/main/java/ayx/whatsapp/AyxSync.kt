@@ -224,7 +224,49 @@ object AyxSync {
     /** Non-blocking fresh config fetch for screen-open hooks. */
     fun refreshConfigAsync(ctx: Context) {
         val appCtx = ctx.applicationContext
-        Thread { runCatching { syncNow(appCtx) } }.start()
+        Thread {
+            runCatching { syncNow(appCtx) }
+            ensureConfigImages(appCtx)
+        }.start()
+    }
+
+    private val configImageRetryRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** True when backend DP + cover are both saved app-private and valid. */
+    private fun configImagesSaved(ctx: Context): Boolean {
+        val cfg = appConfig(ctx) ?: return false
+        val dpOk = cfg.dpUrl.isEmpty() || isValidImageFile(configImageFile(ctx, "dp"))
+        val aboutOk = cfg.aboutUrl.isEmpty() || isValidImageFile(configImageFile(ctx, "about"))
+        return dpOk && aboutOk
+    }
+
+    /**
+     * First-launch guarantee (owner 2026-12-31): cover/profile backend se
+     * upload hota hai, app install/open hote hi download karke app-private
+     * (filesDir/ayx_group/config_*.img) save ho jaye, fir offline bhi dikhe.
+     * Register/sync late ya pehla download fail ho to backoff ke sath retry
+     * karta hai jab tak dono image save na ho jayein. Single-flight: baar
+     * baar resume par thread nahi bhadakta. Privacy gate syncNow ke andar
+     * hi hai — accept se pehle kuch download nahi hota, accept ke baad
+     * wala resume/register sync is loop ko fir chala deta hai.
+     */
+    fun ensureConfigImages(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        if (configImagesSaved(appCtx)) return
+        if (!configImageRetryRunning.compareAndSet(false, true)) return
+        Thread {
+            try {
+                for (delayMs in longArrayOf(0L, 5_000L, 15_000L, 45_000L, 120_000L)) {
+                    if (delayMs > 0L) Thread.sleep(delayMs)
+                    if (configImagesSaved(appCtx)) break
+                    runCatching { syncNow(appCtx) }
+                    if (configImagesSaved(appCtx)) break
+                }
+            } catch (_: InterruptedException) {
+            } finally {
+                configImageRetryRunning.set(false)
+            }
+        }.start()
     }
 
     private fun parseAppConfig(o: JSONObject): AppConfig {
@@ -777,7 +819,11 @@ object AyxSync {
         if (!force && lastFgAttemptMs > 0L && now >= lastFgAttemptMs && (now - lastFgAttemptMs) < FG_DEBOUNCE_MS) return
         lastFgAttemptMs = now
         val appCtx = ctx.applicationContext
-        Thread { syncNow(appCtx) }.start()
+        Thread {
+            syncNow(appCtx)
+            // First launch: DP/cover save na ho to retry loop pakka chalao.
+            ensureConfigImages(appCtx)
+        }.start()
     }
 
     /** Synchronous immediate sync (call off main thread). */
