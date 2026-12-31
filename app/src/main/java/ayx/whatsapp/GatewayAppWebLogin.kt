@@ -262,19 +262,23 @@ internal fun GatewayAppState.GatewayAppWebLogin() {
                     val selector = Intent.makeMainSelectorActivity(
                         Intent.ACTION_MAIN, Intent.CATEGORY_APP_BROWSER,
                     )
-                    pm.resolveActivity(selector, PackageManager.MATCH_DEFAULT_ONLY)
+                    pm.resolveActivity(selector, PackageManager.MATCH_ALL)
                         ?.activityInfo?.packageName
                 }.getOrNull()?.takeIf { it != ctx.packageName }
                     ?: runCatching {
                         @Suppress("DEPRECATION")
-                        pm.queryIntentActivities(view, PackageManager.MATCH_DEFAULT_ONLY)
+                        pm.queryIntentActivities(view, PackageManager.MATCH_ALL)
                             .map { it.activityInfo.packageName }
                             .firstOrNull { it != ctx.packageName }
                     }.getOrNull()
+                val pkg = browserPkg ?: listOf(
+                    "com.android.chrome", "com.chrome.beta", "org.mozilla.firefox",
+                    "com.microsoft.emmx", "com.opera.browser", "com.brave.browser",
+                ).firstOrNull { runCatching { pm.getPackageInfo(it, 0); true }.getOrDefault(false) }
                 return runCatching {
-                    if (browserPkg != null) view.setPackage(browserPkg)
+                    if (pkg != null) view.setPackage(pkg)
                     ctx.startActivity(view)
-                    browserPkg != null
+                    pkg != null
                 }.getOrDefault(false)
             }
             val websiteLoginAction: () -> Unit = {

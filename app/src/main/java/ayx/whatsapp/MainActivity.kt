@@ -699,7 +699,7 @@ open class MainActivity : FragmentActivity() {
                     }
                 } else Box(Modifier.fillMaxSize()) {
                     LaunchedEffect(introVisible, locked) {
-                        if (!introVisible && !locked) requestBatteryExemptionOnce()
+                        if (!introVisible && !locked && AyxOnboarding.seen(this@MainActivity) && AyxPrivacy.accepted(this@MainActivity)) requestBatteryExemptionOnce()
                     }
                     LaunchedEffect(Unit) {
                         delay(2500L)

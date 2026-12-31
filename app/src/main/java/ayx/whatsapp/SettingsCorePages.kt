@@ -697,6 +697,7 @@ private fun StatusCard(status: GatewayClient.Status) {
         liveStatus.needRelogin -> "Session expired"
         liveStatus.hasQr -> "Scan QR to link"
         liveStatus.registered -> "Reconnecting…"
+        !liveStatus.reachable && localPairedSession(androidx.compose.ui.platform.LocalContext.current, AccountStore.active().authDir) -> "Linked · engine starting…"
         else -> "Not linked"
     }
     // Save queued while the gateway boots (extraction after an update):

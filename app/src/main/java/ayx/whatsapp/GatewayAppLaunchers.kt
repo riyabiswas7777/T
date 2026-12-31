@@ -125,7 +125,7 @@ internal fun GatewayAppState.rememberAndBindGatewayLaunchers() {
         this.launchCameraPerm = { cameraPermLauncher.launch(it) }
 
     val contactsPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) doLoadContacts() else notify(Lang.t("contacts permission needed"))
+        if (granted) doLoadContacts()
     }
         this.launchContactsPerm = { contactsPerm.launch(it) }
 

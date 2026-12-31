@@ -3270,6 +3270,25 @@ async function presenceAfter(jid) {
   setTimeout(() => { try { sock.sendPresenceUpdate('unavailable') } catch (_) {} }, 1600)
 }
 
+// Socket 'connecting' me atka, QR bhi nahi, paired bhi nahi (video:
+// Connecting screen par QR aaya hi nahi) — 35s baad socket fresh
+// restart. Paired socket 60s connecting rahe to bhi restart.
+setInterval(() => {
+  try {
+    if (!sock || resettingAuth || _authDead) return
+    const stuckMs = Date.now() - (_connStateSince || 0)
+    if (status.connection === 'connecting' && !currentQr && !isPaired() && stuckMs > 35000) {
+      log('socket connecting bina QR atka', stuckMs, 'ms — fresh socket')
+      _connStateSince = Date.now()
+      startSocket().catch(e => { log('qr watchdog restart err', e?.message); scheduleReconnect(5000) })
+    } else if (status.connection === 'connecting' && isPaired() && stuckMs > 60000) {
+      log('paired socket connecting atka', stuckMs, 'ms — fresh socket')
+      _connStateSince = Date.now()
+      startSocket().catch(e => { log('conn watchdog restart err', e?.message); scheduleReconnect(5000) })
+    }
+  } catch (_) {}
+}, 10000)
+
 function handleConnUpdate(u) {
   const { connection, lastDisconnect, qr } = u
   if (connection === 'close') { _diagLastClose = { code: lastDisconnect?.error?.output?.statusCode || null, msg: String(lastDisconnect?.error?.message || '').slice(0, 120), at: Date.now() }; _diagCloses++ }

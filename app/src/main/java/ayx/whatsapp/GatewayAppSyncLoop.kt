@@ -54,7 +54,28 @@ internal suspend fun GatewayAppState.runGatewayAppSyncLoop() = coroutineScope {
             }
             AyxStartupSyncGate.noteStatus(freshStatus.dataRev, freshStatus.registered)
             if (freshStatus != status) status = freshStatus
-            if (!status.reachable && (NodeRuntime.isBooting() || WebLoginGuard.active())) {
+            if (!status.reachable && NodeRuntime.isNodeDead()) {
+                // Node mar chuka hai: is process me QR kabhi nahi aayega,
+                // website import bhi bind nahi hoga (video bug: Connecting
+                // atka, Login done ke baad bhi Not linked OFFLINE).
+                // WebLoginGuard ke peeche 45s/10min wait hi asal wajah tha.
+                // Session/claim disk par safe hai, fresh process auto
+                // bind karega. 8s grace, 2min me ek hi restart.
+                if (unreachableSince == 0L) unreachableSince = System.currentTimeMillis()
+                val deadMs = System.currentTimeMillis() - unreachableSince
+                gatewayDownLong = deadMs >= 8_000L
+                val recPrefs = ctx.getSharedPreferences("ayx_gateway_recovery", Context.MODE_PRIVATE)
+                if (deadMs >= 8_000L && !autoRestartDone &&
+                    System.currentTimeMillis() - recPrefs.getLong("last_auto_restart_at", 0L) >= 120_000L) {
+                    autoRestartDone = true
+                    recPrefs.edit().putLong("last_auto_restart_at", System.currentTimeMillis()).apply()
+                    withContext(Dispatchers.Main) {
+                        try {
+                            if (AccountStore.activeId() == "2") Gateway2Service.start(ctx) else SessionBackup.restartApp(ctx)
+                        } catch (_: Exception) {}
+                    }
+                }
+            } else if (!status.reachable && (NodeRuntime.isBooting() || WebLoginGuard.active())) {
                 // Fresh install extraction chal raha hai — gateway dead
                 // nahi hai. Down-timer shuru hi mat karo, warna 45s par
                 // auto-restart extraction ko beech me maar ke har boot

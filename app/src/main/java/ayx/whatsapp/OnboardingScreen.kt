@@ -336,7 +336,7 @@ fun OnboardingGate(onDone: () -> Unit) {
             ) {
                 // Huge dual-layer monochrome scalloped emblem
                 Box(
-                    modifier = Modifier.size(256.dp),
+                    modifier = Modifier.size(190.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
@@ -353,7 +353,7 @@ fun OnboardingGate(onDone: () -> Unit) {
                     )
                     Box(
                         modifier = Modifier
-                            .size(152.dp)
+                            .size(118.dp)
                             .graphicsLayer {
                                 val sc = 1f - 0.10f * dist
                                 scaleX = sc
@@ -382,7 +382,7 @@ fun OnboardingGate(onDone: () -> Unit) {
                     }
                 }
 
-                Spacer(Modifier.height(34.dp))
+                Spacer(Modifier.height(20.dp))
 
                 Text(
                     "${Lang.t("Step")} ${page + 1} ${Lang.t("of")} ${onboardPages.size}",

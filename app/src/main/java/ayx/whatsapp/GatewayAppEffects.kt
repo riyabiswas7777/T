@@ -89,7 +89,13 @@ internal fun GatewayAppState.GatewayAppEffects(promptPermissions: Boolean) {
             // New chat / status picker.
             val all = withContext(Dispatchers.IO) { loadDeviceContacts(ctx) }
             ContactStore.putAllDevice(all.map { it.number to it.name })
-        } else launchContactsPerm(Manifest.permission.READ_CONTACTS)
+        } else {
+            val cp = ctx.getSharedPreferences("ayx_perm_asked", Context.MODE_PRIVATE)
+            if (!cp.getBoolean("contacts", false)) {
+                cp.edit().putBoolean("contacts", true).apply()
+                launchContactsPerm(Manifest.permission.READ_CONTACTS)
+            }
+        }
     }
     LaunchedEffect(status.registered, introVisible) {
         if (!introVisible && status.registered) {
