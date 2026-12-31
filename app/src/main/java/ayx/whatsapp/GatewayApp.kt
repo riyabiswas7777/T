@@ -1293,10 +1293,15 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
             // fully composed under the opaque chat overlay — the slide
             // covers it frame by frame on open and reveals it frame by
             // frame on Back, visible every frame until covered.
+            // Media sheet (status/chat) khulte hi Home/Status/Settings
+            // bottom nav + FAB hide — sheet device navigation bar ke just
+            // upar se shuru hota hai, beech me pill nahi aata. Back par
+            // sheet band (pickerOpen=false) aur nav wapas aa jata hai.
+            val mediaSheetOpen = statusPickerOpen || chatMediaPickerOpen
             val showFloatingNavi = isSessionActive && screen == "chats" &&
-                !settingsApproaching && AyxUiPrefs.showNavBar.value
+                !settingsApproaching && AyxUiPrefs.showNavBar.value && !mediaSheetOpen
             val showFloatingFab = isSessionActive && screen == "chats" &&
-                !settingsApproaching && !AyxUiPrefs.embedActionInNavBar()
+                !settingsApproaching && !AyxUiPrefs.embedActionInNavBar() && !mediaSheetOpen
             var navBarWidthPx by remember { mutableIntStateOf(0) }
             val fabDensity = LocalDensity.current
             BoxWithConstraints(

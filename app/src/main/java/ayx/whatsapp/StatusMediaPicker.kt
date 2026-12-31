@@ -126,6 +126,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -667,6 +668,11 @@ fun AyxStatusPickerSheet(
         val win = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect {
             win?.let { w ->
+                // Dialog window sach me edge-to-edge: tabhi navigationBars
+                // inset asal nav-bar height deta hai aur sheet uske JUST
+                // upar flush baithta hai — na gap, na nav bar ke niche.
+                WindowCompat.setDecorFitsSystemWindows(w, false)
+                w.navigationBarColor = android.graphics.Color.TRANSPARENT
                 w.setGravity(Gravity.BOTTOM)
                 w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
                 w.setDimAmount(0f)
@@ -818,7 +824,7 @@ fun AyxStatusPickerSheet(
                                     LazyVerticalGrid(
                                     columns = GridCells.Fixed(4),
                                     modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(start = 2.dp, end = 2.dp, top = 2.dp, bottom = 24.dp),
+                                    contentPadding = PaddingValues(start = 2.dp, end = 2.dp, top = 2.dp, bottom = 8.dp),
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
