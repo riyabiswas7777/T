@@ -129,7 +129,7 @@ object UiAnimationSettings {
     val materialBlurEnabled = mutableStateOf(true)
     val blurElements = mutableStateOf(setOf(BlurElement.NAVIGATION, BlurElement.MENUS))
     val animationStyle = mutableStateOf(AnimationStyle.FADE_SLIDE)
-    val motionBlurEnabled = mutableStateOf(true)
+    val motionBlurEnabled = mutableStateOf(false) // default OFF (user order 2026-12-31)
     val scrollAnimationEnabled = mutableStateOf(true)
 
     private var prefs: android.content.SharedPreferences? = null
@@ -146,7 +146,7 @@ object UiAnimationSettings {
         animationStyle.value = runCatching {
             AnimationStyle.valueOf(p.getString("animation_style", "FADE_SLIDE") ?: "FADE_SLIDE")
         }.getOrDefault(AnimationStyle.FADE_SLIDE)
-        motionBlurEnabled.value = p.getBoolean("motion_blur", true)
+        motionBlurEnabled.value = p.getBoolean("motion_blur", false)
         scrollAnimationEnabled.value = p.getBoolean("scroll_animation", true)
     }
 

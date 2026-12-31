@@ -19,7 +19,6 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -105,6 +104,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
@@ -127,6 +127,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import ayx.whatsapp.ui.UiAnimationSettings
+import ayx.whatsapp.ui.motionBlurRadiusFor
+import ayx.whatsapp.ui.safeBlurEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -171,6 +174,27 @@ internal object MediaThumbCache {
 }
 
 private val SheetExitEasing = CubicBezierEasing(0.32f, 0f, 0.2f, 1f)
+
+/**
+ * Dialog motion blur (upar aate / niche jaate waqt): radius bell-curve —
+ * beech me sabse zyada, rest par bilkul clear (0 = koi layer nahi).
+ * Default OFF: sirf tab jab user ne Motion blur (scroll ya animation)
+ * setting ON ki ho. OFF par null effect, zero GPU cost.
+ * Effect quantized step par cache — har frame naya RenderEffect nahi banta.
+ */
+@Composable
+private fun rememberSheetMotionBlur(entryFrac: Float): BlurEffect? {
+    val enabled = MotionBlurSettings.enabled.value || UiAnimationSettings.motionBlurEnabled.value
+    val cache = remember { HashMap<Int, BlurEffect>() }
+    val density = LocalDensity.current
+    if (!enabled) return null
+    val radiusDp = motionBlurRadiusFor(1f - entryFrac.coerceIn(0f, 1f), true)
+    val stepPx = with(density) { radiusDp.roundToPx() }
+    if (stepPx < 2) return null
+    val step = (stepPx / 4) * 4
+    if (step < 4) return null
+    return cache[step] ?: safeBlurEffect(0f, step.toFloat())?.also { cache[step] = it }
+}
 
 private fun fmtDur(ms: Long): String {
     val s = (ms / 1000L).coerceAtLeast(0L)
@@ -304,10 +328,11 @@ private fun MediaGridCell(
     onTap: () -> Unit,
     onToggleSelect: () -> Unit,
     singlePickMode: Boolean,
+    cornerDp: Int = 4,
 ) {
     val src = remember { MutableInteractionSource() }
     val accent = MaterialTheme.colorScheme.primary
-    val corner = if (selectedIndex > 0) 10.dp else 4.dp
+    val corner = if (selectedIndex > 0) maxOf(cornerDp, 10).dp else cornerDp.dp
 
     Box(
         Modifier
@@ -390,14 +415,19 @@ private fun GalleryHeaderBar(
 ) {
     var overflowOpen by remember { mutableStateOf(false) }
     val dropArrowRot by animateFloatAsState(if (menuExpanded) 180f else 0f, tween(200), label = "arrowRot")
+    // Header hamesha 50dp round pill (user order), screen ke andar margin ke sath.
     Row(
         modifier
             .fillMaxWidth()
-            .height(58.dp)
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = 12.dp)
+            .height(50.dp)
+            .clip(RoundedCornerShape(25.dp))
+            .background(Color.White.copy(alpha = 0.06f))
+            .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(25.dp))
+            .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack) {
+        IconButton(onClick = onBack, modifier = Modifier.size(42.dp)) {
             AyxIcon(Icons.AutoMirrored.Filled.ArrowBack, "back", tint = Color.White)
         }
         Row(
@@ -424,11 +454,11 @@ private fun GalleryHeaderBar(
             )
         }
         Spacer(Modifier.weight(1f))
-        IconButton(onClick = onToggleSearch) {
+        IconButton(onClick = onToggleSearch, modifier = Modifier.size(42.dp)) {
             AyxIcon(Icons.Filled.Search, "search", tint = Color.White)
         }
         Box {
-            IconButton(onClick = { overflowOpen = true }) {
+            IconButton(onClick = { overflowOpen = true }, modifier = Modifier.size(42.dp)) {
                 AyxIcon(Icons.Filled.MoreVert, "more", tint = Color.White)
             }
             DropdownMenu(
@@ -588,6 +618,8 @@ fun AyxStatusPickerSheet(
     onSystemPicker: (() -> Unit)? = null,
     onCamera: (() -> Unit)? = null,
     title: String = "Add status",
+    // Chat media-add entry: UI status se ALAG (left header, 3-col, chhoti sheet).
+    chatMode: Boolean = false,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -634,9 +666,10 @@ fun AyxStatusPickerSheet(
     }
 
     LaunchedEffect(Unit) {
-        // Tween (not spring) + snap: entry always reaches rest, never parks
-        // half-open if the animation is interrupted mid-flight.
-        entryFrac.animateTo(0f, tween(220, easing = FastOutSlowInEasing))
+        // Smooth spring upar (user order): halki si settle, overshoot
+        // translation me coerce hota hai isliye bottom flush nahi tootta.
+        // Khatam par snap — sheet kabhi aadha atka nahi rehta.
+        entryFrac.animateTo(0f, spring(dampingRatio = 0.88f, stiffness = 320f))
         entryFrac.snapTo(0f)
     }
 
@@ -648,7 +681,12 @@ fun AyxStatusPickerSheet(
         closing = true
         scope.launch {
             try {
-                entryFrac.animateTo(1f, tween(durationMs, easing = SheetExitEasing))
+                // Niche jaana bhi smooth spring (durationMs purani call-site
+                // compat ke liye rakha, spring stiffness usi se scale).
+                entryFrac.animateTo(
+                    1f,
+                    spring(dampingRatio = 0.92f, stiffness = if (durationMs <= 200) 380f else 320f),
+                )
             } finally {
                 action()
             }
@@ -684,7 +722,7 @@ fun AyxStatusPickerSheet(
         // Sheet hamesha device navigation bar ke UPAR: usable height =
         // screen - nav bar, sheet uska 78%, bottom par nav bar jitni padding.
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        val sheetHeight = ((screenHeightDp - navBottom) * 0.78f).coerceAtLeast(320.dp)
+        val sheetHeight = ((screenHeightDp - navBottom) * if (chatMode) 0.68f else 0.78f).coerceAtLeast(320.dp)
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val ef = entryFrac.value.coerceIn(0f, 1f)
             val scrimAlpha = (1f - ef) * 0.36f
@@ -696,18 +734,27 @@ fun AyxStatusPickerSheet(
                         slideDownThen(onDismiss)
                     },
             )
+            val sheetBlur = rememberSheetMotionBlur(ef)
             Surface(
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                // Dialog screen ke ANDAR: left/right 12dp margin, edge chipka
+                // nahi. Bottom nav-bar ke just upar flush (purana behaviour).
+                shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
                 color = Color(0xFF14161B),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
+                shadowElevation = 18.dp,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = navBottom)
+                    .padding(start = 12.dp, end = 12.dp, bottom = navBottom)
                     .fillMaxWidth()
                     .height(sheetHeight)
                     .onSizeChanged { if (it.height > 0) sheetHeightPx = it.height }
                     .graphicsLayer {
                         translationY = sheetOffsetY.value + ef * sheetHeightPx
+                        val sc = 1f - ef * 0.02f
+                        scaleX = sc
+                        scaleY = sc
+                        transformOrigin = TransformOrigin(0.5f, 1f)
+                        renderEffect = sheetBlur
                     }
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
             ) {
@@ -754,13 +801,38 @@ fun AyxStatusPickerSheet(
                         }
 
 
-                        // WhatsApp-style header: X | Add status (center)
-                        Box(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-                            IconButton(onClick = { slideDownThen(onDismiss) }, modifier = Modifier.align(Alignment.CenterStart)) {
-                                AyxIcon(Icons.Filled.Close, "close", tint = Color.White, modifier = Modifier.size(24.dp))
+                        // Header: 50dp round pill, screen ke andar.
+                        // Status = X left + title center. Chat = icon+title
+                        // left + X right (dono UI alag, user order).
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp)
+                                .height(50.dp)
+                                .clip(RoundedCornerShape(25.dp))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(25.dp))
+                                .padding(horizontal = 4.dp),
+                        ) {
+                            if (chatMode) {
+                                Row(
+                                    Modifier.align(Alignment.CenterStart).padding(start = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    AyxIcon(Icons.Filled.Collections, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                    Text(Lang.t(title), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                                IconButton(onClick = { slideDownThen(onDismiss) }, modifier = Modifier.align(Alignment.CenterEnd).size(42.dp)) {
+                                    AyxIcon(Icons.Filled.Close, "close", tint = Color.White, modifier = Modifier.size(22.dp))
+                                }
+                            } else {
+                                IconButton(onClick = { slideDownThen(onDismiss) }, modifier = Modifier.align(Alignment.CenterStart).size(42.dp)) {
+                                    AyxIcon(Icons.Filled.Close, "close", tint = Color.White, modifier = Modifier.size(24.dp))
+                                }
+                                Text(Lang.t(title), color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Medium,
+                                    modifier = Modifier.align(Alignment.Center))
                             }
-                            Text(Lang.t(title), color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Medium,
-                                modifier = Modifier.align(Alignment.Center))
                         }
                         // Recents dropdown (albums)
                         Box(Modifier.fillMaxWidth().padding(start = 18.dp, top = 6.dp, bottom = 8.dp)) {
@@ -822,16 +894,16 @@ fun AyxStatusPickerSheet(
                                         else -> catalog!!.allItems.filter { it.bucketId == albumId || it.bucketName == albumId }
                                     }
                                     LazyVerticalGrid(
-                                    columns = GridCells.Fixed(4),
+                                    columns = GridCells.Fixed(if (chatMode) 3 else 4),
                                     modifier = Modifier.fillMaxSize(),
-                                    contentPadding = PaddingValues(start = 2.dp, end = 2.dp, top = 2.dp, bottom = 8.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp),
                                 ) {
                                     if (onCamera != null) {
                                         item(key = "__camera__") {
                                             Column(
-                                                Modifier.aspectRatio(1f).background(Color(0xFF1E2126))
+                                                Modifier.aspectRatio(1f).clip(RoundedCornerShape(if (chatMode) 12.dp else 8.dp)).background(Color(0xFF1E2126))
                                                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { if (!picked && !closing) { picked = true; onCamera() } },
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.Center,
@@ -847,6 +919,7 @@ fun AyxStatusPickerSheet(
                                             item = item,
                                             selectedIndex = 0,
                                             singlePickMode = true,
+                                            cornerDp = if (chatMode) 12 else 8,
                                             onTap = { pickNow(item.uri, if (item.isVideo) "video" else "image") },
                                             onToggleSelect = {},
                                         )
@@ -1163,7 +1236,8 @@ fun AyxChatAttachSheet(
     val swipeThresholdPx = with(density) { 105.dp.toPx() }
 
     LaunchedEffect(Unit) {
-        entryFrac.animateTo(0f, spring(dampingRatio = 0.84f, stiffness = 360f))
+        entryFrac.animateTo(0f, spring(dampingRatio = 0.88f, stiffness = 320f))
+        entryFrac.snapTo(0f)
     }
     fun expandToFull() {
         scope.launch {
@@ -1187,7 +1261,12 @@ fun AyxChatAttachSheet(
         closing = true
         scope.launch {
             try {
-                entryFrac.animateTo(1f, tween(durationMs, easing = SheetExitEasing))
+                // Niche jaana bhi smooth spring (durationMs purani call-site
+                // compat ke liye rakha, spring stiffness usi se scale).
+                entryFrac.animateTo(
+                    1f,
+                    spring(dampingRatio = 0.92f, stiffness = if (durationMs <= 200) 380f else 320f),
+                )
             } finally {
                 action()
             }
@@ -1250,7 +1329,11 @@ fun AyxChatAttachSheet(
                     },
             )
             val containerH = maxHeight * (0.60f + 0.40f * p)
-            val topRadius = (28f * (1f - p)).dp
+            val topRadius = (32f * (1f - p)).dp
+            // Compact dialog screen ke ANDAR (12dp left/right margin);
+            // full gallery expand par margin smooth 0 = poori screen.
+            val sideMargin = (12f * (1f - p)).dp
+            val sheetBlur = rememberSheetMotionBlur(ef)
             val bgCol = lerp(Color(0xFF14161B), Color(0xFF0E1014), p)
             val swipeFrac = (swipeX.value / rootWidthPx.coerceAtLeast(1)).coerceIn(0f, 1f)
 
@@ -1258,8 +1341,10 @@ fun AyxChatAttachSheet(
                 shape = RoundedCornerShape(topStart = topRadius, topEnd = topRadius),
                 color = bgCol,
                 border = if (p < 0.96f) BorderStroke(1.dp, Color.White.copy(alpha = 0.08f * (1f - p))) else null,
+                shadowElevation = (18f * (1f - p)).dp,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .padding(start = sideMargin, end = sideMargin)
                     .fillMaxWidth()
                     .height(containerH)
                     .onSizeChanged { if (it.height > 0) sheetHeightPx = it.height }
@@ -1298,6 +1383,8 @@ fun AyxChatAttachSheet(
                         translationX = swipeX.value
                         translationY = sheetOffsetY.value + ef * sheetHeightPx
                         alpha = (1f - swipeFrac * 0.35f) * (1f - ef * 0.18f)
+                        transformOrigin = TransformOrigin(0.5f, 1f)
+                        renderEffect = sheetBlur
                     }
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
             ) {
@@ -1351,15 +1438,54 @@ fun AyxChatAttachSheet(
                             }
                         }
 
-                        if (p > 0.06f) {
-                            val hdrAlpha = ((p - 0.14f) / 0.86f).coerceIn(0f, 1f)
-                            Box(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height((58f * p).dp)
-                                    .graphicsLayer { alpha = hdrAlpha },
-                            ) {
-                                GalleryHeaderBar(
+                        // Header hamesha 50dp round pill. Compact = Gallery
+                        // title left + count + close (status se alag UI);
+                        // expand par album header me crossfade.
+                        Box(Modifier.fillMaxWidth().height(54.dp)) {
+                            if (p < 0.65f) {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp)
+                                        .height(50.dp)
+                                        .graphicsLayer { alpha = ((0.65f - p) / 0.30f).coerceIn(0f, 1f) }
+                                        .clip(RoundedCornerShape(25.dp))
+                                        .background(Color.White.copy(alpha = 0.06f))
+                                        .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(25.dp))
+                                        .padding(start = 16.dp, end = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    AyxIcon(Icons.Filled.Collections, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        Lang.t("Gallery"),
+                                        color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+                                    )
+                                    if (selected.isNotEmpty()) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            selected.size.toString(),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontSize = 15.sp, fontWeight = FontWeight.Bold,
+                                        )
+                                    }
+                                    Spacer(Modifier.weight(1f))
+                                    IconButton(onClick = { expandToFull() }, modifier = Modifier.size(42.dp)) {
+                                        AyxIcon(Icons.Filled.ExpandLess, "expand", tint = Color.White.copy(alpha = 0.85f), modifier = Modifier.size(22.dp))
+                                    }
+                                    IconButton(onClick = { slideDownThen(onDismiss) }, modifier = Modifier.size(42.dp)) {
+                                        AyxIcon(Icons.Filled.Close, "close", tint = Color.White, modifier = Modifier.size(22.dp))
+                                    }
+                                }
+                            }
+                            if (p > 0.35f) {
+                                val hdrAlpha = ((p - 0.35f) / 0.30f).coerceIn(0f, 1f)
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .graphicsLayer { alpha = hdrAlpha },
+                                ) {
+                                    GalleryHeaderBar(
                                     albumTitle = activeAlbum?.name ?: Lang.t("All media"),
                                     menuExpanded = albumMenuOpen,
                                     hasCatalog = catalog != null,
@@ -1370,9 +1496,10 @@ fun AyxChatAttachSheet(
                                         if (!searchOpen) searchQuery = ""
                                         if (searchOpen) albumMenuOpen = true
                                     },
-                                    onCamera = { slideDownThen(onCamera) },
-                                    onSystemPicker = { slideDownThen(onFallbackSystemGallery) },
-                                )
+                                        onCamera = { slideDownThen(onCamera) },
+                                        onSystemPicker = { slideDownThen(onFallbackSystemGallery) },
+                                    )
+                                }
                             }
                         }
 
@@ -1402,13 +1529,13 @@ fun AyxChatAttachSheet(
                                     columns = GridCells.Fixed(3),
                                     modifier = Modifier.fillMaxSize(),
                                     contentPadding = PaddingValues(
-                                        start = (6f - 4f * p).dp,
-                                        end = (6f - 4f * p).dp,
-                                        top = 2.dp,
+                                        start = (10f - 8f * p).dp,
+                                        end = (10f - 8f * p).dp,
+                                        top = 6.dp,
                                         bottom = 90.dp,
                                     ),
-                                    horizontalArrangement = Arrangement.spacedBy((4f - 2f * p).dp),
-                                    verticalArrangement = Arrangement.spacedBy((4f - 2f * p).dp),
+                                    horizontalArrangement = Arrangement.spacedBy((6f - 4f * p).dp),
+                                    verticalArrangement = Arrangement.spacedBy((6f - 4f * p).dp),
                                 ) {
                                     items(visibleItems, key = { it.uri.toString() }) { item ->
                                         val idx = selected.indexOf(item.uri) + 1
@@ -1416,6 +1543,7 @@ fun AyxChatAttachSheet(
                                             item = item,
                                             selectedIndex = idx,
                                             singlePickMode = false,
+                                            cornerDp = 14,
                                             onTap = {
                                                 if (selected.contains(item.uri)) selected.remove(item.uri)
                                                 else if (selected.size < 50) selected.add(item.uri)

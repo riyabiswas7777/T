@@ -334,6 +334,7 @@ internal fun GatewayAppState.GatewayAppOverlays() {
         onDismiss = { chatMediaPickerOpen = false },
         onCamera = { chatMediaPickerOpen = false; ensureCameraPermission("chat") },
         title = "Recents",
+        chatMode = true,
     )
     // S5: status upload progress overlay.
     if (statusUploading) {
