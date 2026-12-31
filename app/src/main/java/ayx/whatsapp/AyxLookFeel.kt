@@ -1,5 +1,6 @@
 package ayx.whatsapp
 
+import ayx.whatsapp.core.AyxUiMotionState
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
@@ -164,7 +165,7 @@ object LookFeelStore {
     val perfMode = mutableStateOf("auto")
     val haptic = mutableStateOf(true)
     val smoothMotion = mutableStateOf(false)
-    val disableAnimations = mutableStateOf(false)
+    val disableAnimations = AyxUiMotionState.disableAnimations
     val compactMode = mutableStateOf(false)
 
     private var prefs: android.content.SharedPreferences? = null

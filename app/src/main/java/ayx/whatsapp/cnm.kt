@@ -1,5 +1,7 @@
 package ayx.whatsapp
 
+import ayx.whatsapp.core.AyxAnim
+
 // cnm.kt — "Contact N Memory": the AI Memory page + the reply-language selector.
 // The AI (node side) saves every contact's lid, name, language and full chat history; this screen
 // shows that memory and lets you clear it. Kept self-contained (own small UI helpers) + iOS-smooth.

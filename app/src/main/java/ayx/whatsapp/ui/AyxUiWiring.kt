@@ -1,8 +1,8 @@
 package ayx.whatsapp.ui
 
-import ayx.whatsapp.AyxAnim
-import ayx.whatsapp.AyxMotion
-import ayx.whatsapp.LookFeelStore
+import ayx.whatsapp.core.AyxAnim
+import ayx.whatsapp.core.AyxMotion
+import ayx.whatsapp.core.AyxUiMotionState
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
@@ -105,7 +105,7 @@ fun <T> AyxAnimatedScreen(
     content: @Composable (T) -> Unit,
 ) {
     val style = UiAnimationSettings.animationStyle.value
-    val disabled = LookFeelStore.disableAnimations.value
+    val disabled = AyxUiMotionState.disableAnimations.value
     AnimatedContent(
         targetState = targetState,
         transitionSpec = {
@@ -165,7 +165,7 @@ fun AyxAnimatedScreen(
 @Composable
 internal fun StatusPageTransition(itemKey: Any, direction: Int, content: @Composable () -> Unit) {
     val style = UiAnimationSettings.animationStyle.value
-    val disabled = LookFeelStore.disableAnimations.value
+    val disabled = AyxUiMotionState.disableAnimations.value
     androidx.compose.runtime.key(itemKey) {
         val visible = remember {
             androidx.compose.animation.core.MutableTransitionState(disabled || direction == 0)

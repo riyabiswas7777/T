@@ -1,5 +1,7 @@
 package ayx.whatsapp
 
+import ayx.whatsapp.core.AyxMotion
+
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap

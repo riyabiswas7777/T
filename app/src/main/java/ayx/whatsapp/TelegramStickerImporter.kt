@@ -348,7 +348,7 @@ object TelegramStickerImporter {
         return try {
             if (conn.responseCode != 200) return null
             val html = conn.inputStream.bufferedReader().use { it.readText().take(8000) }
-            val m = Regex("""og:title"\s+content="([^"]+)"""").find(html)?.groupValues?.getOrNull(1)
+            val m = Regex("og:title\"\\s+content=\"([^\"]+)\"").find(html)?.groupValues?.getOrNull(1)
             m?.removePrefix("Add sticker set ")?.removeSuffix(" on Telegram")?.trim()
         } finally {
             conn.disconnect()

@@ -1,5 +1,7 @@
 package ayx.whatsapp
 
+import ayx.whatsapp.core.AyxMotion
+
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween

@@ -1,7 +1,7 @@
 package ayx.whatsapp.ui
 
-import ayx.whatsapp.AyxMotion
-import ayx.whatsapp.LookFeelStore
+import ayx.whatsapp.core.AyxMotion
+import ayx.whatsapp.core.AyxUiMotionState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
@@ -63,7 +63,7 @@ fun AyxFadeInItem(
 ) {
     // Fast-path: seen items & reduced-motion users pay ZERO animation / graphicsLayer cost.
     val alreadySeen = remember(key) { AyxSeenItems.has(key) }
-    if (alreadySeen || LookFeelStore.disableAnimations.value) {
+    if (alreadySeen || AyxUiMotionState.disableAnimations.value) {
         if (!alreadySeen) AyxSeenItems.mark(key)
         content()
         return

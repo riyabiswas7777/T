@@ -1,5 +1,7 @@
 package ayx.whatsapp
 
+import ayx.whatsapp.core.AyxAnim
+
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever

@@ -1,4 +1,4 @@
-package ayx.whatsapp
+package ayx.whatsapp.core
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition

@@ -1,4 +1,4 @@
-package ayx.whatsapp
+package ayx.whatsapp.core
 
 import android.provider.Settings
 import androidx.compose.animation.core.Animatable
