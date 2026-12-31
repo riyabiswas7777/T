@@ -141,7 +141,6 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     // v198: read once synchronously at startup (creds.json is tiny) so a
     // fresh boot with restored creds goes straight to Restoring instead
     // of flashing "Generating QR…" until the first poll returns.
-    var localPaired by remember { mutableStateOf(ayxLocalPairedSeed) }
     // Allow a short startup grace period before offering a gateway restart.
     // v304: the session is "active" for UI purposes when the gateway says
     // registered, OR a local pairing exists and the gateway has NOT
@@ -851,14 +850,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 if (StatusFlags.reveal) StatusFlags.reveal = false
                                 else {
                                     val km = ctx.getSystemService(KeyguardManager::class.java)
-                                    if (km != null && km.isKeyguardSecure) statusRevealUnlock.launch(km.createConfirmDeviceCredentialIntent("Show hidden statuses", "Verify to reveal"))
+                                    if (km != null && km.isKeyguardSecure) launchStatusRevealUnlock(km.createConfirmDeviceCredentialIntent("Show hidden statuses", "Verify to reveal"))
                                     else StatusFlags.reveal = true
                                 }
                             } else {
                                 if (ChatFlags.reveal) ChatFlags.reveal = false
                                 else {
                                     val km = ctx.getSystemService(KeyguardManager::class.java)
-                                    if (km != null && km.isKeyguardSecure) revealUnlock.launch(km.createConfirmDeviceCredentialIntent("Show hidden chats", "Verify to reveal"))
+                                    if (km != null && km.isKeyguardSecure) launchRevealUnlock(km.createConfirmDeviceCredentialIntent("Show hidden chats", "Verify to reveal"))
                                     else ChatFlags.reveal = true
                                 }
                             }
@@ -1154,14 +1153,14 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                                 if (StatusFlags.reveal) StatusFlags.reveal = false
                                 else {
                                     val km = ctx.getSystemService(KeyguardManager::class.java)
-                                    if (km != null && km.isKeyguardSecure) statusRevealUnlock.launch(km.createConfirmDeviceCredentialIntent(Lang.t("Show hidden statuses"), Lang.t("Verify to reveal")))
+                                    if (km != null && km.isKeyguardSecure) launchStatusRevealUnlock(km.createConfirmDeviceCredentialIntent(Lang.t("Show hidden statuses"), Lang.t("Verify to reveal")))
                                     else StatusFlags.reveal = true
                                 }
                             } else {
                                 if (ChatFlags.reveal) ChatFlags.reveal = false
                                 else {
                                     val km = ctx.getSystemService(KeyguardManager::class.java)
-                                    if (km != null && km.isKeyguardSecure) revealUnlock.launch(km.createConfirmDeviceCredentialIntent(Lang.t("Show hidden chats"), Lang.t("Verify to reveal")))
+                                    if (km != null && km.isKeyguardSecure) launchRevealUnlock(km.createConfirmDeviceCredentialIntent(Lang.t("Show hidden chats"), Lang.t("Verify to reveal")))
                                     else ChatFlags.reveal = true
                                 }
                             }

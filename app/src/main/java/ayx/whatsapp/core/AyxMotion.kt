@@ -68,7 +68,7 @@ fun Modifier.ayxPress(
     pressedAlpha: Float = 1f,
 ): Modifier = composed {
     val ctx = LocalContext.current
-    val reduced = AyxMotion.isReducedMotion(ctx) || LookFeelStore.disableAnimations.value
+    val reduced = AyxMotion.isReducedMotion(ctx) || AyxUiMotionState.disableAnimations.value
     if (reduced) return@composed this
     val pressed by source.collectIsPressedAsState()
     val pressScale by animateFloatAsState(
@@ -112,7 +112,7 @@ fun Modifier.ayxAppear(
     removeLayerWhenDone: Boolean = false,
 ): Modifier = composed {
     val ctx = LocalContext.current
-    val reduced = AyxMotion.isReducedMotion(ctx) || LookFeelStore.disableAnimations.value
+    val reduced = AyxMotion.isReducedMotion(ctx) || AyxUiMotionState.disableAnimations.value
     if (reduced) return@composed this
     val progress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {

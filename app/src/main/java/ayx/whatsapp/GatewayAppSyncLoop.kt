@@ -19,12 +19,13 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.asImageBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-internal suspend fun GatewayAppState.runGatewayAppSyncLoop() {
+internal suspend fun GatewayAppState.runGatewayAppSyncLoop() = coroutineScope {
         while (introNowState.value) delay(60L)
         delay(160L)
         var toldRelogin = false

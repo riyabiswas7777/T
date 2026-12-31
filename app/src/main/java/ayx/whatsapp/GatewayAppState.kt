@@ -21,7 +21,8 @@ internal class GatewayAppState(
     initProfileAbout: String,
     initBlockedJids: Set<String>,
 ) {
-    var status by mutableStateOf(GatewayClient.Status()) 
+    var status by mutableStateOf(GatewayClient.Status())
+    var localPaired by mutableStateOf(ayxLocalPairedSeed) 
     var qr by mutableStateOf<ImageBitmap?>(null) 
     var gatewayDownLong by mutableStateOf(false) 
     var lastQrHash by mutableStateOf(0) 

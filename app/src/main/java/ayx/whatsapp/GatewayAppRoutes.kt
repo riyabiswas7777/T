@@ -493,7 +493,6 @@ internal fun GatewayAppState.GatewayAppRoutes(pad: PaddingValues, linkState: Str
                 }
             }
             }
-        }
             // Settings search results: tap a result to jump straight to
             // that settings page.
             // Device-settings style: ONE single search screen. The
@@ -538,4 +537,5 @@ internal fun GatewayAppState.GatewayAppRoutes(pad: PaddingValues, linkState: Str
                     screen = "settings"
                 }
                 }
+            }
 }

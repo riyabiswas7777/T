@@ -1,5 +1,7 @@
 package ayx.whatsapp
 
+import ayx.whatsapp.core.ayxShake
+
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.biometric.BiometricManager

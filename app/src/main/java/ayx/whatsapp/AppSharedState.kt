@@ -853,7 +853,7 @@ internal val ayxChatsFirstLoadDone = mutableStateOf(false)
 
 // Seeded on Dispatchers.IO in initializeApplication (phase 1) before the
 // first composition; GatewayApp reads this instead of touching disk.
-@Volatile private var ayxLocalPairedSeed = false
+@Volatile internal var ayxLocalPairedSeed = false
 
 // Adaptive sync-quiet window: Node + Baileys history sync saturates CPU for
 // the first 1-2 MINUTES after a cold start (user report 2026-12-13: "app
