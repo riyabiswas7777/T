@@ -5763,6 +5763,32 @@ app.get('/groupname', async (req, res) => {
 // endpoint may read it out or write foreign creds into it. A logged-in
 // session survives app updates in place; logout/uninstall end it for good.
 
+// Common groups: sirf wo groups jinme main bhi hu aur ye contact bhi.
+// groupFetchAllParticipating = mere saare groups; participant match
+// phone jid / phoneNumber / lid teeno se.
+let _commonGroupsCache = { ts: 0, groups: null }
+app.get('/commongroups', async (req, res) => {
+  const jid = String(req.query.jid || '')
+  const digits = jid.split('@')[0].split(':')[0].replace(/\D/g, '')
+  if (!digits) return res.json({ groups: [] })
+  try {
+    let all = _commonGroupsCache.groups
+    if (!all || Date.now() - _commonGroupsCache.ts > 5 * 60 * 1000) {
+      if (!sock || status.connection !== 'open') return res.json({ groups: [] })
+      all = await sock.groupFetchAllParticipating()
+      _commonGroupsCache = { ts: Date.now(), groups: all }
+    }
+    const out = []
+    for (const g of Object.values(all || {})) {
+      const parts = Array.isArray(g.participants) ? g.participants : []
+      const has = parts.some((p) => [p.id, p.phoneNumber, p.lid].some((v) =>
+        v && String(v).split('@')[0].split(':')[0].replace(/\D/g, '') === digits))
+      if (has) out.push({ jid: g.id, name: g.subject || 'Group' })
+    }
+    res.json({ groups: out })
+  } catch (_) { res.json({ groups: [] }) }
+})
+
 app.get('/contacts', (req, res) => {
   const byJid = new Map()
   const putName = (rawJid, candidate) => {

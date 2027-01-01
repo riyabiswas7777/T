@@ -14,6 +14,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.Canvas
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -795,15 +798,23 @@ internal fun ChatInfoSheet(
         val urlRe = Regex("""https?://[^\s<>"]+""", RegexOption.IGNORE_CASE)
         allMsgs.flatMap { m -> urlRe.findAll(m.text).map { it.value } }.distinct().take(60)
     }
-    val groupsList = remember(allChats, isGroup, jid) {
-        if (isGroup) emptyList() else allChats.filter { it.jid.endsWith("@g.us") && it.jid != jid }.take(20)
+    // Sirf common groups (main + ye contact dono joined), saare mere
+    // groups nahi. Gateway se participant match karke aata hai.
+    var groupsList by remember(jid) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var groupsLoading by remember(jid) { mutableStateOf(!isGroup) }
+    LaunchedEffect(jid) {
+        if (!isGroup) {
+            groupsList = runCatching { GatewayClient.getCommonGroups(jid) }.getOrDefault(emptyList())
+            groupsLoading = false
+        }
     }
+    val savedInPhone = remember(jid) { !isGroup && ContactStore.isDeviceSaved(jid) }
+    val clipboard = LocalClipboardManager.current
 
     val phoneRaw = if (!isGroup && jid.endsWith("@s.whatsapp.net")) "+" + jid.substringBefore("@").substringBefore(":") else ""
     val statusLine = when {
         isGroup -> if (memberCount > 0) "$memberCount members" else "Group"
-        lastStatus.isNotBlank() -> lastStatus
-        phoneRaw.isNotBlank() -> phoneRaw
+        lastStatus.isNotBlank() && lastStatus != phoneRaw -> lastStatus
         else -> ""
     }
 
@@ -867,7 +878,7 @@ internal fun ChatInfoSheet(
                                 enabled = pvFileCount > 0,
                                 onClick = { menuOpen = false; confirmClear = true },
                             )
-                            if (!isGroup) {
+                            if (!isGroup && savedInPhone) {
                                 DropdownMenuItem(
                                     text = { Text(Lang.t("Delete contact"), color = AYX_RED) },
                                     leadingIcon = { AyxIcon(Icons.Filled.Delete, null, tint = AYX_RED) },
@@ -883,7 +894,12 @@ internal fun ChatInfoSheet(
                 Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Box(Modifier.clip(CircleShape).clickable { onAvatarClick() }) { Avatar(jid, title, dpCache, 98.dp, CircleShape) }
                     Spacer(Modifier.height(14.dp))
-                    Text(Lang.t(title), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
+                    Text(
+                        Lang.t(title), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                        modifier = Modifier.combinedClickable(onClick = {}, onLongClick = {
+                            clipboard.setText(AnnotatedString(title)); onNotify(Lang.t("Name copied"))
+                        }),
+                    )
                     if (statusLine.isNotEmpty()) {
                         Spacer(Modifier.height(3.dp))
                         Text(
@@ -909,7 +925,7 @@ internal fun ChatInfoSheet(
                             modifier = Modifier.weight(1f).height(66.dp),
                         ) {
                             Column(Modifier.fillMaxSize().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                                AyxIcon(icon, label, tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(22.dp))
+                                AyxSettingsIconBadge(icon, ayxShapeForKey(label), ayxToneForKey(label), size = 40.dp)
                                 Spacer(Modifier.height(4.dp))
                                 Text(Lang.t(label), style = MaterialTheme.typography.labelMedium, maxLines = 1, color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
                             }
@@ -917,7 +933,7 @@ internal fun ChatInfoSheet(
                     }
                     ActionTile(Icons.Filled.Chat, "Message", onClick = onClose)
                     ActionTile(if (isMuted) Icons.Filled.NotificationsOff else Icons.Filled.Notifications, if (isMuted) "Unmute" else "Mute", active = isMuted, onClick = { toggleMute() })
-                    if (!isGroup) {
+                    if (!isGroup && !savedInPhone) {
                         ActionTile(Icons.Filled.PersonAdd, "Add contact", onClick = { openAddContact() })
                     }
                 }
@@ -928,12 +944,13 @@ internal fun ChatInfoSheet(
                     Surface(
                         shape = RoundedCornerShape(22.dp),
                         color = cardBg,
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                            .combinedClickable(onClick = {}, onLongClick = {
+                                clipboard.setText(AnnotatedString(phoneRaw)); onNotify(Lang.t("Number copied"))
+                            }),
                     ) {
                         Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            Box(Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)), contentAlignment = Alignment.Center) {
-                                AyxIcon(Icons.Filled.Phone, null, modifier = Modifier.size(20.dp))
-                            }
+                            AyxSettingsIconBadge(Icons.Filled.Phone, ayxShapeForKey("Phone"), ayxToneForKey("Phone"), size = 44.dp)
                             Column {
                                 Text(phoneRaw, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                                 Text(Lang.t("Phone"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -951,9 +968,7 @@ internal fun ChatInfoSheet(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                 ) {
                     Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Box(Modifier.size(40.dp).clip(CircleShape).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.10f)), contentAlignment = Alignment.Center) {
-                            AyxIcon(if (isMuted) Icons.Filled.NotificationsOff else Icons.Filled.Notifications, null, modifier = Modifier.size(20.dp))
-                        }
+                        AyxSettingsIconBadge(if (isMuted) Icons.Filled.NotificationsOff else Icons.Filled.Notifications, ayxShapeForKey("Notifications"), ayxToneForKey("Notifications"), size = 44.dp)
                         Column(Modifier.weight(1f)) {
                             Text(Lang.t("Notifications"), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                             Text(if (isMuted) Lang.t("Muted") else Lang.t("Enabled"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1052,21 +1067,25 @@ internal fun ChatInfoSheet(
                         }
                     }
                     "groups" -> {
-                        if (groupsList.isEmpty()) {
+                        if (groupsLoading) {
+                            item(key = "pi_groups_loading") {
+                                Box(Modifier.fillMaxWidth().padding(42.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                            }
+                        } else if (groupsList.isEmpty()) {
                             item(key = "pi_empty_groups") {
-                                ProfileEmptyState(Icons.Filled.Group, "No groups to show", "Groups in this account appear here.")
+                                ProfileEmptyState(Icons.Filled.Group, "No common groups", "Groups where both of you are members appear here.")
                             }
                         } else {
-                            items(groupsList, key = { "pg_${it.jid}" }) { g ->
+                            items(groupsList, key = { "pg_${it.first}" }) { g ->
                                 Surface(
-                                    onClick = { onClose(); onOpenChat(g.jid) },
-                                    shape = RoundedCornerShape(16.dp),
+                                    onClick = { onClose(); onOpenChat(g.first) },
+                                    shape = RoundedCornerShape(22.dp),
                                     color = cardBg,
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                                 ) {
                                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                        Avatar(g.jid, g.name, dpCache, 40.dp, CircleShape)
-                                        Text(g.name.ifBlank { "Group" }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                                        Avatar(g.first, g.second, dpCache, 44.dp, CircleShape)
+                                        Text(g.second, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                                     }
                                 }
                             }

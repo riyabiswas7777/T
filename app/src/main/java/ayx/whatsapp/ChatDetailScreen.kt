@@ -286,6 +286,7 @@ internal fun ChatDetail(
         transScope.launch {
             // ML Kit on-device, no API key. First use downloads the
             // ~30 MB language model, then it works offline.
+            MessageTranslator.ensureInit(ctx)
             val (code, _) = MessageTranslator.resolve(TranslateStore.lang)
             if (code !in MessageTranslator.downloadedCodes())
                 AyxToast.show(ctx, Lang.t("Downloading language model (~30 MB)…"), Toast.LENGTH_SHORT)
@@ -780,6 +781,7 @@ internal fun ChatDetail(
     // auto-translate: when mode is Auto, translate incoming messages automatically
     LaunchedEffect(rows.size, TranslateStore.mode, TranslateStore.lang) {
         if (TranslateStore.mode == "auto") {
+            MessageTranslator.ensureInit(ctx)
             rows.filter { !it.fromMe && it.id != null && it.text.isNotBlank() && !TranslateStore.cache.containsKey(it.id) }
                 .take(30).forEach { m ->
                     val t = MessageTranslator.translate(m.text, TranslateStore.lang)

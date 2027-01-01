@@ -614,7 +614,7 @@ internal fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String
                                             scope.launch {
                                                 when (val r = VoiceTranscript.transcribe(ctx, m.mediaName!!)) {
                                                     is VoiceTranscript.Result.Ok -> transcript = r.text
-                                                    is VoiceTranscript.Result.NoKey -> AyxToast.show(ctx, Lang.t("Add your API key first — Settings → AI Assistant → API configuration. The same key as chat translate is used."), Toast.LENGTH_LONG)
+                                                    is VoiceTranscript.Result.NoKey -> AyxToast.show(ctx, Lang.t("Settings → UI → Voice → Voice to Text · No API Key me model download karo, API key nahi lagegi."), Toast.LENGTH_LONG)
                                                     is VoiceTranscript.Result.Failed -> AyxToast.show(ctx, Lang.t(r.message), Toast.LENGTH_LONG)
                                                 }
                                                 transcribing = false
@@ -637,28 +637,17 @@ internal fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String
                             }
                             transcript?.let { t ->
                                 Box(Modifier.padding(top = 2.dp).fillMaxWidth().height(1.dp).background(textColor.copy(alpha = 0.2f)))
-                                Text(t, color = textColor, style = MaterialTheme.typography.bodyMedium,
-                                    modifier = Modifier.padding(top = 4.dp))
-                                // Roman text sath me (Raju order): English
-                                // letters under the original, every
-                                // language. Button toggles it per note;
-                                // default comes from Settings Roman text.
-                                val romanText = remember(t) { RomanText.toRoman(t) }
-                                if (romanText != null) {
-                                    var showRoman by remember(m.id, t) { mutableStateOf(TinyAsr.roman(ctx)) }
-                                    Row(
-                                        Modifier.clip(uiShapeFor(10)).clickable { showRoman = !showRoman }
-                                            .padding(horizontal = 6.dp, vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(if (showRoman) "Roman ✓" else "Roman",
-                                            color = textColor.copy(alpha = 0.85f),
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = FontWeight.SemiBold)
-                                    }
-                                    if (showRoman) Text(romanText, color = textColor.copy(alpha = 0.85f),
-                                        style = MaterialTheme.typography.bodyMedium,
+                                // Hindi/Bangla voice = Roman hi main text
+                                // (Raju order), original neeche chota.
+                                val romanMain = remember(t) { RomanText.toRoman(t) }
+                                if (romanMain != null && TinyAsr.roman(ctx)) {
+                                    Text(romanMain, color = textColor, style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.padding(top = 4.dp))
+                                    Text(t, color = textColor.copy(alpha = 0.65f), style = MaterialTheme.typography.bodySmall,
                                         modifier = Modifier.padding(top = 2.dp))
+                                } else {
+                                    Text(t, color = textColor, style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.padding(top = 4.dp))
                                 }
                             }
                         }

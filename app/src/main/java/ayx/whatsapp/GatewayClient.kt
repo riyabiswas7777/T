@@ -1409,6 +1409,19 @@ object GatewayClient {
      * throttle) and reads the stored value back. 0 = unknown — the
      * info page then keeps its plain "Group" subtitle.
      */
+    /** Sirf common groups: jinme main bhi hu aur ye contact bhi hai. */
+    suspend fun getCommonGroups(jid: String): List<Pair<String, String>> = withContext(Dispatchers.IO) {
+        try {
+            val enc = java.net.URLEncoder.encode(jid, "UTF-8")
+            val arr = get("/commongroups?jid=$enc").optJSONArray("groups") ?: return@withContext emptyList()
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val g = o.optString("jid"); val n = o.optString("name")
+                if (g.isBlank()) null else g to n.ifBlank { "Group" }
+            }
+        } catch (_: Exception) { emptyList() }
+    }
+
     suspend fun getGroupMemberCount(jid: String): Int = withContext(Dispatchers.IO) {
         GroupNameStore.countFor(jid).takeIf { it > 0 }?.let { return@withContext it }
         runCatching { getGroupName(jid) }

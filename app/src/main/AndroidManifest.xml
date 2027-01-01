@@ -63,6 +63,15 @@
         android:networkSecurityConfig="@xml/network_security_config"
         android:usesCleartextTraffic="false">
 
+        <!-- ML Kit translate ke liye hai, tracker nahi: auto-init provider
+             hata diya (installer me tracker dikhta tha), MessageTranslator
+             pehle use par khud MlKit.initialize karta hai. Discovery
+             service ML Kit ko apne parts dhundhne ke liye chahiye, wo rehta hai. -->
+        <provider
+            android:name="com.google.mlkit.common.internal.MlKitInitProvider"
+            android:authorities="${applicationId}.mlkitinitprovider"
+            tools:node="remove" />
+
         <activity android:name=".ReturnUnlockActivity"
             android:exported="false"
             android:theme="@style/Theme.WAGateway"

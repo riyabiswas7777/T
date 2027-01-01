@@ -1,6 +1,8 @@
 package ayx.whatsapp
 
+import android.content.Context
 import android.widget.Toast
+import com.google.mlkit.common.MlKit
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -55,6 +57,18 @@ import kotlin.coroutines.resume
  * The old AI-provider/API-key path (GatewayClient.translate) is removed.
  */
 object MessageTranslator {
+
+    @Volatile private var mlKitReady = false
+    /** Provider hata diya hai (tracker wala) — pehle use par manual init. */
+    fun ensureInit(ctx: Context) {
+        if (mlKitReady) return
+        synchronized(this) {
+            if (!mlKitReady) {
+                runCatching { MlKit.initialize(ctx.applicationContext) }
+                mlKitReady = true
+            }
+        }
+    }
 
     /** Display name -> ML Kit language code. All ML Kit supported languages. */
     val languages: List<Pair<String, String>> = listOf(
@@ -194,6 +208,7 @@ object MessageTranslator {
 @Composable
 internal fun TranslateMessageSettingsPage() {
     val ctx = LocalContext.current
+    LaunchedEffect(Unit) { MessageTranslator.ensureInit(ctx) }
     val scope = rememberCoroutineScope()
     var downloaded by remember { mutableStateOf<Set<String>>(emptySet()) }
     var busyCode by remember { mutableStateOf<String?>(null) }

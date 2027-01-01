@@ -31,6 +31,13 @@ object ContactStore {
     private var prefs: android.content.SharedPreferences? = null
     private var devicePrefs: android.content.SharedPreferences? = null
 
+    /** Phonebook me save hai ya nahi (pushname wala save nahi mana jata). */
+    fun isDeviceSaved(jid: String): Boolean {
+        if (deviceMap.containsKey(jid)) return true
+        val digits = jid.substringBefore("@").substringBefore(":").filter { it.isDigit() }
+        return digits.isNotBlank() && deviceMap.containsKey(digits)
+    }
+
     fun init(ctx: Context) {
         if (prefs != null) return
         prefs = ctx.getSharedPreferences("contactstore", Context.MODE_PRIVATE)

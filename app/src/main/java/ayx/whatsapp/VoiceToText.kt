@@ -143,27 +143,42 @@ object TinyAsr {
      */
     suspend fun transcribe(ctx: Context, audio: ByteArray): String? = withContext(Dispatchers.IO) {
         if (!available()) return@withContext null
-        val appLang = Lang.code.value
-        val model = downloadedModelFor(ctx, appLang) ?: anyDownloaded(ctx) ?: return@withContext null
-        val lang = if (appLang in model.langs) appLang else model.langs.first()
+        val downloaded = MODELS.filter { isDownloaded(ctx, it) }
+        if (downloaded.isEmpty()) return@withContext null
         val pcm = decodeTo16kMono(ctx, audio) ?: return@withContext null
         if (pcm.isEmpty()) return@withContext null
-        val json = runCatching {
-            nativeTranscribe(modelFile(ctx, model).absolutePath, vadFile(ctx).absolutePath, lang, pcm)
-        }.getOrNull() ?: return@withContext null
-        if (json.startsWith("ERR:")) return@withContext null
-        // Pieces: one JSON array per line, [{text,start,end}, ...]
-        val sb = StringBuilder()
-        json.lineSequence().forEach { line ->
-            runCatching {
-                val arr = JSONArray(line)
-                for (i in 0 until arr.length()) {
-                    val t = arr.optJSONObject(i)?.optString("text")?.trim().orEmpty()
-                    if (t.isNotEmpty()) { if (sb.isNotEmpty()) sb.append(' '); sb.append(t) }
+        // Kuch voice text hota tha kuch nahi / gibberish: app language
+        // English hone par Hindi voice English model se chal jati thi.
+        // Ab saare downloaded model India-first try hote hain, script
+        // wala result jeet-ta hai (Hindi voice -> Devanagari -> Roman).
+        val order = listOf("hi-mr-ur", "bn", "gu-pa", "ta-te-kn-ml", "en-ru-uk")
+        val tries = downloaded.sortedBy { order.indexOf(it.id).let { i -> if (i < 0) 99 else i } }.take(3)
+        var best: String? = null; var bestScore = -1
+        for (model in tries) {
+            val lang = model.langs.first()
+            val json = runCatching {
+                nativeTranscribe(modelFile(ctx, model).absolutePath, vadFile(ctx).absolutePath, lang, pcm)
+            }.getOrNull() ?: continue
+            if (json.startsWith("ERR:")) continue
+            val sb = StringBuilder()
+            json.lineSequence().forEach { line ->
+                runCatching {
+                    val arr = JSONArray(line)
+                    for (i in 0 until arr.length()) {
+                        val t = arr.optJSONObject(i)?.optString("text")?.trim().orEmpty()
+                        if (t.isNotEmpty()) { if (sb.isNotEmpty()) sb.append(' '); sb.append(t) }
+                    }
                 }
             }
+            val text = sb.toString().trim()
+            if (text.isBlank()) continue
+            val indic = text.count { it.code in 0x0900..0x0D7F || it.code in 0x0600..0x06FF }
+            val words = text.split(Regex("\\s+")).count { it.length > 1 }
+            val score = indic * 3 + words
+            if (score > bestScore) { bestScore = score; best = text }
+            if (indic > 0) break // sahi script mil gaya, aage try nahi
         }
-        sb.toString().trim().ifBlank { null }
+        best
     }
 
     /** OGG/Opus (or any MediaExtractor format) -> 16 kHz mono float PCM. */

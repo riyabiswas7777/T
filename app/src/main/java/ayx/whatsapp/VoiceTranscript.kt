@@ -71,8 +71,20 @@ object VoiceTranscript {
         // tinyasr (Recommended): fully on-device, no API key. Runs
         // first when selected and its model is downloaded; any miss
         // falls through to the Whisper/Gemini API path below.
-        if (TinyAsr.engine(ctx) == "tinyasr" && TinyAsr.anyDownloaded(ctx) != null) {
+        if (TinyAsr.engine(ctx) == "tinyasr") {
+            if (TinyAsr.anyDownloaded(ctx) == null) {
+                // Model hi nahi tha to kuch voice par API-key toast aa
+                // jata tha. Tap = user ki marzi, Hindi model (~30 MB)
+                // ek baar khud download karke fir text banta hai.
+                val hi = TinyAsr.MODELS.first { it.id == "hi-mr-ur" }
+                TinyAsr.download(ctx, hi) {}
+            }
             TinyAsr.transcribe(ctx, audio)?.let { return@withContext Result.Ok(it) }
+            // TinyASR fail ho to bhi API-key wala dead-end nahi, jab tak
+            // user ne khud Whisper engine + key na rakha ho.
+            if (apis(ctx).isEmpty()) {
+                return@withContext Result.Failed("Voice text nahi bana. Ek baar voice play karke dobara try karo.")
+            }
         }
         val apis = apis(ctx)
         if (apis.isEmpty()) return@withContext Result.NoKey
@@ -95,7 +107,7 @@ object VoiceTranscript {
                 val finalText = if (Lang.code.value != "en" &&
                     !api.url.contains("generativelanguage.googleapis.com")
                 ) {
-                    MessageTranslator.translate(text, Lang.code.value) ?: text
+                    run { MessageTranslator.ensureInit(ctx); MessageTranslator.translate(text, Lang.code.value) } ?: text
                 } else text
                 return@withContext Result.Ok(finalText.trim())
             }

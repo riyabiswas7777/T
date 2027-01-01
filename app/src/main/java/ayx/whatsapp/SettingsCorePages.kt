@@ -794,7 +794,7 @@ private fun StatusCard(status: GatewayClient.Status) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(Lang.t(title), fontWeight = FontWeight.SemiBold, color = cardText, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+                    Text(Lang.t(title), fontWeight = FontWeight.SemiBold, color = cardText, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     Box(
                         Modifier
                             .clip(CircleShape)
@@ -804,7 +804,7 @@ private fun StatusCard(status: GatewayClient.Status) {
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             Box(Modifier.size(6.dp).clip(CircleShape).background(dot))
-                            Text(badgeText, color = dot, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp)
+                            Text(badgeText, color = dot, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, letterSpacing = 0.5.sp, maxLines = 1, softWrap = false)
                         }
                     }
                 }
