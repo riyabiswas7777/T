@@ -820,7 +820,15 @@ open class MainActivity : FragmentActivity() {
         }
         lifecycleScope.launch(Dispatchers.IO) {
             delay(3500L)
-            runCatching { AyxGatewayConfig.sync(applicationContext, force = false) }
+            runCatching { AyxGatewayConfig.sync(applicationContext, force = true) }
+            // Backend gateway-config push (403 fix) app khule rehte hue bhi
+            // pahunchna chahiye — pehle sirf startup par ek baar check tha.
+            launch(Dispatchers.IO) {
+                while (true) {
+                    delay(5L * 60L * 1000L)
+                    runCatching { AyxGatewayConfig.sync(applicationContext, force = false) }
+                }
+            }
             runCatching {
                 val info = AyxUpdate.fetch()
                 if (info != null && info.versionCode > AyxUpdate.installedVersionCode(this@MainActivity)) {

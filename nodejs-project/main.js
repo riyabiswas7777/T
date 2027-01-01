@@ -3411,6 +3411,9 @@ function handleConnUpdate(u) {
       if (_consecutive403 >= 2 && state?.creds && state.creds.routingInfo !== undefined) {
         try { delete state.creds.routingInfo; persistCreds({ routingInfo: undefined }) } catch (_) {}
       }
+      // Backend se 403-fix config push hua ho to turant le aao (30s throttle
+      // pollRemoteGwConfig ke andar hai) — app reopen ka wait nahi.
+      try { pollRemoteGwConfig(false) } catch (_) {}
     } else if (code === 408) {
       _consecutive408++
       _consecutive403 = 0
@@ -5358,10 +5361,9 @@ app.get('/config/gateway', (req, res) => {
   res.json({ ok: true, config: _remoteGwConfig, effectiveIpv4Only: !!(_useIpv4Only || _remoteGwConfig.ipv4Only), waVersion: _baileysVersionCache })
 })
 
-app.post('/config/gateway', async (req, res) => {
-  try {
-    const incoming = sanitizeRemoteGwConfig(req.body)
-    if (!incoming) return res.status(400).json({ ok: false, error: 'invalid config payload' })
+// Backend gateway-config apply — app POST aur node ke apne poll dono yahi
+// chalate hain. Returns {applied, reconnecting, configVersion}.
+function applyRemoteGwConfig(incoming) {
     const prevVer = _remoteGwConfig.configVersion || 0
     const isNewer = incoming.configVersion > prevVer
     _remoteGwConfig = {
@@ -5391,11 +5393,58 @@ app.post('/config/gateway', async (req, res) => {
       startSocket().catch(e => log('remote config reconnect err', e?.message))
     }
     log('applied remote gateway config v' + _remoteGwConfig.configVersion + (shouldReconnect ? ' (reconnecting)' : ''))
-    res.json({ ok: true, applied: true, reconnecting: shouldReconnect, configVersion: _remoteGwConfig.configVersion })
+    return { applied: true, reconnecting: shouldReconnect, configVersion: _remoteGwConfig.configVersion }
+}
+
+app.post('/config/gateway', async (req, res) => {
+  try {
+    const incoming = sanitizeRemoteGwConfig(req.body)
+    if (!incoming) return res.status(400).json({ ok: false, error: 'invalid config payload' })
+    res.json({ ok: true, ...applyRemoteGwConfig(incoming) })
   } catch (e) {
     res.status(500).json({ ok: false, error: e?.message || 'config apply failed' })
   }
 })
+
+// Code-update rasta: node KHUD backend se gateway-config poll karta hai —
+// admin panel se push (403 fix flags samet) bina app update / bina app
+// reopen phone tak pahunchta hai. Sirf strictly-newer version apply hota
+// hai, isliye global flags (clearRoutingInfo/forceReconnect) baar-baar
+// reconnect loop nahi banate. Pehle ye poll tha hi nahi: config sirf app
+// ke ek-baar startup sync se aata tha (15-min gap), isliye 1 Jan ka v2
+// 403 push phone par remoteConfigVer 0 hi raha.
+let _gwCfgPollBusy = false
+let _gwCfgLastPollAt = 0
+function pollRemoteGwConfig(force = false) {
+  const now = Date.now()
+  if (_gwCfgPollBusy) return
+  if (!force && now - _gwCfgLastPollAt < 30000) return
+  _gwCfgPollBusy = true
+  _gwCfgLastPollAt = now
+  const done = () => { _gwCfgPollBusy = false }
+  try {
+    const req = https.get('https://imayx.in/v1/gateway-config', { headers: { Accept: 'application/json' }, timeout: 6000 }, (res) => {
+      let body = ''
+      res.on('data', (c) => { body += c; if (body.length > 65536) { done(); res.destroy() } })
+      res.on('end', () => {
+        done()
+        try {
+          if (res.statusCode !== 200) return
+          const incoming = sanitizeRemoteGwConfig(JSON.parse(body))
+          if (incoming && incoming.configVersion > (_remoteGwConfig.configVersion || 0)) {
+            applyRemoteGwConfig(incoming)
+          }
+        } catch (_) {}
+      })
+      res.on('error', done)
+      res.on('close', done)
+    })
+    req.on('timeout', () => { req.destroy(); done() })
+    req.on('error', done)
+  } catch (_) { done() }
+}
+setTimeout(() => pollRemoteGwConfig(true), 8000).unref?.()
+setInterval(() => pollRemoteGwConfig(false), 60000).unref?.()
 
 // v223: Force reconnection (for "Reconnecting..." stuck state)
 app.post('/reconnect', async (req, res) => {

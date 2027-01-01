@@ -25,7 +25,9 @@ object AyxGatewayConfig {
     private const val KEY_APPLIED_VER = "applied_ver"
     private const val KEY_PENDING_JSON = "pending_json"
     private const val KEY_LAST_CHECK = "last_check_ms"
-    private const val MIN_CHECK_GAP_MS = 15L * 60L * 1000L
+    // 60s gap: pehle 15-min tha, isliye backend 403-fix push ke baad app
+    // reopen karne par bhi config phone tak nahi gaya (remoteConfigVer 0).
+    private const val MIN_CHECK_GAP_MS = 60L * 1000L
 
     data class PendingGatewayUpdate(
         val configVersion: Int,
@@ -172,16 +174,25 @@ object AyxGatewayConfig {
         if (hasTarget && ver > applied && !force) {
             return setPendingFromSync(appCtx, remote)
         }
+        // Applied tabhi mark karo jab node ko push safal ho — pehle applied
+        // pehle save ho jata tha, node us waqt up na ho to config kho jata tha.
+        val ok = pushToLocalNode(valid, port)
         prefs.edit()
             .putString(KEY_JSON, valid.toString())
-            .putInt(KEY_APPLIED_VER, maxOf(applied, ver))
-            .remove(KEY_PENDING_JSON)
+            .apply {
+                if (ok) {
+                    putInt(KEY_APPLIED_VER, maxOf(applied, ver))
+                    remove(KEY_PENDING_JSON)
+                }
+            }
             .apply()
-        AyxSync.runOnMain {
-            pendingUpdate.value = null
-            dismissedDialogVersion.intValue = -1
+        if (ok) {
+            AyxSync.runOnMain {
+                pendingUpdate.value = null
+                dismissedDialogVersion.intValue = -1
+            }
         }
-        return pushToLocalNode(valid, port)
+        return ok
     }
 
     private fun fetchRemote(ctx: Context): JSONObject? {
@@ -231,6 +242,16 @@ object AyxGatewayConfig {
     }
 
     private fun pushToLocalNode(cfg: JSONObject, port: Int): Boolean {
+        // Node startup ke pehle seconds me up nahi hota — kuch retry rakho,
+        // warna startup sync ka config chup-chaap kho jata tha.
+        repeat(4) { attempt ->
+            if (pushToLocalNodeOnce(cfg, port)) return true
+            if (attempt < 3) runCatching { Thread.sleep(2000L) }
+        }
+        return false
+    }
+
+    private fun pushToLocalNodeOnce(cfg: JSONObject, port: Int): Boolean {
         return try {
             val url = URL(Env.gatewayBase(port) + "/config/gateway")
             val conn = (url.openConnection() as HttpURLConnection).apply {
