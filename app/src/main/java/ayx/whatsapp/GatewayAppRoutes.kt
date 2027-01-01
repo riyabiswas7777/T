@@ -241,7 +241,7 @@ internal fun GatewayAppState.GatewayAppRoutes(pad: PaddingValues, linkState: Str
                                 topStripHeight = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 78.dp,
                                 topEnabled = !roundNew && ChatStyle.headerBackgroundBlurDp.value > 0 && !introVisible,
                                 topMaxRadius = ayxHeaderBackgroundBlurRadiusDp(),
-                                backdropState = if (!introVisible) homeBackdrop else null,
+                                backdropState = if (!introVisible) newChatBackdrop else null,
                                 backdropCaptureEnabled = !roundNew && !introVisible &&
                                     (ChatStyle.headerBackgroundBlurDp.value > 0 ||
                                         ChatStyle.roundedBoxBlurDp.value > 0 ||

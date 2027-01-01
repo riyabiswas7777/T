@@ -622,6 +622,7 @@ open class MainActivity : FragmentActivity() {
             CrashReporter.install(applicationContext)
             ThemeStore.init(applicationContext)
             LookFeelStore.init(applicationContext)
+            AyxCustomThemeStore.init(applicationContext)
             FontStore.init(applicationContext)
             UiStyleStore.init(applicationContext)
             ChatStyle.init(applicationContext)

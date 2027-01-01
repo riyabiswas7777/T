@@ -128,6 +128,7 @@ internal class GatewayAppState(
     lateinit var dpCache: MutableMap<String, ImageBitmap?>
     lateinit var homeBackdrop: AyxChromeBackdropState
     lateinit var settingsSubBackdrop: AyxChromeBackdropState
+    lateinit var newChatBackdrop: AyxChromeBackdropState
     lateinit var chatBackdrop: AyxChromeBackdropState
     lateinit var settingsPageState: androidx.compose.runtime.saveable.SaveableStateHolder
     lateinit var homeRows: List<ChatRow>

@@ -372,9 +372,9 @@ internal fun SettingsHome(
     val homeHeaderClear = if (AyxUiPrefs.roundActiveFor("settings")) 10.dp else maxOf(contentPadding.calculateTopPadding(), WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 72.dp) + 4.dp
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize().padding(top = homeHeaderClear).clipToBounds().motionBlur(listState),
+        modifier = Modifier.fillMaxSize().motionBlur(listState),
         contentPadding = PaddingValues(
-            top = 4.dp,
+            top = homeHeaderClear + 4.dp,
             bottom = contentPadding.calculateBottomPadding().coerceAtLeast(24.dp),
             start = 16.dp,
             end = 16.dp,

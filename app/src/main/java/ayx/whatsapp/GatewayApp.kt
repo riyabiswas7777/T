@@ -118,9 +118,11 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     st.updateBlur = updateBlur
     val homeBackdrop = rememberAyxChromeBackdropState()
     val settingsSubBackdrop = rememberAyxChromeBackdropState()
+    val newChatBackdrop = rememberAyxChromeBackdropState()
     val chatBackdrop = rememberAyxChromeBackdropState()
     st.homeBackdrop = homeBackdrop
     st.settingsSubBackdrop = settingsSubBackdrop
+    st.newChatBackdrop = newChatBackdrop
     st.chatBackdrop = chatBackdrop
     val settingsPageState = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
     st.settingsPageState = settingsPageState
@@ -754,10 +756,16 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
                 LaunchedEffect(settingsPage, screen) {
                     if (screen == "settings" && settingsPage != "home") {
                         settingsSubBackdrop.version.intValue++
+                    } else if (screen == "newchat") {
+                        newChatBackdrop.version.intValue++
                     }
                 }
                 val hdrBackdrop = if (!introVisible) {
-                    if (screen == "settings" && settingsPage != "home") settingsSubBackdrop else homeBackdrop
+                    when {
+                        screen == "newchat" -> newChatBackdrop
+                        screen == "settings" && settingsPage != "home" -> settingsSubBackdrop
+                        else -> homeBackdrop
+                    }
                 } else null
                 CompositionLocalProvider(
                     LocalAyxChromeBackdrop provides hdrBackdrop,

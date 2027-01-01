@@ -943,9 +943,9 @@ internal fun ayxLiquidBlurDp(blurOverrideDp: Int? = null): Float {
 
 @Composable
 internal fun ayxGlassTintAlpha(hasBackdrop: Boolean): Float {
-    if (!hasBackdrop) return AYX_GLASS_TINT_ALPHA_NO_BACKDROP
-    if (Build.VERSION.SDK_INT < 33) return 0.38f
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    if (!hasBackdrop) return if (dark) 0.38f else AYX_GLASS_TINT_ALPHA_NO_BACKDROP
+    if (Build.VERSION.SDK_INT < 33) return 0.38f
     return if (dark) AYX_GLASS_TINT_ALPHA else 0.34f
 }
 
@@ -2035,17 +2035,17 @@ fun AyxFloatingNaviBar(
                         },
                 ) {
                     val pillFillTop = when {
-                        liquidGlass && fluidAnim -> Color.White.copy(alpha = 0.22f)
+                        liquidGlass && fluidAnim -> Color.White.copy(alpha = 0.14f)
                         fluidAnim -> selC.copy(alpha = 0.24f)
                         else -> selC.copy(alpha = 0.18f)
                     }
                     val pillFillBot = when {
-                        liquidGlass && fluidAnim -> Color.White.copy(alpha = 0.10f)
+                        liquidGlass && fluidAnim -> Color.White.copy(alpha = 0.05f)
                         fluidAnim -> selC.copy(alpha = 0.14f)
                         else -> selC.copy(alpha = 0.18f)
                     }
                     val pillRim = when {
-                        liquidGlass && fluidAnim -> Color.White.copy(alpha = 0.36f)
+                        liquidGlass && fluidAnim -> Color.White.copy(alpha = 0.24f)
                         fluidAnim -> selC.copy(alpha = 0.40f)
                         else -> selC.copy(alpha = 0.30f)
                     }

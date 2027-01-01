@@ -11,7 +11,7 @@
 
     <!-- Base theme; Compose drives the actual colors. Flat name + explicit parent
          (dot-notation style names trip AndroidIDE's AAPT2 parent inference). -->
-    <style name="Theme.WAGateway" parent="android:Theme.Material.Light.NoActionBar">
+    <style name="Theme.WAGateway" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@android:color/black</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
@@ -22,5 +22,5 @@
          values-night/ so AAPT never fails on a Theme.Material3 reference
          (see values-night/themes.xml). Not referenced by the manifest
          (Theme.WAGateway is the app theme); kept for the build checklist. -->
-    <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar" />
+    <style name="AppTheme" parent="android:Theme.Material.NoActionBar" />
 </resources>
