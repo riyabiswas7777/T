@@ -331,10 +331,18 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
     var menuAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var myStatusMenuAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var showMyStatusMenu by remember { mutableStateOf(false) }
-    val statusBlurDp = if ((menuSender != null || showMyStatusMenu) && IosSelectionSettings.enabled.value) 12.dp else 0.dp
+    val statusMenuShown = menuSender != null || showMyStatusMenu
+    DisposableEffect(statusMenuShown) {
+        if (statusMenuShown) IosSelectionSettings.homeContextMenuCount.intValue++
+        onDispose {
+            if (statusMenuShown && IosSelectionSettings.homeContextMenuCount.intValue > 0) {
+                IosSelectionSettings.homeContextMenuCount.intValue--
+            }
+        }
+    }
 
     LazyColumn(
-        Modifier.fillMaxSize().clipToBounds().motionBlur(listState).then(if (statusBlurDp > 0.dp) Modifier.safeBlur(statusBlurDp) else Modifier),
+        Modifier.fillMaxSize().clipToBounds().motionBlur(listState),
         state = listState,
         contentPadding = contentPad,
     ) {

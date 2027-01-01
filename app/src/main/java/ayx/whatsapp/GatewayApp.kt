@@ -531,13 +531,20 @@ fun GatewayApp(updateBlur: Boolean = false, promptPermissions: Boolean = true, i
     }
     val fabBackdrop = if (!introVisible && isSessionActive && screen == "chats") homeBackdrop else null
         st.fabBackdrop = fabBackdrop
+    val homeContextBlur by animateDpAsState(
+        targetValue = if (IosSelectionSettings.homeContextMenuCount.intValue > 0 && IosSelectionSettings.enabled.value) 14.dp else 0.dp,
+        animationSpec = tween(170, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
+        label = "homeContextBlur",
+    )
     Scaffold(
-        modifier = Modifier.graphicsLayer {
-            val chatP = if (activeOverlayChat != null && chatSwipeBack.floatValue > 0.001f) 1f - chatSwipeBack.floatValue else 0f
-            val stP = if (storyView != null && statusSwipeBack.floatValue > 0.001f) 1f - statusSwipeBack.floatValue else 0f
-            val parallax = maxOf(chatP, stP)
-            translationX = -parallax * size.width * 0.28f
-        },
+        modifier = Modifier
+            .graphicsLayer {
+                val chatP = if (activeOverlayChat != null && chatSwipeBack.floatValue > 0.001f) 1f - chatSwipeBack.floatValue else 0f
+                val stP = if (storyView != null && statusSwipeBack.floatValue > 0.001f) 1f - statusSwipeBack.floatValue else 0f
+                val parallax = maxOf(chatP, stP)
+                translationX = -parallax * size.width * 0.28f
+            }
+            .then(if (homeContextBlur.value >= 0.5f) Modifier.safeBlur(homeContextBlur) else Modifier),
         floatingActionButton = {},
         bottomBar = {},   // Home/Status nav + AyX-paired FAB are rendered together at bottom (see below)
         topBar = {

@@ -5,6 +5,7 @@ import ayx.whatsapp.ui.safeBlur
 import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -310,7 +311,11 @@ fun MyStatusSheet(
     var menuStatus by remember { mutableStateOf<GatewayClient.StatusItem?>(null) }
     var menuAnchor by remember { mutableStateOf<Rect?>(null) }
     val sheetHaptics = LocalHapticFeedback.current
-    val sheetBlurDp = if (menuStatus != null && IosSelectionSettings.enabled.value) 12.dp else 0.dp
+    val sheetBlurDp by animateDpAsState(
+        targetValue = if (menuStatus != null && IosSelectionSettings.enabled.value) 14.dp else 0.dp,
+        animationSpec = tween(170),
+        label = "sheetBlurDp",
+    )
 
     LaunchedEffect(Unit) {
         runCatching { GatewayClient.syncStatusUploadsFromGateway() }

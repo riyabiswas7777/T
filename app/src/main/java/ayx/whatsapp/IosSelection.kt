@@ -2,6 +2,7 @@ package ayx.whatsapp
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 
 /**
@@ -23,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
  */
 object IosSelectionSettings {
     val enabled = mutableStateOf(true)
+    val homeContextMenuCount = mutableIntStateOf(0)
 
     private var prefs: SharedPreferences? = null
 

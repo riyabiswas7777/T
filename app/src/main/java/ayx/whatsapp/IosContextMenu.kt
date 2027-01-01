@@ -108,6 +108,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -475,14 +476,7 @@ fun IosContextOverlay(
 ) {
     val density = LocalDensity.current
 
-    val popAnim = remember { Animatable(0.01f) }
-    LaunchedEffect(Unit) {
-        popAnim.animateTo(
-            targetValue = 1f,
-            animationSpec = if (pluginStyle) spring(dampingRatio = 0.78f, stiffness = 460f)
-            else spring(dampingRatio = 0.86f, stiffness = 480f),
-        )
-    }
+    val popAnim = remember { Animatable(0f) }
     val pop = popAnim.value
     fun stag(start: Float, end: Float): Float = ((pop - start) / (end - start)).coerceIn(0f, 1f)
     val pillP = stag(0f, 0.56f)
@@ -497,36 +491,61 @@ fun IosContextOverlay(
     val targetPillHPx = with(density) { (if (!showTopPill) 0 else if (rxExpandedState.value) 276 else 50).dp.roundToPx() }
     var previewHPx by remember { mutableIntStateOf(anchor?.height?.roundToInt() ?: with(density) { 64.dp.roundToPx() }) }
     var menuHPx by remember { mutableIntStateOf(with(density) { (estHeaderH + actions.size * estRowH).dp.roundToPx() }) }
+    var previewMeasured by remember { mutableStateOf(false) }
+    var menuMeasured by remember { mutableStateOf(false) }
     var rootWinTop by remember { mutableFloatStateOf(0f) }
     var viewportHPx by remember { mutableIntStateOf(0) }
 
     val statusTopPx = WindowInsets.statusBars.getTop(density).toFloat()
     val navBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
-    // Bottom chrome sits above whichever is taller: nav bar (home capsule /
-    // composer) or the keyboard (composer rides on top of the IME). The
-    // clear zone below must cover both, or the type box dims when the
-    // keyboard is open.
     val bottomInsetPx = maxOf(navBottomPx, WindowInsets.ime.getBottom(density).toFloat())
     val gapPx = with(density) { 10.dp.toPx() }
-    val minTopPx = statusTopPx + with(density) { 8.dp.toPx() }
+    val minTopPx = statusTopPx + with(density) { 10.dp.toPx() }
+    val maxBottom = (viewportHPx - bottomInsetPx - with(density) { 12.dp.toPx() }).coerceAtLeast(minTopPx + 120f)
+    val pillBlockH = if (showTopPill) targetPillHPx + gapPx else 0f
+    val menuBlockH = menuHPx + gapPx
 
-    val rawTopSpacerDp = if (anchored && anchor != null && viewportHPx > 0) {
-        val anchorPreviewTop = anchor.top - rootWinTop
-        val desiredTop = anchorPreviewTop - (if (showTopPill) targetPillHPx + gapPx else 0f)
-        val totalH = (if (showTopPill) targetPillHPx + gapPx else 0f) + previewHPx + gapPx + menuHPx
-        val maxBottom = (viewportHPx - bottomInsetPx - with(density) { 12.dp.toPx() }).coerceAtLeast(minTopPx + 120f)
-        val clampedPx = desiredTop.coerceAtMost(maxBottom - totalH).coerceAtLeast(minTopPx)
-        with(density) { clampedPx.toDp() }
-    } else 0.dp
-    // Pehli placement SNAP: viewport measure hone se pehle raw=0 hota tha,
-    // fir spacer 0 se anchor tak animate hota tha — menu upar se aata tha.
-    // Ab jaha long-press wahi pehli frame se; baad ke shift (reaction
-    // expand) hi smooth spring.
-    val topSpacerAnim = remember { Animatable(0f) }
     var spacerPlaced by remember { mutableStateOf(false) }
-    LaunchedEffect(rawTopSpacerDp) {
+    var lockedFlipAbove by remember { mutableStateOf(false) }
+    var lockedPillBelow by remember { mutableStateOf(false) }
+
+    val (computedFlipAbove, computedPillBelow, desiredTopPx) = if (anchored && anchor != null && viewportHPx > 0) {
+        val anchorPreviewTop = anchor.top - rootWinTop
+        val spaceBelow = maxBottom - (anchorPreviewTop + previewHPx + gapPx)
+        val spaceAbove = (anchorPreviewTop - gapPx) - minTopPx
+        val flip = if (spacerPlaced) {
+            lockedFlipAbove
+        } else {
+            val fitsMenuBelow = spaceBelow >= menuHPx
+            !fitsMenuBelow && spaceAbove > spaceBelow
+        }
+        val pillBelow = if (spacerPlaced) {
+            lockedPillBelow
+        } else {
+            flip && showTopPill && spaceBelow >= targetPillHPx
+        }
+        val totalH = pillBlockH + previewHPx + menuBlockH
+        val wantTop = when {
+            !flip -> anchorPreviewTop - pillBlockH
+            pillBelow -> anchorPreviewTop - menuBlockH
+            else -> anchorPreviewTop - menuBlockH - pillBlockH
+        }
+        val clampedPx = wantTop.coerceAtMost(maxBottom - totalH).coerceAtLeast(minTopPx)
+        Triple(flip, pillBelow, clampedPx)
+    } else {
+        Triple(false, false, 0f)
+    }
+    val rawTopSpacerDp = with(density) { desiredTopPx.toDp() }
+    // Lock menu position on the exact pressed message before showing a single visible frame
+    // (eliminates any frame-1 flash or drop from y = 0). Later height changes (reaction expand)
+    // spring smoothly without flipping menu order.
+    val topSpacerAnim = remember { Animatable(0f) }
+    val readyToPlace = !anchored || anchor == null || (viewportHPx > 0 && previewMeasured && menuMeasured)
+    LaunchedEffect(rawTopSpacerDp, readyToPlace) {
         if (!spacerPlaced) {
-            if (viewportHPx > 0 || !anchored || anchor == null) {
+            if (readyToPlace) {
+                lockedFlipAbove = computedFlipAbove
+                lockedPillBelow = computedPillBelow
                 topSpacerAnim.snapTo(rawTopSpacerDp.value)
                 spacerPlaced = true
             }
@@ -534,7 +553,18 @@ fun IosContextOverlay(
             topSpacerAnim.animateTo(rawTopSpacerDp.value, spring(dampingRatio = 0.84f, stiffness = 380f))
         }
     }
+    LaunchedEffect(spacerPlaced) {
+        if (spacerPlaced) {
+            popAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = if (pluginStyle) spring(dampingRatio = 0.78f, stiffness = 460f)
+                else spring(dampingRatio = 0.86f, stiffness = 480f),
+            )
+        }
+    }
     val topSpacerDp = topSpacerAnim.value.dp
+    val effFlip = if (spacerPlaced) lockedFlipAbove else computedFlipAbove
+    val effPillBelow = if (spacerPlaced) lockedPillBelow else computedPillBelow
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -544,95 +574,75 @@ fun IosContextOverlay(
         SideEffect {
             win?.let { w ->
                 w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT)
+                WindowCompat.setDecorFitsSystemWindows(w, false)
                 w.setDimAmount(0f)
                 w.setWindowAnimations(0)
                 w.setBackgroundDrawableResource(android.R.color.transparent)
+                if (Build.VERSION.SDK_INT >= 28) {
+                    val lp = w.attributes
+                    val targetMode = if (Build.VERSION.SDK_INT >= 30) {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    } else {
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                    if (lp.layoutInDisplayCutoutMode != targetMode) {
+                        lp.layoutInDisplayCutoutMode = targetMode
+                        w.attributes = lp
+                    }
+                }
                 if (Build.VERSION.SDK_INT >= 31) {
                     w.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                 }
             }
         }
-        val scrimMax = (if (anchored) 0.36f else 0.42f) * pop.coerceIn(0f, 1f)
+        val scrimMax = (if (anchored) 0.34f else 0.42f) * pop.coerceIn(0f, 1f)
         Box(
             Modifier
                 .fillMaxSize()
                 .drawBehind {
-                    // Chrome stays OUTSIDE the dim, natural and clear:
-                    // header pill + name on top, navigation capsule (home)
-                    // or chat type box (chat) at the bottom. Only the
-                    // middle content dims. Zones measured from real chrome:
-                    // header pill bottom = status+57 (chat) / +52 (home),
-                    // nav capsule top = nav+74, composer top = inset+70 —
-                    // clear zones carry margin past each, then a soft ramp.
-                    val headerZone = statusTopPx + 84.dp.toPx()
-                    val ramp = 56.dp.toPx()
-                    val navZoneTop = size.height - bottomInsetPx - 88.dp.toPx()
-                    val fHeader = (headerZone / size.height).coerceIn(0f, 1f)
-                    val fDimTop = ((headerZone + ramp) / size.height).coerceIn(fHeader, 1f)
-                    val fDimBottom = ((navZoneTop - ramp) / size.height).coerceIn(fDimTop, 1f)
-                    val fNav = (navZoneTop / size.height).coerceIn(fDimBottom, 1f)
-                    val brush = Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0f to Color.Transparent,
-                            fHeader to Color.Transparent,
-                            fDimTop to Color.Black.copy(alpha = scrimMax),
-                            fDimBottom to Color.Black.copy(alpha = scrimMax),
-                            fNav to Color.Transparent,
-                            1f to Color.Transparent,
-                        ),
-                    )
-                    drawRect(brush)
+                    // Full-screen soft dim so the blurred header, content, and bottom chrome melt uniformly.
+                    drawRect(Color.Black.copy(alpha = scrimMax))
                 }
                 .onGloballyPositioned { rootWinTop = it.positionInWindow().y }
                 .onSizeChanged { viewportHPx = it.height }
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDismiss() },
             contentAlignment = if (anchored && anchor != null) Alignment.TopCenter else Alignment.Center,
         ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .let { m -> if (anchored && anchor != null) m.navigationBarsPadding() else m.statusBarsPadding().navigationBarsPadding() }
-                    .padding(horizontal = horizontalPadding)
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
-            ) {
-                if (anchored && anchor != null) {
-                    Spacer(Modifier.height(topSpacerDp))
-                }
-
-                if (showTopPill) {
-                    Box(
-                        Modifier
-                            .graphicsLayer {
-                                scaleX = 0.86f + 0.14f * pillP
-                                scaleY = 0.86f + 0.14f * pillP
-                                translationY = (1f - pillP) * 10.dp.toPx()
-                                alpha = pillP
-                                transformOrigin = TransformOrigin(originX, 1f)
-                            },
-                    ) {
-                        CompositionLocalProvider(LocalIosPillExpanded provides rxExpandedState) {
-                            topPill(pillP)
-                        }
-                    }
-                    Spacer(Modifier.height(10.dp))
-                }
-
+            val pillContent: @Composable () -> Unit = {
                 Box(
                     Modifier
-                        .onSizeChanged { previewHPx = it.height }
+                        .graphicsLayer {
+                            scaleX = 0.86f + 0.14f * pillP
+                            scaleY = 0.86f + 0.14f * pillP
+                            val dir = if (effPillBelow) -1f else 1f
+                            translationY = dir * (1f - pillP) * 8.dp.toPx()
+                            alpha = pillP
+                            transformOrigin = TransformOrigin(originX, if (effPillBelow) 0f else 1f)
+                        },
+                ) {
+                    CompositionLocalProvider(LocalIosPillExpanded provides rxExpandedState) {
+                        topPill(pillP)
+                    }
+                }
+            }
+            val previewContent: @Composable () -> Unit = {
+                Box(
+                    Modifier
+                        .onSizeChanged {
+                            previewHPx = it.height
+                            previewMeasured = true
+                        }
                         .graphicsLayer {
                             scaleX = (if (pluginStyle) 0.96f else 0.98f) + (if (pluginStyle) 0.04f else 0.02f) * copyP
                             scaleY = (if (pluginStyle) 0.96f else 0.98f) + (if (pluginStyle) 0.04f else 0.02f) * copyP
-                            alpha = 0.92f + 0.08f * copyP
+                            alpha = 0.94f + 0.06f * copyP
                             transformOrigin = TransformOrigin(originX, 0.5f)
                         },
                 ) {
                     preview(copyP)
                 }
-
-                Spacer(Modifier.height(10.dp))
-
+            }
+            val menuContent: @Composable () -> Unit = {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
                     color = if (pluginStyle) iosPluginGlassBg() else iosFrostedBg(),
@@ -641,12 +651,17 @@ fun IosContextOverlay(
                     border = BorderStroke(0.75.dp, iosFrostedBorder()),
                     modifier = Modifier
                         .width(menuWidth)
-                        .onSizeChanged { menuHPx = it.height }
+                        .onSizeChanged {
+                            menuHPx = it.height
+                            menuMeasured = true
+                        }
                         .graphicsLayer {
                             scaleX = 0.90f + 0.10f * menuP
                             scaleY = 0.90f + 0.10f * menuP
+                            val dir = if (effFlip) 1f else -1f
+                            translationY = dir * (1f - menuP) * 8.dp.toPx()
                             alpha = menuP
-                            transformOrigin = TransformOrigin(originX, 0f)
+                            transformOrigin = TransformOrigin(originX, if (effFlip) 1f else 0f)
                         },
                 ) {
                     val divColor = iosDividerColor()
@@ -714,6 +729,48 @@ fun IosContextOverlay(
                                 }
                             }
                         }
+                    }
+                }
+            }
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { alpha = if (spacerPlaced) 1f else 0f }
+                    .let { m -> if (anchored && anchor != null) m.navigationBarsPadding() else m.statusBarsPadding().navigationBarsPadding() }
+                    .padding(horizontal = horizontalPadding)
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = if (alignEnd) Alignment.End else Alignment.Start,
+            ) {
+                if (anchored && anchor != null) {
+                    Spacer(Modifier.height(topSpacerDp))
+                }
+                when {
+                    !effFlip -> {
+                        if (showTopPill) {
+                            pillContent()
+                            Spacer(Modifier.height(10.dp))
+                        }
+                        previewContent()
+                        Spacer(Modifier.height(10.dp))
+                        menuContent()
+                    }
+                    effPillBelow -> {
+                        menuContent()
+                        Spacer(Modifier.height(10.dp))
+                        previewContent()
+                        if (showTopPill) {
+                            Spacer(Modifier.height(10.dp))
+                            pillContent()
+                        }
+                    }
+                    else -> {
+                        menuContent()
+                        Spacer(Modifier.height(10.dp))
+                        if (showTopPill) {
+                            pillContent()
+                            Spacer(Modifier.height(10.dp))
+                        }
+                        previewContent()
                     }
                 }
                 Spacer(Modifier.height(12.dp))

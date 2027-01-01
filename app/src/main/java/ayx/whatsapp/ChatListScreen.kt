@@ -598,13 +598,17 @@ internal fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitm
     var menuChat by remember { mutableStateOf<String?>(null) }
     var menuChatAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var mutePick by remember { mutableStateOf<String?>(null) }
-    val blurDp = if (menuChat != null && IosSelectionSettings.enabled.value) 12.dp else 0.dp
+    val chatMenuShown = menuChat != null
+    DisposableEffect(chatMenuShown) {
+        if (chatMenuShown) IosSelectionSettings.homeContextMenuCount.intValue++
+        onDispose {
+            if (chatMenuShown && IosSelectionSettings.homeContextMenuCount.intValue > 0) {
+                IosSelectionSettings.homeContextMenuCount.intValue--
+            }
+        }
+    }
 
-    // v268: blur ONLY when actually blurring (long-press menu open).
-    // An unconditional .blur(0.dp) still routes the scrolling list
-    // through the blur render path on every remount — cheap insurance
-    // against the remount scroll stutter/lock after Settings/Profile back.
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().clipToBounds().motionBlur(listState).then(if (blurDp > 0.dp) Modifier.safeBlur(blurDp) else Modifier), contentPadding = contentPad) {
+    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().clipToBounds().motionBlur(listState), contentPadding = contentPad) {
         // v296: show "No chats yet" ONLY after the first chats fetch has
         // completed (ayxChatsFirstLoadDone). During restore / first load
         // groups is empty because nothing has loaded yet — the empty text

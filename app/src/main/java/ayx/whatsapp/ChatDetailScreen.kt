@@ -182,6 +182,7 @@ internal fun ChatDetail(
     onOpenAiSettings: () -> Unit = {},
     swipeBackProgress: androidx.compose.runtime.MutableFloatState? = null,
     onSwipeExitToHome: () -> Unit = {},
+    onContextMenuOpen: (Boolean) -> Unit = {},
 ) {
     val clipboard = LocalClipboardManager.current
     val ctx = LocalContext.current
@@ -274,9 +275,10 @@ internal fun ChatDetail(
     var infoMsg by remember { mutableStateOf<GatewayClient.Msg?>(null) }
     // multi-select state: long-press → "Select" enters a mode where tapping bubbles toggles them.
     // U2: selMode/selIds are hoisted (parent params) so the glass header renders selection mode.
-    // blur the chat behind the long-press action sheet (iOS-style selection;
-    // part of that effect, so it only applies while the setting is on)
-    val menuBlur = if (reactMsg != null && IosSelectionSettings.enabled.value) 12.dp else 0.dp
+    // Lift long-press blur to GatewayAppOverlays so header + composer + chat body soften together.
+    val isContextMenuOpen = reactMsg != null
+    LaunchedEffect(isContextMenuOpen) { onContextMenuOpen(isContextMenuOpen) }
+    DisposableEffect(Unit) { onDispose { onContextMenuOpen(false) } }
     // message translation (double-tap). Ask the target language once, then translate directly.
     val transScope = rememberCoroutineScope()
     var askTransFor by remember { mutableStateOf<GatewayClient.Msg?>(null) }
@@ -923,7 +925,7 @@ internal fun ChatDetail(
                       ChatStyle.navigationBlurDp.value > 0 ||
                       AyxNaviSettings.liquidGlass.value,
                   backdropBackground = MaterialTheme.colorScheme.background,
-              ).then(if (menuBlur > 0.dp) Modifier.safeBlur(menuBlur) else Modifier),
+              ),
       ) {
         wallpaper?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
         // full-bleed column; only bottom (nav bar + keyboard) is inset, top stays under the floating header

@@ -3,6 +3,8 @@ package ayx.whatsapp
 import ayx.whatsapp.ui.UiAnimationSettings
 import ayx.whatsapp.ui.ayxDialogAlpha
 import ayx.whatsapp.ui.ayxTransitionFor
+import ayx.whatsapp.ui.safeBlur
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.ui.zIndex
 import android.net.Uri
 import android.provider.Settings
@@ -766,7 +768,18 @@ internal fun GatewayAppState.GatewayAppOverlays() {
                             .background(Brush.horizontalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.28f)))),
                     )
                 }
-                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                var slotMenuOpen by remember(slotChat) { mutableStateOf(false) }
+                val chatMenuBlur by animateDpAsState(
+                    targetValue = if (slotMenuOpen) 14.dp else 0.dp,
+                    animationSpec = tween(170, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
+                    label = "chatMenuBlur",
+                )
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                        .then(if (chatMenuBlur.value >= 0.5f) Modifier.safeBlur(chatMenuBlur) else Modifier),
+                ) {
                 Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {})
                 if (slotChat == AyxSync.AYX_ADMIN_SENDER) {
                     AyxSupportChatScreen(
@@ -1095,6 +1108,7 @@ internal fun GatewayAppState.GatewayAppOverlays() {
                             chatExitedBySwipe = true
                             openChat = null
                         },
+                        onContextMenuOpen = { slotMenuOpen = it },
                     )
                     val ocBlocked = slotChat in blockedJids
                     ChatGlassHeader(
