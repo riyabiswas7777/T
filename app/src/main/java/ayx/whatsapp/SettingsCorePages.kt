@@ -75,6 +75,7 @@ import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.RemoveRedEye
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -148,6 +149,7 @@ internal fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClien
             "gestures" -> AyxGesturesSettingsPage(topInset = topInset)
             "composer" -> AyxComposerSettingsPage(topInset = topInset)
             "chatstyle" -> AyxChatStyleSettingsPage(topInset = topInset)
+            "translatemsg" -> SettingsSubPage(topInset) { TranslateMessageSettingsPage() }
             "voice" -> SettingsSubPage(topInset) { AyxVoiceHubPage(onOpenVoiceToText = { onPage("voicetotext") }, onOpenVoiceTextApi = { onPage("voicetextapi") }) }
             "voicetextapi" -> SettingsSubPage(topInset) { AyxVoiceToTextSettingsPage() }
             "language" -> SettingsSubPage(topInset) { LanguageSettingsPage() }
@@ -233,6 +235,7 @@ internal fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (
         SettingsSearchEntry("gestures", "Gestures", "Swipes, double-tap, edge sensitivity & haptics", "gestures swipe reply back double tap haptics pinch zoom", Icons.Filled.Tune, CAT_WALLPAPER),
         SettingsSearchEntry("composer", "Message Box & Sending", "Enter key, buttons, multiline & drafts", "message box sending composer enter mic camera attach draft", Icons.Filled.Chat, CAT_AI),
         SettingsSearchEntry("chatstyle", "Chat Style", "Bubble roundness, spacing, avatars, timestamps & ticks", "chat style bubble spacing avatar timestamp ticks date pill", Icons.Filled.Palette, CAT_APPEARANCE),
+        SettingsSearchEntry("translatemsg", "Translate Message", "UI · Double-tap any message, on-device ML Kit, no API key", "translate message double tap language hindi english offline ml kit no api key", Icons.Filled.Translate, Color(0xFF4DD0C4)),
         SettingsSearchEntry("voice", "Voice", "Voice features and Voice to Text model", "voice speech transcript whisper", Icons.Filled.Tune, Color(0xFF25D366)),
         SettingsSearchEntry("voicetotext", "Voice to Text · No API Key", "tinyasr on-device model, Roman text", "voice to text tinyasr no api key roman hindi transcribe model download", Icons.Filled.RecordVoiceOver, Color(0xFF25D366)),
         SettingsSearchEntry("voicetextapi", "Voice to Text · API Key", "Whisper Tiny model, API key needed", "voice to text whisper api key transcribe model download 40mb", Icons.Filled.Download, Color(0xFF25D366)),

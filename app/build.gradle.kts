@@ -148,5 +148,9 @@ dependencies {
     implementation("androidx.media3:media3-ui:1.4.1")
     // Lottie vector renderer (~400 KB) — converts Telegram .tgs stickers into WhatsApp-ready animated WebP.
     implementation("com.airbnb.android:lottie:6.4.0")
+    // ML Kit on-device translation (no API key): ~30 MB model per language,
+    // downloads once then offline. Language ID auto-detects the message.
+    implementation("com.google.mlkit:translate:17.0.3")
+    implementation("com.google.mlkit:language-id:17.0.6")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

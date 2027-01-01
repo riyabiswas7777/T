@@ -743,23 +743,6 @@ internal fun AppearanceSettings(onOpenTextAnim: () -> Unit, onOpenMsgMotion: () 
         )
     }
 
-    SettingsGroup(Lang.t("Message translation")) {
-        Text(Lang.t("Double-tap any message in a chat to translate it. Pick how it works:"),
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 4.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("off" to "Off", "manual" to "Double-tap", "auto" to "Auto (all)").forEach { (k, lbl) ->
-                FilterChip(selected = TranslateStore.mode == k, onClick = { TranslateStore.chooseMode(k) }, label = { Text(Lang.t(lbl)) })
-            }
-        }
-        var tlang by remember { mutableStateOf(TranslateStore.lang) }
-        Spacer(Modifier.height(8.dp))
-        OutlinedTextField(tlang, { tlang = it }, label = { Text(Lang.t("Translate to")) }, singleLine = true,
-            placeholder = { Text(Lang.t("e.g. English, Hindi, Roman Hindi, Bangla")) }, shape = uiShapeFor(14), modifier = Modifier.fillMaxWidth())
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            FilledTonalButton(onClick = { TranslateStore.chooseLang(tlang.trim().ifBlank { "English" }); AyxToast.show(ctx, Lang.t("Translate language saved"), Toast.LENGTH_SHORT) }) { Text(Lang.t("Save")) }
-        }
-    }
-
     SettingsGroup(Lang.t("Status")) {
         Text(
             Lang.t("Status style"),

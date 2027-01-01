@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartButton
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewAgenda
 import androidx.compose.material3.FilterChip
@@ -98,6 +99,14 @@ fun AyxUiFoldersHome(onOpen: (String) -> Unit) {
             title = "Voice",
             subtitle = "Voice to Text (~42 MB Whisper Tiny model)",
             onClick = { onOpen("voice") },
+        )
+        UiDivider()
+        AyxSettingsFolderRow(
+            icon = Icons.Filled.Translate,
+            tint = Color(0xFF4DD0C4),
+            title = "Translate Message",
+            subtitle = "Double-tap any message · on-device, no API key",
+            onClick = { onOpen("translatemsg") },
         )
     }
 }

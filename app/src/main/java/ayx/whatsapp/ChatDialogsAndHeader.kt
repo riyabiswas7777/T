@@ -155,14 +155,13 @@ internal fun ScheduledListDialog(onDismiss: () -> Unit) {
 // First-time language picker for message translation — saved as the default
 @Composable
 internal fun TranslateLangDialog(onDismiss: () -> Unit, onPick: (String) -> Unit) {
-    val langs = listOf("English", "Hindi", "Roman Hindi (Hinglish)", "Bangla", "Roman Bangla", "Spanish", "French", "Arabic", "Urdu", "Tamil", "Telugu")
-    var custom by remember { mutableStateOf("") }
+    val langs = MessageTranslator.popular
     Dialog(onDismissRequest = onDismiss) {
         StyledSurface(shape = uiShapeFor(24), color = dialogBg(), tonalElevation = 0.dp, shadowElevation = 0.dp,
             modifier = Modifier.fillMaxWidth().fillMaxHeight(0.82f)) {
             Column(Modifier.padding(vertical = 8.dp)) {
                 Text(Lang.t("Translate messages to…"), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 10.dp))
-                Text(Lang.t("Saved as your default — change it later in Settings → General."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 8.dp))
+                Text(Lang.t("Saved as your default - change it later in Settings > UI > Translate Message. No API key; model (~30 MB) downloads once."), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 18.dp, end = 18.dp, bottom = 8.dp))
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
                 LazyColumn(Modifier.weight(1f)) {
                     items(langs) { l ->
@@ -172,12 +171,6 @@ internal fun TranslateLangDialog(onDismiss: () -> Unit, onPick: (String) -> Unit
                             Text(l, style = MaterialTheme.typography.bodyLarge)
                         }
                     }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.3f))
-                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(custom, { custom = it }, label = { Text(Lang.t("Other language")) }, singleLine = true, shape = uiShapeFor(14), modifier = Modifier.weight(1f))
-                    Spacer(Modifier.width(8.dp))
-                    FilledTonalButton(onClick = { if (custom.isNotBlank()) onPick(custom.trim()) }, enabled = custom.isNotBlank()) { Text(Lang.t("Use")) }
                 }
             }
         }

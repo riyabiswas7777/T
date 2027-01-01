@@ -525,13 +525,8 @@ object GatewayClient {
         catch (ce: kotlinx.coroutines.CancellationException) { throw ce }
         catch (_: Exception) { false }
     }
-    // translate (or transliterate) one message's text; returns the result text, or null on failure
-    suspend fun translate(text: String, lang: String, romanize: Boolean = false): String? = withContext(Dispatchers.IO) {
-        try {
-            val o = post("/translate", JSONObject().put("text", text).put("lang", lang).put("romanize", romanize))
-            if (o.optBoolean("ok", false)) o.optString("text").ifBlank { null } else null
-        } catch (e: Exception) { null }
-    }
+    // Message translation is ML Kit on-device now (MessageTranslator, no API
+    // key) — the old AI-provider /translate path is removed (2027-01-01).
     // translate/transliterate many lines, preserving count/order (status lyrics). Falls back to input on failure.
     suspend fun translateLines(lines: List<String>, romanize: Boolean, lang: String = "English"): List<String> = withContext(Dispatchers.IO) {
         translateLinesEx(lines, romanize, lang).first

@@ -91,11 +91,11 @@ object VoiceTranscript {
             }.getOrNull()
             if (!text.isNullOrBlank()) {
                 // Whisper gives the spoken language; bring it to the app
-                // language via the existing translate path (user key).
+                // language via ML Kit on-device (no API key).
                 val finalText = if (Lang.code.value != "en" &&
                     !api.url.contains("generativelanguage.googleapis.com")
                 ) {
-                    GatewayClient.translate(text, langName) ?: text
+                    MessageTranslator.translate(text, Lang.code.value) ?: text
                 } else text
                 return@withContext Result.Ok(finalText.trim())
             }

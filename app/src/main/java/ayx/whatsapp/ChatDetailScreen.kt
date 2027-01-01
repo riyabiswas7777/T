@@ -284,10 +284,14 @@ internal fun ChatDetail(
         val id = m.id ?: return
         if (m.text.isBlank()) return
         transScope.launch {
-            val romanize = TranslateStore.lang.contains("roman", true)
-            val t = GatewayClient.translate(m.text, TranslateStore.lang, romanize)
+            // ML Kit on-device, no API key. First use downloads the
+            // ~30 MB language model, then it works offline.
+            val (code, _) = MessageTranslator.resolve(TranslateStore.lang)
+            if (code !in MessageTranslator.downloadedCodes())
+                AyxToast.show(ctx, Lang.t("Downloading language model (~30 MB)…"), Toast.LENGTH_SHORT)
+            val t = MessageTranslator.translate(m.text, TranslateStore.lang)
             if (t != null) TranslateStore.cache[id] = t
-            else AyxToast.show(ctx, Lang.t("Translation failed. Check your AI provider and selected models."), Toast.LENGTH_SHORT)
+            else AyxToast.show(ctx, Lang.t("Translation failed. Check internet for the first model download."), Toast.LENGTH_SHORT)
         }
     }
     fun onTranslateMsg(m: GatewayClient.Msg) {
@@ -770,10 +774,9 @@ internal fun ChatDetail(
     // auto-translate: when mode is Auto, translate incoming messages automatically
     LaunchedEffect(rows.size, TranslateStore.mode, TranslateStore.lang) {
         if (TranslateStore.mode == "auto") {
-            val romanize = TranslateStore.lang.contains("roman", true)
             rows.filter { !it.fromMe && it.id != null && it.text.isNotBlank() && !TranslateStore.cache.containsKey(it.id) }
                 .take(30).forEach { m ->
-                    val t = GatewayClient.translate(m.text, TranslateStore.lang, romanize)
+                    val t = MessageTranslator.translate(m.text, TranslateStore.lang)
                     if (t != null) TranslateStore.cache[m.id!!] = t
                 }
         }
