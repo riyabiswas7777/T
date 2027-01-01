@@ -736,7 +736,8 @@ fun AyxStatusPickerSheet(
         // Sheet hamesha device navigation bar ke UPAR: usable height =
         // screen - nav bar, sheet uska 78%, bottom par nav bar jitni padding.
         val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-        val sheetHeight = ((screenHeightDp - navBottom) * if (chatMode) 0.68f else 0.78f).coerceAtLeast(320.dp)
+        // Same exact 0.60f height as Chat gallery picker (Image 3) for both Chat and Status.
+        val sheetHeight = ((screenHeightDp - navBottom) * 0.60f).coerceAtLeast(320.dp)
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val ef = entryFrac.value.coerceIn(0f, 1f)
             val scrimAlpha = (1f - ef) * 0.36f
@@ -814,34 +815,27 @@ fun AyxStatusPickerSheet(
                         }
 
 
-                        // Header: 50dp round pill, screen ke andar.
-                        // Status = X left + title center. Chat = icon+title
-                        // left + X right (dono UI alag, user order).
+                        // Unified picker header matching Chat Gallery style (Image 3) on both Chat & Status.
                         Box(
                             Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 8.dp)
                                 .height(50.dp)
+                                .clip(RoundedCornerShape(25.dp))
+                                .background(Color.White.copy(alpha = 0.06f))
+                                .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(25.dp))
                                 .padding(horizontal = 4.dp),
                         ) {
-                            if (chatMode) {
-                                Row(
-                                    Modifier.align(Alignment.CenterStart).padding(start = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    AyxIcon(Icons.Filled.Collections, null, tint = Color.White, modifier = Modifier.size(20.dp))
-                                    Text(Lang.t(title), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                                IconButton(onClick = { slideDownThen(onDismiss) }, modifier = Modifier.align(Alignment.CenterEnd).size(42.dp)) {
-                                    AyxIcon(Icons.Filled.Close, "close", tint = Color.White, modifier = Modifier.size(22.dp))
-                                }
-                            } else {
-                                IconButton(onClick = { slideDownThen(onDismiss) }, modifier = Modifier.align(Alignment.CenterStart).size(42.dp)) {
-                                    AyxIcon(Icons.Filled.Close, "close", tint = Color.White, modifier = Modifier.size(24.dp))
-                                }
-                                Text(Lang.t(title), color = Color.White, fontSize = 19.sp, fontWeight = FontWeight.Medium,
-                                    modifier = Modifier.align(Alignment.Center))
+                            Row(
+                                Modifier.align(Alignment.CenterStart).padding(start = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                AyxIcon(Icons.Filled.Collections, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                Text(Lang.t(title), color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            IconButton(onClick = { slideDownThen(onDismiss) }, modifier = Modifier.align(Alignment.CenterEnd).size(42.dp)) {
+                                AyxIcon(Icons.Filled.Close, "close", tint = Color.White, modifier = Modifier.size(22.dp))
                             }
                         }
                         // Recents dropdown (albums)
@@ -1338,8 +1332,8 @@ fun AyxChatAttachSheet(
                         if (p < 0.5f) slideDownThen(onDismiss)
                     },
             )
-            // Match Add status picker height (0.78f) and top roundness (32.dp)
-            val containerH = maxHeight * (0.78f + 0.22f * p)
+            // Match exact Image 3 height (0.60f) for both Chat and Status pickers.
+            val containerH = maxHeight * (0.60f + 0.40f * p)
             val topRadius = (32f * (1f - p)).dp
             // Compact dialog screen ke ANDAR (12dp left/right margin);
             // full gallery expand par margin smooth 0 = poori screen.

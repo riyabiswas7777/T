@@ -908,11 +908,16 @@ private fun SettingsSubPage(topInset: Dp = 0.dp, content: @Composable ColumnScop
     // card pill ke peeche overlap nahi hoga; scroll par content pill ke
     // neeche blur hoke guzrega, Home chat list jaisa hi.
     val headerClear = if (AyxUiPrefs.roundActiveFor("settings")) 10.dp else maxOf(topInset, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 60.dp)
-    // Header bug fix: scroll area starts BELOW the glass pill (outer top
-    // padding + clip), so scrolled text can never show through the pill
-    // behind the title (ghost "37 MB..." behind "Voice").
-    Column(Modifier.fillMaxSize().padding(top = headerClear).clipToBounds().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Spacer(Modifier.height(20.dp))
+    // Scroll content flows UNDER the floating glass header so AyxHeader samples real blurred cards
+    // identically to New chat / Home; Spacer keeps the first card clear of the pill at rest.
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Spacer(Modifier.height(headerClear + 14.dp))
         content()
         Spacer(Modifier.height(20.dp))
     }

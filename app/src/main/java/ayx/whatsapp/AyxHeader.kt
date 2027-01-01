@@ -931,7 +931,7 @@ fun Modifier.ayxLiquidGlassBackdrop(
         }
 }
 
-const val AYX_GLASS_TINT_ALPHA = 0.28f
+const val AYX_GLASS_TINT_ALPHA = 0.36f
 const val AYX_GLASS_TINT_ALPHA_NO_BACKDROP = 0.56f
 
 @Composable

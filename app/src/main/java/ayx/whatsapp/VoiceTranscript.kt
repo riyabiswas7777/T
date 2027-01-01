@@ -66,24 +66,23 @@ object VoiceTranscript {
      * Result text is in the app's selected language when possible.
      */
     suspend fun transcribe(ctx: Context, mediaName: String): Result = withContext(Dispatchers.IO) {
-        val audio = downloadAudio(mediaName)
-            ?: return@withContext Result.Failed("Voice note could not be loaded. Play it once, then try again.")
-        // tinyasr (Recommended): fully on-device, no API key. Runs
-        // first when selected and its model is downloaded; any miss
-        // falls through to the Whisper/Gemini API path below.
+        val audio = loadOrDownloadAudio(ctx, mediaName)
+            ?: return@withContext Result.Failed("Voice note download failed. Check connection and try again.")
+        // tinyasr (Recommended): fully on-device, zero API key needed.
         if (TinyAsr.engine(ctx) == "tinyasr") {
-            if (TinyAsr.anyDownloaded(ctx) == null) {
-                // Model hi nahi tha to kuch voice par API-key toast aa
-                // jata tha. Tap = user ki marzi, Hindi model (~30 MB)
-                // ek baar khud download karke fir text banta hai.
-                val hi = TinyAsr.MODELS.first { it.id == "hi-mr-ur" }
-                TinyAsr.download(ctx, hi) {}
-            }
-            TinyAsr.transcribe(ctx, audio)?.let { return@withContext Result.Ok(it) }
-            // TinyASR fail ho to bhi API-key wala dead-end nahi, jab tak
-            // user ne khud Whisper engine + key na rakha ho.
-            if (apis(ctx).isEmpty()) {
-                return@withContext Result.Failed("Voice text nahi bana. Ek baar voice play karke dobara try karo.")
+            if (!TinyAsr.available()) {
+                if (apis(ctx).isEmpty()) {
+                    return@withContext Result.Failed("Offline voice engine unavailable on this build.")
+                }
+            } else {
+                if (TinyAsr.anyDownloaded(ctx) == null) {
+                    val hi = TinyAsr.MODELS.first { it.id == "hi-mr-ur" }
+                    TinyAsr.download(ctx, hi) {}
+                }
+                TinyAsr.transcribe(ctx, audio)?.let { return@withContext Result.Ok(it) }
+                if (apis(ctx).isEmpty()) {
+                    return@withContext Result.Failed("Offline transcription returned empty. Check downloaded speech model in Settings → UI → Voice.")
+                }
             }
         }
         val apis = apis(ctx)
@@ -116,14 +115,42 @@ object VoiceTranscript {
         Result.Failed(lastError)
     }
 
-    private fun downloadAudio(mediaName: String): ByteArray? = try {
-        val c = (URL(GatewayClient.mediaUrl(mediaName)).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 10_000
-            readTimeout = 60_000
-            GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
+    /**
+     * Reads cached voice note bytes first (instant 0ms); if missing (e.g. auto-download off),
+     * automatically downloads from the gateway with retries and caches locally so Play is instant too.
+     */
+    private suspend fun loadOrDownloadAudio(ctx: Context, mediaName: String): ByteArray? {
+        val cached = StatusMediaCache.fileFor(ctx, mediaName)
+        if (cached.isFile && cached.length() > 256L) {
+            runCatching { cached.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { return it }
         }
-        if (c.responseCode in 200..299) c.inputStream.use { it.readBytes() } else null
-    } catch (_: Exception) { null }
+        val url = GatewayClient.mediaUrl(mediaName)
+        repeat(3) { attempt ->
+            val bytes = runCatching {
+                val c = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 15_000
+                    readTimeout = 45_000
+                    GatewayAuth.token()?.let { setRequestProperty("X-Api-Token", it) }
+                }
+                try {
+                    if (c.responseCode in 200..299) c.inputStream.use { it.readBytes() } else null
+                } finally {
+                    c.disconnect()
+                }
+            }.getOrNull()
+            if (bytes != null && bytes.size > 256) {
+                runCatching {
+                    val tmp = java.io.File(cached.parentFile, cached.name + ".tmp")
+                    tmp.writeBytes(bytes)
+                    if (cached.exists()) cached.delete()
+                    tmp.renameTo(cached)
+                }
+                return bytes
+            }
+            if (attempt < 2) kotlinx.coroutines.delay(1_200L)
+        }
+        return null
+    }
 
     /** OpenAI-compatible Whisper transcription (Groq/OpenAI). */
     private fun whisperTranscribe(api: Api, audio: ByteArray): String? {
