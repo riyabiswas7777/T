@@ -221,6 +221,20 @@ object AyxDiagnostics {
     }
 
     suspend fun report(ctx: Context): String = snapshot(ctx).rawReport
+
+    /** Old diagnostic history delete: cutoff abhi ka set, purane exit records fir nahi dikhenge. */
+    fun clearOld(ctx: Context) {
+        runCatching {
+            val prefs = ctx.getSharedPreferences("ayx_diag_prefs", Context.MODE_PRIVATE)
+            val pi = ctx.packageManager.getPackageInfo(ctx.packageName, 0)
+            val vc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) pi.longVersionCode else @Suppress("DEPRECATION") pi.versionCode.toLong()
+            prefs.edit()
+                .putLong("since_vc", vc)
+                .putLong("since_update_at", pi.lastUpdateTime)
+                .putLong("since_cutoff", System.currentTimeMillis())
+                .apply()
+        }
+    }
 }
 
 @Composable
@@ -304,8 +318,17 @@ fun AyxDiagDialog(onClose: () -> Unit) {
                                 Text(s.exits, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                        TextButton(onClick = { showRaw = !showRaw }, modifier = Modifier.align(Alignment.End)) {
-                            Text(if (showRaw) Lang.t("Hide raw JSON") else Lang.t("View raw JSON"))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = {
+                                AyxDiagnostics.clearOld(ctx)
+                                scope.launch { snap = AyxDiagnostics.snapshot(ctx) }
+                                AyxToast.show(ctx, Lang.t("Old diagnostics deleted"), android.widget.Toast.LENGTH_SHORT)
+                            }) {
+                                Text(Lang.t("Delete old diagnostics"), color = Color(0xFFFF453A))
+                            }
+                            TextButton(onClick = { showRaw = !showRaw }) {
+                                Text(if (showRaw) Lang.t("Hide raw JSON") else Lang.t("View raw JSON"))
+                            }
                         }
                         if (showRaw) {
                             Surface(shape = RoundedCornerShape(14.dp), color = Color.Black.copy(alpha = 0.25f), modifier = Modifier.fillMaxWidth()) {
