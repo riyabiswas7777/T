@@ -132,8 +132,9 @@ internal fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClien
             "emoji" -> SettingsSubPage(topInset) { EmojiSettings(ctx) }
             "broadcast" -> SettingsSubPage(topInset) { BroadcastScreen(ctx) }
             "apiconfig" -> SettingsSubPage(topInset) { AiApiSettings(settings, onApiSaved, onToggle) }
-            "ai" -> SettingsSubPage(topInset) { AiSettings(settings, onToggle, messages, dpCache, onOpenApi = { onPage("apiconfig") }, onOpenImageAi = { onPage("imageai") }, onOpenMemory = { onPage("aimemory") }) }
+            "ai" -> SettingsSubPage(topInset) { AiSettings(settings, onToggle, messages, dpCache, onOpenApi = { onPage("apiconfig") }, onOpenImageAi = { onPage("imageai") }, onOpenMemory = { onPage("aimemory") }, onOpenVoiceText = { onPage("voicetotext") }) }
             "imageai" -> SettingsSubPage(topInset) { ImageAiSettings(settings, onToggle, ctx) }
+            "voicetotext" -> SettingsSubPage(topInset) { VoiceToTextSettings() }
             "aimemory" -> AiMemoryScreen(topInset)   // has its OWN scroll — must NOT be wrapped in SettingsSubPage
             "chat" -> SettingsSubPage(topInset) { ChatSettings(onOpenWallpaper = { onPage("wallpaper") }, onOpenGlassBubbles = { onPage("glassbubbles") }, onOpenAppearance = { onPage("appearance") }) }
             "wallpaper" -> SettingsSubPage(topInset) { WallpaperSettings(ctx, wallpaperVersion, onPickWallpaper, onRemoveWallpaper) }

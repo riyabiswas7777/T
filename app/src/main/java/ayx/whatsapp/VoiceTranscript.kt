@@ -66,10 +66,16 @@ object VoiceTranscript {
      * Result text is in the app's selected language when possible.
      */
     suspend fun transcribe(ctx: Context, mediaName: String): Result = withContext(Dispatchers.IO) {
-        val apis = apis(ctx)
-        if (apis.isEmpty()) return@withContext Result.NoKey
         val audio = downloadAudio(mediaName)
             ?: return@withContext Result.Failed("Voice note could not be loaded. Play it once, then try again.")
+        // tinyasr (Recommended): fully on-device, no API key. Runs
+        // first when selected and its model is downloaded; any miss
+        // falls through to the Whisper/Gemini API path below.
+        if (TinyAsr.engine(ctx) == "tinyasr" && TinyAsr.anyDownloaded(ctx) != null) {
+            TinyAsr.transcribe(ctx, audio)?.let { return@withContext Result.Ok(it) }
+        }
+        val apis = apis(ctx)
+        if (apis.isEmpty()) return@withContext Result.NoKey
         if (audio.size > 24 * 1024 * 1024) {
             return@withContext Result.Failed("This voice note is too long to convert to text.")
         }

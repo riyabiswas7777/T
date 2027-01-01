@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.Memory
@@ -92,7 +93,7 @@ import java.util.Locale
 // AutoReplySection removed per Settings reorganization.
 
 @Composable
-internal fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit, messages: List<GatewayClient.Msg>, dpCache: MutableMap<String, ImageBitmap?>, onOpenApi: () -> Unit, onOpenImageAi: () -> Unit, onOpenMemory: () -> Unit) {
+internal fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject) -> Unit, messages: List<GatewayClient.Msg>, dpCache: MutableMap<String, ImageBitmap?>, onOpenApi: () -> Unit, onOpenImageAi: () -> Unit, onOpenMemory: () -> Unit, onOpenVoiceText: () -> Unit = {}) {
     val ctx = LocalContext.current
     var showExcludePicker by remember { mutableStateOf(false) }
     fun setExcludes(list: List<String>) { onToggle(JSONObject().put("aiExcludeJids", org.json.JSONArray(list.distinct()))) }
@@ -326,6 +327,7 @@ internal fun AiSettings(settings: GatewayClient.Settings, onToggle: (JSONObject)
     // Image AI + AI Memory — each opens its own page
     SettingsGroup(Lang.t("AI tools")) {
         ActionRow(Icons.Filled.Image, Color(0xFFFFB26B), Lang.t("Image AI"), Lang.t("Vision provider, auto-fallback, OCR & API keys")) { onOpenImageAi() }
+        ActionRow(Icons.Filled.RecordVoiceOver, Color(0xFF22C55E), Lang.t("Voice to Text"), Lang.t("tinyasr on-device (Recommended, no API key) · Whisper")) { onOpenVoiceText() }
         ActionRow(Icons.Filled.Memory, CAT_AI, Lang.t("AI Memory"), Lang.t("Har contact ki chat history, naam & language")) { onOpenMemory() }
     }
 
