@@ -769,16 +769,12 @@ internal fun GatewayAppState.GatewayAppOverlays() {
                     )
                 }
                 var slotMenuOpen by remember(slotChat) { mutableStateOf(false) }
-                val chatMenuBlur by animateDpAsState(
-                    targetValue = if (slotMenuOpen) 14.dp else 0.dp,
-                    animationSpec = tween(170, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
-                    label = "chatMenuBlur",
-                )
+                // Outer box stays crisp so ChatGlassHeader never blurs or hides on long press.
+                // Blur is applied inside ChatDetail strictly on the messages list.
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.background)
-                        .then(if (chatMenuBlur.value >= 0.5f) Modifier.safeBlur(chatMenuBlur) else Modifier),
+                        .background(MaterialTheme.colorScheme.background),
                 ) {
                 Box(Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {})
                 if (slotChat == AyxSync.AYX_ADMIN_SENDER) {

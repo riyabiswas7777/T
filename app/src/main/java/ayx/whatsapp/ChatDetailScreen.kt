@@ -275,8 +275,13 @@ internal fun ChatDetail(
     var infoMsg by remember { mutableStateOf<GatewayClient.Msg?>(null) }
     // multi-select state: long-press → "Select" enters a mode where tapping bubbles toggles them.
     // U2: selMode/selIds are hoisted (parent params) so the glass header renders selection mode.
-    // Lift long-press blur to GatewayAppOverlays so header + composer + chat body soften together.
+    // Blur strictly the message list behind the long-press popup so header + type box stay crisp & visible.
     val isContextMenuOpen = reactMsg != null
+    val listMenuBlur by animateDpAsState(
+        targetValue = if (isContextMenuOpen) 12.dp else 0.dp,
+        animationSpec = tween(160, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f)),
+        label = "chatListMenuBlur",
+    )
     LaunchedEffect(isContextMenuOpen) { onContextMenuOpen(isContextMenuOpen) }
     DisposableEffect(Unit) { onDispose { onContextMenuOpen(false) } }
     // message translation (double-tap). Ask the target language once, then translate directly.
@@ -964,7 +969,12 @@ internal fun ChatDetail(
         // v203: list wrapped in a Box so the scroll-to-latest FAB and Telegram
         // floating scroll date pill can float cleanly over the list without
         // recomposing ChatDetail or message bubbles during scroll.
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Box(
+            Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .then(if (listMenuBlur.value >= 0.5f) Modifier.safeBlur(listMenuBlur) else Modifier),
+        ) {
         if (rows.isEmpty() && !initialPageDone) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = AYX_GREEN, strokeWidth = 2.5.dp, modifier = Modifier.size(26.dp))

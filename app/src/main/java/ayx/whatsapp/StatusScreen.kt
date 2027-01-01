@@ -341,8 +341,17 @@ private fun StatusScreen(statuses: List<GatewayClient.StatusItem>, contentPad: a
         }
     }
 
+    val statusBlurDp by animateDpAsState(
+        targetValue = if (statusMenuShown && IosSelectionSettings.enabled.value) 12.dp else 0.dp,
+        animationSpec = tween(160),
+        label = "statusListBlur",
+    )
     LazyColumn(
-        Modifier.fillMaxSize().clipToBounds().motionBlur(listState),
+        Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .motionBlur(listState)
+            .then(if (statusBlurDp.value >= 0.5f) Modifier.safeBlur(statusBlurDp) else Modifier),
         state = listState,
         contentPadding = contentPad,
     ) {

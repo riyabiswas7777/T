@@ -608,7 +608,20 @@ internal fun ChatList(rows: List<ChatRow>, dpCache: MutableMap<String, ImageBitm
         }
     }
 
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize().clipToBounds().motionBlur(listState), contentPadding = contentPad) {
+    val blurDp by animateDpAsState(
+        targetValue = if (chatMenuShown && IosSelectionSettings.enabled.value) 12.dp else 0.dp,
+        animationSpec = tween(160),
+        label = "chatListBlur",
+    )
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .motionBlur(listState)
+            .then(if (blurDp.value >= 0.5f) Modifier.safeBlur(blurDp) else Modifier),
+        contentPadding = contentPad,
+    ) {
         // v296: show "No chats yet" ONLY after the first chats fetch has
         // completed (ayxChatsFirstLoadDone). During restore / first load
         // groups is empty because nothing has loaded yet — the empty text

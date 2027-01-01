@@ -310,6 +310,8 @@ object GatewayClient {
     /** v291: reliable send via a specific account's gateway (inline notification replies for the other account). */
     suspend fun sendTextReliableOn(port: Int, jid: String, text: String, quotedId: String? = null, clientMsgId: String = newClientMsgId()): SendOutcome =
         withContext(Dispatchers.IO) {
+            // Client-side burst pacing & duplicate-spam protection (0 ms delay for normal chat).
+            AyxAntiBanGuard.paceBeforeSend(jid, text)
             // 3 attempts: 1s, 2s backoff. Covers Node still starting up and
             // short reconnect windows without making the user wait long.
             // All 3 attempts carry the SAME clientMsgId: if attempt 1

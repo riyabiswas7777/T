@@ -1338,7 +1338,8 @@ fun AyxChatAttachSheet(
                         if (p < 0.5f) slideDownThen(onDismiss)
                     },
             )
-            val containerH = maxHeight * (0.60f + 0.40f * p)
+            // Match Add status picker height (0.78f) and top roundness (32.dp)
+            val containerH = maxHeight * (0.78f + 0.22f * p)
             val topRadius = (32f * (1f - p)).dp
             // Compact dialog screen ke ANDAR (12dp left/right margin);
             // full gallery expand par margin smooth 0 = poori screen.

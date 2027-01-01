@@ -921,14 +921,24 @@ internal fun ChatInfoSheet(
                     fun ActionTile(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, active: Boolean = false, onClick: () -> Unit) {
                         Surface(
                             onClick = onClick,
-                            shape = RoundedCornerShape(18.dp),
+                            shape = RoundedCornerShape(20.dp),
                             color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else cardBg,
-                            modifier = Modifier.weight(1f).height(66.dp),
+                            modifier = Modifier.weight(1f).height(58.dp),
                         ) {
-                            Column(Modifier.fillMaxSize().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-                                AyxSettingsIconBadge(icon, ayxShapeForKey(label), ayxToneForKey(label), size = 40.dp)
-                                Spacer(Modifier.height(4.dp))
-                                Text(Lang.t(label), style = MaterialTheme.typography.labelMedium, maxLines = 1, color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+                            Row(
+                                Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                AyxSettingsIconBadge(icon, ayxShapeForKey(label), ayxToneForKey(label), size = 36.dp)
+                                Text(
+                                    Lang.t(label),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                )
                             }
                         }
                     }

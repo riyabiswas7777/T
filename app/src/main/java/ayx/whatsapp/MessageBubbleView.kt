@@ -637,14 +637,38 @@ internal fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String
                             }
                             transcript?.let { t ->
                                 Box(Modifier.padding(top = 2.dp).fillMaxWidth().height(1.dp).background(textColor.copy(alpha = 0.2f)))
-                                // Hindi/Bangla voice = Roman hi main text
-                                // (Raju order), original neeche chota.
                                 val romanMain = remember(t) { RomanText.toRoman(t) }
-                                if (romanMain != null && TinyAsr.roman(ctx)) {
-                                    Text(romanMain, color = textColor, style = MaterialTheme.typography.bodyMedium,
-                                        modifier = Modifier.padding(top = 4.dp))
-                                    Text(t, color = textColor.copy(alpha = 0.65f), style = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.padding(top = 2.dp))
+                                val romanOn = run { TinyAsr.roman(ctx); TinyAsr.romanState.value }
+                                if (romanMain != null) {
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(top = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            if (romanOn) romanMain else t,
+                                            color = textColor,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = if (romanOn) MaterialTheme.colorScheme.primary.copy(alpha = 0.24f) else textColor.copy(alpha = 0.12f),
+                                            modifier = Modifier
+                                                .padding(start = 6.dp)
+                                                .clickable { TinyAsr.setRoman(ctx, !romanOn) },
+                                        ) {
+                                            Text(
+                                                text = if (romanOn) "Roman" else "Orig",
+                                                color = if (romanOn) MaterialTheme.colorScheme.primary else textColor.copy(alpha = 0.85f),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                            )
+                                        }
+                                    }
+                                    if (romanOn) {
+                                        Text(t, color = textColor.copy(alpha = 0.65f), style = MaterialTheme.typography.bodySmall,
+                                            modifier = Modifier.padding(top = 2.dp))
+                                    }
                                 } else {
                                     Text(t, color = textColor, style = MaterialTheme.typography.bodyMedium,
                                         modifier = Modifier.padding(top = 4.dp))

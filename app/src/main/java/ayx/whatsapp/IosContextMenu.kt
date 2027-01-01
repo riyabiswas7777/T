@@ -600,8 +600,27 @@ fun IosContextOverlay(
             Modifier
                 .fillMaxSize()
                 .drawBehind {
-                    // Full-screen soft dim so the blurred header, content, and bottom chrome melt uniformly.
-                    drawRect(Color.Black.copy(alpha = scrimMax))
+                    // Keep top header, bottom navigation capsule (Home/Status), and bottom
+                    // type box (Chat) crisp, bright, and un-hidden; dim only the middle area
+                    // with soft vertical ramps.
+                    val headerZone = statusTopPx + 74.dp.toPx()
+                    val ramp = 44.dp.toPx()
+                    val navZoneTop = size.height - bottomInsetPx - 80.dp.toPx()
+                    val fHeader = (headerZone / size.height).coerceIn(0f, 1f)
+                    val fDimTop = ((headerZone + ramp) / size.height).coerceIn(fHeader, 1f)
+                    val fDimBottom = ((navZoneTop - ramp) / size.height).coerceIn(fDimTop, 1f)
+                    val fNav = (navZoneTop / size.height).coerceIn(fDimBottom, 1f)
+                    val brush = Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0f to Color.Transparent,
+                            fHeader to Color.Transparent,
+                            fDimTop to Color.Black.copy(alpha = scrimMax),
+                            fDimBottom to Color.Black.copy(alpha = scrimMax),
+                            fNav to Color.Transparent,
+                            1f to Color.Transparent,
+                        ),
+                    )
+                    drawRect(brush)
                 }
                 .onGloballyPositioned { rootWinTop = it.positionInWindow().y }
                 .onSizeChanged { viewportHPx = it.height }

@@ -69,11 +69,21 @@ object TinyAsr {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("langMode", "auto") ?: "auto"
     fun setLangMode(ctx: Context, v: String) =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("langMode", v).apply()
-    /** Roman (English-letter) transcript shown together with the original. Default ON (India). */
-    fun roman(ctx: Context): Boolean =
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("roman", true)
-    fun setRoman(ctx: Context, v: Boolean) =
+    /** Reactive opt-in Roman output flag (Hindi / Bangla / any script -> Roman letters). Default OFF. */
+    val romanState = mutableStateOf(false)
+    private var romanLoaded = false
+    fun roman(ctx: Context): Boolean {
+        if (!romanLoaded) {
+            romanLoaded = true
+            romanState.value = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("roman", false)
+        }
+        return romanState.value
+    }
+    fun setRoman(ctx: Context, v: Boolean) {
+        romanLoaded = true
+        romanState.value = v
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("roman", v).apply()
+    }
 
     /** Language group -> tinyasr model file (models.json, HF TelegramMessenger/TinyASR). */
     data class Model(val id: String, val label: String, val langs: List<String>, val file: String, val sizeMb: Int)
@@ -451,10 +461,9 @@ internal fun VoiceToTextSettings() {
             Lang.t("Automatically transcribe received voice notes"), auto) {
             auto = it; TinyAsr.setAutoTranscribe(ctx, it)
         }
-        // Roman button (Raju order): ON = Roman (English-letter) text
-        // shown together with the original transcript, every language.
-        UiToggleRow(Icons.Filled.Translate, green, Lang.t("Roman text"),
-            Lang.t("Show Roman (English letters) together with the transcript"), roman) {
+        // Opt-in offline Roman button: Hindi, Bangla, Arabic, Cyrillic, Greek -> English letters.
+        UiToggleRow(Icons.Filled.Translate, green, Lang.t("Roman text (Hindi / Bangla / Any)"),
+            Lang.t("Offline transliteration — show Roman letters with transcript"), roman) {
             roman = it; TinyAsr.setRoman(ctx, it)
         }
         Spacer(Modifier.height(6.dp))
