@@ -722,6 +722,7 @@ internal fun ChatGlassHeader(
  * "N members" when the count is known and falls back to "Group"
  * when it isn't (0).
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ChatInfoSheet(
     jid: String,
