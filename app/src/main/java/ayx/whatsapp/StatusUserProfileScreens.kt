@@ -274,7 +274,7 @@ internal fun StatusUserPage(
         if (!isTargetUser) return@LaunchedEffect
         withContext(Dispatchers.IO) {
             listOfNotNull(items.getOrNull(ii + 1), items.getOrNull(ii - 1), items.getOrNull(ii + 2)).forEach { cand ->
-                runCatching { preloadStatusMedia(ctx, cand) }
+                runCatching { preloadStatusMedia(ctx, cand, allowNetwork = true) }
             }
         }
     }
@@ -416,7 +416,7 @@ internal fun StatusUserPage(
                             ) {
                                 val mName = slotItem.mediaName
                                 if (mName != null && AyxStatusBitmapCache.getFull(mName) == null) {
-                                    preloadStatusMedia(ctx, slotItem)
+                                    preloadStatusMedia(ctx, slotItem, allowNetwork = true)
                                 }
                                 val hq = AyxStatusBitmapCache.getFull(mName)
                                     ?: AyxStatusBitmapCache.getCover(mName ?: slotItem.id)

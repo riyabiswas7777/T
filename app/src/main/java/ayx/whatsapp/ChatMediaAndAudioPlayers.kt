@@ -80,6 +80,23 @@ internal fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false, a
     var ready by remember(url) { mutableStateOf(false) }
     var loadFailed by remember(url) { mutableStateOf(false) }
     var wantPlay by remember(url) { mutableStateOf(autoPlay) }   // tapped before prepare finished → auto-start
+    // Raju order: voice bhi auto download nahi. Gateway voice tabhi
+    // aayegi jab user download/play tap kare (status viewer autoPlay
+    // me user pehle hi status khol chuka hai, waha allowed).
+    var fetchAllowed by remember(url) { mutableStateOf(autoPlay) }
+    var downloaded by remember(url) {
+        mutableStateOf(
+            runCatching {
+                val mn = if (url.startsWith("http") && url.contains("/media/"))
+                    url.substringAfter("/media/").substringBefore("?").takeIf { it.isNotBlank() } else null
+                when {
+                    url.startsWith("file://") -> true
+                    mn != null -> StatusMediaCache.fileFor(ctx, mn).let { it.isFile && it.length() > 0L }
+                    else -> false
+                }
+            }.getOrDefault(false)
+        )
+    }
     var reloadNonce by remember(url) { mutableIntStateOf(0) }
     val player = remember(url) { MediaPlayer() }
     PauseOnBackground(player) { playing = false }
@@ -131,6 +148,7 @@ internal fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false, a
             mediaName != null -> withContext(Dispatchers.IO) {
                 val f = StatusMediaCache.fileFor(ctx, mediaName)
                 if (f.isFile && f.length() > 0L) return@withContext f
+                if (!fetchAllowed) return@withContext null
                 for (attempt in 0 until 3) {
                     val bytes = runCatching { GatewayClient.mediaBytes(mediaName) }.getOrNull()
                     if (bytes != null && bytes.isNotEmpty()) {
@@ -165,6 +183,7 @@ internal fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false, a
             }
             if (prepared) {
                 ready = true
+                downloaded = true
                 loadFailed = false
                 durMs = runCatching { player.duration.coerceAtLeast(0) }.getOrDefault(0)
                 if (wantPlay && holdPauseNow) {
@@ -177,7 +196,9 @@ internal fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false, a
                 wantPlay = false
             }
         } else if (mediaName != null) {
-            loadFailed = true
+            // Local nahi + tap nahi hua = download pending state,
+            // fail nahi. Tap par fetchAllowed + reload hoga.
+            loadFailed = fetchAllowed
             wantPlay = false
         } else {
             // Non-gateway external stream URL fallback
@@ -237,8 +258,15 @@ internal fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false, a
                 .background(btnBg)
                 .clickable {
                     when {
+                        !ready && !downloaded && !fetchAllowed -> {
+                            // Tap = download (auto nahi). Download ke
+                            // baad play alag tap se.
+                            fetchAllowed = true
+                            reloadNonce++
+                        }
                         loadFailed -> {
                             wantPlay = true
+                            fetchAllowed = true
                             reloadNonce++
                         }
                         playing -> {
@@ -258,8 +286,11 @@ internal fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false, a
             contentAlignment = Alignment.Center,
         ) {
             when {
-                !ready && !loadFailed && wantPlay -> {
+                !ready && fetchAllowed && !loadFailed -> {
                     CircularProgressIndicator(Modifier.size(20.dp), color = btnFg, strokeWidth = 2.dp)
+                }
+                !ready && !downloaded && !fetchAllowed -> {
+                    Icon(Icons.Filled.Download, Lang.t("Tap to download"), tint = btnFg, modifier = Modifier.size(21.dp))
                 }
                 loadFailed -> {
                     Icon(Icons.Filled.Refresh, Lang.t("Retry"), tint = btnFg, modifier = Modifier.size(21.dp))
@@ -287,6 +318,8 @@ internal fun AudioPlayer(url: String, tint: Color, holdPause: Boolean = false, a
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 val statusText = when {
+                    !ready && !downloaded && !fetchAllowed -> Lang.t("Tap to download")
+                    !ready && fetchAllowed && !loadFailed -> Lang.t("Downloading…")
                     loadFailed -> Lang.t("Tap to retry")
                     durMs > 0 && (playing || posMs > 0) -> "${fmtDur(posMs)} / ${fmtDur(durMs)}"
                     durMs > 0 -> fmtDur(durMs)

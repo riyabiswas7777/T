@@ -294,9 +294,11 @@ internal fun ChatDetail(
             else AyxToast.show(ctx, Lang.t("Translation failed. Check internet for the first model download."), Toast.LENGTH_SHORT)
         }
     }
-    fun onTranslateMsg(m: GatewayClient.Msg) {
+    fun onTranslateMsg(m: GatewayClient.Msg, force: Boolean = false) {
         val id = m.id ?: return
-        if (TranslateStore.mode == "off" || m.text.isBlank()) return
+        // force = long-press menu se explicit tap: Settings mode off ho
+        // tab bhi translate on/off hoga.
+        if ((!force && TranslateStore.mode == "off") || m.text.isBlank()) return
         if (TranslateStore.cache.containsKey(id)) { TranslateStore.cache.remove(id); return }   // toggle off
         if (!TranslateStore.configured) { askTransFor = m; return }                               // ask once
         runTranslate(m)
@@ -371,6 +373,10 @@ internal fun ChatDetail(
             onSelect = { onSelModeChange(true); rm.id?.let { if (it !in selIds) selIds.add(it) }; reactMsg = null },
             onDeleteEveryone = { doDeleteMsg(rm, true); reactMsg = null },
             onDeleteMe = { doDeleteMsg(rm, false); reactMsg = null },
+            onTranslate = if (rm.text.isNotBlank() && !rm.deleted) {
+                { onTranslateMsg(rm, force = true); reactMsg = null }
+            } else null,
+            translateOn = rm.id?.let { TranslateStore.cache.containsKey(it) } == true,
         )
     }
     editMsg?.let { em -> EditMessageDialog(em, onDismiss = { editMsg = null }, onSave = { txt -> onEditMsg(em, txt); editMsg = null }) }

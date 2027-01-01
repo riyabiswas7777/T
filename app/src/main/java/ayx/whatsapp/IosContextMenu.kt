@@ -56,6 +56,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -140,6 +141,8 @@ data class IosMenuAction(
     val glyph: IosGlyph,
     val destructive: Boolean = false,
     val accentTint: Color? = null,
+    // M3 material icon (Translate jaisi action ke liye); null = glyph.
+    val materialIcon: ImageVector? = null,
     val onClick: () -> Unit,
 )
 
@@ -685,7 +688,30 @@ fun IosContextOverlay(
                                     modifier = Modifier.weight(1f),
                                 )
                                 Spacer(Modifier.width(12.dp))
-                                IosMenuGlyph(act.glyph, tint = iconTint, modifier = Modifier.size(19.dp))
+                                // Long-press sab icon M3 expressive badge me
+                                // (Raju order) — shape action ke hisaab se.
+                                val badgeShape = remember(act.glyph, act.label) {
+                                    val shapes = AyxBadgeShape.values()
+                                    shapes[(act.glyph.ordinal + act.label.length) % shapes.size]
+                                }
+                                Box(
+                                    Modifier.size(30.dp)
+                                        .clip(ayxBadgeShape(badgeShape))
+                                        .background(
+                                            when {
+                                                act.destructive -> IOS_DESTRUCTIVE_RED.copy(alpha = 0.16f)
+                                                act.accentTint != null -> act.accentTint.copy(alpha = 0.18f)
+                                                else -> txtColor.copy(alpha = 0.10f)
+                                            }
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (act.materialIcon != null) {
+                                        AyxIcon(act.materialIcon, null, tint = iconTint, modifier = Modifier.size(17.dp))
+                                    } else {
+                                        IosMenuGlyph(act.glyph, tint = iconTint, modifier = Modifier.size(16.dp))
+                                    }
+                                }
                             }
                         }
                     }

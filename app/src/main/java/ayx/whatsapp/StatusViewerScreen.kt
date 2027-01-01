@@ -110,7 +110,7 @@ internal fun StatusViewer(
             listOfNotNull(pg, pg + 1, pg - 1, pg + 2).forEach { idx ->
                 val grp = groups.getOrNull(idx)?.second ?: return@forEach
                 val cand = grp.firstOrNull { it.id != null && !StatusData.isSeen(it.id) } ?: grp.firstOrNull()
-                if (cand != null) runCatching { preloadStatusMedia(ctx, cand) }
+                if (cand != null) runCatching { preloadStatusMedia(ctx, cand, allowNetwork = true) }
             }
         }
     }

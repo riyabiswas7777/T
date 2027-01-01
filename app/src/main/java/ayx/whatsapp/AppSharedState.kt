@@ -52,8 +52,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 
 
@@ -399,7 +397,7 @@ internal object AyxStatusBitmapCache {
 }
 
 
-internal suspend fun preloadStatusMedia(ctx: Context, s: GatewayClient.StatusItem) {
+internal suspend fun preloadStatusMedia(ctx: Context, s: GatewayClient.StatusItem, allowNetwork: Boolean = false) {
     withContext(Dispatchers.IO) {
         val coverKey = s.mediaName ?: s.id
         if (!coverKey.isNullOrBlank() && AyxStatusBitmapCache.getCover(coverKey) == null) {
@@ -409,7 +407,7 @@ internal suspend fun preloadStatusMedia(ctx: Context, s: GatewayClient.StatusIte
         if (s.mediaType == "image") {
             if (AyxStatusBitmapCache.getFull(name) == null) {
                 var full = StatusMediaCache.localBitmap(ctx, name)?.asImageBitmap()
-                if (full == null && !name.startsWith(AyxSync.AYX_MEDIA_PREFIX)) {
+                if (full == null && allowNetwork && !name.startsWith(AyxSync.AYX_MEDIA_PREFIX)) {
                     val bytes = GatewayClient.mediaBytes(name)
                     if (bytes != null && bytes.isNotEmpty()) {
                         runCatching {
@@ -431,7 +429,7 @@ internal suspend fun preloadStatusMedia(ctx: Context, s: GatewayClient.StatusIte
                 val file = StatusMediaCache.fileFor(ctx, name)
                 val hq = if (file.isFile && file.length() > 0L) {
                     statusVideoFrame(1080) { setDataSource(file.absolutePath) }
-                } else {
+                } else if (!allowNetwork) null else {
                     statusVideoFrame(1080) {
                         val headers = mutableMapOf<String, String>()
                         GatewayAuth.token()?.let { headers["X-Api-Token"] = it }
@@ -473,10 +471,6 @@ internal fun downloadMedia(scope: CoroutineScope, ctx: Context, m: GatewayClient
 }
 
 
-// Chat-media fetch gate: group open used to fire a full download+decode
-// for EVERY visible image bubble at once (black boxes + lag). At most 3
-// gateway fetches run together; disk cache serves repeats instantly.
-private val ayxPreviewFetchGate = Semaphore(3)
 
 
 /** previewCache put with a hard cap so long group scrolls can't grow
@@ -491,41 +485,18 @@ internal fun putPreview(cache: MutableMap<String, ImageBitmap?>, name: String, b
 
 
 internal suspend fun loadPreview(ctx: Context, m: GatewayClient.Msg): ImageBitmap? {
+    // Raju order: kuch bhi auto download nahi. Preview sirf local file
+    // se; file na ho to embedded thumbnail blur dikhega aur asal
+    // download user ke tap par hoga (bubble tap -> mediaBytes).
     val name = m.mediaName ?: return null
     return withContext(Dispatchers.IO) {
         try {
             val file = StatusMediaCache.fileFor(ctx, name)
-            val hasLocal = file.isFile && file.length() > 0L
+            if (!file.isFile || file.length() == 0L) return@withContext null
             if (m.mediaType == "video") {
-                // Local file first; network frame only as fallback.
-                val local = if (hasLocal) statusVideoFrame(540) { setDataSource(file.absolutePath) } else null
-                val bmp = local ?: ayxPreviewFetchGate.withPermit {
-                    statusVideoFrame(540) {
-                        val headers = HashMap<String, String>()
-                        GatewayAuth.token()?.let { headers["X-Api-Token"] = it }
-                        setDataSource(GatewayClient.mediaUrl(name), headers)
-                    }
-                }
-                bmp?.asImageBitmap()
+                statusVideoFrame(540) { setDataSource(file.absolutePath) }?.asImageBitmap()
             } else {
-                // Disk cache first (720px downsample: bubble shows ~280dp,
-                // the old 1024px full decode was ~3x oversized).
-                if (hasLocal) {
-                    MediaTools.decodeDisplayBitmap(file, 720)?.asImageBitmap()?.let { return@withContext it }
-                }
-                ayxPreviewFetchGate.withPermit {
-                    // Another bubble may have cached it while we waited.
-                    if (file.isFile && file.length() > 0L) {
-                        MediaTools.decodeDisplayBitmap(file, 720)?.asImageBitmap()?.let { return@withPermit it }
-                    }
-                    val bytes = GatewayClient.mediaBytes(name) ?: return@withPermit null
-                    runCatching {
-                        val tmp = File(StatusMediaCache.dir(ctx), file.name + ".tmp")
-                        tmp.writeBytes(bytes)
-                        tmp.renameTo(file)
-                    }
-                    MediaTools.decodeDisplayBitmap(bytes, 720)?.asImageBitmap()
-                }
+                MediaTools.decodeDisplayBitmap(file, 720)?.asImageBitmap()
             }
         } catch (e: Exception) { null }
     }
@@ -535,6 +506,7 @@ internal suspend fun loadPreview(ctx: Context, m: GatewayClient.Msg): ImageBitma
 /** Small covers for both the status list and quoted replies. */
 internal suspend fun loadStatusCover(ctx: Context, s: GatewayClient.StatusItem): ImageBitmap? =
     withContext(Dispatchers.IO) {
+        // Auto download band: cover sirf thumbnail ya local file se.
         val coverKey = s.mediaName ?: s.id
         AyxStatusBitmapCache.getCover(coverKey)?.let { return@withContext it }
         decodeThumb(s.thumb)?.let {
@@ -544,33 +516,13 @@ internal suspend fun loadStatusCover(ctx: Context, s: GatewayClient.StatusItem):
         val name = s.mediaName ?: return@withContext null
         if (s.mediaType != "image" && s.mediaType != "video") return@withContext null
         val file = StatusMediaCache.fileFor(ctx, name)
-        repeat(3) { attempt ->
-            val cover = if (s.mediaType == "video") {
-                val local = if (file.isFile) statusVideoFrame { setDataSource(file.absolutePath) } else null
-                local ?: statusVideoFrame {
-                    val headers = mutableMapOf<String, String>()
-                    GatewayAuth.token()?.let { headers["X-Api-Token"] = it }
-                    setDataSource(GatewayClient.mediaUrl(name), headers)
-                }
-            } else {
-                val local = if (file.isFile) decodeScaled(file.absolutePath, 256) else null
-                local ?: GatewayClient.mediaBytes(name)?.let { bytes ->
-                    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                    opts.inJustDecodeBounds = false
-                    opts.inSampleSize = 1
-                    while (maxOf(opts.outWidth, opts.outHeight) / opts.inSampleSize > 512) opts.inSampleSize *= 2
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
-                }
-            }
-            if (cover != null) {
-                val img = cover.asImageBitmap()
-                AyxStatusBitmapCache.putCover(coverKey, img)
-                return@withContext img
-            }
-            if (attempt < 2) delay(1000L)
+        if (!file.isFile || file.length() == 0L) return@withContext null
+        val cover = if (s.mediaType == "video") {
+            statusVideoFrame { setDataSource(file.absolutePath) }
+        } else {
+            decodeScaled(file.absolutePath, 256)
         }
-        null
+        cover?.asImageBitmap()?.also { AyxStatusBitmapCache.putCover(coverKey, it) }
     }
 
 

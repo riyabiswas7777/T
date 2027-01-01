@@ -109,6 +109,21 @@ import java.util.Date
 import java.util.Locale
 
 
+
+/** M3 expressive download badge — media ke upar right side me. */
+@Composable
+internal fun AyxM3DownloadBadge(busy: Boolean, modifier: Modifier = Modifier, size: androidx.compose.ui.unit.Dp = 46.dp) {
+    Box(
+        modifier.size(size)
+            .clip(ayxBadgeShape(AyxBadgeShape.COOKIE_9))
+            .background(Color.White.copy(alpha = 0.92f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (busy) CircularProgressIndicator(Modifier.size(size * 0.48f), color = Color(0xFF121316), strokeWidth = 2.5.dp)
+        else AyxIcon(Icons.Filled.Download, Lang.t("Tap to download"), tint = Color(0xFF121316), modifier = Modifier.size(size * 0.52f))
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String, ImageBitmap?>, dpCache: MutableMap<String, ImageBitmap?>, onMedia: (GatewayClient.Msg) -> Unit, onShare: (GatewayClient.Msg) -> Unit, onDownload: (GatewayClient.Msg) -> Unit, onReply: (GatewayClient.Msg) -> Unit, onAvatarClick: (String) -> Unit, selMode: Boolean = false, selected: Boolean = false, onToggleSelect: (GatewayClient.Msg) -> Unit = {}, onTranslate: (GatewayClient.Msg) -> Unit = {}, onLongClick: (GatewayClient.Msg) -> Unit, highlighted: Boolean = false, onQuoteTap: (GatewayClient.Msg) -> Unit = {}, onPhoneClick: ((String) -> Unit)? = null,
@@ -161,23 +176,31 @@ internal fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String
             else null
         )
     }
-    LaunchedEffect(isStickerMsg, name) {
-        if (!isStickerMsg || name == null || stickerFile != null) return@LaunchedEffect
-        val f = StatusMediaCache.fileFor(ctx, name)
-        if (f.isFile && f.length() > 0L) {
-            stickerFile = f
-        } else {
-            val bytes = withContext(Dispatchers.IO) { GatewayClient.mediaBytes(name) }
-            if (bytes != null && bytes.isNotEmpty()) {
-                withContext(Dispatchers.IO) {
-                    runCatching {
-                        val tmp = File(StatusMediaCache.dir(ctx), f.name + ".tmp")
-                        tmp.writeBytes(bytes)
-                        tmp.renameTo(f)
-                    }
-                }
+    // Raju order: sticker bhi auto download nahi — tap par download.
+    var stickerBusy by remember(name) { mutableStateOf(false) }
+    fun downloadSticker() {
+        if (!isStickerMsg || name == null || stickerFile != null || stickerBusy) return
+        stickerBusy = true
+        scope.launch {
+            val f = StatusMediaCache.fileFor(ctx, name)
+            if (f.isFile && f.length() > 0L) {
                 stickerFile = f
+            } else {
+                val bytes = withContext(Dispatchers.IO) { GatewayClient.mediaBytes(name) }
+                if (bytes != null && bytes.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            val tmp = File(StatusMediaCache.dir(ctx), f.name + ".tmp")
+                            tmp.writeBytes(bytes)
+                            tmp.renameTo(f)
+                        }
+                    }
+                    stickerFile = f
+                } else {
+                    AyxToast.show(ctx, Lang.t("Download failed — tap to retry"), Toast.LENGTH_SHORT)
+                }
             }
+            stickerBusy = false
         }
     }
     var showStickerDialog by remember(m.id, m.ts) { mutableStateOf(false) }
@@ -292,7 +315,7 @@ internal fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String
                     .combinedClickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = { if (selMode) onToggleSelect(m) else showStickerDialog = true },
+                        onClick = { if (selMode) onToggleSelect(m) else if (stickerFile == null && name != null) downloadSticker() else showStickerDialog = true },
                         onLongClick = { if (!selMode) onLongClick(m) },
                     ),
                 horizontalAlignment = if (m.fromMe) Alignment.End else Alignment.Start,
@@ -332,7 +355,7 @@ internal fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String
                             file = stickerFile,
                             fallbackBitmap = preview,
                             targetSizePx = 384,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().then(if (stickerFile == null) Modifier.safeBlur(10.dp) else Modifier),
                         )
                     } else {
                         Box(
@@ -341,6 +364,9 @@ internal fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String
                         ) {
                             AyxIcon(Icons.Filled.EmojiEmotions, Lang.t("Sticker"), tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(40.dp))
                         }
+                    }
+                    if (stickerFile == null && name != null) {
+                        AyxM3DownloadBadge(stickerBusy, Modifier.align(Alignment.TopEnd).padding(4.dp), size = 40.dp)
                     }
                 }
                 Row(
@@ -451,7 +477,11 @@ internal fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String
                                                 true
                                             }.getOrDefault(false)
                                         }
-                                        if (ok) localReady = true
+                                        if (ok) {
+                                            localReady = true
+                                            val bmp = withContext(Dispatchers.IO) { loadPreview(ctx, m) }
+                                            if (bmp != null) { putPreview(previewCache, name, bmp); fetchedPreview = bmp }
+                                        }
                                     } else {
                                         AyxToast.show(ctx, Lang.t("Download failed — tap to retry"), Toast.LENGTH_SHORT)
                                     }
@@ -472,20 +502,21 @@ internal fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String
                             contentScale = ContentScale.Crop,
                         )
                         if (!localReady) {
-                            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.22f)))
+                            // Blur preview (thumbnail) + upar right side
+                            // M3 download icon; download sirf tap par.
+                            Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.18f)))
+                            AyxM3DownloadBadge(dlBusy, Modifier.align(Alignment.TopEnd).padding(8.dp))
                             Surface(
-                                shape = CircleShape,
-                                color = Color.White.copy(alpha = 0.88f),
-                                shadowElevation = 2.dp,
-                                modifier = Modifier.size(50.dp),
+                                shape = RoundedCornerShape(99.dp),
+                                color = Color.Black.copy(alpha = 0.55f),
+                                modifier = Modifier.align(Alignment.BottomStart).padding(8.dp),
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    if (dlBusy) {
-                                        CircularProgressIndicator(Modifier.size(24.dp), color = Color(0xFF121316), strokeWidth = 2.5.dp)
-                                    } else {
-                                        AyxIcon(Icons.Filled.Download, "download", tint = Color(0xFF121316), modifier = Modifier.size(24.dp))
-                                    }
-                                }
+                                Text(
+                                    if (dlBusy) Lang.t("Downloading…") else Lang.t(if (isVideo) "Tap to download video" else "Tap to download"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                )
                             }
                         } else if (isVideo) {
                             Box(Modifier.size(52.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape), contentAlignment = Alignment.Center) {
@@ -527,7 +558,7 @@ internal fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String
                                         }
                                         if (ok) {
                                             val bmp = withContext(Dispatchers.IO) { loadPreview(ctx, m) }
-                                            if (bmp != null) putPreview(previewCache, name, bmp)
+                                            if (bmp != null) { putPreview(previewCache, name, bmp); fetchedPreview = bmp }
                                         }
                                     } else {
                                         AyxToast.show(ctx, Lang.t("Download failed — tap to retry"), Toast.LENGTH_SHORT)
@@ -538,11 +569,10 @@ internal fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String
                         contentAlignment = Alignment.Center,
                     ) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (dlBusy) CircularProgressIndicator(Modifier.size(28.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, strokeWidth = 2.dp)
-                            else AyxIcon(
-                                Icons.Filled.Download, null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                                modifier = Modifier.size(34.dp),
+                            AyxIcon(
+                                if (isVideo) Icons.Filled.PlayArrow else Icons.Filled.Image, null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.size(40.dp),
                             )
                             Text(
                                 if (dlBusy) Lang.t("Downloading…") else Lang.t(if (isVideo) "Tap to download video" else "Tap to download"),
@@ -550,6 +580,7 @@ internal fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String
                                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                             )
                         }
+                        AyxM3DownloadBadge(dlBusy, Modifier.align(Alignment.TopEnd).padding(8.dp))
                     }
                 }
                 Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1116,7 +1147,11 @@ private fun AlbumCell(
                                         true
                                     }.getOrDefault(false)
                                 }
-                                if (ok) localReady = true
+                                if (ok) {
+                                    localReady = true
+                                    val bmp = withContext(Dispatchers.IO) { loadPreview(ctx, item) }
+                                    if (bmp != null) putPreview(previewCache, name, bmp)
+                                }
                             } else {
                                 AyxToast.show(ctx, Lang.t("Download failed — tap to retry"), Toast.LENGTH_SHORT)
                             }
@@ -1142,18 +1177,8 @@ private fun AlbumCell(
             AyxIcon(Icons.Filled.Image, null, tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f))
         }
         if (!localReady && name != null && plusCount <= 0) {
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.20f)))
-            Surface(
-                shape = CircleShape,
-                color = Color.White.copy(alpha = 0.88f),
-                shadowElevation = 2.dp,
-                modifier = Modifier.size(42.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (dlBusy) CircularProgressIndicator(Modifier.size(20.dp), color = Color(0xFF121316), strokeWidth = 2.dp)
-                    else AyxIcon(Icons.Filled.Download, "download", tint = Color(0xFF121316), modifier = Modifier.size(20.dp))
-                }
-            }
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)))
+            AyxM3DownloadBadge(dlBusy, Modifier.align(Alignment.TopEnd).padding(6.dp), size = 36.dp)
         } else if (item.mediaType == "video" && plusCount <= 0) {
             Box(Modifier.size(34.dp).background(Color.Black.copy(alpha = 0.5f), CircleShape), contentAlignment = Alignment.Center) {
                 AyxIcon(Icons.Filled.PlayArrow, "play", tint = Color.White, modifier = Modifier.size(22.dp))

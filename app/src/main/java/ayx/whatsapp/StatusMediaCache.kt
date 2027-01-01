@@ -66,7 +66,9 @@ object StatusMediaCache {
         }
     }
 
-    /** Best-effort background prefetch of every live status's media. */
+    /** Raju order: status media bhi auto download nahi. Prefetch ab
+     *  sirf purani cached files prune karta hai; asal download status
+     *  kholne (viewer) par hota hai. */
     suspend fun prefetch(ctx: Context, items: List<GatewayClient.StatusItem>) {
         if (!running.compareAndSet(false, true)) return
         try {
@@ -75,25 +77,10 @@ object StatusMediaCache {
                 val now = System.currentTimeMillis()
                 for (s in items) {
                     val name = s.mediaName ?: continue
-                    val f = fileFor(ctx, name)
-                    live.add(f.name)
-                    if (name.startsWith(AyxSync.AYX_MEDIA_PREFIX)) continue
-                    if (f.exists() && f.length() > 0) continue
-                    val last = synchronized(lastAttempt) { lastAttempt[name] ?: 0L }
-                    if (now - last < RETRY_MS) continue
-                    synchronized(lastAttempt) { lastAttempt[name] = now }
-                    runCatching {
-                        val bytes = GatewayClient.mediaBytes(name) ?: return@runCatching
-                        if (bytes.isEmpty()) return@runCatching
-                        val tmp = File(dir(ctx), f.name + ".tmp")
-                        tmp.writeBytes(bytes)
-                        tmp.renameTo(f)
-                    }
+                    live.add(fileFor(ctx, name).name)
                 }
-                // prune: drop cached files for statuses no longer live,
-                // once older than 24h (deleted statuses keep playing until then)
                 runCatching {
-                    val cutoff = System.currentTimeMillis() - MAX_AGE_MS
+                    val cutoff = now - MAX_AGE_MS
                     dir(ctx).listFiles()?.forEach { f ->
                         if (f.isFile && !f.name.endsWith(".tmp") && !f.name.startsWith(AyxSync.AYX_MEDIA_PREFIX) && !live.contains(f.name) && f.lastModified() < cutoff) f.delete()
                     }

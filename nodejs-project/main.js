@@ -3686,53 +3686,13 @@ async function enrichMedia(msg, entry, priority) {
   const caption = cleanText(node.caption) || cleanText(node.fileName)
   entry.media = { name, type, thumb, saved: false }
   if (!entry.text) entry.text = caption
-  if (settings.saveMedia || type === 'sticker' || type === 'audio') {
+  // Raju order: kuch bhi auto download nahi (image/video/voice/sticker/
+  // status). Sirf meta + thumbnail; asal file tabhi aayegi jab app
+  // /media/:name mange (user tap) — waha on-demand download hai.
+  try {
     const outPath = path.join(MEDIA_DIR, name)
-    if (fs.existsSync(outPath)) {
-      try {
-        if (fs.statSync(outPath).size > 0) { entry.media.saved = true; return }
-        fs.unlinkSync(outPath)
-      } catch (_) {}
-    }
-    if (_mediaInflight.has(name)) {
-      const ok = await _mediaInflight.get(name)
-      if (ok) entry.media.saved = true
-      return
-    }
-    const job = (async () => {
-      await acquireMediaDl(!!priority)
-      try {
-        // top-level media downloads via downloadMediaMessage; nested business-header
-        // media (interactive/template/buttons) must download the node directly.
-        const topLevel = !!pickMedia(msg.message)
-        let buf
-        if (topLevel) {
-          buf = await withTimeout(downloadMediaMessage(msg, 'buffer', {}, { logger, reuploadRequest: sock.updateMediaMessage }), 20000, 'media-dl')
-        } else {
-          buf = await withTimeout((async () => {
-            const stream = await downloadContentFromMessage(node, type)
-            const chunks = []
-            for await (const ch of stream) chunks.push(ch)
-            return Buffer.concat(chunks)
-          })(), 20000, 'media-dl')
-        }
-        if (!buf || !buf.length) return false
-        await fs.promises.mkdir(MEDIA_DIR, { recursive: true })
-        const tmp = outPath + '.tmp.' + process.pid
-        await fs.promises.writeFile(tmp, buf)
-        await fs.promises.rename(tmp, outPath)
-        entry.media.saved = true
-        pruneMediaDir()
-        log('media saved', name, type)
-        return true
-      } catch (e) {
-        log('media dl err', e?.message)
-        return false
-      } finally { releaseMediaDl() }
-    })()
-    _mediaInflight.set(name, job)
-    try { await job } finally { if (_mediaInflight.get(name) === job) _mediaInflight.delete(name) }
-  }
+    if (fs.existsSync(outPath) && fs.statSync(outPath).size > 0) entry.media.saved = true
+  } catch (_) {}
 }
 
 // keep the media cache from growing forever: cap total size (120 MB), delete oldest first,

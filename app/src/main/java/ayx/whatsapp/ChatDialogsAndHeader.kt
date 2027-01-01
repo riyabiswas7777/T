@@ -222,6 +222,9 @@ internal fun MessageActionSheet(
     onSelect: () -> Unit,
     onDeleteEveryone: () -> Unit,
     onDeleteMe: () -> Unit,
+    // Translate on/off (Raju order): text message par menu me auto add.
+    onTranslate: (() -> Unit)? = null,
+    translateOn: Boolean = false,
 ) {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val spec = bubbleSpec(m.fromMe, dark)
@@ -249,6 +252,15 @@ internal fun MessageActionSheet(
         if (!m.deleted) add(IosMenuAction(if (isPinned) "Unpin" else "Pin", if (isPinned) IosGlyph.UNPIN else IosGlyph.PIN, onClick = onPinToggle))
         if (!m.deleted) add(IosMenuAction("Forward", IosGlyph.FORWARD, onClick = onForward))
         if (canCopy) add(IosMenuAction("Copy", IosGlyph.COPY, onClick = onCopy))
+        if (onTranslate != null && m.text.isNotBlank() && !m.deleted) add(
+            IosMenuAction(
+                if (translateOn) "Translate off" else "Translate",
+                IosGlyph.VIEW,
+                accentTint = if (translateOn) AYX_GREEN else null,
+                materialIcon = Icons.Filled.Translate,
+                onClick = onTranslate,
+            )
+        )
         if (canEdit) add(IosMenuAction("Edit", IosGlyph.EDIT, onClick = onEdit))
         add(IosMenuAction("Select", IosGlyph.SELECT, onClick = onSelect))
         add(IosMenuAction("Message info", IosGlyph.INFO, onClick = onInfo))
