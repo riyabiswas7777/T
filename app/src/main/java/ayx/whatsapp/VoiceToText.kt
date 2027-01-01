@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.RecordVoiceOver
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -68,6 +69,11 @@ object TinyAsr {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("langMode", "auto") ?: "auto"
     fun setLangMode(ctx: Context, v: String) =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString("langMode", v).apply()
+    /** Roman (English-letter) transcript shown together with the original. Default ON (India). */
+    fun roman(ctx: Context): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("roman", true)
+    fun setRoman(ctx: Context, v: Boolean) =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("roman", v).apply()
 
     /** Language group -> tinyasr model file (models.json, HF TelegramMessenger/TinyASR). */
     data class Model(val id: String, val label: String, val langs: List<String>, val file: String, val sizeMb: Int)
@@ -239,7 +245,111 @@ private fun ArrayList<Float>.toFloatArray(): FloatArray {
     val a = FloatArray(size); for (i in indices) a[i] = this[i]; return a
 }
 
-/** Voice to Text settings page — tinyasr recommended on top, Whisper kept below. */
+
+/**
+ * Roman (English-letter) form of a transcript, shown together with the
+ * original when the Roman button is ON (Raju order 2027-01-01: India
+ * voice text in Roman letters, and the same for every other voice
+ * language). On-device transliteration, no API key: Indic scripts
+ * (Devanagari/Bengali/Gurmukhi/Gujarati/Odia/Tamil/Telugu/Kannada/
+ * Malayalam share one Unicode layout, so they normalise to
+ * Devanagari first), plus Arabic/Urdu, Cyrillic and Greek basics.
+ * Returns null when the text is already Roman/Latin.
+ */
+object RomanText {
+    private val indicBases = intArrayOf(0x0900, 0x0980, 0x0A00, 0x0A80, 0x0B00, 0x0B80, 0x0C00, 0x0C80, 0x0D00)
+    private val vowels = mapOf(
+        'अ' to "a", 'आ' to "aa", 'इ' to "i", 'ई' to "ee", 'उ' to "u", 'ऊ' to "oo",
+        'ऋ' to "ri", 'ए' to "e", 'ऐ' to "ai", 'ओ' to "o", 'औ' to "au", 'ऑ' to "o", 'ऎ' to "e", 'ऒ' to "o",
+    )
+    private val matras = mapOf(
+        'ा' to "aa", 'ि' to "i", 'ी' to "ee", 'ु' to "u", 'ू' to "oo", 'ृ' to "ri",
+        'े' to "e", 'ै' to "ai", 'ो' to "o", 'ौ' to "au", 'ॉ' to "o", 'ॆ' to "e", 'ॊ' to "o",
+    )
+    private val consonants = mapOf(
+        'क' to "k", 'ख' to "kh", 'ग' to "g", 'घ' to "gh", 'ङ' to "ng",
+        'च' to "ch", 'छ' to "chh", 'ज' to "j", 'झ' to "jh", 'ञ' to "ny",
+        'ट' to "t", 'ठ' to "th", 'ड' to "d", 'ढ' to "dh", 'ण' to "n",
+        'त' to "t", 'थ' to "th", 'द' to "d", 'ध' to "dh", 'न' to "n",
+        'प' to "p", 'फ' to "ph", 'ब' to "b", 'भ' to "bh", 'म' to "m",
+        'य' to "y", 'र' to "r", 'ल' to "l", 'व' to "v", 'श' to "sh",
+        'ष' to "sh", 'स' to "s", 'ह' to "h", 'ळ' to "l", 'क़' to "q",
+        'ख़' to "kh", 'ग़' to "g", 'ज़' to "z", 'ड़' to "d", 'ढ़' to "dh", 'फ़' to "f",
+    )
+    private val other = mapOf(
+        // Arabic / Urdu basics
+        'ا' to "a", 'ب' to "b", 'پ' to "p", 'ت' to "t", 'ٹ' to "t", 'ث' to "s",
+        'ج' to "j", 'چ' to "ch", 'ح' to "h", 'خ' to "kh", 'د' to "d", 'ڈ' to "d",
+        'ذ' to "z", 'ر' to "r", 'ڑ' to "r", 'ز' to "z", 'ژ' to "zh", 'س' to "s",
+        'ش' to "sh", 'ص' to "s", 'ض' to "z", 'ط' to "t", 'ظ' to "z", 'ع' to "a",
+        'غ' to "gh", 'ف' to "f", 'ق' to "q", 'ک' to "k", 'ك' to "k", 'گ' to "g",
+        'ل' to "l", 'م' to "m", 'ن' to "n", 'ں' to "n", 'و' to "o", 'ہ' to "h",
+        'ھ' to "h", 'ة' to "a", 'ی' to "i", 'ي' to "i", 'ے' to "e", 'ؤ' to "o",
+        'ئ' to "i", 'ء' to "", 'َ' to "a", 'ِ' to "i", 'ُ' to "u", 'ٰ' to "a",
+        // Cyrillic
+        'а' to "a", 'б' to "b", 'в' to "v", 'г' to "g", 'д' to "d", 'е' to "e",
+        'ё' to "yo", 'ж' to "zh", 'з' to "z", 'и' to "i", 'й' to "y", 'к' to "k",
+        'л' to "l", 'м' to "m", 'н' to "n", 'о' to "o", 'п' to "p", 'р' to "r",
+        'с' to "s", 'т' to "t", 'у' to "u", 'ф' to "f", 'х' to "kh", 'ц' to "ts",
+        'ч' to "ch", 'ш' to "sh", 'щ' to "shch", 'ъ' to "", 'ы' to "y", 'ь' to "",
+        'э' to "e", 'ю' to "yu", 'я' to "ya", 'є' to "ye", 'і' to "i", 'ї' to "yi", 'ґ' to "g",
+        // Greek
+        'α' to "a", 'β' to "v", 'γ' to "g", 'δ' to "d", 'ε' to "e", 'ζ' to "z",
+        'η' to "i", 'θ' to "th", 'ι' to "i", 'κ' to "k", 'λ' to "l", 'μ' to "m",
+        'ν' to "n", 'ξ' to "x", 'ο' to "o", 'π' to "p", 'ρ' to "r", 'σ' to "s",
+        'ς' to "s", 'τ' to "t", 'υ' to "y", 'φ' to "f", 'χ' to "kh", 'ψ' to "ps", 'ω' to "o",
+    )
+
+    fun toRoman(text: String): String? {
+        var changed = false
+        val out = StringBuilder()
+        var i = 0
+        while (i < text.length) {
+            var c = text[i]
+            // Normalise any Indic script to Devanagari layout.
+            val base = indicBases.firstOrNull { c.code in it until it + 0x80 }
+            if (base != null && base != 0x0900) c = (0x0900 + (c.code - base)).toChar()
+            when {
+                consonants.containsKey(c) -> {
+                    changed = true
+                    out.append(consonants[c])
+                    val next = text.getOrNull(i + 1)?.let { n ->
+                        val nb = indicBases.firstOrNull { n.code in it until it + 0x80 }
+                        if (nb != null && nb != 0x0900) (0x0900 + (n.code - nb)).toChar() else n
+                    }
+                    when {
+                        next == '्' -> i++ // virama: no vowel
+                        next != null && matras.containsKey(next) -> { out.append(matras[next]); i++ }
+                        next == '़' -> out.append('a') // nukta, keep inherent a
+                        // Word-final schwa drops (Ram, kitab) unless the
+                        // word is a single consonant.
+                        (next == null || next.isWhitespace() || !next.isLetter()) &&
+                            out.length > 1 && !out[out.length - 2].isWhitespace() -> Unit
+                        else -> out.append('a')
+                    }
+                }
+                vowels.containsKey(c) -> { changed = true; out.append(vowels[c]) }
+                matras.containsKey(c) -> { changed = true; out.append(matras[c]) }
+                c == 'ं' || c == 'ँ' -> { changed = true; out.append('n') }
+                c == 'ः' -> { changed = true; out.append('h') }
+                c == '्' || c == '़' || c == '‍' || c == '‌' -> changed = true
+                c in '०'..'९' -> { changed = true; out.append('0' + (c - '०')) }
+                c == '।' -> out.append('.')
+                other.containsKey(c.lowercaseChar()) -> {
+                    changed = true
+                    val r = other[c.lowercaseChar()]!!
+                    out.append(if (c.isUpperCase() && r.isNotEmpty()) r.replaceFirstChar { it.uppercaseChar() } else r)
+                }
+                else -> out.append(c)
+            }
+            i++
+        }
+        if (!changed) return null
+        return out.toString().replace(Regex(" +"), " ").trim().ifBlank { null }
+    }
+}
+
+/** Voice to Text (No API Key) page — tinyasr only. Whisper/API-key is its own separate page. */
 @Composable
 internal fun VoiceToTextSettings() {
     val ctx = LocalContext.current
@@ -248,6 +358,7 @@ internal fun VoiceToTextSettings() {
     var enabled by remember { mutableStateOf(TinyAsr.enabled(ctx)) }
     var auto by remember { mutableStateOf(TinyAsr.autoTranscribe(ctx)) }
     var langMode by remember { mutableStateOf(TinyAsr.langMode(ctx)) }
+    var roman by remember { mutableStateOf(TinyAsr.roman(ctx)) }
     var refresh by remember { mutableIntStateOf(0) }
     var downloading by remember { mutableStateOf<String?>(null) }
     var progress by remember { mutableFloatStateOf(0f) }
@@ -314,50 +425,22 @@ internal fun VoiceToTextSettings() {
             }
         }
 
-        // Whisper options kept (previous behaviour): model file stored
-        // on device, transcription uses the user's API key.
-        Spacer(Modifier.height(8.dp))
-        Text(
-            Lang.t("Download the public Whisper Tiny multilingual model (~42 MB Q8 or ~31 MB Q5) for voice-note transcription storage."),
-            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
-        )
-        listOf(
-            Triple("Whisper Tiny · Q8_0", "41 MB · Multilingual · API key needed", "whisper"),
-            Triple("Whisper Tiny · Q5_1 (Lite)", "31 MB · Smaller download · Multilingual", "whisper"),
-        ).forEach { (title, desc, id) ->
-            val selected = engine == id && title.contains("Q8")
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                    .border(1.5.dp, if (selected) green else Color.Transparent, RoundedCornerShape(16.dp))
-                    .clickable { engine = id; TinyAsr.setEngine(ctx, id) }
-                    .padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    Text(desc, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.5.sp)
-                }
-                if (selected) Text(Lang.t("Selected"), color = green, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-            }
-        }
-        Text(
-            Lang.t("Note: Whisper transcription uses your configured Whisper/Gemini API key. tinyasr needs no key and works offline."),
-            color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
-        )
     }
 
     SettingsGroup(Lang.t("Transcription")) {
-        SettingRow(Icons.Filled.RecordVoiceOver, green, Lang.t("Enable Voice to Text"),
+        UiToggleRow(Icons.Filled.RecordVoiceOver, green, Lang.t("Enable Voice to Text"),
             Lang.t("Show transcript icon under voice notes"), enabled) {
             enabled = it; TinyAsr.setEnabled(ctx, it)
         }
-        SettingRow(Icons.Filled.Mic, green, Lang.t("Auto-transcribe incoming"),
+        UiToggleRow(Icons.Filled.Mic, green, Lang.t("Auto-transcribe incoming"),
             Lang.t("Automatically transcribe received voice notes"), auto) {
             auto = it; TinyAsr.setAutoTranscribe(ctx, it)
+        }
+        // Roman button (Raju order): ON = Roman (English-letter) text
+        // shown together with the original transcript, every language.
+        UiToggleRow(Icons.Filled.Translate, green, Lang.t("Roman text"),
+            Lang.t("Show Roman (English letters) together with the transcript"), roman) {
+            roman = it; TinyAsr.setRoman(ctx, it)
         }
         Spacer(Modifier.height(6.dp))
         Text(Lang.t("Transcript language"), fontWeight = FontWeight.SemiBold, fontSize = 14.sp,

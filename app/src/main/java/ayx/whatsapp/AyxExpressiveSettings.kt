@@ -41,7 +41,9 @@ import androidx.compose.material.icons.filled.SwipeLeft
 import androidx.compose.material.icons.filled.SwipeRight
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -770,20 +772,48 @@ internal fun AyxChatStyleSettingsPage(topInset: Dp = 0.dp) {
 // ── 4. Voice Hub -> Voice to Text (~42 MB Whisper Tiny) ─────────────────────
 
 @Composable
-internal fun AyxVoiceHubPage(onOpenVoiceToText: () -> Unit) {
+internal fun AyxVoiceHubPage(onOpenVoiceToText: () -> Unit, onOpenVoiceTextApi: () -> Unit = {}) {
     val ctx = LocalContext.current
     LaunchedEffect(Unit) { AyxVoiceToTextStore.ensure(ctx) }
-    val statusSub = if (AyxVoiceToTextStore.downloadedVariant.value.isNotBlank()) {
-        "Downloaded · ${AyxVoiceToTextStore.downloadedBytes.value / (1024 * 1024)} MB"
-    } else "Download ~42 MB Whisper Tiny model"
+    // Two SEPARATE options (Raju order): bina API key wala aur API key
+    // wala ek sath nahi — alag row, alag page. M3 expressive badge
+    // icon, same as the other Settings UI rows.
+    val tinySub = TinyAsr.anyDownloaded(ctx)?.let { "tinyasr · ${it.label} · No API key" }
+        ?: "tinyasr · On-device · No API key (Recommended)"
+    val whisperSub = if (AyxVoiceToTextStore.downloadedVariant.value.isNotBlank()) {
+        "Whisper · Downloaded · ${AyxVoiceToTextStore.downloadedBytes.value / (1024 * 1024)} MB · API key needed"
+    } else "Whisper Tiny · API key needed"
     SettingsGroup(Lang.t("Voice Features")) {
-        AyxSettingsFolderRow(
-            icon = Icons.Filled.RecordVoiceOver,
-            tint = Color(0xFF25D366),
-            title = "Voice to Text",
-            subtitle = statusSub,
-            onClick = onOpenVoiceToText,
+        AyxVoiceHubRow(Icons.Filled.RecordVoiceOver, "Voice to Text · No API Key", tinySub, onOpenVoiceToText)
+        AyxVoiceHubRow(Icons.Filled.VpnKey, "Voice to Text · API Key", whisperSub, onOpenVoiceTextApi)
+    }
+}
+
+/** Voice hub row with the M3 expressive settings icon badge. */
+@Composable
+private fun AyxVoiceHubRow(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AyxSettingsIconBadge(
+            icon = icon,
+            badgeShape = ayxShapeForKey(icon.name),
+            tone = ayxToneForKey(icon.name),
+            size = 44.dp,
         )
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(Lang.t(title), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+            Text(Lang.t(subtitle), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        }
+        AyxIcon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -864,6 +894,9 @@ internal fun AyxVoiceToTextSettingsPage() {
         UiToggleRow(Icons.Filled.RecordVoiceOver, Color(0xFF25D366), Lang.t("Enable Voice to Text"), Lang.t("Show transcript icon under voice notes"), AyxVoiceToTextStore.enabled.value) { AyxVoiceToTextStore.enabled.value = it; AyxVoiceToTextStore.save() }
         UiDivider()
         UiToggleRow(Icons.Filled.Mic, Color(0xFF82AAFF), Lang.t("Auto-transcribe incoming"), Lang.t("Automatically transcribe received voice notes"), AyxVoiceToTextStore.autoTranscribe.value) { AyxVoiceToTextStore.autoTranscribe.value = it; AyxVoiceToTextStore.save() }
+        UiDivider()
+        var roman by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(TinyAsr.roman(ctx)) }
+        UiToggleRow(Icons.Filled.Translate, Color(0xFF25D366), Lang.t("Roman text"), Lang.t("Show Roman (English letters) together with the transcript"), roman) { roman = it; TinyAsr.setRoman(ctx, it) }
         UiDivider()
         Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) {
             Text(Lang.t("Transcript language"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)

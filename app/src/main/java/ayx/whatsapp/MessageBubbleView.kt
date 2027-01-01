@@ -608,6 +608,27 @@ internal fun MessageBubble(m: GatewayClient.Msg, previewCache: MutableMap<String
                                 Box(Modifier.padding(top = 2.dp).fillMaxWidth().height(1.dp).background(textColor.copy(alpha = 0.2f)))
                                 Text(t, color = textColor, style = MaterialTheme.typography.bodyMedium,
                                     modifier = Modifier.padding(top = 4.dp))
+                                // Roman text sath me (Raju order): English
+                                // letters under the original, every
+                                // language. Button toggles it per note;
+                                // default comes from Settings Roman text.
+                                val romanText = remember(t) { RomanText.toRoman(t) }
+                                if (romanText != null) {
+                                    var showRoman by remember(m.id, t) { mutableStateOf(TinyAsr.roman(ctx)) }
+                                    Row(
+                                        Modifier.clip(uiShapeFor(10)).clickable { showRoman = !showRoman }
+                                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(if (showRoman) "Roman ✓" else "Roman",
+                                            color = textColor.copy(alpha = 0.85f),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold)
+                                    }
+                                    if (showRoman) Text(romanText, color = textColor.copy(alpha = 0.85f),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        modifier = Modifier.padding(top = 2.dp))
+                                }
                             }
                         }
                         else Text(Lang.t("Voice message (enable Save media)"), color = textColor, style = MaterialTheme.typography.bodySmall)
@@ -1247,8 +1268,8 @@ internal fun AlbumBubble(
 internal fun settingsTitle(page: String): String = when (page) {
     "protection" -> "Application protection"; "general" -> "General"; "sound" -> "Sound"; "partnertrack" -> "Track my partner"; "ai" -> "AI Assistant"; "chat" -> "Chat Settings"
     "apiconfig" -> "API configuration"; "imageai" -> "Image AI"; "aimemory" -> "AI Memory"; "font" -> "App font"; "emoji" -> "Emoji"
-    "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "ui" -> "UI"; "uilayout" -> "Interface & Layout"; "gestures" -> "Gestures"; "composer" -> "Message Box & Sending"; "chatstyle" -> "Chat Style"; "voice" -> "Voice"; "voicetotext" -> "Voice to Text"; "textfolder" -> "Text & Fonts"; "iconsfolder" -> "Icons & App Icon"; "language" -> "Language"; "styleblur" -> "Style Blur"; "bluranim" -> "Blur & Animation"; "animstyle" -> "Animation Style"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "updates" -> "Updates"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
+    "wallpaper" -> "Chat Wallpaper"; "glassbubbles" -> "Glass Bubbles"; "appearance" -> "Appearance"; "ui" -> "UI"; "uilayout" -> "Interface & Layout"; "gestures" -> "Gestures"; "composer" -> "Message Box & Sending"; "chatstyle" -> "Chat Style"; "voice" -> "Voice"; "voicetotext" -> "Voice to Text · No API Key"; "voicetextapi" -> "Voice to Text · API Key"; "textfolder" -> "Text & Fonts"; "iconsfolder" -> "Icons & App Icon"; "language" -> "Language"; "styleblur" -> "Style Blur"; "bluranim" -> "Blur & Animation"; "animstyle" -> "Animation Style"; "textanim" -> "Text Animation"; "msgmotion" -> "Message Motion"; "iconstyle" -> "Icon Style"; "feedback" -> "Feedback"; "about" -> "About"; "sync" -> "Sync"; "updates" -> "Updates"; "support" -> "Support Development"; "broadcast" -> "Broadcast"; else -> "Settings"
 }
 
 // parent page for nested back (Wallpaper & Glass Bubbles under Chat Settings; Image AI / AI Memory under AI Assistant; Font / Emoji / Text Animation / Message Motion / Icon Style / Blur & Animation under Appearance; UI directly under Settings Home)
-internal fun settingsParent(page: String): String = when (page) { "protection" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "uilayout", "gestures", "composer", "chatstyle", "voice" -> "ui"; "voicetotext" -> "voice"; "textfolder", "iconsfolder" -> "appearance"; "font", "emoji", "textanim", "msgmotion" -> "textfolder"; "iconstyle" -> "iconsfolder"; "bluranim" -> "appearance"; "animstyle" -> "bluranim"; "styleblur" -> "appearance"; "lookfeel" -> "appearance"; else -> "home" }
+internal fun settingsParent(page: String): String = when (page) { "protection" -> "general"; "wallpaper", "glassbubbles" -> "chat"; "apiconfig", "imageai" -> "ai"; "aimemory" -> "ai"; "uilayout", "gestures", "composer", "chatstyle", "voice" -> "ui"; "voicetotext", "voicetextapi" -> "voice"; "textfolder", "iconsfolder" -> "appearance"; "font", "emoji", "textanim", "msgmotion" -> "textfolder"; "iconstyle" -> "iconsfolder"; "bluranim" -> "appearance"; "animstyle" -> "bluranim"; "styleblur" -> "appearance"; "lookfeel" -> "appearance"; else -> "home" }

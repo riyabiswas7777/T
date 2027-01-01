@@ -49,6 +49,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Animation
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.RoundedCorner
@@ -147,8 +148,8 @@ internal fun SettingsScreen(status: GatewayClient.Status, settings: GatewayClien
             "gestures" -> AyxGesturesSettingsPage(topInset = topInset)
             "composer" -> AyxComposerSettingsPage(topInset = topInset)
             "chatstyle" -> AyxChatStyleSettingsPage(topInset = topInset)
-            "voice" -> SettingsSubPage(topInset) { AyxVoiceHubPage(onOpenVoiceToText = { onPage("voicetotext") }) }
-            "voicetotext" -> SettingsSubPage(topInset) { AyxVoiceToTextSettingsPage() }
+            "voice" -> SettingsSubPage(topInset) { AyxVoiceHubPage(onOpenVoiceToText = { onPage("voicetotext") }, onOpenVoiceTextApi = { onPage("voicetextapi") }) }
+            "voicetextapi" -> SettingsSubPage(topInset) { AyxVoiceToTextSettingsPage() }
             "language" -> SettingsSubPage(topInset) { LanguageSettingsPage() }
             "styleblur" -> SettingsSubPage(topInset) { StyleBlurSettingsPage() }
             "lookfeel" -> SettingsSubPage(topInset) { LookFeelScreen(onOpenFont = { onPage("font") }) }
@@ -233,7 +234,8 @@ internal fun SettingsSearchResults(query: String, topInset: Dp = 0.dp, onOpen: (
         SettingsSearchEntry("composer", "Message Box & Sending", "Enter key, buttons, multiline & drafts", "message box sending composer enter mic camera attach draft", Icons.Filled.Chat, CAT_AI),
         SettingsSearchEntry("chatstyle", "Chat Style", "Bubble roundness, spacing, avatars, timestamps & ticks", "chat style bubble spacing avatar timestamp ticks date pill", Icons.Filled.Palette, CAT_APPEARANCE),
         SettingsSearchEntry("voice", "Voice", "Voice features and Voice to Text model", "voice speech transcript whisper", Icons.Filled.Tune, Color(0xFF25D366)),
-        SettingsSearchEntry("voicetotext", "Voice to Text", "Download ~42 MB Whisper Tiny speech model", "voice to text whisper transcribe model download 40mb", Icons.Filled.Download, Color(0xFF25D366)),
+        SettingsSearchEntry("voicetotext", "Voice to Text · No API Key", "tinyasr on-device model, Roman text", "voice to text tinyasr no api key roman hindi transcribe model download", Icons.Filled.RecordVoiceOver, Color(0xFF25D366)),
+        SettingsSearchEntry("voicetextapi", "Voice to Text · API Key", "Whisper Tiny model, API key needed", "voice to text whisper api key transcribe model download 40mb", Icons.Filled.Download, Color(0xFF25D366)),
         SettingsSearchEntry("textfolder", "Text & Fonts", "Text animation, message motion, font & emoji", "text font emoji animation motion", Icons.Filled.Animation, CAT_APPEARANCE),
         SettingsSearchEntry("iconsfolder", "Icons & App Icon", "In-app icon style and launcher icon", "icon style app icon launcher", Icons.Filled.Palette, CAT_APPEARANCE),
         SettingsSearchEntry("ai", "AI Assistant", "AI replies, groups and language", "ai reply gemini groq language", Icons.Filled.AutoAwesome, CAT_AI),
