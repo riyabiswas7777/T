@@ -409,12 +409,8 @@ internal fun AyxSettingsFolderRow(
             .padding(horizontal = 8.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(tint.copy(alpha = 0.16f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            AyxIcon(icon, null, tint = tint, modifier = Modifier.size(21.dp))
-        }
+        // All settings icons M3 expressive badge (no square tint box).
+        AyxSettingsIconBadge(icon = icon, badgeShape = ayxShapeForKey(icon.name), tone = ayxToneForKey(icon.name), size = 44.dp)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(Lang.t(title), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)

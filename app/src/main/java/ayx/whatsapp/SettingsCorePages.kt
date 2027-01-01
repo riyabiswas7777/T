@@ -366,11 +366,12 @@ internal fun SettingsHome(
     val cardsMode = AyxUiPrefs.settingsHomeLayout.value == "cards"
     val (cardsSpin, cardsReduce) = rememberAyxSettingsCardsSpin(listState, cardsMode)
     // Hoisted LazyListState preserves scroll offset when returning from any sub-page.
+    val homeHeaderClear = if (AyxUiPrefs.roundActiveFor("settings")) 10.dp else maxOf(contentPadding.calculateTopPadding(), WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 72.dp) + 4.dp
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize().clipToBounds().motionBlur(listState),
+        modifier = Modifier.fillMaxSize().padding(top = homeHeaderClear).clipToBounds().motionBlur(listState),
         contentPadding = PaddingValues(
-            top = if (AyxUiPrefs.roundActiveFor("settings")) 10.dp else maxOf(contentPadding.calculateTopPadding(), WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 72.dp) + 4.dp,
+            top = 4.dp,
             bottom = contentPadding.calculateBottomPadding().coerceAtLeast(24.dp),
             start = 16.dp,
             end = 16.dp,
@@ -904,8 +905,11 @@ private fun SettingsSubPage(topInset: Dp = 0.dp, content: @Composable ColumnScop
     // card pill ke peeche overlap nahi hoga; scroll par content pill ke
     // neeche blur hoke guzrega, Home chat list jaisa hi.
     val headerClear = if (AyxUiPrefs.roundActiveFor("settings")) 10.dp else maxOf(topInset, WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 60.dp)
-    Column(Modifier.fillMaxSize().clipToBounds().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Spacer(Modifier.height(headerClear + 20.dp))
+    // Header bug fix: scroll area starts BELOW the glass pill (outer top
+    // padding + clip), so scrolled text can never show through the pill
+    // behind the title (ghost "37 MB..." behind "Voice").
+    Column(Modifier.fillMaxSize().padding(top = headerClear).clipToBounds().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Spacer(Modifier.height(20.dp))
         content()
         Spacer(Modifier.height(20.dp))
     }
@@ -1227,11 +1231,7 @@ internal fun AudienceGuideDialog(
         ) {
             Column(Modifier.padding(horizontal = 22.dp, vertical = 20.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(40.dp).clip(CircleShape)
-                            .background(color.copy(alpha = 0.16f)),
-                        contentAlignment = Alignment.Center,
-                    ) { AyxIcon(icon, null, tint = color) }
+                    AyxSettingsIconBadge(icon = icon, badgeShape = ayxShapeForKey(icon.name), tone = ayxToneForKey(icon.name), size = 44.dp)
                     Spacer(Modifier.width(12.dp))
                     Text(Lang.t(title),
                         style = MaterialTheme.typography.titleLarge,

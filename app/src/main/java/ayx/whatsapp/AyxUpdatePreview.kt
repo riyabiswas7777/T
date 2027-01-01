@@ -839,12 +839,7 @@ fun UpdatesSettingsPage() {
             ) {
                 Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Box(
-                            Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(AYX_GREEN.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AyxIcon(Icons.Filled.SystemUpdate, null, tint = AYX_GREEN, modifier = Modifier.size(22.dp))
-                        }
+                        AyxSettingsIconBadge(icon = Icons.Filled.SystemUpdate, badgeShape = ayxShapeForKey("SystemUpdate"), tone = ayxToneForKey("SystemUpdate"), size = 44.dp)
                         Column(Modifier.weight(1f)) {
                             Text(Lang.t("Gateway update pending"), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = updCardTxt)
                             Text(

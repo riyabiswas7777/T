@@ -1111,12 +1111,7 @@ internal fun EdgeToEdgeDialogWindow(bgColor: Color) {
 
 @Composable
 private fun PartnerIconChip(icon: androidx.compose.ui.graphics.vector.ImageVector, tint: Color) {
-    Box(
-        Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(tint.copy(alpha = 0.16f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
-    }
+    AyxSettingsIconBadge(icon = icon, badgeShape = ayxShapeForKey(icon.name), tone = ayxToneForKey(icon.name), size = 44.dp)
 }
 
 @Composable
