@@ -94,6 +94,9 @@ class NodeRestartReceiver : BroadcastReceiver() {
                                 st?.reachable == true && st.connection == "open" -> {
                                     NotificationHelper.clearPleaseLoginAgain(appCtx)
                                 }
+                                st?.accountRestricted == true -> {
+                                    Log.i(TAG, "account restricted (403): no watchdog reconnect")
+                                }
                                 st?.reachable == true && st.connection != "open" -> {
                                     Log.i(TAG, "watchdog: gateway offline (${st.connection}), reconnecting")
                                     runCatching { GatewayClient.reconnect() }

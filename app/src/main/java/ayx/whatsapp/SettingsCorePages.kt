@@ -708,18 +708,11 @@ private fun StatusCard(status: GatewayClient.Status) {
             runCatching { GatewayClient.status() }.getOrNull()?.let { liveStatus = it }
         }
     }
-    val rawConnected = liveStatus.registered && liveStatus.connection == "open"
-    var graceReconnect by remember { mutableStateOf(false) }
-    LaunchedEffect(rawConnected, liveStatus.needRelogin, liveStatus.hasQr) {
-        if (rawConnected || liveStatus.needRelogin || liveStatus.hasQr || !liveStatus.registered) {
-            graceReconnect = false
-        } else {
-            graceReconnect = true
-            delay(3500)
-            graceReconnect = false
-        }
-    }
-    val connected = rawConnected || graceReconnect
+    // ONLINE sirf asal open socket par. Pehle 3.5s graceReconnect har
+    // Settings entry par Connected/ONLINE dikha deta tha — banned/review
+    // account (403 loop) par bhi (1 Jan 2027). Grace hata diya.
+    val connected = liveStatus.registered && liveStatus.connection == "open" && !liveStatus.accountRestricted
+    val restricted = liveStatus.accountRestricted && !connected
     // creds.json read+parse IO par, sirf jab engine unreachable ho;
     // pehle har recomposition (1.5s poll) par main thread file padhta tha.
     val statusCtx = LocalContext.current
@@ -735,6 +728,7 @@ private fun StatusCard(status: GatewayClient.Status) {
     // stuck on it. The title now says what is actually true.
     val title = when {
         connected -> "Connected"
+        restricted -> "Account in review"
         liveStatus.needRelogin -> "Session expired"
         liveStatus.hasQr -> "Scan QR to link"
         liveStatus.registered -> "Reconnecting…"
@@ -744,18 +738,19 @@ private fun StatusCard(status: GatewayClient.Status) {
     // Save queued while the gateway boots (extraction after an update):
     // patchSettings waits/retries, so say so instead of looking dead.
     val saveWaiting = GatewayClient.saveWaiting.collectAsState().value
-    val is403Repeat = !connected && liveStatus.registered && (liveStatus.lastError?.contains("403 x") == true)
+    val is403Repeat = !connected && liveStatus.registered && (restricted || liveStatus.consecutive403 >= 3 || liveStatus.lastError?.contains("403") == true)
     val subtitle = when {
         saveWaiting && !liveStatus.reachable -> "Engine starting… · save queued"
         liveStatus.needRelogin -> "Scan the QR again to link"
         liveStatus.hasQr -> "Engine up · waiting for QR scan"
-        graceReconnect -> "Engine up · connected · linked yes"
+        restricted -> "WhatsApp restricted this account (403) · check the WhatsApp app"
         is403Repeat -> "Connection Failure (403) · tap Reconnect or Relink"
         else -> "Engine " + (if (liveStatus.reachable) "up" else "down") + " · " + liveStatus.connection + " · linked " + (if (liveStatus.registered) "yes" else "no")
     }
-    val dot = when { connected -> OK_GREEN; liveStatus.needRelogin -> ERR_RED; liveStatus.hasQr -> WARN_AMBER; liveStatus.connection == "connecting" -> WARN_AMBER; else -> ERR_RED }
+    val dot = when { connected -> OK_GREEN; restricted -> ERR_RED; liveStatus.needRelogin -> ERR_RED; liveStatus.hasQr -> WARN_AMBER; liveStatus.connection == "connecting" -> WARN_AMBER; else -> ERR_RED }
     val badgeText = when {
         connected -> "ONLINE"
+        restricted -> "RESTRICTED"
         liveStatus.needRelogin -> "EXPIRED"
         liveStatus.hasQr -> "QR READY"
         liveStatus.registered -> "SYNCING"
@@ -763,6 +758,7 @@ private fun StatusCard(status: GatewayClient.Status) {
     }
     val statusIcon = when {
         connected -> Icons.Filled.CheckCircle
+        restricted -> Icons.Filled.CloudOff
         liveStatus.hasQr -> Icons.Filled.QrCode2
         liveStatus.needRelogin -> Icons.Filled.CloudOff
         liveStatus.registered -> Icons.Filled.Sync

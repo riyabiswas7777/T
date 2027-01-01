@@ -56,6 +56,9 @@ object GatewayClient {
         val blockedKnown: Boolean = false,
         val consecutive408: Int = 0,
         val consecutive403: Int = 0,
+        /** WhatsApp ne account rok diya (ban/review): paired session par
+         *  baar-baar 403. ONLINE kabhi mat dikhao is state me. */
+        val accountRestricted: Boolean = false,
         val ipv4Only: Boolean = false,
         val remoteConfigVer: Int = 0,
         val remoteNote: String? = null,
@@ -193,6 +196,10 @@ object GatewayClient {
                 blockedKnown = o.has("blocked"),
                 consecutive408 = o.optInt("consecutive408", 0),
                 consecutive403 = o.optInt("consecutive403", 0),
+                // Purana gateway field nahi bhejta: 403x3 + paired + not-open se derive.
+                accountRestricted = o.optBoolean("accountRestricted", false) ||
+                    (o.optInt("consecutive403", 0) >= 3 && o.optBoolean("registered", false) &&
+                        o.optString("connection", "?") != "open"),
                 ipv4Only = o.optBoolean("ipv4Only", false),
                 remoteConfigVer = o.optInt("remoteConfigVer", 0),
                 remoteNote = if (o.isNull("remoteNote")) null else o.optString("remoteNote").ifBlank { null },

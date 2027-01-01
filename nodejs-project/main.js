@@ -3317,6 +3317,7 @@ function handleConnUpdate(u) {
     _consecutive440 = 0
     _consecutive403 = 0
     _consecutive408 = 0
+    _accountRestricted = false; _restrictedSince = null
     presenceSubscribed.clear()   // re-subscribe presence on the fresh socket
     // Keep lastSeen across reconnects (freeze-last-seen: while we stay
     // 'unavailable' the server may not re-send contacts' last seen, so
@@ -3381,6 +3382,7 @@ function handleConnUpdate(u) {
       _consecutive403 = 0
       _consecutive408 = 0
       _consecutive440 = 0
+      _accountRestricted = false; _restrictedSince = null
       status.registered = false
       status.me = null
       // Latch: fresh QR ready / registered hone tak needRelogin true,
@@ -3404,7 +3406,19 @@ function handleConnUpdate(u) {
       _consecutive403++
       _consecutive408 = 0
       _consecutive440 = 0
-      status.lastError = _consecutive403 >= 3
+      // Paired account par baar-baar 403 = WhatsApp ne account rok diya
+      // (ban / review — 1 Jan 2027 Raju ka account review me gaya, app
+      // phir bhi ONLINE dikha raha tha). 3rd 403 par restricted latch:
+      // UI sach dikhayegi aur reconnect 15-min probe par chala jayega,
+      // banned account ko har kuch second me knock nahi karega. Latch
+      // sirf connection 'open' par khulta hai (review lift = auto back).
+      if (_consecutive403 >= 3 && alreadyLinked && !_accountRestricted) {
+        _accountRestricted = true; _restrictedSince = Date.now()
+        log('account restricted (403 x' + _consecutive403 + ') — slow probe mode')
+      }
+      status.lastError = _accountRestricted
+        ? ('Account restricted (403 x' + _consecutive403 + ')')
+        : _consecutive403 >= 3
         ? ('Connection Failure (403 x' + _consecutive403 + ')')
         : 'Connection Failure (403)'
       // Stale WhatsApp edge routingInfo can cause repeated 403 rejections; drop it cleanly after 2 consecutive 403s
@@ -3459,7 +3473,8 @@ function handleConnUpdate(u) {
       wait = Math.min(20000 * Math.pow(2, Math.max(_consecutive440 - 1, 0)), 300000)
     }
     else if (code === 403) {
-      wait = _consecutive403 === 1 ? 4000
+      wait = _accountRestricted ? 15 * 60 * 1000
+        : _consecutive403 === 1 ? 4000
         : _consecutive403 === 2 ? 15000
         : _consecutive403 === 3 ? 45000
         : Math.min(120000 * Math.pow(1.5, Math.min(_consecutive403 - 4, 4)), 300000)
@@ -3482,6 +3497,8 @@ function handleConnUpdate(u) {
 
 let _retry = 0
 let _consecutive403 = 0
+let _accountRestricted = false
+let _restrictedSince = null
 let _consecutive408 = 0
 let _consecutive440 = 0
 let _useIpv4Only = false
@@ -5351,6 +5368,8 @@ app.get('/status', (req, res) => res.json({
   syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total },
   consecutive408: _consecutive408,
   consecutive403: _consecutive403,
+  accountRestricted: !!_accountRestricted,
+  restrictedSince: _restrictedSince || null,
   ipv4Only: !!(_useIpv4Only || _remoteGwConfig.ipv4Only),
   remoteConfigVer: _remoteGwConfig.configVersion || 0,
   remoteNote: _remoteGwConfig.note || '',
@@ -5386,8 +5405,9 @@ function applyRemoteGwConfig(incoming) {
     const shouldReconnect = (incoming.forceReconnect || isNewer) && !_authDead && !resettingAuth && status.connection !== 'open'
     if (shouldReconnect) {
       _retry = 0
-      _consecutive403 = 0
-      _consecutive408 = 0
+      // _consecutive403/_accountRestricted reset NAHI: backend push ne
+      // banned account ka 403 count mita diya tha (diag me closes=48
+      // par consecutive403=0) aur app ONLINE/SYNCING dikhata raha.
       _manualReconnectUntil = Date.now() + 20000
       if (_reconnTimer) { clearTimeout(_reconnTimer); _reconnTimer = null }
       startSocket().catch(e => log('remote config reconnect err', e?.message))
@@ -5533,6 +5553,7 @@ app.post('/import-auth', async (req, res) => {
         throw e
       }
       _authDead = false
+      _accountRestricted = false; _restrictedSince = null; _consecutive403 = 0
       _retry = 0
       _consecutive440 = 0
       // Import pakka ho gaya: purana login data (old dir + auth-bak-*
@@ -6784,6 +6805,7 @@ async function probeWithRetry() {
 }
 let _ensureLiveFlight = null
 async function ensureLive(force) {
+  if (_accountRestricted) return false   // banned/review: send queue hoga, knock nahi
   if (!sock || !isPaired()) return false
   if (_authDead) return false   // session dead — the route surfaces "scan QR again"
   // Fast path for sends: when the WebSocket is OPEN, don't block sending on an iq ping probe.
@@ -6815,7 +6837,7 @@ async function ensureLive(force) {
 // reconnect timer may be backed off to 30s, and a send attempt is the strongest signal
 // that the user needs the connection.
 async function waitForOpen(ms = 15000) {
-  if (isPaired() && status.connection === 'close' && !_reconnTimer && !_startSocketFlight && !_authDead) {
+  if (!_accountRestricted && isPaired() && status.connection === 'close' && !_reconnTimer && !_startSocketFlight && !_authDead) {
     try { scheduleReconnect(0) } catch (_) {}
   }
   const start = Date.now()
@@ -7496,6 +7518,7 @@ async function resetLogin(clearLocalData, opts) {
     }
     await loadAuth()
     _authDead = false
+    _accountRestricted = false; _restrictedSince = null; _consecutive403 = 0
     _retry = 0
     _consecutive440 = 0
   } catch (e) {
@@ -8583,7 +8606,7 @@ app.get('/diag', (req, res) => {
     idleSec: Math.round((now - _lastSocketActivity) / 1000),
     lastUpsert: _diagLastUpsert ? { agoSec: Math.round((now - _diagLastUpsert.at) / 1000), type: _diagLastUpsert.type, n: _diagLastUpsert.n } : null,
     lastClose: _diagLastClose ? { code: _diagLastClose.code, msg: _diagLastClose.msg, agoSec: Math.round((now - _diagLastClose.at) / 1000) } : null,
-    consecutive403: _consecutive403, consecutive408: _consecutive408, ipv4Only: !!(_useIpv4Only || _remoteGwConfig.ipv4Only), remoteConfigVer: _remoteGwConfig.configVersion || 0, waVersion: _baileysVersionCache,
+    consecutive403: _consecutive403, accountRestricted: !!_accountRestricted, restrictedSince: _restrictedSince || null, consecutive408: _consecutive408, ipv4Only: !!(_useIpv4Only || _remoteGwConfig.ipv4Only), remoteConfigVer: _remoteGwConfig.configVersion || 0, waVersion: _baileysVersionCache,
     dpErr: _dpErr, privacyErr: _privacyErr, closes: _diagCloses, reconnectPending: !!_reconnTimer, msgLog: msgLog.length, chats: chatMap.size, msgChats: _msgChatsDistinct, derivedChats: _derivedChatsLast, lastChunk: _lastChunk ? { chats: _lastChunk.chats, messages: _lastChunk.messages, contacts: _lastChunk.contacts, added: _lastChunk.added, skipped: _lastChunk.skipped, chatRows: _lastChunk.chatRows, syncType: _lastChunk.syncType, progress: _lastChunk.progress, agoSec: Math.round((now - _lastChunk.at) / 1000) } : null, historyChunks: _historyChunks, historySyncDone: !!_historySyncCompleteAt, initialSyncDone, personalChats: [...chatMap.keys()].filter(j => String(j).endsWith('@s.whatsapp.net')).length, groupChats: [...chatMap.keys()].filter(j => String(j).endsWith('@g.us')).length, personalDerived: _personalDerivedLast, contacts: contacts.size, groupFetch: _groupFetchDiag, appState: _appStateDiag, dpPrefetch: _dpPrefetch, dpCached: [...dpCache.values()].filter(v => v && v.url).length, syncJob: { running: _syncJob.running, done: _syncJob.done, total: _syncJob.total }, statuses: visibleStatusesCount(), statusesRaw: statuses.length, statusRev: _statusRev, historyQueued: _historyQueued, historyProcessing: _historyProcessing, bulkDepth: _bulkSyncDepth, uptimeSec: Math.round(process.uptime()), dataRev: _dataRev,
     presence: {
       known: presences.size, subscribed: presenceSubscribed.size, subOk: _presenceSubCount,

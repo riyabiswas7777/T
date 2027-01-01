@@ -612,9 +612,15 @@ class NodeService : Service() {
                     }
                     continue
                 }
+                AyxKeepAlive.updateStatusText(this@NodeService, when {
+                    liveSt.accountRestricted -> "Account in review — not connected"
+                    liveSt.connection == "open" -> "Connected"
+                    else -> "Reconnecting…"
+                })
                 if (liveSt.connection == "open") {
                     NotificationHelper.clearPleaseLoginAgain(applicationContext)
                 }
+                if (liveSt.accountRestricted) continue  // banned/review: 45s reconnect knock band, node 15-min probe karega
                 if (liveSt.connection != "open") {
                     val nowMs = System.currentTimeMillis()
                     if (nowMs - lastAutoReconnectAt >= 45_000L) {

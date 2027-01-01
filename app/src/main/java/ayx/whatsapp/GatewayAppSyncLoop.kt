@@ -54,6 +54,12 @@ internal suspend fun GatewayAppState.runGatewayAppSyncLoop() = coroutineScope {
             }
             AyxStartupSyncGate.noteStatus(freshStatus.dataRev, freshStatus.registered)
             if (freshStatus != status) status = freshStatus
+            AyxKeepAlive.updateStatusText(null, when {
+                status.accountRestricted -> "Account in review — not connected"
+                status.connection == "open" && status.registered -> "Connected"
+                status.needRelogin -> "Please login again"
+                else -> "Reconnecting…"
+            })
             if (!status.reachable && NodeRuntime.isNodeDead()) {
                 // Node mar chuka hai: is process me QR kabhi nahi aayega,
                 // website import bhi bind nahi hoga (video bug: Connecting

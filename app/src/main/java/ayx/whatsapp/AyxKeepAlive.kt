@@ -27,6 +27,16 @@ object AyxKeepAlive {
     /** v317: the ONE foreground notice id for the whole app (gateway service). */
     const val NOTIF_ID = 7301
     @Volatile private var inForeground = false
+    /** Asal connection text — pehle notice hamesha "Connected" bolta tha,
+     *  banned/review account par bhi. Poll loops ise update karte hain. */
+    @Volatile var statusText: String = "Connecting…"
+    @Volatile private var fgService: Service? = null
+    fun updateStatusText(svc: Service?, text: String) {
+        if (statusText == text) return
+        statusText = text
+        val target = svc ?: fgService
+        if (target != null && inForeground) enterForeground(target)
+    }
 
     fun enabled(ctx: Context): Boolean =
         runCatching { ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean("on", false) }.getOrDefault(false)
@@ -40,9 +50,10 @@ object AyxKeepAlive {
 
     /** v317: enter (or refresh) the single silent gateway foreground notice. */
     fun enterForeground(svc: Service) {
+        fgService = svc
         runCatching {
             val text = if (NodeService.uploadInProgress) "Uploading status in background…"
-            else "Connected"
+            else statusText
             val n = NotificationHelper.gatewayNotification(svc, text)
             if (Build.VERSION.SDK_INT >= 34) svc.startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
             else svc.startForeground(NOTIF_ID, n)
